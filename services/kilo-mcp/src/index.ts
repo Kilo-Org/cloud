@@ -3,9 +3,12 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -37,7 +40,7 @@ import {
   ORGANIZATION_ID_HEADER,
   verifyKiloSessionToken,
 } from './auth';
-import { MCP_SCOPE } from './auth/http';
+import { AUTH_PATHS, MCP_SCOPE } from './auth/http';
 import {
   callCatalogEndpoint,
   decodeStringifiedInput,
@@ -45,23 +48,22 @@ import {
   MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
-import {
-  isMcpDelegatedReadPath,
-  MCP_DELEGATED_READ_PATHS,
-  MCP_ORG_PENDING_INTERACTIONS_PATH,
-} from './uts/paths';
 import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
 import { discoveryRoute } from './discovery';
 import {
   getSkill,
+  KILO_MCP_SKILL_URI,
   listResources,
   listSkills,
   PUBLIC_SKILL_TTL_MS,
   readResource,
+  readResourceDirectory,
+  resourceDirectoryReadParamsSchema,
   resourceReadParamsSchema,
   skillGetParamsSchema,
   SKILLS_EXTENSION_ID,
+  skillsListParamsSchema,
 } from './skills';
 import {
   CALL_RESULT_VIEWER_URI,
@@ -72,24 +74,54 @@ import {
   readAppResource,
 } from './mcp-apps';
 import {
+  buildCreateTaskResultFromSpawnText,
   cancelMcpTask,
+  cancelMcpTaskModern,
+  clientSupportsTasksExtension,
   getMcpTask,
+  getMcpTaskModern,
   getMcpTaskResult,
   listMcpTasks,
   taskIdParamsSchema,
   TASKS_EXTENSION_ID,
   tasksListParamsSchema,
+  taskUpdateParamsSchema,
+  updateMcpTaskModern,
 } from './tasks';
 import {
   extractModernMeta,
   HEADER_MISMATCH_ERROR_CODE,
+  META_SERVER_INFO,
   MODERN_PROTOCOL_VERSION,
   PRIVATE_DISCOVERY_TTL_MS,
   UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
   validateModernHeaders,
+  validateOriginAndHost,
   validatePresentMcpHeaders,
   wrapResultForVersion,
 } from './protocol-2026';
+import {
+  buildOtpElicitationResult,
+  clientSupportsFormElicitation,
+  extractOtpElicitationResponse,
+  hashCanonicalInput,
+  signOtpRequestState,
+  verifyOtpRequestState,
+  type InputRequiredResult,
+} from './mrtr';
+import {
+  completeCatalogResourceArgument,
+  completionCompleteParamsSchema,
+  listCatalogResourceTemplates,
+  readCatalogResource,
+} from './catalog-resources';
+import {
+  completePromptArgument,
+  getPrompt,
+  listPrompts,
+  promptsGetParamsSchema,
+  promptsListParamsSchema,
+} from './prompts';
 import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -100,6 +132,7 @@ import {
   forwardable,
   isTokenRequest,
   readTokenBody,
+  TOKEN_ENDPOINT_PATH,
   type TokenRequestContext,
 } from './oauth/refresh-reuse';
 import {
@@ -111,7 +144,9 @@ import {
   FEEDBACK_CATEGORIES,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_PATH_LENGTH,
   MAX_FEEDBACK_TEXT_LENGTH,
+  MAX_FEEDBACK_TOOL_LENGTH,
   searchArgsSchema,
   sendFeedbackArgsSchema,
   submitOtpArgsSchema,
@@ -139,6 +174,7 @@ import {
 import { DelegationRefused } from './uts/delegation';
 import {
   InsufficientScopeError,
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   UnknownToolFailure,
@@ -182,34 +218,28 @@ for (const [path, row] of Object.entries(catalog)) {
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
-const PARSE_ERROR = -32700;
-const INVALID_REQUEST = -32600;
-const METHOD_NOT_FOUND = -32601;
-const INVALID_PARAMS = -32602;
-/** A local or upstream failure that is not the caller's fault (retryable when marked so). */
-const INTERNAL_ERROR = -32000;
-/** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
-const UNAUTHORIZED = -32001;
+const PARSE_ERROR = JSON_RPC_ERROR_CODES.PARSE_ERROR;
+const INVALID_REQUEST = JSON_RPC_ERROR_CODES.INVALID_REQUEST;
+const METHOD_NOT_FOUND = JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
+const UNAUTHORIZED = JSON_RPC_ERROR_CODES.UNAUTHORIZED;
+const LEGACY_RESOURCE_NOT_FOUND = JSON_RPC_ERROR_CODES.LEGACY_RESOURCE_NOT_FOUND;
 
-const LEGACY_PROTOCOL_VERSION = '2025-11-25';
+const LEGACY_PROTOCOL_VERSIONS_ORDERED = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
+const LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS_ORDERED[0];
+const OLDEST_LEGACY_PROTOCOL_VERSION =
+  LEGACY_PROTOCOL_VERSIONS_ORDERED[LEGACY_PROTOCOL_VERSIONS_ORDERED.length - 1];
 export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
   MODERN_PROTOCOL_VERSION,
-  '2025-11-25',
-  '2025-06-18',
-  '2025-03-26',
+  ...LEGACY_PROTOCOL_VERSIONS_ORDERED,
 ] as const;
 const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
   SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
 );
-const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
-  '2025-03-26': true,
-  '2025-06-18': true,
-  '2025-11-25': true,
-};
-const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
-  call: true,
-  call_protected: true,
-};
+const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  LEGACY_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
 export const SERVER_INFO = {
   name: 'kilo-mcp',
   title: 'Kilo MCP',
@@ -245,6 +275,29 @@ const PUBLISHED_TOOL_NAMES = new Set([
   ...ENVIRONMENT_SETUP_TOOL_NAMES,
 ]);
 
+/** Closed vocabulary of handled MCP RPC methods for OTel structured trace logs. */
+const PUBLISHED_RPC_METHODS = new Set([
+  'server/discover',
+  'initialize',
+  'ping',
+  'skills/list',
+  'skills/get',
+  'resources/list',
+  'resources/templates/list',
+  'resources/directory/read',
+  'resources/read',
+  'prompts/list',
+  'prompts/get',
+  'completion/complete',
+  'tasks/list',
+  'tasks/get',
+  'tasks/update',
+  'tasks/cancel',
+  'tasks/result',
+  'tools/list',
+  'tools/call',
+]);
+
 const FEEDBACK_CATALOG_PATH = 'feedback.submit';
 const MAX_TOP_SEARCH_PATHS = 3;
 
@@ -252,7 +305,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-Path',
+    'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-Path, x-kilocode-organizationid, traceparent, tracestate, baggage',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate, Retry-After',
 };
 
@@ -355,6 +408,7 @@ const TOOLS = [
     _meta: {
       ui: {
         resourceUri: CATALOG_EXPLORER_URI,
+        visibility: ['model', 'app'],
       },
     },
   },
@@ -388,6 +442,7 @@ const TOOLS = [
     _meta: {
       ui: {
         resourceUri: CALL_RESULT_VIEWER_URI,
+        visibility: ['model', 'app'],
       },
     },
   },
@@ -419,12 +474,12 @@ const SEND_FEEDBACK_TOOL = {
       },
       tool: {
         type: 'string',
-        maxLength: 128,
+        maxLength: MAX_FEEDBACK_TOOL_LENGTH,
         description: 'Optional MCP tool name involved (for example "search" or "call").',
       },
       path: {
         type: 'string',
-        maxLength: 256,
+        maxLength: MAX_FEEDBACK_PATH_LENGTH,
         description: 'Optional catalog endpoint path involved (for example "organizations.list").',
       },
     },
@@ -505,6 +560,34 @@ const PROTECTED_TOOLS = [
   },
 ] as const;
 
+/** Tool names whose published input schema declares `x-mcp-header: 'Path'`. */
+export function deriveToolsWithPathHeader(
+  tools: ReadonlyArray<{
+    name: string;
+    inputSchema: { properties: Record<string, unknown> };
+  }>
+): Readonly<Record<string, true>> {
+  const result: Record<string, true> = {};
+  for (const tool of tools) {
+    const declaresPathHeader = Object.values(tool.inputSchema.properties).some(
+      property =>
+        typeof property === 'object' &&
+        property !== null &&
+        (property as Record<string, unknown>)['x-mcp-header'] === 'Path'
+    );
+    if (declaresPathHeader) {
+      result[tool.name] = true;
+    }
+  }
+  return result;
+}
+
+const TOOLS_WITH_PATH_HEADER = deriveToolsWithPathHeader([
+  ...TOOLS,
+  SEND_FEEDBACK_TOOL,
+  ...PROTECTED_TOOLS,
+]);
+
 /**
  * Whether this grant may use the OTP-protected admin and debug tools. Fail-closed
  * on every leg: the admin opt-in, the live admin eligibility recorded on the
@@ -548,6 +631,11 @@ function unknownTool(name: string, includeSendFeedback = false): UnknownToolFail
 type McpHandlerDeps = {
   catalog: Catalog;
   webBaseUrl: string;
+  /**
+   * Canonical deployment hostname (e.g. `'mcp.kiloapps.io'` or `'localhost'`)
+   * used for DNS-rebinding `Host`/`Origin` validation independent of `request.url`.
+   */
+  expectedHostname?: string;
   requireOrgPendingInteractionsConsent?: boolean;
   /**
    * Optional scope step-up resolver for narrow UTS callers (`kilo-mcp:catalog.read`).
@@ -790,6 +878,117 @@ async function semanticStageAllowed(
   }
 }
 
+async function claimAndExecuteProtectedRequest(options: {
+  requestId: string;
+  otp: string;
+  auth: ForwardedAuth;
+  deps: McpHandlerDeps;
+  trace: TraceContext | undefined;
+}): Promise<{ kind: 'ok'; result: ToolResult } | { kind: 'bad_code'; attemptsRemaining: number }> {
+  const { requestId, otp, auth, deps, trace } = options;
+  const requests = deps.protectedRequests;
+  const sessionId = auth.sessionId;
+  if (
+    auth.credential === 'uts' ||
+    !requests ||
+    typeof sessionId !== 'string' ||
+    sessionId.length === 0
+  ) {
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      `Could not check this admin or debug request for "${requestId}". Retry; if it keeps failing, reconnect the Kilo MCP server.`,
+      { retryable: true }
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  let outcome: OtpSubmitOutcome;
+  try {
+    const peek = await requests.peekProtectedRequest(requestId, sessionId, nowIso);
+    if (peek.status === 'locked') {
+      throw lockedRefusal(peek.retryAfterSeconds);
+    }
+    if (peek.status !== 'pending') {
+      throw staleProtectedRequest(peek.status);
+    }
+    let isAdmin: boolean;
+    try {
+      isAdmin = await fetchUserIsAdmin(
+        {
+          webBaseUrl: deps.webBaseUrl,
+          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+        },
+        grantKiloToken(auth.authorization)
+      );
+    } catch {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        'Could not check admin access for this admin or debug call. Retry; if it keeps failing, reconnect the Kilo MCP server.',
+        { retryable: true }
+      );
+    }
+    if (!isAdmin) {
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'Your Kilo account does not have admin access, so this admin or debug call cannot run. Reconnect the Kilo MCP server if that is unexpected.'
+      );
+    }
+    outcome = await requests.verifyOtpAndClaim({
+      id: requestId,
+      sessionId,
+      kiloUserId: auth.kiloUserId,
+      code: otp,
+      nowIso,
+    });
+  } catch (error) {
+    if (error instanceof JsonRpcFailure) throw error;
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      'Could not use this admin or debug request. Retry; if it keeps failing, reconnect the Kilo MCP server.',
+      { retryable: true }
+    );
+  }
+
+  switch (outcome.status) {
+    case 'not_pending':
+      throw staleProtectedRequest('gone');
+    case 'expired':
+      throw staleProtectedRequest('expired');
+    case 'invalidated':
+      throw staleProtectedRequest('invalidated');
+    case 'bad_code':
+      return { kind: 'bad_code', attemptsRemaining: outcome.attemptsRemaining };
+    case 'reused_code':
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'That code was already used. Ask the user for the next code from their authenticator app, then submit it again.'
+      );
+    case 'no_authenticator':
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        'No authenticator is registered for this Kilo account. Reconnect the Kilo MCP server and add your authenticator at sign-in.'
+      );
+    case 'locked':
+      throw lockedRefusal(outcome.retryAfterSeconds);
+    case 'ok': {
+      const result = await executeProtectedCall({
+        catalog: deps.catalog,
+        path: outcome.path,
+        inputJson: outcome.inputJson,
+        auth,
+        webBaseUrl: deps.webBaseUrl,
+        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+        ...(trace ? { trace } : {}),
+      });
+      return { kind: 'ok', result: toolResult(result) };
+    }
+  }
+}
+
+type RunToolOutcome =
+  | { kind: 'tool_result'; result: ToolResult }
+  | { kind: 'input_required'; result: InputRequiredResult };
+
 async function runTool(
   name: string,
   args: Record<string, unknown>,
@@ -798,8 +997,14 @@ async function runTool(
   analytics: McpAnalytics,
   callerIdentity: AnalyticsIdentity,
   sessionHash: string | undefined,
-  trace: TraceContext | undefined
-): Promise<ToolResult> {
+  trace: TraceContext | undefined,
+  mrtrContext?: {
+    isModern: boolean;
+    clientCapabilities?: Record<string, unknown>;
+    requestState?: string;
+    inputResponses?: Record<string, unknown>;
+  }
+): Promise<RunToolOutcome> {
   const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   if (
     auth.cloudAgentAuthority &&
@@ -811,26 +1016,31 @@ async function runTool(
     throw new UnknownToolFailure('Environment setup requires its dedicated tools');
   }
   if (auth.cloudAgentAuthority && ENVIRONMENT_SETUP_TOOL_NAMES.has(name)) {
-    return toolResult(
-      await runEnvironmentSetupTool({
-        name,
-        args,
-        auth,
-        ...deps,
-        ...(trace ? { trace } : {}),
-      })
-    );
+    return {
+      kind: 'tool_result',
+      result: toolResult(
+        await runEnvironmentSetupTool({
+          name,
+          args,
+          auth,
+          ...deps,
+          ...(trace ? { trace } : {}),
+        })
+      ),
+    };
   }
   if (auth.cloudAgentAuthority) {
-    return toolResult(
-      await runChildSessionTool({
-        name,
-        args,
-        auth,
-        ...deps,
-        ...(trace ? { trace } : {}),
-      })
-    );
+    const childOutcome = await runChildSessionTool({
+      name,
+      args,
+      auth,
+      ...deps,
+      ...(trace ? { trace } : {}),
+    });
+    return {
+      kind: 'tool_result',
+      result: toolResult(childOutcome, childOutcome.structuredContent),
+    };
   }
   if (name === 'search') {
     const parsed = searchArgsSchema.safeParse(args);
@@ -884,13 +1094,16 @@ async function runTool(
           : ''
       }`;
       const emptyPayload = { results: [], message };
-      return toolResult({ text: JSON.stringify(emptyPayload), truncated: false }, emptyPayload);
+      return {
+        kind: 'tool_result',
+        result: toolResult({ text: JSON.stringify(emptyPayload), truncated: false }, emptyPayload),
+      };
     }
     // Every hit carries its published input schema, and a 50-row result can
     // exceed the tool-result cap: drop the lowest-ranked hits so the payload
     // stays parseable JSON and names how many were dropped.
     const capped = cappedSearchResults(results);
-    return toolResult(capped, capped.payload);
+    return { kind: 'tool_result', result: toolResult(capped, capped.payload) };
   }
   if (name === 'call') {
     const parsed = callArgsSchema.safeParse(args);
@@ -930,7 +1143,7 @@ async function runTool(
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(trace ? { trace } : {}),
     });
-    return toolResult(outcome);
+    return { kind: 'tool_result', result: toolResult(outcome) };
   }
   if (name === 'send_feedback') {
     if (!feedbackAvailable) {
@@ -964,12 +1177,9 @@ async function runTool(
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(trace ? { trace } : {}),
     });
-    return toolResult(outcome);
+    return { kind: 'tool_result', result: toolResult(outcome) };
   }
   if (name === 'call_protected') {
-    // A connection without the opt-in, the live admin eligibility and a
-    // sessionId never learns these tools exist: the same unknown-tool answer as
-    // any unpublished name.
     if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
       throw unknownTool(name, feedbackAvailable);
     }
@@ -981,6 +1191,90 @@ async function runTool(
       );
     }
     const { path, input } = parsed.data;
+    const canElicitOtp =
+      mrtrContext?.isModern === true &&
+      clientSupportsFormElicitation(mrtrContext.clientCapabilities);
+
+    // SEP-2322 MRTR Round 2: verify signed requestState and redeem elicited OTP.
+    if (mrtrContext?.requestState !== undefined) {
+      if (!canElicitOtp || typeof auth.sessionId !== 'string' || auth.sessionId.length === 0) {
+        throw new ProtocolAuthorityFailure('Invalid MRTR requestState.');
+      }
+      const row = Object.prototype.hasOwnProperty.call(deps.catalog, path)
+        ? deps.catalog[path]
+        : undefined;
+      const decodedInput = row ? decodeStringifiedInput(row.inputSchema, input) : input;
+      const inputHash = await hashCanonicalInput(decodedInput);
+      const verifiedState = await verifyOtpRequestState({
+        token: mrtrContext.requestState,
+        secret: grantKiloToken(auth.authorization),
+        expectedUid: auth.kiloUserId,
+        expectedSid: auth.sessionId,
+        expectedPath: path,
+        expectedInputHash: inputHash,
+      });
+      if (!verifiedState) {
+        throw new ProtocolAuthorityFailure(
+          'Invalid, mismatched, or expired requestState. Start a new call_protected request.'
+        );
+      }
+      const elicitation = extractOtpElicitationResponse(mrtrContext.inputResponses);
+      if (!elicitation) {
+        return {
+          kind: 'input_required',
+          result: buildOtpElicitationResult({
+            path,
+            requestState: mrtrContext.requestState,
+          }),
+        };
+      }
+      if (elicitation.action === 'decline' || elicitation.action === 'cancel') {
+        await deps.protectedRequests?.cancelProtectedRequest?.(verifiedState.rid, auth.sessionId);
+        return {
+          kind: 'tool_result',
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: 'Admin or debug call was cancelled by the user.' }],
+          },
+        };
+      }
+      const rawOtp = elicitation.content?.['otp'];
+      if (typeof rawOtp !== 'string' || rawOtp.trim().length === 0 || rawOtp.length > 16) {
+        return {
+          kind: 'input_required',
+          result: buildOtpElicitationResult({
+            path,
+            requestState: mrtrContext.requestState,
+            retryMessage: `Enter a valid authenticator code to approve "${path}".`,
+          }),
+        };
+      }
+      const claimed = await claimAndExecuteProtectedRequest({
+        requestId: verifiedState.rid,
+        otp: rawOtp.trim(),
+        auth,
+        deps,
+        trace,
+      });
+      if (claimed.kind === 'bad_code') {
+        // When attemptsRemaining reaches 0, verifyOtpAndClaim has already marked
+        // the pending request `invalidated`, so re-eliciting would guarantee a
+        // doomed next round. Return the terminal refusal instead.
+        if (claimed.attemptsRemaining <= 0) {
+          throw staleProtectedRequest('invalidated');
+        }
+        return {
+          kind: 'input_required',
+          result: buildOtpElicitationResult({
+            path,
+            requestState: mrtrContext.requestState,
+            retryMessage: `That code is not valid (${claimed.attemptsRemaining} attempts remaining). Enter the current code from your authenticator app to approve "${path}".`,
+          }),
+        };
+      }
+      return { kind: 'tool_result', result: claimed.result };
+    }
+
     const outcome = await requestProtectedCall({
       catalog: deps.catalog,
       path,
@@ -990,7 +1284,39 @@ async function runTool(
       webBaseUrl: deps.webBaseUrl,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     });
-    return toolResult(outcome);
+
+    // SEP-2322 MRTR Round 1: when a 2026-07-28 client declares form elicitation,
+    // ask the host directly for the TOTP code so it never enters the LLM transcript.
+    if (canElicitOtp && typeof auth.sessionId === 'string' && auth.sessionId.length > 0) {
+      const row = deps.catalog[path];
+      const decodedInput = row ? decodeStringifiedInput(row.inputSchema, input) : input;
+      const inputHash = await hashCanonicalInput(decodedInput);
+      const expMs = Date.parse(outcome.structuredContent.expires_at);
+      const expSec = Number.isFinite(expMs)
+        ? Math.floor(expMs / 1000)
+        : Math.floor(Date.now() / 1000) + 300;
+      const requestState = await signOtpRequestState(
+        {
+          v: 1,
+          rid: outcome.structuredContent.request_id,
+          uid: auth.kiloUserId,
+          sid: auth.sessionId,
+          path,
+          inputHash,
+          exp: expSec,
+        },
+        grantKiloToken(auth.authorization)
+      );
+      return {
+        kind: 'input_required',
+        result: buildOtpElicitationResult({ path, requestState }),
+      };
+    }
+
+    return {
+      kind: 'tool_result',
+      result: toolResult(outcome, outcome.structuredContent),
+    };
   }
   if (name === 'submit_otp') {
     if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
@@ -1003,116 +1329,20 @@ async function runTool(
         `Invalid submit_otp arguments: ${describeZodIssues(parsed.error)}`
       );
     }
-    const { request_id, otp } = parsed.data;
-    const requests = deps.protectedRequests;
-    const sessionId = auth.sessionId;
-    if (!requests || typeof sessionId !== 'string' || sessionId.length === 0) {
-      // Fail-closed: without the store there is no pending request to check or
-      // claim, so an admin or debug call can never run.
+    const claimed = await claimAndExecuteProtectedRequest({
+      requestId: parsed.data.request_id,
+      otp: parsed.data.otp,
+      auth,
+      deps,
+      trace,
+    });
+    if (claimed.kind === 'bad_code') {
       throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not check this admin or debug request for "${request_id}". Retry; if it keeps failing, reconnect the Kilo MCP server.`,
-        { retryable: true }
+        INVALID_PARAMS,
+        `That code is not valid. Check your authenticator app and try again. ${claimed.attemptsRemaining} attempts remaining.`
       );
     }
-
-    const nowIso = new Date().toISOString();
-    let outcome: OtpSubmitOutcome;
-    try {
-      // `gone` covers an unknown id, another session's id and a used row with
-      // one uniform answer that names no path, kind or owner; the owning
-      // connection's expired/cancelled request gets its own refusal here,
-      // before the live admin re-check below (a stale request never reaches it).
-      const peek = await requests.peekProtectedRequest(request_id, sessionId, nowIso);
-      if (peek.status === 'locked') {
-        throw lockedRefusal(peek.retryAfterSeconds);
-      }
-      if (peek.status !== 'pending') {
-        throw staleProtectedRequest(peek.status);
-      }
-      // Re-derive admin from the live user.getMe with the grant's Kilo bearer:
-      // an admin who lost the role cannot execute an already-pending request.
-      // A check that cannot be reached is retryable, never a pass.
-      let isAdmin: boolean;
-      try {
-        isAdmin = await fetchUserIsAdmin(
-          {
-            webBaseUrl: deps.webBaseUrl,
-            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          },
-          grantKiloToken(auth.authorization)
-        );
-      } catch {
-        throw new JsonRpcFailure(
-          INTERNAL_ERROR,
-          'Could not check admin access for this admin or debug call. Retry; if it keeps failing, reconnect the Kilo MCP server.',
-          { retryable: true }
-        );
-      }
-      if (!isAdmin) {
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'Your Kilo account does not have admin access, so this admin or debug call cannot run. Reconnect the Kilo MCP server if that is unexpected.'
-        );
-      }
-      outcome = await requests.verifyOtpAndClaim({
-        id: request_id,
-        sessionId,
-        kiloUserId: auth.kiloUserId,
-        code: otp,
-        nowIso,
-      });
-    } catch (error) {
-      if (error instanceof JsonRpcFailure) throw error;
-      // A store failure is a local refusal: the code never reaches a message.
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        'Could not use this admin or debug request. Retry; if it keeps failing, reconnect the Kilo MCP server.',
-        { retryable: true }
-      );
-    }
-
-    switch (outcome.status) {
-      case 'not_pending':
-        throw staleProtectedRequest('gone');
-      case 'expired':
-        throw staleProtectedRequest('expired');
-      case 'invalidated':
-        throw staleProtectedRequest('invalidated');
-      case 'bad_code':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          `That code is not valid. Check your authenticator app and try again. ${outcome.attemptsRemaining} attempts remaining.`
-        );
-      case 'reused_code':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'That code was already used. Ask the user for the next code from their authenticator app, then submit it again.'
-        );
-      case 'no_authenticator':
-        throw new JsonRpcFailure(
-          INVALID_PARAMS,
-          'No authenticator is registered for this Kilo account. Reconnect the Kilo MCP server and add your authenticator at sign-in.'
-        );
-      case 'locked':
-        // The gate is account-wide, so a fresh call_protected cannot reset it.
-        // Naming the wait lets the agent schedule the retry instead of guessing.
-        throw lockedRefusal(outcome.retryAfterSeconds);
-      case 'ok': {
-        // The payload was fixed by call_protected and re-validated against the
-        // published schema; this is the single upstream request for it.
-        const result = await executeProtectedCall({
-          catalog: deps.catalog,
-          path: outcome.path,
-          inputJson: outcome.inputJson,
-          auth,
-          webBaseUrl: deps.webBaseUrl,
-          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
-        });
-        return toolResult(result);
-      }
-    }
+    return { kind: 'tool_result', result: claimed.result };
   }
   throw unknownTool(name, feedbackAvailable);
 }
@@ -1123,44 +1353,72 @@ function instructionsFor(auth: ForwardedAuth, feedbackSuffix: string): string {
     : canUseProtectedActions(auth)
       ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
       : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
-  return `${baseInstructions}${feedbackSuffix}`;
+  const skillPointer = ` For full workflow instructions, read the skill at ${KILO_MCP_SKILL_URI}.`;
+  return `${baseInstructions}${skillPointer}${feedbackSuffix}`;
 }
 
 async function handleRpcMessage(
+  request: Request,
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
   sessionHash: string | undefined,
   headerProtocolVersion: string | undefined,
   isModern: boolean,
-  modernClientName: string | undefined
+  modernClientName: string | undefined,
+  modernClientCapabilities: Record<string, unknown> | undefined
 ): Promise<Response> {
-  const id = message.id ?? null;
+  const id = message.id;
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
-  const trace = extractTraceContext(message.params);
+  const trace = extractTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
-    : (headerProtocolVersion ?? '2025-03-26');
+    : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
 
   // Notifications carry no id and get no JSON-RPC response body.
-  if (id === null && method.startsWith('notifications/')) {
+  if (id === undefined && method.startsWith('notifications/')) {
     return withCorsHeaders(new Response(null, { status: 202 }));
+  }
+  if (id === undefined) {
+    return jsonRpcError(
+      null,
+      INVALID_REQUEST,
+      'Requests must include a string or integer "id".',
+      undefined,
+      isModern ? 400 : 200
+    );
   }
 
   const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
+  const rpcStartedAt = performance.now();
+  const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
+  const logNonToolTrace = (success: boolean) => {
+    if (trace && method !== 'tools/call') {
+      logTracedMcpOperation({
+        trace,
+        method: analyticsMethod,
+        protocolVersion: effectiveProtocolVersion,
+        success,
+        durationMs: performance.now() - rpcStartedAt,
+      });
+    }
+  };
 
   try {
+    let response: Response;
     switch (method) {
       case 'server/discover': {
         if (!isModern) {
-          return jsonRpcError(
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
             'Unknown method "server/discover" in legacy protocol version.'
           );
+          logNonToolTrace(false);
+          return response;
         }
         analytics.sessionStarted({
           identity: callerIdentity,
@@ -1168,20 +1426,20 @@ async function handleRpcMessage(
           ...(modernClientName !== undefined ? { clientName: modernClientName } : {}),
           ...(sessionHash !== undefined ? { sessionHash } : {}),
         });
-        return jsonRpcResult(
-          id ?? 0,
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
               capabilities: {
                 tools: {},
                 resources: {},
+                prompts: {},
+                completions: {},
                 extensions: {
-                  [SKILLS_EXTENSION_ID]: {},
+                  [SKILLS_EXTENSION_ID]: { directoryRead: true },
                   [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
-                  ...(auth.cloudAgentAuthority
-                    ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
-                    : {}),
+                  ...(auth.cloudAgentAuthority ? { [TASKS_EXTENSION_ID]: {} } : {}),
                 },
               },
               instructions: instructionsFor(auth, feedbackSuffix),
@@ -1192,16 +1450,20 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'initialize': {
         if (isModern) {
-          return jsonRpcError(
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
             'Unknown method "initialize" in protocol 2026-07-28; use "server/discover".',
             undefined,
             404
           );
+          logNonToolTrace(false);
+          return response;
         }
         const parsed = initializeParamsSchema.safeParse(message.params ?? {});
         if (!parsed.success) {
@@ -1223,13 +1485,16 @@ async function handleRpcMessage(
           ...(clientName !== undefined ? { clientName } : {}),
           ...(sessionHash !== undefined ? { sessionHash } : {}),
         });
-        return jsonRpcResult(id ?? 0, {
+        response = jsonRpcResult(id, {
           protocolVersion,
           capabilities: {
             tools: {},
             resources: {},
+            prompts: {},
+            completions: {},
+            ...(auth.cloudAgentAuthority ? { tasks: { list: {}, cancel: {} } } : {}),
             extensions: {
-              [SKILLS_EXTENSION_ID]: {},
+              [SKILLS_EXTENSION_ID]: { directoryRead: true },
               [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
               ...(auth.cloudAgentAuthority
                 ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
@@ -1239,21 +1504,37 @@ async function handleRpcMessage(
           serverInfo: SERVER_INFO,
           instructions: instructionsFor(auth, feedbackSuffix),
         });
+        logNonToolTrace(true);
+        return response;
       }
       case 'ping':
         if (isModern) {
-          return jsonRpcError(
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
             'Unknown method "ping" in protocol 2026-07-28.',
             undefined,
             404
           );
+          logNonToolTrace(false);
+          return response;
         }
-        return jsonRpcResult(id ?? 0, {});
+        response = jsonRpcResult(id, {});
+        logNonToolTrace(true);
+        return response;
       case 'skills/list': {
-        return jsonRpcResult(
-          id ?? 0,
+        const parsed = skillsListParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid skills/list params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        if (parsed.data?.cursor !== undefined && parsed.data.cursor.length > 0) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Invalid cursor: "${parsed.data.cursor}".`);
+        }
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               skills: await listSkills(),
@@ -1263,6 +1544,8 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'skills/get': {
         const parsed = skillGetParamsSchema.safeParse(message.params);
@@ -1276,8 +1559,8 @@ async function handleRpcMessage(
         if (!skill) {
           throw new JsonRpcFailure(INVALID_PARAMS, `Skill not found: "${parsed.data.uri}".`);
         }
-        return jsonRpcResult(
-          id ?? 0,
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               skill,
@@ -1287,10 +1570,12 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'resources/list': {
-        return jsonRpcResult(
-          id ?? 0,
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               resources: [...listResources(), ...listAppResources()],
@@ -1300,19 +1585,62 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'resources/templates/list': {
-        return jsonRpcResult(
-          id ?? 0,
+        const resourceTemplates = auth.cloudAgentAuthority ? [] : listCatalogResourceTemplates();
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
-              resourceTemplates: [],
+              resourceTemplates,
+              ...(isModern
+                ? {
+                    ttlMs: PRIVATE_DISCOVERY_TTL_MS,
+                    cacheScope: 'private',
+                  }
+                : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+        logNonToolTrace(true);
+        return response;
+      }
+      case 'resources/directory/read': {
+        const parsed = resourceDirectoryReadParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid resources/directory/read params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        if (parsed.data.cursor !== undefined && parsed.data.cursor.length > 0) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Invalid cursor: "${parsed.data.cursor}".`);
+        }
+        const entries = readResourceDirectory(parsed.data.uri);
+        if (!entries) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Directory resource not found: "${parsed.data.uri}".`,
+            { uri: parsed.data.uri }
+          );
+        }
+        response = jsonRpcResult(
+          id,
+          wrapResultForVersion(
+            {
+              resources: entries,
               ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
             },
             isModern,
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'resources/read': {
         const parsed = resourceReadParamsSchema.safeParse(message.params);
@@ -1322,31 +1650,135 @@ async function handleRpcMessage(
             `Invalid resources/read params: ${describeZodIssues(parsed.error)}`
           );
         }
-        const content = readResource(parsed.data.uri) ?? readAppResource(parsed.data.uri);
+        const staticContent = readResource(parsed.data.uri) ?? readAppResource(parsed.data.uri);
+        const catalogContent =
+          staticContent === null && !auth.cloudAgentAuthority
+            ? readCatalogResource(parsed.data.uri, deps.catalog, auth.adminEnabled === true)
+            : null;
+        const content = staticContent ?? catalogContent;
         if (!content) {
-          throw new JsonRpcFailure(INVALID_PARAMS, `Resource not found: "${parsed.data.uri}".`);
+          throw new JsonRpcFailure(
+            isModern ? INVALID_PARAMS : LEGACY_RESOURCE_NOT_FOUND,
+            `Resource not found: "${parsed.data.uri}".`,
+            { uri: parsed.data.uri }
+          );
         }
-        return jsonRpcResult(
-          id ?? 0,
+        const isPrivate = catalogContent !== null;
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               contents: [content],
-              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+              ...(isModern
+                ? {
+                    ttlMs: isPrivate ? PRIVATE_DISCOVERY_TTL_MS : PUBLIC_SKILL_TTL_MS,
+                    cacheScope: isPrivate ? 'private' : 'public',
+                  }
+                : {}),
             },
             isModern,
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
+      }
+      case 'prompts/list': {
+        const parsed = promptsListParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid prompts/list params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        if (parsed.data?.cursor !== undefined && parsed.data.cursor.length > 0) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Invalid cursor: "${parsed.data.cursor}".`);
+        }
+        response = jsonRpcResult(
+          id,
+          wrapResultForVersion(
+            {
+              prompts: listPrompts(auth),
+              ...(isModern ? { ttlMs: PRIVATE_DISCOVERY_TTL_MS, cacheScope: 'private' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+        logNonToolTrace(true);
+        return response;
+      }
+      case 'prompts/get': {
+        const parsed = promptsGetParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid prompts/get params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const promptOutcome = getPrompt(auth, parsed.data.name, parsed.data.arguments);
+        if (!promptOutcome.ok) {
+          throw new JsonRpcFailure(INVALID_PARAMS, promptOutcome.message);
+        }
+        response = jsonRpcResult(
+          id,
+          wrapResultForVersion(promptOutcome.result, isModern, SERVER_INFO)
+        );
+        logNonToolTrace(true);
+        return response;
+      }
+      case 'completion/complete': {
+        const parsed = completionCompleteParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid completion/complete params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const { ref, argument } = parsed.data;
+        const completed =
+          ref.type === 'ref/resource'
+            ? auth.cloudAgentAuthority
+              ? null
+              : completeCatalogResourceArgument({
+                  uriTemplate: ref.uri,
+                  argumentName: argument.name,
+                  value: argument.value,
+                  catalog: deps.catalog,
+                  includeGuarded: auth.adminEnabled === true,
+                })
+            : completePromptArgument({
+                auth,
+                promptName: ref.name,
+                argumentName: argument.name,
+                value: argument.value,
+                catalog: deps.catalog,
+              });
+        if (!completed) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            ref.type === 'ref/resource'
+              ? `Unknown resource template "${ref.uri}" or argument "${argument.name}".`
+              : `Unknown prompt "${ref.name}".`
+          );
+        }
+        response = jsonRpcResult(id, wrapResultForVersion(completed, isModern, SERVER_INFO));
+        logNonToolTrace(true);
+        return response;
       }
       case 'tasks/list': {
-        if (!auth.cloudAgentAuthority) {
-          return jsonRpcError(
+        if (!auth.cloudAgentAuthority || isModern) {
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
-            'Unknown method "tasks/list".',
+            isModern
+              ? 'Unknown method "tasks/list" in protocol 2026-07-28 (SEP-2663).'
+              : 'Unknown method "tasks/list".',
             undefined,
             isModern ? 404 : 200
           );
+          logNonToolTrace(false);
+          return response;
         }
         const parsed = tasksListParamsSchema.safeParse(message.params);
         if (!parsed.success) {
@@ -1365,17 +1797,21 @@ async function handleRpcMessage(
           },
           parsed.data?.cursor
         );
-        return jsonRpcResult(id ?? 0, wrapResultForVersion(listed, isModern, SERVER_INFO));
+        response = jsonRpcResult(id, listed);
+        logNonToolTrace(true);
+        return response;
       }
       case 'tasks/get': {
         if (!auth.cloudAgentAuthority) {
-          return jsonRpcError(
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
             'Unknown method "tasks/get".',
             undefined,
             isModern ? 404 : 200
           );
+          logNonToolTrace(false);
+          return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
         if (!parsed.success) {
@@ -1384,7 +1820,40 @@ async function handleRpcMessage(
             `Invalid tasks/get params: ${describeZodIssues(parsed.error)}`
           );
         }
-        const task = await getMcpTask(
+        const taskExec = {
+          auth,
+          catalog: deps.catalog,
+          webBaseUrl: deps.webBaseUrl,
+          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(trace ? { trace } : {}),
+        };
+        const task = isModern
+          ? await getMcpTaskModern(taskExec, parsed.data.taskId)
+          : await getMcpTask(taskExec, parsed.data.taskId);
+        response = jsonRpcResult(id, wrapResultForVersion(task, isModern, SERVER_INFO));
+        logNonToolTrace(true);
+        return response;
+      }
+      case 'tasks/update': {
+        if (!auth.cloudAgentAuthority || !isModern) {
+          response = jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/update".',
+            undefined,
+            isModern ? 404 : 200
+          );
+          logNonToolTrace(false);
+          return response;
+        }
+        const parsed = taskUpdateParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/update params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const updated = await updateMcpTaskModern(
           {
             auth,
             catalog: deps.catalog,
@@ -1392,19 +1861,24 @@ async function handleRpcMessage(
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
             ...(trace ? { trace } : {}),
           },
-          parsed.data.taskId
+          parsed.data.taskId,
+          parsed.data.inputResponses
         );
-        return jsonRpcResult(id ?? 0, wrapResultForVersion(task, isModern, SERVER_INFO));
+        response = jsonRpcResult(id, wrapResultForVersion(updated, true, SERVER_INFO));
+        logNonToolTrace(true);
+        return response;
       }
       case 'tasks/cancel': {
         if (!auth.cloudAgentAuthority) {
-          return jsonRpcError(
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
             'Unknown method "tasks/cancel".',
             undefined,
             isModern ? 404 : 200
           );
+          logNonToolTrace(false);
+          return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
         if (!parsed.success) {
@@ -1413,27 +1887,33 @@ async function handleRpcMessage(
             `Invalid tasks/cancel params: ${describeZodIssues(parsed.error)}`
           );
         }
-        const cancelled = await cancelMcpTask(
-          {
-            auth,
-            catalog: deps.catalog,
-            webBaseUrl: deps.webBaseUrl,
-            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
-          },
-          parsed.data.taskId
-        );
-        return jsonRpcResult(id ?? 0, wrapResultForVersion(cancelled, isModern, SERVER_INFO));
+        const taskExec = {
+          auth,
+          catalog: deps.catalog,
+          webBaseUrl: deps.webBaseUrl,
+          ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(trace ? { trace } : {}),
+        };
+        const cancelled = isModern
+          ? await cancelMcpTaskModern(taskExec, parsed.data.taskId)
+          : await cancelMcpTask(taskExec, parsed.data.taskId);
+        response = jsonRpcResult(id, wrapResultForVersion(cancelled, isModern, SERVER_INFO));
+        logNonToolTrace(true);
+        return response;
       }
       case 'tasks/result': {
-        if (!auth.cloudAgentAuthority) {
-          return jsonRpcError(
+        if (!auth.cloudAgentAuthority || isModern) {
+          response = jsonRpcError(
             id,
             METHOD_NOT_FOUND,
-            'Unknown method "tasks/result".',
+            isModern
+              ? 'Unknown method "tasks/result" in protocol 2026-07-28; poll "tasks/get" (SEP-2663).'
+              : 'Unknown method "tasks/result".',
             undefined,
             isModern ? 404 : 200
           );
+          logNonToolTrace(false);
+          return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
         if (!parsed.success) {
@@ -1452,7 +1932,9 @@ async function handleRpcMessage(
           },
           parsed.data.taskId
         );
-        return jsonRpcResult(id ?? 0, wrapResultForVersion(taskResult, isModern, SERVER_INFO));
+        response = jsonRpcResult(id, taskResult);
+        logNonToolTrace(true);
+        return response;
       }
       case 'tools/list': {
         const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];
@@ -1472,8 +1954,8 @@ async function handleRpcMessage(
           : canUseProtectedActions(auth)
             ? [...generalTools, ...PROTECTED_TOOLS]
             : generalTools;
-        return jsonRpcResult(
-          id ?? 0,
+        response = jsonRpcResult(
+          id,
           wrapResultForVersion(
             {
               tools,
@@ -1483,6 +1965,8 @@ async function handleRpcMessage(
             SERVER_INFO
           )
         );
+        logNonToolTrace(true);
+        return response;
       }
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
@@ -1494,11 +1978,7 @@ async function handleRpcMessage(
         }
         const toolName = parsed.data.name;
         const args = parsed.data.arguments ?? {};
-        // Analytics records only a published tool name; anything else is
-        // caller-supplied text and must never reach PostHog verbatim.
         const analyticsTool = PUBLISHED_TOOL_NAMES.has(toolName) ? toolName : 'unknown';
-        // The path is only recorded when it is a real catalog key, so a caller
-        // cannot put arbitrary text into the event through `path`.
         const path =
           typeof args['path'] === 'string' &&
           Object.prototype.hasOwnProperty.call(deps.catalog, args['path'])
@@ -1506,7 +1986,7 @@ async function handleRpcMessage(
             : undefined;
         const startedAt = performance.now();
         try {
-          const result = await runTool(
+          const outcome = await runTool(
             toolName,
             args,
             auth,
@@ -1514,7 +1994,19 @@ async function handleRpcMessage(
             analytics,
             callerIdentity,
             sessionHash,
-            trace
+            trace,
+            {
+              isModern,
+              ...(modernClientCapabilities !== undefined
+                ? { clientCapabilities: modernClientCapabilities }
+                : {}),
+              ...(parsed.data.requestState !== undefined
+                ? { requestState: parsed.data.requestState }
+                : {}),
+              ...(parsed.data.inputResponses !== undefined
+                ? { inputResponses: parsed.data.inputResponses }
+                : {}),
+            }
           );
           const durationMs = performance.now() - startedAt;
           if (trace) {
@@ -1527,6 +2019,22 @@ async function handleRpcMessage(
               durationMs,
             });
           }
+          if (outcome.kind === 'input_required') {
+            analytics.toolCalled({
+              identity: callerIdentity,
+              tool: analyticsTool,
+              ...(path !== undefined ? { path } : {}),
+              success: true,
+              errorClass: 'none',
+              latencyMs: durationMs,
+              ...(sessionHash !== undefined ? { sessionHash } : {}),
+            });
+            return jsonRpcResult(id, {
+              ...outcome.result,
+              _meta: { [META_SERVER_INFO]: SERVER_INFO },
+            });
+          }
+          const result = outcome.result;
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -1537,7 +2045,25 @@ async function handleRpcMessage(
             ...(result._meta?.['ai.kilo/truncated'] === true ? { truncated: true } : {}),
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
-          return jsonRpcResult(id ?? 0, wrapResultForVersion(result, isModern, SERVER_INFO));
+          // SEP-2663: when a 2026-07-28 client declares io.modelcontextprotocol/tasks,
+          // return CreateTaskResult (`resultType: "task"`) for `spawn_session`.
+          if (
+            isModern &&
+            auth.cloudAgentAuthority !== undefined &&
+            toolName === 'spawn_session' &&
+            clientSupportsTasksExtension(modernClientCapabilities)
+          ) {
+            const firstText = result.content[0]?.text;
+            const createTask =
+              typeof firstText === 'string' ? buildCreateTaskResultFromSpawnText(firstText) : null;
+            if (createTask !== null) {
+              return jsonRpcResult(id, {
+                ...createTask,
+                _meta: { [META_SERVER_INFO]: SERVER_INFO },
+              });
+            }
+          }
+          return jsonRpcResult(id, wrapResultForVersion(result, isModern, SERVER_INFO));
         } catch (error) {
           const durationMs = performance.now() - startedAt;
           if (trace) {
@@ -1562,8 +2088,6 @@ async function handleRpcMessage(
             ...(schemaLocations !== undefined ? { schemaLocations } : {}),
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
-          // A `call` rejected locally — before any upstream request — is a
-          // distinct event: auth failure is handled at the transport above.
           const rejectedReason: CallRejectedReason | null =
             errorClass === 'unknown_path' ||
             errorClass === 'schema_invalid' ||
@@ -1580,8 +2104,6 @@ async function handleRpcMessage(
             });
           }
           const includeFeedback = feedbackAvailable && toolName !== 'send_feedback';
-          // Unknown tools and auth errors stay JSON-RPC protocol errors (SEP-1303);
-          // input validation and execution errors return `isError: true` tool results.
           if (
             error instanceof JsonRpcFailure &&
             !(error instanceof UnknownToolFailure) &&
@@ -1589,7 +2111,7 @@ async function handleRpcMessage(
             error.code !== UNAUTHORIZED
           ) {
             return jsonRpcResult(
-              id ?? 0,
+              id,
               wrapResultForVersion(toolErrorResult(error, includeFeedback), isModern, SERVER_INFO)
             );
           }
@@ -1603,17 +2125,20 @@ async function handleRpcMessage(
         }
       }
       default:
-        return jsonRpcError(
+        response = jsonRpcError(
           id,
           METHOD_NOT_FOUND,
           `Unknown method "${method}".`,
           undefined,
           isModern ? 404 : 200
         );
+        logNonToolTrace(false);
+        return response;
     }
   } catch (error) {
+    logNonToolTrace(false);
     if (error instanceof JsonRpcFailure) {
-      return jsonRpcError(id ?? 0, error.code, error.message, error.data);
+      return jsonRpcError(id, error.code, error.message, error.data);
     }
     throw error;
   }
@@ -1673,13 +2198,39 @@ export function resolveUtsStepUpScope(
   }
   return null;
 }
+function originForbiddenResponse(message: string): Response {
+  return jsonRpcError(null, INVALID_REQUEST, message, undefined, 403);
+}
+
+function expectedHostnameFromEnv(
+  env: Pick<Env, 'WEB_BASE_URL' | 'WORKER_ENV'>
+): string | undefined {
+  if (env.WORKER_ENV === 'production') return 'mcp.kiloapps.io';
+  try {
+    const host = new URL(env.WEB_BASE_URL).hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') {
+      return 'localhost';
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
+    const originHostError = validateOriginAndHost(request, deps.expectedHostname);
+    if (originHostError !== null) return originForbiddenResponse(originHostError);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
     if (request.method !== 'POST') {
-      return withCorsHeaders(new Response('Method not allowed', { status: 405 }));
+      return withCorsHeaders(
+        new Response('Method not allowed', {
+          status: 405,
+          headers: { Allow: 'POST, OPTIONS' },
+        })
+      );
     }
     if (!isJsonMediaType(request.headers.get('Content-Type'))) {
       return jsonResponse(
@@ -1706,13 +2257,16 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     }
     const parsed = jsonRpcEnvelopeSchema.safeParse(raw);
     if (!parsed.success) {
-      // Recover the id when it is well-typed so a client can correlate the error.
+      // Recover the id when it is a valid string or integer so a client can correlate the error.
       const rawId = isRecord(raw) ? raw['id'] : undefined;
-      const id = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null;
+      const id =
+        typeof rawId === 'string' || (typeof rawId === 'number' && Number.isInteger(rawId))
+          ? rawId
+          : null;
       return jsonRpcError(
         id,
         INVALID_REQUEST,
-        'Expected a JSON-RPC 2.0 request with a string "method".'
+        'Expected a JSON-RPC 2.0 request with jsonrpc "2.0", a string "method", and a non-null string/integer "id" (if present).'
       );
     }
 
@@ -1756,8 +2310,24 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       );
     }
 
-    const isNotification = reqId === null && parsed.data.method.startsWith('notifications/');
+    const isNotification =
+      parsed.data.id === undefined && parsed.data.method.startsWith('notifications/');
     if (isNotification) {
+      const notifHeaderFailure = validatePresentMcpHeaders({
+        request,
+        method: parsed.data.method,
+        params: parsed.data.params,
+        toolsWithPathHeader: TOOLS_WITH_PATH_HEADER,
+      });
+      if (notifHeaderFailure !== null) {
+        return jsonRpcError(
+          null,
+          HEADER_MISMATCH_ERROR_CODE,
+          notifHeaderFailure.message,
+          undefined,
+          400
+        );
+      }
       return withCorsHeaders(new Response(null, { status: 202 }));
     }
 
@@ -1808,13 +2378,15 @@ export function createMcpHandler(deps: McpHandlerDeps) {
 
     try {
       return await handleRpcMessage(
+        request,
         parsed.data,
         auth,
         deps,
         sessionHash,
         normalizedHeaderVersion,
         isModern,
-        modernMeta.clientName
+        modernMeta.clientName,
+        modernMeta.clientCapabilities
       );
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
@@ -1849,8 +2421,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
  * authorization server.
  */
 function unauthorizedResponse(request: Request): Response {
-  const url = new URL(request.url);
-  const resourceMetadata = `${url.origin}/.well-known/oauth-protected-resource${url.pathname}`;
+  const resourceMetadata = resourceMetadataUrlOf(request.url);
   return withCorsHeaders(
     new Response(
       JSON.stringify({
@@ -1916,9 +2487,11 @@ export const apiHandler = {
     // still answers every non-guarded call; the protected tools then fail closed
     // rather than running a guarded call unapproved.
     const protectedRequests = env.KILO_MCP_OAUTH_STORE ? getKiloMcpOAuthStoreStub(env) : undefined;
+    const expectedHostname = expectedHostnameFromEnv(env);
     const handler = createMcpHandler({
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
+      ...(expectedHostname !== undefined ? { expectedHostname } : {}),
       requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
@@ -2006,9 +2579,9 @@ function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
     apiRoute: '/mcp',
     apiHandler,
     defaultHandler,
-    authorizeEndpoint: '/authorize',
-    tokenEndpoint: '/token',
-    clientRegistrationEndpoint: '/register',
+    authorizeEndpoint: AUTH_PATHS.authorize,
+    tokenEndpoint: TOKEN_ENDPOINT_PATH,
+    clientRegistrationEndpoint: AUTH_PATHS.register,
     scopesSupported: [MCP_SCOPE],
     accessTokenTTL: 3600,
     // Session lifetime policy lives in ./oauth/session-lifetime: one month, with
@@ -2092,7 +2665,13 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
   // the generated Env once at the worker boundary.
   const utsEnv = env as unknown as McpUtsEnv;
   const authorizationRoute = mcpAuthorizationRoute(request, utsEnv);
-  if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
+  if (authorizationRoute !== null) {
+    // PRM routes set their own GET/HEAD/OPTIONS CORS headers; do not overwrite
+    // them with the POST-only MCP endpoint CORS headers.
+    return authorizationRoute.headers.has('access-control-allow-origin')
+      ? authorizationRoute
+      : withCorsHeaders(authorizationRoute);
+  }
   if (request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
     const auth = await readUtsRequest(request, utsEnv, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
@@ -2108,9 +2687,11 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       // is already the consent's scope. Search still runs its full semantic and
       // telemetry path, and the restricted catalog drops out-of-scope matches.
       const orgPendingEnabled = usesOrgPendingInteractions(env);
+      const expectedHostname = expectedHostnameFromEnv(env);
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
+        ...(expectedHostname !== undefined ? { expectedHostname } : {}),
         resolveStepUpScope: (path, input, callerAuth) =>
           resolveUtsStepUpScope(path, input, callerAuth, orgPendingEnabled),
         semanticCandidates: createSemanticCandidates(env),

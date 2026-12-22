@@ -4,6 +4,7 @@ import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  device_sessions,
   kilocode_users,
   operation_ledgers,
   organizations,
@@ -34,6 +35,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { z } from 'zod';
 import { app } from '../../src/app';
+import { signConnectionTicket } from '../../src/dos/connection-ticket';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
@@ -2674,10 +2676,14 @@ describe('Session Ingest user bearer boundaries', () => {
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };
+    const ticketPrefix = await signConnectionTicket(
+      legacySecret,
+      'a'.repeat(64),
+      Date.now() + 60_000
+    );
+    const ticketPath = `/api/user/web?ticket=${ticketPrefix}.${crypto.randomUUID()}`;
     consumeTicket.mockResolvedValue({ userId });
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, env)).status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, env)).status).toBe(401);
     expect(
       (
         await request(
@@ -2701,15 +2707,13 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(consumeTicket).not.toHaveBeenCalled();
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
-        .status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, makeEnv())).status).toBe(401);
     expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
-    const path = '/api/user/web?ticket=object.secret';
+    const prefix = await signConnectionTicket(legacySecret, 'a'.repeat(64), Date.now() + 60_000);
+    const path = `/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`;
     const upgrade = { headers: { Upgrade: 'websocket' } };
     const token = encodeURIComponent(readBearer);
     const calls = { ...fixture.calls };
@@ -2736,6 +2740,46 @@ describe('Session Ingest user bearer boundaries', () => {
     const response = await request(path, legacyBearer, { method: 'HEAD' });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('');
+  });
+
+  it('admits a legacy device bearer only while its device session row is live', async () => {
+    const id = await seedSession();
+    const path = `/api/session/${id}/export`;
+    const [deviceSession] = await client.db
+      .insert(device_sessions)
+      .values({ kilo_user_id: userId })
+      .returning({ id: device_sessions.id });
+    if (!deviceSession) throw new Error('Missing fixture device session');
+    const { token: deviceBearer } = await signKiloToken({
+      userId,
+      pepper: 'r9a-pepper',
+      secret: legacySecret,
+      expiresInSeconds: 600,
+      env: 'development',
+      extra: { deviceSessionId: deviceSession.id },
+    });
+
+    expect((await request(path, deviceBearer)).status).toBe(200);
+
+    await client.db
+      .update(device_sessions)
+      .set({ revoked_at: sql`NOW()` })
+      .where(eq(device_sessions.id, deviceSession.id));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await request(path, deviceBearer)).status).toBe(401);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_revoked',
+          receiver: 'session-ingest',
+          stage: 'legacy_auth',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+    // The account bearer without a device claim is unaffected by the revocation.
+    expect((await request(path, legacyBearer)).status).toBe(200);
   });
 
   it('refuses UTS read of a reclassified row even with a warm personal cache', async () => {

@@ -24,6 +24,7 @@ import {
 import migrations from '../../drizzle.github-app-token/migrations';
 import {
   GithubAppTokenDO,
+  MAX_REVOKES_PER_ALARM,
   MAX_REVOKE_PAGES_PER_ALARM,
   type GithubAppTokenMintRequest,
 } from '../../src/dos/GithubAppTokenDO';
@@ -183,6 +184,10 @@ type Faults = {
   dropPermission: string | null;
   omitKey: boolean;
   deleteStatus: number;
+  /** How long a token revocation stays in flight, so concurrent calls overlap. */
+  deleteDelayMs: number;
+  /** Statuses consumed by successive token revocations before falling back to `deleteStatus`. */
+  deleteStatuses: number[];
   omitRelayUpstreamHeader: boolean;
   rawInstallationBody: unknown;
 };
@@ -191,6 +196,7 @@ type FakeGithub = {
   calls: Recorded[];
   faults: Faults;
   manager: { reads: URL[] };
+  deleteInFlight: { current: number; max: number };
 };
 
 /**
@@ -204,6 +210,7 @@ function installFakes(
 ): FakeGithub {
   const calls: Recorded[] = [];
   const reads: URL[] = [];
+  const deleteInFlight = { current: 0, max: 0 };
   const { publicKey, pem } = app;
   let serial = 0;
   const faults: Faults = {
@@ -219,6 +226,8 @@ function installFakes(
     dropPermission: null,
     omitKey: false,
     deleteStatus: 204,
+    deleteDelayMs: 0,
+    deleteStatuses: [],
     omitRelayUpstreamHeader: false,
     rawInstallationBody: null,
   };
@@ -457,12 +466,22 @@ function installFakes(
       return Response.json(answer, { headers: relayUpstreamHeaders });
     }
     if (path === '/installation/token' && method === 'DELETE') {
-      return new Response(null, { status: faults.deleteStatus, headers: relayUpstreamHeaders });
+      deleteInFlight.current += 1;
+      deleteInFlight.max = Math.max(deleteInFlight.max, deleteInFlight.current);
+      try {
+        if (faults.deleteDelayMs > 0) await scheduler.wait(faults.deleteDelayMs);
+        return new Response(null, {
+          status: faults.deleteStatuses.shift() ?? faults.deleteStatus,
+          headers: relayUpstreamHeaders,
+        });
+      } finally {
+        deleteInFlight.current -= 1;
+      }
     }
     return new Response('not found', { status: 404 });
   };
   vi.stubGlobal('fetch', fetchImpl);
-  return { calls, faults, manager: { reads } };
+  return { calls, faults, manager: { reads }, deleteInFlight };
 }
 
 let pending: Promise<unknown>[] = [];
@@ -498,6 +517,17 @@ function grantIndex(
         name
       );
       return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+    },
+  };
+}
+
+/** The fixture policy index with the `ci-app-token` grant withdrawn. */
+function withdrawnGrantIndex(): PolicyIndex {
+  return {
+    ...authority.policies,
+    get: (environment, workload) => {
+      const policy = authority.policies.get(environment, workload);
+      return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
     },
   };
 }
@@ -585,6 +615,19 @@ async function storedText(): Promise<string> {
     return JSON.stringify(
       tables.map(table => state.storage.sql.exec(`SELECT * FROM "${table}"`).toArray())
     );
+  });
+}
+
+/** Replaces the sealed revocation with `count` copies under ordered fixture keys. */
+async function replicateSealedRevocation(count: number): Promise<void> {
+  await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+    const [entry] = [...state.storage.kv.list<unknown>({ prefix: 'github-token-revoke:' })];
+    if (entry === undefined) throw new Error('no sealed entry');
+    const [originalKey, sealed] = entry;
+    state.storage.kv.delete(originalKey);
+    for (let index = 0; index < count; index += 1) {
+      state.storage.kv.put(`github-token-revoke:0-${String(index).padStart(4, '0')}`, sealed);
+    }
   });
 }
 
@@ -970,6 +1013,131 @@ dynamic:
       })
     );
     expect(remaining).toEqual({ sealed: 0, cursor: undefined });
+  });
+
+  it('bounds token revocations per alarm and resumes from the persisted cursor', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    const total = MAX_REVOKES_PER_ALARM + 1;
+    await replicateSealedRevocation(total);
+    GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+    try {
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM
+      );
+      const afterFirst = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          cursor: state.storage.kv.get<string>('github-token-revoke-cursor'),
+          sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(afterFirst.cursor).toBe(
+        `github-token-revoke:0-${String(MAX_REVOKES_PER_ALARM - 1).padStart(4, '0')}`
+      );
+      expect(afterFirst.sealed).toBe(total - MAX_REVOKES_PER_ALARM);
+      expect(afterFirst.nextAlarm).not.toBeNull();
+      expect(afterFirst.nextAlarm).toBeLessThanOrEqual(Date.now() + 2_000);
+
+      // The prompt follow-up alarm resumes after the cursor and finishes the sweep.
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    } finally {
+      GithubAppTokenDO.policyIndexOverride = authority.policies;
+    }
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(total);
+    expect(deletes.every(call => call.authorization === `token ${token.token}`)).toBe(true);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => ({
+        cursor: state.storage.kv.get('github-token-revoke-cursor'),
+        sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+      })
+    );
+    expect(remaining).toEqual({ cursor: undefined, sealed: 0 });
+  });
+
+  it('dispatches due revocations concurrently within one alarm', async () => {
+    const installed = fake();
+    installed.faults.deleteDelayMs = 25;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint()).result);
+    const count = 3;
+    await replicateSealedRevocation(count);
+    GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+    try {
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    } finally {
+      GithubAppTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(count);
+    expect(installed.deleteInFlight.max).toBe(count);
+    expect(installed.deleteInFlight.current).toBe(0);
+  });
+
+  it('progresses past a failed revocation and retries its sealed token on a later sweep', async () => {
+    const installed = fake();
+    installed.faults.deleteStatuses = [500];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    const total = MAX_REVOKES_PER_ALARM + 1;
+    await replicateSealedRevocation(total);
+    GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+    try {
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      // The failed revocation neither aborts its batch nor blocks cursor persistence: the
+      // remaining confirmed entries are deleted, while the failure and unattempted entry stay.
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM
+      );
+      const afterFirst = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          cursor: state.storage.kv.get<string>('github-token-revoke-cursor'),
+          sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(afterFirst.cursor).toBe(
+        `github-token-revoke:0-${String(MAX_REVOKES_PER_ALARM - 1).padStart(4, '0')}`
+      );
+      expect(afterFirst.sealed).toBe(2);
+      expect(afterFirst.nextAlarm).not.toBeNull();
+      expect(afterFirst.nextAlarm).toBeLessThanOrEqual(Date.now() + 2_000);
+
+      // Resume past the cursor: the unattempted entry is revoked, the failed one stays sealed.
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM + 1
+      );
+      const afterSecond = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        (_instance, state) => ({
+          cursor: state.storage.kv.get('github-token-revoke-cursor'),
+          sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+        })
+      );
+      expect(afterSecond).toEqual({ cursor: undefined, sealed: 1 });
+
+      // The next revalidation cycle retries the failed token and deletes its material.
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    } finally {
+      GithubAppTokenDO.policyIndexOverride = authority.policies;
+    }
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(total + 1);
+    expect(deletes.every(call => call.authorization === `token ${token.token}`)).toBe(true);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => ({
+        cursor: state.storage.kv.get('github-token-revoke-cursor'),
+        sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+      })
+    );
+    expect(remaining).toEqual({ cursor: undefined, sealed: 0 });
   });
 
   it('narrows repositories and permissions to a subset', async () => {
@@ -1929,6 +2097,104 @@ dynamic:
     override(['Kilo-Org/Widgets']);
     await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
     expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it('accepts a fractional OIDC exp once, refuses jti replay without a duplicate GitHub mint, and fails closed without jti', async () => {
+    const installed = fake();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const fractionalExp = nowSeconds + 600.5;
+    const token = await signToken(
+      github,
+      { ...JOB_CLAIMS, jti: 'app-token-replay-jti-1', exp: fractionalExp },
+      { expiresAt: null }
+    );
+    const decodedExp = decodeJwt(token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
+
+    const first = await post('', token);
+    expect(first.status).toBe(200);
+    expect(GithubAppTokenResultSchema.parse(await first.json()).status).toBe('ok');
+    const creates = () =>
+      installed.calls.filter(
+        call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+      );
+    expect(creates()).toHaveLength(1);
+    const callsBeforeDenials = installed.calls.length;
+
+    const replay = await post('', token);
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+
+    const missingJtiToken = await signToken(github, { ...JOB_CLAIMS, jti: undefined });
+    const missingJti = await post('', missingJtiToken);
+    expect(missingJti.status).toBe(401);
+    expect(await missingJti.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+  });
+
+  it('consumes fractional attestation exp in the DO and refuses replayed or expired-in-skew jti values', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const stub = getGithubAppTokenStub(env, config);
+    const request: GithubAppTokenMintRequest = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '9301' },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    };
+    const fractionalExp = Date.now() / 1000 + 300.5;
+
+    expect(
+      await stub.mint({
+        ...request,
+        attestationJti: 'app-token-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toMatchObject({ status: 'minted' });
+    const creates = () =>
+      installed.calls.filter(
+        call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+      );
+    expect(creates()).toHaveLength(1);
+
+    expect(
+      await stub.mint({
+        ...request,
+        attestationJti: 'app-token-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
+
+    const boundaryMs = 1_800_000_000_500;
+    vi.useFakeTimers();
+    vi.setSystemTime(boundaryMs);
+    expect(
+      await stub.mint({
+        ...request,
+        requestedAt: boundaryMs,
+        attestationJti: 'app-token-do-expired-jti',
+        attestationExp: 1_799_999_940.5,
+      })
+    ).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
   });
 });
 

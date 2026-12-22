@@ -17,6 +17,7 @@
     "apps/web/sentry.*",
     "packages/db/**",
     "packages/encryption/**",
+    "packages/notifications/**",
     "packages/trpc/**",
     "packages/web-shared/**",
     "packages/worker-utils/**",
@@ -105,6 +106,8 @@
     "services/*/.wrangler",
     "services/*/.wrangler/**",
     "services/sts/policy/ci-deploy-cloud*.yaml",
+    "services/sts/policy/ci-kilo-app-release.yaml",
+    "services/sts/policy/ci-cloud-extension-release.yaml",
     "services/sts/test/repo/external-workloads.json",
     "packages/harness-sdk/tsconfig.json",
     "package.json",
@@ -124,6 +127,7 @@
     "tools/oxlint/**",
     "oxlint-plugin-drizzle.js",
     "apps/web/ai-gateway-rewrites*.mjs",
+    "apps/web/next.config*.mjs",
     "apps/web/src/app/**/route.ts",
     "apps/ai-gateway/src/app/**/route.ts",
     "apps/web/src/lib/load-env.ts",
@@ -168,5 +172,10 @@
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "patches/**"
+  ],
+  "mobile_ssh_rust": [
+    "apps/mobile/modules/kilo-ssh/rust/**",
+    "apps/mobile/modules/kilo-ssh/rust-toolchain.toml",
+    ".github/workflows/ci.yml"
   ]
 }

@@ -1,8 +1,9 @@
+import { SESSION_LIVE_TODO_STATUSES } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 const todoSchema = z.object({
   content: z.string(),
-  status: z.enum(['pending', 'in_progress', 'completed', 'cancelled']),
+  status: z.enum(SESSION_LIVE_TODO_STATUSES),
   priority: z.enum(['high', 'medium', 'low']).optional().catch(undefined),
   changed: z.boolean().optional().catch(undefined),
 });

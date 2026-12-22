@@ -1,10 +1,34 @@
 import { expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
+} from '@kilocode/uts-contracts';
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return { ...actual, UTS_EXCHANGE_MIN_SUBJECT_SECONDS: 45 };
+});
 import {
   createKiloApiAuthorizer,
   DELEGATION_TIMEOUT_MS,
+  delegatedApiScope,
   type KiloApiDelegationRequest,
   type KiloApiDelegationResult,
 } from './delegation';
+
+it('derives the same delegated API scope for exchange requests and verification', () => {
+  expect(delegatedApiScope(undefined)).toBe(KILO_API_MCP_READ_SCOPE);
+  expect(delegatedApiScope('models.list')).toBe(KILO_API_MCP_CALL_SCOPE);
+  expect(delegatedApiScope(undefined, KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toBe(
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  );
+  expect(delegatedApiScope('models.list', KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toBe(
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  );
+});
 
 it.each<KiloApiDelegationResult>([
   { status: 'issued', accessToken: 'stale', expiresInSeconds: 300 },
@@ -65,6 +89,41 @@ it('terminates a hung exchange at its deadline without another request and ignor
     expect(next).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it.each([
+  ['accepts a subject at exactly the canonical minimum remaining lifetime', 0, true],
+  ['refuses a subject one second below the canonical minimum', 1, false],
+] as const)('%s', async (_name, belowMinimum, issued) => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+  try {
+    const now = Date.now() / 1000;
+    const subject = {
+      subjectToken: 'subject',
+      tokenId: 'token',
+      sid: 'sid',
+      expiresAt: now + UTS_EXCHANGE_MIN_SUBJECT_SECONDS - belowMinimum,
+    };
+    expect(UTS_EXCHANGE_MIN_SUBJECT_SECONDS).not.toBe(30);
+    const authorizer = createKiloApiAuthorizer();
+    const delegation = vi.fn(async (): Promise<KiloApiDelegationResult> => ({
+      status: 'issued',
+      accessToken: 'fresh',
+      expiresInSeconds: 300,
+    }));
+
+    if (issued) {
+      await expect(authorizer.authorization(subject, delegation)).resolves.toBe('Bearer fresh');
+      expect(delegation).toHaveBeenCalledOnce();
+    } else {
+      await expect(authorizer.authorization(subject, delegation)).rejects.toMatchObject({
+        refusal: { reason: 'invalid_grant' },
+      });
+      expect(delegation).not.toHaveBeenCalled();
+    }
+  } finally {
+    clock.mockRestore();
   }
 });
 

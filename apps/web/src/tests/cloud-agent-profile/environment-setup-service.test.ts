@@ -350,7 +350,6 @@ describe('required network hosts', () => {
     const environmentId = await createEnv(owner, 'acme/widgets');
     const requiredHosts = Array.from({ length: 41 }, (_, index) => `required-${index}.example.com`);
     const allowlist = Array.from({ length: 59 }, (_, index) => `allowed-${index}.example.com`);
-    await db.transaction(tx => updateEnvironment(tx, '', { owner, environmentId, requiredHosts }));
     await db.transaction(tx =>
       updateEnvironment(tx, '', {
         owner,
@@ -359,6 +358,7 @@ describe('required network hosts', () => {
         egressAllowlist: allowlist,
       })
     );
+    await db.transaction(tx => updateEnvironment(tx, '', { owner, environmentId, requiredHosts }));
     const before = await getEnvironment(db, environmentId, owner);
     await expect(
       db.transaction(tx =>
@@ -834,25 +834,24 @@ describe('updateDraftByAgent', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  test('rejects required hosts under a restricted draft', async () => {
+  test('does not persist required hosts passed to updateDraftByAgent', async () => {
     const user = await insertTestUser();
     const owner = userOwner(user.id);
-    const targetId = await createTargetEnvironment(owner, {
-      egressMode: 'allowlist',
-      egressAllowlist: ['api.example.com'],
-    });
-    const { runId } = await startDraftRun(owner, { targetEnvironmentId: targetId });
+    const { runId, draftEnvironmentId } = await startDraftRun(owner);
 
-    await expect(
-      db.transaction(tx =>
-        updateDraftByAgent(tx, setupPublicKeyBase64, {
-          runId,
-          owner,
-          expectedRevision: 1,
-          requiredHosts: ['cdn.example.com'],
-        })
-      )
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await db.transaction(tx =>
+      updateDraftByAgent(tx, setupPublicKeyBase64, {
+        runId,
+        owner,
+        expectedRevision: 1,
+        script: 'npm install',
+        requiredHosts: ['cdn.example.com'],
+      } as never)
+    );
+
+    const environment = await getEnvironment(db, draftEnvironmentId, owner);
+    expect(environment.commands).toEqual(['npm install']);
+    expect(environment.egressRequiredHosts).toEqual([]);
   });
 
   test('rejects a network policy change on a draft that has a target', async () => {

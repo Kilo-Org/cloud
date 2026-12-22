@@ -10,6 +10,7 @@ import {
   CUSTOM_ROUTER_POOL_PINS_PATH,
   CustomRouterPoolPinsRequestSchema,
   CustomRouterPoolPinsResponseSchema,
+  isCustomRouterPoolPinsSkippedReasonAdoption,
   type CustomRouterPoolPinsRequest,
   type CustomRouterPoolPinsResponse,
 } from '@kilocode/auto-routing-contracts';
@@ -26,6 +27,11 @@ import {
 } from './paid-case-store';
 import { exactPairKey } from './db';
 import type { BenchmarkProfileRowStatus } from './db-schema';
+import {
+  isFinalizingProfileRow,
+  readyProfileSql,
+  resolveLiveBenchmarkRunIds,
+} from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import {
   PaidBenchmarkPlanSchema,
@@ -250,11 +256,13 @@ export async function publishPaidPoolPins(
   // instead of a full-table expression scan.
   const statusByKey = new Map<
     string,
-    { status: BenchmarkProfileRowStatus; runId: string | null }
+    { status: BenchmarkProfileRowStatus; runId: string | null; serving: boolean }
   >();
   if (models.length > 0) {
     const rows = await env.BENCH_DB.prepare(
-      `SELECT model, variant, status, run_id FROM benchmark_profiles
+      `SELECT model, variant, status, run_id,
+        (${readyProfileSql('benchmark_profiles')}) AS serving
+      FROM benchmark_profiles
       WHERE router = ? AND engine_identity = ? AND repetitions = ?
         AND model IN (SELECT value FROM json_each(?))`
     )
@@ -269,44 +277,34 @@ export async function publishPaidPoolPins(
         variant: string;
         status: BenchmarkProfileRowStatus;
         run_id: string | null;
+        serving: number;
       }>();
     for (const row of rows.results)
       statusByKey.set(exactPairKey(row.model, variantFromStorage(row.variant)), {
         status: row.status,
         runId: row.run_id,
+        serving: Number(row.serving) === 1,
       });
   }
   // The registry row's own `status`/`run_id` cannot prove a run is still alive: a run that
   // died leaves its rows `running` (the orphan sweep only fails them after its own age guard),
   // and `run_id` may name a run that is already terminal. Waiting on that would hold this
-  // request's only effect pending forever, so liveness is read from `benchmark_runs` itself:
-  // a `running` profile counts as finalizing only while its exact run is still `running`.
-  const liveRunIds = new Set<string>();
-  const runIds = [
-    ...new Set(
-      [...statusByKey.values()].flatMap(row =>
-        row.status === 'running' && row.runId != null && row.runId !== '' ? [row.runId] : []
-      )
-    ),
-  ];
-  for (let offset = 0; offset < runIds.length; offset += 50) {
-    const live = await env.BENCH_DB.prepare(
-      `SELECT id FROM benchmark_runs WHERE status = 'running'
-        AND id IN (SELECT value FROM json_each(?))`
-    )
-      .bind(JSON.stringify(runIds.slice(offset, offset + 50)))
-      .all<{ id: string }>();
-    for (const row of live.results) liveRunIds.add(row.id);
-  }
+  // request's only effect pending forever, so liveness is resolved against `benchmark_runs`:
+  // a `running` profile counts as finalizing only while its exact run is still live.
+  const liveRunIds = await resolveLiveBenchmarkRunIds(
+    env.BENCH_DB,
+    [...statusByKey.values()].flatMap(row => (row.status === 'running' ? [row.runId] : []))
+  );
   const statusOf = (pair: { model: string; variant: string | null }) =>
     statusByKey.get(exactPairKey(pair.model, pair.variant));
-  const isReady = (pair: { model: string; variant: string | null }) => {
-    const row = statusOf(pair);
-    return row?.status === 'ready' && row.runId != null && row.runId !== '';
-  };
+  const isReady = (pair: { model: string; variant: string | null }) =>
+    statusOf(pair)?.serving === true;
   const isFinalizing = (pair: { model: string; variant: string | null }) => {
     const row = statusOf(pair);
-    return row?.status === 'running' && row.runId != null && liveRunIds.has(row.runId);
+    return (
+      row !== undefined &&
+      isFinalizingProfileRow({ status: row.status, run_id: row.runId }, liveRunIds)
+    );
   };
   // Three states per confirmed alias. `ready` pins now. `finalizing` is a row a live run owns,
   // so it must resolve and the next drain sees which way. `withdrawn` cannot become pinnable
@@ -351,7 +349,7 @@ export async function publishPaidPoolPins(
   // `unchanged` (already pinned by this request) and `superseded` (a newer confirmation won)
   // are adoptions, not refusals. Anything else means this confirmed alias will never pin.
   const refused = delivery.response.skipped.find(
-    skipped => skipped.reason !== 'unchanged' && skipped.reason !== 'superseded'
+    skipped => !isCustomRouterPoolPinsSkippedReasonAdoption(skipped.reason)
   );
   if (refused !== undefined)
     return { outcome: 'abandoned', reason: `pin_not_adopted:${refused.reason}`, applied, pinOnly };

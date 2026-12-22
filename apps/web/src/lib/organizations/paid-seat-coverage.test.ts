@@ -524,6 +524,28 @@ function logMock() {
   };
 }
 
+function trackActiveTransactions() {
+  let active = 0;
+  const database = db as unknown as {
+    transaction: (...args: unknown[]) => unknown;
+  };
+  const originalTransaction = database.transaction;
+  database.transaction = async (...args: unknown[]) => {
+    active += 1;
+    try {
+      return await originalTransaction.apply(database, args);
+    } finally {
+      active -= 1;
+    }
+  };
+  return {
+    active: () => active,
+    restore: () => {
+      database.transaction = originalTransaction;
+    },
+  };
+}
+
 describe('paid seat coverage projection', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
@@ -1629,6 +1651,52 @@ describe('paid seat coverage projection', () => {
     });
   });
 
+  test('dispute handler reuses a pre-resolved invoice without looking it up again', async () => {
+    const organizationId = await createTestOrganization(
+      'Dispute pre-resolved invoice organization'
+    );
+    const subscriptionId = 'sub_seat_dispute_pre_resolved';
+    const invoiceId = 'in_seat_dispute_pre_resolved';
+    const chargeId = 'ch_seat_dispute_pre_resolved';
+    const subscription = buildSubscription({
+      id: subscriptionId,
+      organizationId,
+      latestInvoice: invoiceId,
+    });
+    const invoice = buildInvoice({
+      id: invoiceId,
+      subscriptionId,
+      organizationId,
+    });
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(subscriptionId, subscription);
+    state.invoices.set(invoiceId, invoice);
+    state.charges.set(chargeId, {
+      id: chargeId,
+      object: 'charge',
+      customer: 'cus_seat_dispute_pre_resolved',
+      payment_intent: 'pi_seat_dispute_pre_resolved',
+    } as unknown as Stripe.Charge);
+    state.disputes.set(chargeId, [
+      buildDispute('dp_pre_resolved', 4_900, 'needs_response', chargeId),
+    ]);
+
+    await handlePaidSeatCoverageDisputeEvent({
+      charge: {
+        id: chargeId,
+        customer: 'cus_seat_dispute_pre_resolved',
+        payment_intent: 'pi_seat_dispute_pre_resolved',
+      },
+      invoice,
+      eventCreated: 1_800_000_200,
+      stripe,
+    });
+
+    expect(stripe.invoicePayments.list).not.toHaveBeenCalled();
+    expect(stripe.charges.retrieve).not.toHaveBeenCalled();
+    expect((await coverageRows(organizationId))[0]).toMatchObject({ status: 'revoked' });
+  });
+
   test('logs a structured reconciliation failure and rethrows for retry', async () => {
     const { stripe } = createFakeStripe();
     (
@@ -2632,5 +2700,135 @@ describe('paid seat coverage projection', () => {
     expect(stripe.creditNotes.listLineItems).toHaveBeenCalledTimes(creditNoteCount);
     expect(tracker.state.max).toBeGreaterThanOrEqual(2);
     expect(tracker.state.max).toBeLessThanOrEqual(5);
+  });
+
+  test('invoice sync reuses the fetched invoice when the subscription id is omitted', async () => {
+    const organizationId = await createTestOrganization('Prefetched invoice organization');
+    const subscriptionId = 'sub_prefetched_invoice';
+    const invoiceId = 'in_prefetched_invoice';
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({ id: subscriptionId, organizationId })
+    );
+    state.invoices.set(
+      invoiceId,
+      buildInvoice({
+        id: invoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_prefetched_invoice',
+      })
+    );
+
+    const row = await syncPaidSeatCoverageForInvoice({
+      invoiceId,
+      eventVersion: STALE_VERSION,
+      stripe,
+      now: NOW,
+    });
+
+    expect(row).toMatchObject({ invoice_stripe_id: invoiceId, status: 'active' });
+    expect(stripe.invoices.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  test('Stripe reads run outside the database transaction without blocking concurrent writers', async () => {
+    const organizationId = await createTestOrganization('Outside transaction organization');
+    const subscriptionId = 'sub_outside_transaction';
+    const invoiceId = 'in_outside_transaction';
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
+    );
+    state.invoices.set(
+      invoiceId,
+      buildInvoice({
+        id: invoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_outside_transaction',
+      })
+    );
+
+    const transactionTracker = trackActiveTransactions();
+    const observedDepths: number[] = [];
+    const invoiceFetched = deferred();
+    const releaseInvoice = deferred();
+    let pauseFirstInvoice = true;
+    (
+      stripe.invoices.retrieve as unknown as {
+        mockImplementation(fn: (id: string) => Promise<unknown>): void;
+      }
+    ).mockImplementation(async (id: string) => {
+      observedDepths.push(transactionTracker.active());
+      const invoice = state.invoices.get(id);
+      if (!invoice) throw new Error(`Invoice not found: ${id}`);
+      if (pauseFirstInvoice) {
+        pauseFirstInvoice = false;
+        invoiceFetched.resolve();
+        await releaseInvoice.promise;
+      }
+      return invoice;
+    });
+    (
+      stripe.subscriptions.retrieve as unknown as {
+        mockImplementation(fn: (id: string) => Promise<unknown>): void;
+      }
+    ).mockImplementation(async (id: string) => {
+      observedDepths.push(transactionTracker.active());
+      const subscription = state.subscriptions.get(id);
+      if (!subscription) throw new Error(`Subscription not found: ${id}`);
+      return subscription;
+    });
+
+    let firstWrite: Promise<unknown> | undefined;
+    let newerWrite: Promise<unknown> | undefined;
+    try {
+      firstWrite = syncPaidSeatCoverageForInvoice({
+        invoiceId,
+        subscriptionStripeId: subscriptionId,
+        eventVersion: STALE_VERSION,
+        stripe,
+        now: NOW,
+      });
+      await invoiceFetched.promise;
+
+      newerWrite = syncPaidSeatCoverageForInvoice({
+        invoiceId,
+        subscriptionStripeId: subscriptionId,
+        eventVersion: NEWER_VERSION,
+        stripe,
+        now: NOW,
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          newerWrite,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('Stripe read blocked a concurrent paid-seat writer')),
+              2_000
+            );
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+
+      expect(observedDepths.length).toBeGreaterThanOrEqual(2);
+      expect(observedDepths.every(depth => depth === 0)).toBe(true);
+      expect(await coverageRows(organizationId)).toEqual([
+        expect.objectContaining({
+          invoice_stripe_id: invoiceId,
+          status: 'active',
+          stripe_event_version: NEWER_VERSION,
+        }),
+      ]);
+    } finally {
+      releaseInvoice.resolve();
+      await Promise.allSettled([firstWrite, newerWrite]);
+      transactionTracker.restore();
+    }
   });
 });

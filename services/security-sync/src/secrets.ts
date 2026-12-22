@@ -1,16 +1,19 @@
 import {
+  createWorkerBrokerProof,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
   type SecretsSource,
 } from '@kilocode/secrets-client';
 
-export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+export type StsBrokerEnv = Partial<
+  Pick<CloudflareEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'ENVIRONMENT'>
+>;
 
 export type Env = CloudflareEnv & StsBrokerEnv;
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'cloudflare-security-sync', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloudflare-security-sync',
+  env => env.ENVIRONMENT
+);
 
 /**
  * What Security Sync reads. Its dispatch credential is a `web:security-notifications.dispatch`
@@ -23,10 +26,7 @@ export type SecuritySyncSecretsSource = SecretsSource;
  * Production uses only STS. Outside production, `SECRETS_SOURCE` still selects the existing
  * Secrets Store or isolated STS binding.
  */
-export type SecuritySyncSecretsEnv = StsBrokerEnv & {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-};
+export type SecuritySyncSecretsEnv = StsBrokerEnv & Pick<CloudflareEnv, 'SECRETS_SOURCE'>;
 
 /**
  * The source for this deployment. An unknown non-production selector fails closed.

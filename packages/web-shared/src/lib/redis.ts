@@ -2,15 +2,13 @@ import { Redis } from '@upstash/redis';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
-// Redis commands should still be fast over REST; anything over 200ms means Redis
-// is overloaded or unreachable and callers should fail open.
+// Bound foreground commands. Each caller decides whether a timeout permits proceeding.
 const COMMAND_TIMEOUT_MS = 200;
 
-// Writes that nothing waits for, such as `after()` work, can afford a slower
-// round trip, like an sfo1 gateway write to the fra1 primary.
+// Allow a longer round trip for background writes to the primary.
 const DEFERRED_COMMAND_TIMEOUT_MS = 2_000;
 
-// Neither client ever retries: a timed-out command may still have run, so a retry could apply a
+// No client retries: a timed-out command may still have run, so a retry could apply a
 // non-idempotent write such as INCRBY twice. Each is rebuilt only when its URL or token changes.
 function memoizeLatest(build: (url: string, token: string) => Redis) {
   let last: { url: string; token: string; client: Redis } | undefined;
@@ -79,7 +77,12 @@ async function restConnection(): Promise<[url: string, token: string]> {
   return [url, token];
 }
 
-/** The Upstash client both getters return. */
+/**
+ * The Upstash client all getters return.
+ * Configured with `automaticDeserialization: false`: reads (`get`, `getdel`, `mget`, `hget`)
+ * return raw strings, so callers storing JSON objects must `JSON.stringify` on write and
+ * `JSON.parse` on read.
+ */
 export type RedisClient = Redis;
 
 /** The client for commands a request waits on. */
@@ -95,7 +98,7 @@ export async function getReplicaReadRedisClient(): Promise<RedisClient> {
   return replicaReadRedisFor(...(await restConnection()));
 }
 
-/** The client for commands that no request waits for. */
+/** Longer timeout, not a scheduler. Keep ordinary inference off this wait path. */
 export async function getDeferredRedisClient(): Promise<RedisClient> {
   return deferredRedisFor(...(await restConnection()));
 }

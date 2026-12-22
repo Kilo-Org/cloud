@@ -261,7 +261,7 @@ export async function getGrantedClaudeBillingConnection(
     : sql``;
   const activeGrantConnectorJoin = organizationOwner
     ? sql`LEFT JOIN kilocode_users AS connector_user
-        ON connector_user.id = claude_billing_connection_grants.created_by`
+        ON connector_user.id = claude_billing_connections.created_by`
     : sql``;
   const initialConnectionConnectorJoin = organizationOwner
     ? sql`LEFT JOIN kilocode_users AS connector_user
@@ -354,7 +354,7 @@ export async function getGrantedClaudeBillingConnection(
   const [row] = result.rows;
   if (!row) return null;
   const connector = organizationOwner
-    ? classifyConnectionConnectorColumns(row.grant_created_by as string | null, {
+    ? classifyConnectionConnectorColumns(row.created_by as string | null, {
         connector_id: (row.connector_id as string | null) ?? null,
         connector_google_user_email: (row.connector_google_user_email as string | null) ?? null,
         connector_blocked_reason: (row.connector_blocked_reason as string | null) ?? null,
@@ -557,23 +557,8 @@ export async function shareClaudeBillingConnection(
       if (!livePayer) {
         throw new ClaudeBillingShareError('source_unavailable');
       }
-      if (sourceOwner.kind === 'organization' && source.connection.created_by !== createdBy) {
-        // A grant that names both a person and an organization was written by the
-        // retired member scope and is not live, so it cannot authorize a share.
-        const [callerGrant] = await tx
-          .select({ id: claude_billing_connection_grants.id })
-          .from(claude_billing_connection_grants)
-          .where(
-            and(
-              eq(claude_billing_connection_grants.payer_connection_id, source.connection.id),
-              eq(claude_billing_connection_grants.kilo_user_id, createdBy),
-              liveClaudeBillingGrantWhere()
-            )
-          )
-          .limit(1);
-        if (!callerGrant) {
-          throw new ClaudeBillingShareError('source_forbidden');
-        }
+      if (source.connection.created_by !== createdBy) {
+        throw new ClaudeBillingShareError('source_forbidden');
       }
       await activateClaudeBillingGrant(
         sourceOwner,
@@ -679,6 +664,121 @@ export async function withClaudeBillingPayerLock<T>(
   });
 }
 
+async function findCompletableClaudeBillingPayer(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  onDb: DrizzleConnection
+): Promise<ClaudeBillingConnectionRow | null> {
+  const [payer] = await onDb
+    .select()
+    .from(claude_billing_connections)
+    .where(
+      and(
+        eq(claude_billing_connections.user_profile_id, userProfileId),
+        eq(claude_billing_connections.updated_at, connectionVersion),
+        ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+      )
+    )
+    .limit(1);
+  if (!payer) return null;
+
+  const granted = await getGrantedClaudeBillingConnection(owner, onDb);
+  if (!granted || granted.connection.id !== payer.id) return null;
+
+  const otherGrant = await selectNextActiveGrant(onDb, payer.id, owner);
+  return otherGrant ? null : payer;
+}
+
+/**
+ * Whether a pending OAuth approval may still complete for this scope: the payer
+ * is not removed, its version is unchanged, the scope still holds the payer's
+ * active grant (or legacy ungranted ownership), and no other live grant shares
+ * it.
+ */
+export async function canCompleteClaudeBillingConnection(
+  owner: ClaudeBillingOwner,
+  userProfileId: string,
+  connectionVersion: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  return (
+    (await findCompletableClaudeBillingPayer(owner, userProfileId, connectionVersion, fromDb)) !==
+    null
+  );
+}
+
+export type CompleteClaudeBillingConnectionInput = {
+  owner: ClaudeBillingOwner;
+  userProfileId: string;
+  connectionVersion: string;
+  connectionId: string;
+  createdBy: string;
+};
+
+/**
+ * Completes a pending OAuth approval under the payer lock, re-checking that the
+ * scope still solely holds the payer before updating it in place.
+ */
+export async function completeClaudeBillingConnection(
+  input: CompleteClaudeBillingConnectionInput,
+  onDb: DrizzleConnection = db
+): Promise<ClaudeBillingConnectionRow> {
+  const payer = await onDb.transaction(async tx => {
+    const [pendingPayer] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, input.userProfileId))
+      .limit(1);
+    if (!pendingPayer) throw new Error('Claude connection disappeared during approval');
+    await lockClaudeBillingPayer(tx, pendingPayer.id);
+
+    const eligible = await findCompletableClaudeBillingPayer(
+      input.owner,
+      input.userProfileId,
+      input.connectionVersion,
+      tx
+    );
+    if (!eligible || eligible.id !== pendingPayer.id) {
+      throw new Error('Claude connection is no longer completable');
+    }
+
+    const [saved] = await tx
+      .update(claude_billing_connections)
+      .set({
+        connection_id: input.connectionId,
+        status: ClaudeBillingConnectionStatus.Connected,
+        connected_at: new Date().toISOString(),
+        last_refusal_code: null,
+        last_refusal_at: null,
+        // The person who linked it last; an organization link is gated on them.
+        created_by: input.createdBy,
+      })
+      .where(
+        and(
+          eq(claude_billing_connections.id, eligible.id),
+          eq(claude_billing_connections.user_profile_id, input.userProfileId),
+          eq(claude_billing_connections.updated_at, input.connectionVersion),
+          ne(claude_billing_connections.status, ClaudeBillingConnectionStatus.Removed)
+        )
+      )
+      .returning();
+    if (!saved) throw new Error('Claude connection disappeared during approval');
+
+    await activateClaudeBillingGrant(input.owner, saved.id, input.createdBy, tx);
+    // A personal link replaces the person's stored Anthropic API key: they no
+    // longer share one, and Kilo never uses a dormant key it did not need. An
+    // organization key stays, because it still serves that organization's
+    // requests.
+    if (input.owner.kind === 'personal') {
+      await deletePersonalAnthropicByokKey(tx, input.owner.kiloUserId);
+    }
+    return saved;
+  });
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
+  return payer;
+}
+
 /**
  * The payer `removeClaudeBillingGrant` would retire for this scope, or null when
  * the scope has no link or another live grant keeps its payer. Removal asks this
@@ -741,6 +841,149 @@ export async function removeClaudeBillingGrant(
   );
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
   return removed;
+}
+
+export type ClaudeBillingPayerSnapshot = {
+  id: string;
+  connectionId: string | null;
+  updatedAt: string;
+};
+
+export type AdminRetireClaudeBillingPayerResult =
+  | { kind: 'missing' }
+  | { kind: 'changed'; snapshot: ClaudeBillingPayerSnapshot }
+  | {
+      kind: 'retired';
+      payer: UnreferencedClaudeBillingPayer;
+      retiredGrantCount: number;
+      affectedUserIds: string[];
+      affectedOrganizationIds: string[];
+    };
+
+export async function getClaudeBillingPayerSnapshotForAdmin(
+  userProfileId: string,
+  onDb: DrizzleConnection = db
+): Promise<ClaudeBillingPayerSnapshot | null> {
+  const [row] = await onDb
+    .select({
+      id: claude_billing_connections.id,
+      connectionId: claude_billing_connections.connection_id,
+      updatedAt: claude_billing_connections.updated_at,
+    })
+    .from(claude_billing_connections)
+    .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Retires every active grant on the payer for `userProfileId` and puts the
+ * payer row into the removed state under its payer lock, only if the row still
+ * matches `expected` from before the remote Anthropic unlink. When a reconnect
+ * or row replacement landed while `/unlink` was in flight, returns `changed` so
+ * the caller unlinks again before retiring or deleting the remote profile.
+ */
+export async function retireClaudeBillingPayerForAdmin(
+  userProfileId: string,
+  expected: ClaudeBillingPayerSnapshot | null,
+  onDb: DrizzleConnection = db
+): Promise<AdminRetireClaudeBillingPayerResult> {
+  const result = await onDb.transaction(async tx => {
+    const [initial] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+      .limit(1);
+    if (!initial) return { kind: 'missing' as const };
+
+    await lockClaudeBillingPayer(tx, initial.id);
+
+    const [payer] = await tx
+      .select({
+        id: claude_billing_connections.id,
+        userProfileId: claude_billing_connections.user_profile_id,
+        connectionId: claude_billing_connections.connection_id,
+        updatedAt: claude_billing_connections.updated_at,
+        kilo_user_id: claude_billing_connections.kilo_user_id,
+        organization_id: claude_billing_connections.organization_id,
+      })
+      .from(claude_billing_connections)
+      .where(
+        and(
+          eq(claude_billing_connections.id, initial.id),
+          eq(claude_billing_connections.user_profile_id, userProfileId)
+        )
+      )
+      .limit(1);
+    if (!payer) return { kind: 'missing' as const };
+
+    if (
+      expected === null ||
+      payer.id !== expected.id ||
+      payer.connectionId !== expected.connectionId ||
+      payer.updatedAt !== expected.updatedAt
+    ) {
+      return {
+        kind: 'changed' as const,
+        snapshot: {
+          id: payer.id,
+          connectionId: payer.connectionId,
+          updatedAt: payer.updatedAt,
+        },
+      };
+    }
+
+    const retiredGrants = await tx
+      .update(claude_billing_connection_grants)
+      .set({ removed_at: new Date().toISOString() })
+      .where(
+        and(
+          eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+          isNull(claude_billing_connection_grants.removed_at)
+        )
+      )
+      .returning({
+        kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+        organization_id: claude_billing_connection_grants.organization_id,
+      });
+
+    await retireClaudeBillingConnection(tx, payer.id);
+
+    const affectedOwners: ClaudeBillingOwner[] = [];
+    const affectedUserIds = new Set<string>();
+    const affectedOrganizationIds = new Set<string>();
+    const payerOwner = ownerFromColumns(payer);
+    if (payerOwner) affectedOwners.push(payerOwner);
+    if (payer.kilo_user_id) affectedUserIds.add(payer.kilo_user_id);
+    if (payer.organization_id) affectedOrganizationIds.add(payer.organization_id);
+    for (const grant of retiredGrants) {
+      const grantOwner = ownerFromColumns(grant);
+      if (grantOwner) affectedOwners.push(grantOwner);
+      if (grant.kilo_user_id) affectedUserIds.add(grant.kilo_user_id);
+      if (grant.organization_id) affectedOrganizationIds.add(grant.organization_id);
+    }
+
+    return {
+      kind: 'retired' as const,
+      payer: { id: payer.id, userProfileId: payer.userProfileId },
+      retiredGrantCount: retiredGrants.length,
+      affectedOwners,
+      affectedUserIds: [...affectedUserIds].sort(),
+      affectedOrganizationIds: [...affectedOrganizationIds].sort(),
+    };
+  });
+
+  if (result.kind !== 'retired') return result;
+  for (const owner of result.affectedOwners) {
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  }
+  return {
+    kind: 'retired',
+    payer: result.payer,
+    retiredGrantCount: result.retiredGrantCount,
+    affectedUserIds: result.affectedUserIds,
+    affectedOrganizationIds: result.affectedOrganizationIds,
+  };
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -974,7 +1217,7 @@ export async function describeClaudeBillingSharing(
     link: ClaudeBillingShareableLink;
   }> = [];
   for (const { payer, scopes } of byPayer.values()) {
-    if (payer.created_by !== userId && !scopes.some(scope => scope.kind === 'personal')) {
+    if (payer.created_by !== userId) {
       continue;
     }
     scopes.sort((a, b) => compareScopes(a, b, targetOrganizationId, orgNames));

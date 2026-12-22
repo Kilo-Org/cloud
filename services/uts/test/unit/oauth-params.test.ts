@@ -19,8 +19,14 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
+import {
+  clientServedIn,
+  identifyClient,
+  isRegisteredRedirect,
+  resolveWebRedirect,
+} from '../../src/oauth/clients';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -290,6 +296,25 @@ describe('request parameters', () => {
     expect(audienceOfResource(origin, 'development')).toBeNull();
   });
 
+  it('derive the event-service production origin from the shared STS contract', async () => {
+    const mockedOrigin = 'https://events.rehearsal.kiloapps.io';
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, EVENT_SERVICE_PRODUCTION_ORIGIN: mockedOrigin };
+    });
+    try {
+      const contracts = await import('../../../../packages/uts-contracts/src/oauth');
+      expect(contracts.UTS_RESOURCE_ORIGINS.production[mockedOrigin]).toBe('event-service');
+      expect(contracts.audienceOfResource(mockedOrigin, 'production')).toBe('event-service');
+      expect(
+        contracts.UTS_RESOURCE_ORIGINS.production['https://events.kiloapps.io']
+      ).toBeUndefined();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],
@@ -510,6 +535,121 @@ describe('request parameters', () => {
     ]) {
       expect(audienceOfResource(near, 'production')).toBeNull();
     }
+  });
+});
+
+type WebClient = Extract<UtsContracts.UtsFirstPartyClient, { kind: 'confidential_web' }>;
+
+function webClient(
+  redirectUris: Partial<Record<UtsContracts.UtsEnvironment, readonly string[]>> = {}
+): WebClient {
+  return {
+    kind: 'confidential_web',
+    clientId: 'test-web',
+    name: 'Test web',
+    tokenEndpointAuthMethod: 'private_key_jwt',
+    redirectUris: {
+      production: redirectUris.production ?? [],
+      development: redirectUris.development ?? [],
+    },
+  };
+}
+
+describe('resolveWebRedirect', () => {
+  const productionCallback = 'https://example.test/api/auth/uts/callback';
+  const secondProductionCallback = 'https://preview.example.test/api/auth/uts/callback';
+  const developmentCallback = 'http://127.0.0.1:3000/api/auth/uts/callback';
+
+  function redirectParam(query: string) {
+    return paramsOf(new URLSearchParams(query)).one('redirect_uri');
+  }
+
+  it('require an omitted redirect_uri when the environment has no registered URI', () => {
+    const client = webClient({ development: [developmentCallback] });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+    expect(resolveWebRedirect(webClient(), 'development', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+  });
+
+  it('resolve an omitted redirect_uri only when the environment has exactly one registered URI', () => {
+    const client = webClient({
+      production: [productionCallback],
+      development: [developmentCallback],
+    });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: productionCallback,
+    });
+    expect(resolveWebRedirect(client, 'development', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: developmentCallback,
+    });
+  });
+
+  it('require an omitted redirect_uri when the environment has multiple registered URIs', () => {
+    const client = webClient({
+      production: [productionCallback, secondProductionCallback],
+      development: [developmentCallback],
+    });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+    // Multiple URIs in another environment do not affect the omitted parameter here.
+    expect(resolveWebRedirect(client, 'development', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: developmentCallback,
+    });
+  });
+
+  it('require a repeated redirect_uri regardless of how many URIs are registered', () => {
+    const repeated = redirectParam(
+      `redirect_uri=${productionCallback}&redirect_uri=${secondProductionCallback}`
+    );
+    for (const client of [
+      webClient(),
+      webClient({ production: [productionCallback] }),
+      webClient({ production: [productionCallback, secondProductionCallback] }),
+    ]) {
+      expect(resolveWebRedirect(client, 'production', repeated)).toEqual({ status: 'required' });
+    }
+  });
+
+  it('resolve only registered explicit redirect_uri values, with loopback allowed in development only', () => {
+    const client = webClient({
+      production: [productionCallback],
+      development: [developmentCallback],
+    });
+    const loopback = 'http://127.0.0.1:4000/api/auth/uts/callback';
+
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${productionCallback}`))
+    ).toEqual({ status: 'resolved', redirectUri: productionCallback });
+    expect(
+      resolveWebRedirect(
+        client,
+        'development',
+        redirectParam(`redirect_uri=${developmentCallback}`)
+      )
+    ).toEqual({ status: 'resolved', redirectUri: developmentCallback });
+    expect(
+      resolveWebRedirect(client, 'development', redirectParam(`redirect_uri=${loopback}`))
+    ).toEqual({ status: 'resolved', redirectUri: loopback });
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${developmentCallback}`))
+    ).toEqual({ status: 'unregistered' });
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${loopback}`))
+    ).toEqual({ status: 'unregistered' });
+    expect(
+      resolveWebRedirect(
+        client,
+        'production',
+        redirectParam(`redirect_uri=${secondProductionCallback}`)
+      )
+    ).toEqual({ status: 'unregistered' });
   });
 });
 

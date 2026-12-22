@@ -1,30 +1,63 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { app } from '../../src/app';
-import { createConnectionTicket, resolveConnectionTicket } from '../../src/dos/connection-ticket';
+import {
+  createConnectionTicket,
+  resolveConnectionTicket,
+  signConnectionTicket,
+} from '../../src/dos/connection-ticket';
+import type { Env } from '../../src/env';
+import { testSts } from '../../src/sts-test-fixture';
+
+const TEST_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+const ticketEnv = Object.assign(Object.create(env), {
+  STS: testSts({ NEXTAUTH_SECRET: TEST_SECRET }),
+}) as Env;
 
 async function mintTicket(userId: string, subscriptionOnly = false) {
-  const { ticket, secret, getStub } = createConnectionTicket(
+  const expiresAt = Date.now() + 60_000;
+  const { ticket, secret, getStub } = await createConnectionTicket(
     env.CONNECTION_TICKET_DO,
+    TEST_SECRET,
+    expiresAt,
     subscriptionOnly
   );
   await getStub().mint(
-    { tenant: 'account', userId, expiresAt: Date.now() + 60_000, secret },
+    { tenant: 'account', userId, expiresAt, secret },
     { mintId: crypto.randomUUID(), attempt: 1 }
   );
   return ticket;
 }
 
 async function consumeTicket(ticket: string) {
-  const resolved = resolveConnectionTicket(env.CONNECTION_TICKET_DO, ticket);
+  const resolved = await resolveConnectionTicket(env.CONNECTION_TICKET_DO, ticket, TEST_SECRET);
   return resolved ? resolved.stub.consume(resolved.secret) : null;
 }
 
-function upgrade(query: string) {
+function upgrade(query: string, requestEnv: Env = ticketEnv) {
   return app.fetch(
     new Request(`http://local/api/user/web?${query}`, { headers: { Upgrade: 'websocket' } }),
-    env
+    requestEnv
   );
+}
+
+function countingNamespace() {
+  const calls = { idFromString: 0, get: 0 };
+  const namespace = {
+    newUniqueId: () => env.CONNECTION_TICKET_DO.newUniqueId(),
+    idFromString: (id: string) => {
+      calls.idFromString++;
+      return env.CONNECTION_TICKET_DO.idFromString(id);
+    },
+    get: (id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+      calls.get++;
+      return env.CONNECTION_TICKET_DO.get(id, options);
+    },
+  } as unknown as Env['CONNECTION_TICKET_DO'];
+  const ticketEnvWithNamespace = Object.assign(Object.create(ticketEnv), {
+    CONNECTION_TICKET_DO: namespace,
+  }) as Env;
+  return { namespace, calls, ticketEnvWithNamespace };
 }
 
 async function openSocket(query: string) {
@@ -53,7 +86,7 @@ describe('connection ticket integration', () => {
   it('consumes a unique-id ticket exactly once', async () => {
     const ticket = await mintTicket('usr_ticket_once');
 
-    expect(ticket).toMatch(/^[0-9a-f]{64}\.[0-9a-f-]{36}$/);
+    expect(ticket).toMatch(/^[0-9a-f]{64}_[0-9a-f]+_[0-9a-f]{64}\.[0-9a-f-]{36}$/);
     await expect(consumeTicket(ticket)).resolves.toEqual({
       tenant: 'account',
       userId: 'usr_ticket_once',
@@ -62,14 +95,19 @@ describe('connection ticket integration', () => {
   });
 
   it('retains verified device context during one-use redemption', async () => {
-    const { secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
+    const expiresAt = Date.now() + 30_000;
+    const { secret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
     const deviceSessionId = crypto.randomUUID();
     const stub = getStub();
     await stub.mint({
       tenant: 'account',
       userId: 'user-1',
       deviceSessionId,
-      expiresAt: Date.now() + 30_000,
+      expiresAt,
       secret,
     });
     expect(await stub.consume(secret)).toEqual({
@@ -81,8 +119,13 @@ describe('connection ticket integration', () => {
   });
 
   it('carries the same account and grant through a one-use ticket', async () => {
-    const { ticket, secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
     const now = Math.floor(Date.now() / 1000);
+    const expiresAt = (now + 30) * 1000;
+    const { ticket, secret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
     const session = {
       sub: 'usr_ticket_grant',
       sid: crypto.randomUUID(),
@@ -92,7 +135,7 @@ describe('connection ticket integration', () => {
     await getStub().mint({
       tenant: 'account',
       userId: session.sub,
-      expiresAt: (now + 30) * 1000,
+      expiresAt,
       secret,
       session,
     });
@@ -105,10 +148,13 @@ describe('connection ticket integration', () => {
 
   it('cannot consume a subscription ticket after stripping its capability marker', async () => {
     const ticket = await mintTicket('usr_subscription', true);
-    const [objectId, , secret] = ticket.split('.');
-    await expect(consumeTicket(`${objectId}.${secret}`)).resolves.toBeNull();
+    const [prefix, , secret] = ticket.split('.');
+    await expect(consumeTicket(`${prefix}.${secret}`)).resolves.toBeNull();
     const fresh = await mintTicket('usr_subscription', true);
-    expect(resolveConnectionTicket(env.CONNECTION_TICKET_DO, fresh)?.subscriptionOnly).toBe(true);
+    expect(
+      (await resolveConnectionTicket(env.CONNECTION_TICKET_DO, fresh, TEST_SECRET))
+        ?.subscriptionOnly
+    ).toBe(true);
     await expect(consumeTicket(fresh)).resolves.toEqual({
       tenant: 'account',
       userId: 'usr_subscription',
@@ -154,7 +200,12 @@ describe('connection ticket integration', () => {
   });
 
   it('redeems a tenant interrupt exactly once without converting it to an account relay ticket', async () => {
-    const { ticket, secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
+    const expiresAt = Date.now() + 5_000;
+    const { ticket, secret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
     const now = Math.floor(Date.now() / 1000);
     const org = crypto.randomUUID();
     const grant = {
@@ -173,7 +224,7 @@ describe('connection ticket integration', () => {
       instanceId: crypto.randomUUID(),
       fence: crypto.randomUUID(),
     };
-    const state = { grant, target, secret, expiresAt: Date.now() + 5_000 };
+    const state = { grant, target, secret, expiresAt };
     const stub = getStub();
     await stub.mintInterrupt(state);
     await expect(consumeTicket(ticket)).resolves.toBeNull();
@@ -186,10 +237,88 @@ describe('connection ticket integration', () => {
 
   it('rejects a forged secret for a real object id', async () => {
     const ticket = await mintTicket('usr_ticket_forged');
-    const [objectId] = ticket.split('.');
+    const [prefix] = ticket.split('.');
 
-    await expect(consumeTicket(`${objectId}.${crypto.randomUUID()}`)).resolves.toBeNull();
+    await expect(consumeTicket(`${prefix}.${crypto.randomUUID()}`)).resolves.toBeNull();
+    await expect(consumeTicket(ticket)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_ticket_forged',
+    });
     await expect(consumeTicket(ticket)).resolves.toBeNull();
+  });
+
+  it('redeems two tickets minted on the same object independently', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const { secret: firstSecret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
+    const stub = getStub();
+    const secondSecret = crypto.randomUUID();
+    await stub.mint({ tenant: 'account', userId: 'usr_shard_one', expiresAt, secret: firstSecret });
+    await stub.mint({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+      expiresAt,
+      secret: secondSecret,
+    });
+
+    expect(await stub.consume(crypto.randomUUID())).toBeNull();
+    expect(await stub.consume(firstSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_one',
+    });
+    expect(await stub.consume(secondSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+    });
+    expect(await stub.consume(firstSecret)).toBeNull();
+    expect(await stub.consume(secondSecret)).toBeNull();
+  });
+
+  it('rejects a forged MAC and an unsigned ticket without touching the Durable Object', async () => {
+    const objectId = 'f'.repeat(64);
+    const future = Date.now() + 60_000;
+    const expiredPrefix = await signConnectionTicket(TEST_SECRET, objectId, Date.now() - 1);
+    const forgedPrefix = await signConnectionTicket('other-signing-secret', objectId, future);
+    const validPrefix = await signConnectionTicket(TEST_SECRET, objectId, future);
+    const [, , validMac] = validPrefix.split('_');
+    const tamperedExpiryPrefix = `${objectId}_${(future + 1_000).toString(16)}_${validMac}`;
+    const subscriptionPrefix = await signConnectionTicket(TEST_SECRET, objectId, future, true);
+    const { namespace, calls, ticketEnvWithNamespace } = countingNamespace();
+
+    await expect(
+      resolveConnectionTicket(namespace, `${forgedPrefix}.${crypto.randomUUID()}`, TEST_SECRET)
+    ).resolves.toBeNull();
+    await expect(
+      resolveConnectionTicket(namespace, `${expiredPrefix}.${crypto.randomUUID()}`, TEST_SECRET)
+    ).resolves.toBeNull();
+    await expect(
+      resolveConnectionTicket(
+        namespace,
+        `${tamperedExpiryPrefix}.${crypto.randomUUID()}`,
+        TEST_SECRET
+      )
+    ).resolves.toBeNull();
+    await expect(
+      resolveConnectionTicket(
+        namespace,
+        `${subscriptionPrefix}.${crypto.randomUUID()}`,
+        TEST_SECRET
+      )
+    ).resolves.toBeNull();
+    await expect(
+      resolveConnectionTicket(namespace, `${objectId}.${crypto.randomUUID()}`, TEST_SECRET)
+    ).resolves.toBeNull();
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
+
+    const response = await upgrade(
+      `ticket=${forgedPrefix}.${crypto.randomUUID()}`,
+      ticketEnvWithNamespace
+    );
+    expect(response.status).toBe(401);
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
   });
 
   it('rejects a legacy UUID ticket and an id from no namespace', async () => {

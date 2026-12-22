@@ -13,9 +13,11 @@ import {
   type Dist,
   type ProdMetrics,
 } from '../src/scoreboard/schema';
+import { DECISION_TIMING_PHASES } from '@kilocode/auto-routing-contracts';
 import {
   estimateClassifiedMetrics,
   estimateShadowMetrics,
+  productionAggregateQuery,
   ShadowDecisionGroupSchema,
   shadowOutcomesQuery,
 } from '../src/scoreboard/production';
@@ -24,14 +26,7 @@ const requestPrefix =
   "['cloudflare-logpush'] | where ScriptName == 'auto-routing' and ['Event.Request.URL'] endswith '/decide'";
 const decisionPrefix = `${requestPrefix} | mv-expand Logs | extend m=tostring(Logs.Message[0]) | where m startswith '{"event":"auto_routing_decision"' | extend j=parse_json(m)`;
 const sampledPrefix = `${decisionPrefix} | where j.sampled == true and j.status == 'classified'`;
-const phases = [
-  'capabilitiesMs',
-  'tableMs',
-  'prepMs',
-  'cacheReadMs',
-  'classifierMs',
-  'totalMs',
-] as const;
+const phases = DECISION_TIMING_PHASES;
 const percentiles =
   '| summarize n=count(), p50=percentile(value, 50), p90=percentile(value, 90), p99=percentile(value, 99)';
 const nullableNumber = z.number().finite().nullable();
@@ -304,26 +299,7 @@ async function shadowMetrics(
 }
 
 async function postgresMetrics(window: Window): Promise<Partial<ProdMetrics>> {
-  const sql = `BEGIN READ ONLY;
-SET LOCAL statement_timeout='55s';
-SELECT
-  count(meta.latency) AS n,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency) AS p50,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency) AS p90,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency) AS p99,
-  avg(usage.cost)::double precision / 1000000 AS mean_usd,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000 AS p50_usd,
-  sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share
-FROM microdollar_usage_metadata meta
-JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
-JOIN microdollar_usage usage ON usage.id = meta.id
-WHERE am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')
-  AND meta.created_at >= '${window.start}'::timestamptz
-  AND meta.created_at < '${window.end}'::timestamptz
-  AND usage.created_at >= '${window.start}'::timestamptz
-  AND usage.created_at < '${window.end}'::timestamptz;
-ROLLBACK;`;
-  const csv = await queryPostgres(sql, 'csv');
+  const csv = await queryPostgres(productionAggregateQuery(window), 'csv');
   const lines = csv.trim().split(/\r?\n/);
   if (lines.length !== 2 || lines[0] !== 'n,p50,p90,p99,mean_usd,p50_usd,cache_share') {
     throw new CollectionError('invalid psql aggregate output');

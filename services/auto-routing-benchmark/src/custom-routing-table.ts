@@ -8,15 +8,15 @@ import {
   ComplexityLabelsSchema,
   MAX_POOL_ENTRIES,
   benchmarkPairKey,
-  resolveEffectivePolicy,
 } from '@kilocode/auto-routing-contracts';
 import {
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
   listReadyCurrentProfilesForEntries,
 } from './db';
+import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
-import { buildCustomRoutingTable } from './routing-table-builder';
+import { buildCustomRoutingTable, routingTablePolicyKnobs } from './routing-table-builder';
 import { currentProfileContextFromConfig, ProfileValidationError } from './profiles';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
 import caseComplexity from './datasets/case-complexity.json';
@@ -53,14 +53,11 @@ export async function assembleCustomRoutingTable(
   } = {}
 ): Promise<CustomRoutingTableResponse> {
   assertUniqueEntries(entries);
-  const policy = resolveEffectivePolicy(config);
   const current = currentProfileContextFromConfig(config);
   const readyRows = await listReadyCurrentProfilesForEntries(db, current, entries);
 
   const readyEntries = readyRows
-    .filter(
-      (row): row is typeof row & { run_id: string } => row.run_id != null && row.run_id !== ''
-    )
+    .filter((row): row is typeof row & { run_id: string } => hasMeasuringRun(row.run_id))
     .map(row => ({
       entry: {
         model: row.model,
@@ -87,13 +84,8 @@ export async function assembleCustomRoutingTable(
 
   const table: CustomRoutingTable | null = buildCustomRoutingTable({
     generatedAt,
-    minAccuracy: policy.minAccuracy,
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    engineIdentity: current.engineIdentity,
+    ...routingTablePolicyKnobs(config, current.router ?? 'efficient'),
     prices,
     readyEntries,
     summaries,

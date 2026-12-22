@@ -14,7 +14,7 @@ import {
 import { auditInsertRow } from '../audit/write';
 import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
-import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
+import { proofMatches, requiresSsoAuthority, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
 import { browserSessionAbsoluteInterval, browserSessionIdleInterval } from '../bff/session-queries';
 import type { AccountRefusal, SignedIn } from './providers/store';
@@ -89,7 +89,7 @@ export async function ssoRequiredForDomain(
   sso: SsoAuthority | null,
   email: string | null
 ): Promise<boolean> {
-  return email === null ? false : requiresSso(await liveDomainAuthority(sso, email));
+  return email === null ? false : requiresSsoAuthority(await liveDomainAuthority(sso, email));
 }
 
 async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
@@ -97,11 +97,6 @@ async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
   const authority = await ssoAuthorityForDomain(sso, ssoDomain(email));
   if (authority.kind === 'unavailable') throw authorityUnavailable();
   return authority;
-}
-
-function requiresSso(authority: OrgAuthority) {
-  if (authority.kind === 'misconfigured') return true;
-  return authority.kind === 'ok' && authority.enforcement === 'required';
 }
 
 /**
@@ -227,7 +222,7 @@ export async function ssoDecisionForAccount(
   return {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required: requiresSso(domainAuthority),
+    required: requiresSsoAuthority(domainAuthority),
     domainAuthority,
   };
 }

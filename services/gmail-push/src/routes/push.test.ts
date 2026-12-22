@@ -666,4 +666,33 @@ describe('POST /push/user/:userId in production', () => {
       expect(mockQueue.send).not.toHaveBeenCalled();
     }
   );
+
+  it.each([undefined, '', 'staging', 'sts', 'Production'])(
+    'fails closed before minting even with the STS sender switch under WORKER_ENV %j',
+    async environment => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn();
+      const sts = stsEnv();
+      const { app, mockQueue } = createApp(kiloFetch, {
+        ...sts.env,
+        WORKER_ENV: environment,
+        KILOCLAW_PLATFORM_AUTH: 'sts',
+      });
+
+      const res = await app.request(
+        `/push/user/${TEST_USER}`,
+        { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
+        undefined,
+        executionContext()
+      );
+
+      expect(res.status).toBe(500);
+      expect(sts.mintTokens).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+      expect(sts.legacyGet).not.toHaveBeenCalled();
+      expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockQueue.send).not.toHaveBeenCalled();
+    }
+  );
 });

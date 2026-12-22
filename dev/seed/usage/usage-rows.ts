@@ -1,6 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  DAY_MS,
+  HOUR_MS,
+  USAGE_HOURLY_SETTLE_MS,
+  USAGE_HOURLY_START,
+  buildUsageDailyDaysToBuildQuery,
+  buildUsageDailyDeleteQuery,
+  buildUsageDailyLockQuery,
+  buildUsageDailyPartitionDefinition,
+  buildUsageDailyRebuildQuery,
+  buildUsageHourlyPartitionDefinition,
+  type DrizzleClient,
+} from '@kilocode/db';
+import { deleteUsageRows, microdollarUsageV2Insert } from '@kilocode/db/microdollar-usage-v2';
+import {
   auto_model,
   feature,
   kilocode_users,
@@ -28,13 +42,9 @@ const MEMBER_NAME = 'Usage lab member';
 const OWNER_ORGANIZATION_NAME = 'Usage lab org';
 const MEMBER_ORGANIZATION_NAME = 'Usage lab member org';
 
-// Mirrors `USAGE_HOURLY_START` and `HOUR_SETTLE_MS` in
-// apps/web/src/lib/usage-hourly-rollup.ts, which a seed cannot import.
-const USAGE_HOURLY_START_MS = Date.parse('2025-04-01T00:00:00.000Z');
-const HOUR_SETTLE_MS = 5 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
+const USAGE_HOURLY_START_MS = Date.parse(USAGE_HOURLY_START);
 const INSERT_BATCH_SIZE = 1_000;
+type SeedTransaction = Parameters<Parameters<DrizzleClient['db']['transaction']>[0]>[0];
 
 // Mirrors packages/auto-routing-contracts/src/benchmark-project.ts.
 const BENCHMARK_PLATFORM_PROJECT = 'Auto-routing benchmarks / platform';
@@ -655,8 +665,7 @@ function splitEvenly(total: number, count: number): number[] {
  * requests fail, the last `cancelled_count` are cancelled, and the first
  * `latency_count` carry a latency and generation time.
  */
-async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
-  const db = getSeedDb();
+async function insertRawUsage(tx: SeedTransaction, rows: GeneratedRow[]): Promise<number> {
   const usageValues: SQL[] = [];
   const metadataValues: SQL[] = [];
   for (const { row, traffic, scope } of rows) {
@@ -688,20 +697,23 @@ async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
   // A Drizzle insert names every column the schema declares, including retired ones a later
   // migration drops, so these inserts name their columns explicitly, as the sales demo seeder does.
   for (let index = 0; index < usageValues.length; index += INSERT_BATCH_SIZE) {
-    await db.execute(sql`
-      INSERT INTO ${microdollar_usage} (
-        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
-        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
-        inference_provider, project_id
-      )
-      VALUES ${sql.join(usageValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
-    `);
-    await db.execute(sql`
-      INSERT INTO ${microdollar_usage_metadata} (
-        id, created_at, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
-        cancelled, latency, generation_time, market_cost
-      )
-      VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+    await tx.execute(sql`
+      WITH microdollar_usage_ins AS (
+        INSERT INTO ${microdollar_usage} (
+          id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+          cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+          inference_provider, project_id
+        )
+        VALUES ${sql.join(usageValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+        RETURNING *
+      ), metadata_ins AS (
+        INSERT INTO ${microdollar_usage_metadata} (
+          id, created_at, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
+          cancelled, latency, generation_time, market_cost
+        )
+        VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+        RETURNING *
+      ), ${microdollarUsageV2Insert}
     `);
   }
   return usageValues.length;
@@ -722,55 +734,13 @@ async function ensureMonthlyPartitions(fromMs: number, toMs: number): Promise<nu
   while (month <= lastMonth) {
     const start = new Date(month);
     const next = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
-    const suffix = start.toISOString().slice(0, 7).replace('-', '_');
-    await db.execute(
-      sql.raw(
-        `CREATE TABLE IF NOT EXISTS "public"."usage_hourly_${suffix}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start.toISOString()}') TO ('${next.toISOString()}')`
-      )
-    );
-    await db.execute(
-      sql.raw(
-        `CREATE TABLE IF NOT EXISTS "public"."usage_daily_${suffix}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.toISOString().slice(0, 10)}') TO ('${next.toISOString().slice(0, 10)}')`
-      )
-    );
+    await db.execute(sql.raw(buildUsageHourlyPartitionDefinition(start).statement));
+    await db.execute(sql.raw(buildUsageDailyPartitionDefinition(start).statement));
     count += 2;
     month = next.getTime();
   }
   return count;
 }
-
-// Mirrors `DIMENSIONS` and `MEASURES` in apps/web/src/lib/usage-daily-rollup.ts.
-const DAILY_DIMENSIONS = sql.raw(
-  [
-    'user_numeric_id',
-    'organization_numeric_id',
-    'model_id',
-    'requested_model_id',
-    'auto_model_id',
-    'provider_id',
-    'inference_provider_id',
-    'feature_id',
-    'mode_id',
-    'project_id',
-    'is_user_byok',
-    'is_free',
-  ].join(', ')
-);
-const DAILY_MEASURES = [
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-];
 
 /**
  * Builds `usage_daily` for the UTC days in `[fromDay, toDay)` that have all 24
@@ -782,50 +752,21 @@ const DAILY_MEASURES = [
  */
 async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<number> {
   const db = getSeedDb();
-  const toBuild = await db.execute<{ day: string }>(sql`
-    SELECT to_char(hours.day, 'YYYY-MM-DD') AS day
-    FROM (
-      SELECT (hour AT TIME ZONE 'UTC')::date AS day, count(*) AS hours, max(built_at) AS built_at
-      FROM usage_hourly_hours
-      WHERE hour >= ${fromDay}::date::timestamp AT TIME ZONE 'UTC'
-        AND hour < ${toDay}::date::timestamp AT TIME ZONE 'UTC'
-      GROUP BY 1
-    ) AS hours
-    LEFT JOIN usage_daily_days AS days ON days.day = hours.day
-    WHERE hours.hours = 24
-      AND (days.day IS NULL OR days.hours_built_at < hours.built_at)
-    ORDER BY hours.day
-  `);
-  const measureColumns = sql.raw(DAILY_MEASURES.join(', '));
-  const measureSums = sql.raw(DAILY_MEASURES.map(name => `sum(${name})`).join(', '));
+  const toBuild = await db.execute<{ day: string }>(
+    buildUsageDailyDaysToBuildQuery({
+      from: `${fromDay}T00:00:00.000Z`,
+      to: `${toDay}T00:00:00.000Z`,
+      order: 'asc',
+    })
+  );
   for (const { day } of toBuild.rows) {
     await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
-      );
-      await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
-      await tx.execute(sql`
-        WITH inserted AS (
-          INSERT INTO usage_daily (day, ${DAILY_DIMENSIONS}, ${measureColumns})
-          SELECT ${day}::date, ${DAILY_DIMENSIONS}, ${measureSums}
-          FROM usage_hourly
-          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
-            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
-          GROUP BY ${DAILY_DIMENSIONS}
-          RETURNING 1
-        ),
-        hours AS (
-          SELECT max(built_at) AS built_at
-          FROM usage_hourly_hours
-          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
-            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
-        )
-        INSERT INTO usage_daily_days (day, rows, hours_built_at)
-        SELECT ${day}::date, (SELECT count(*) FROM inserted), hours.built_at
-        FROM hours
-        ON CONFLICT (day) DO UPDATE
-          SET rows = excluded.rows, hours_built_at = excluded.hours_built_at, built_at = now()
-      `);
+      await tx.execute(buildUsageDailyLockQuery(day));
+      await tx.execute(buildUsageDailyDeleteQuery(day));
+      const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
+      if (result.rows.length === 0) {
+        throw new Error(`usage_hourly_hours does not have all 24 hours of ${day}`);
+      }
     });
   }
   return toBuild.rows.length;
@@ -966,7 +907,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const now = Date.now();
   // The rollup builds an hour once it has settled; the last one it can build starts an
   // hour before the settled boundary.
-  const lastHourMs = Math.floor((now - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
+  const lastHourMs = Math.floor((now - USAGE_HOURLY_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
   if (lastHourMs < USAGE_HOURLY_START_MS) {
     throw new Error(
       `The usage rollup starts at ${new Date(USAGE_HOURLY_START_MS).toISOString()}; no hour has settled yet.`
@@ -1089,17 +1030,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   // The sales demo organization is only written by this fixture, so all of its raw usage is
   // the earlier seed's.
-  const demoUsageIds = db
-    .select({ id: microdollar_usage.id })
-    .from(microdollar_usage)
-    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
-  await db
-    .delete(microdollar_usage_metadata)
-    .where(inArray(microdollar_usage_metadata.id, demoUsageIds));
-  await db
-    .delete(microdollar_usage)
-    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
-  const rawUsageRows = await insertRawUsage(generated.filter(entry => entry.scope.salesDemo));
+  const rawUsageRows = await db.transaction(async tx => {
+    await deleteUsageRows(tx, eq(microdollar_usage.organization_id, ownerOrganizationId));
+    return insertRawUsage(
+      tx,
+      generated.filter(entry => entry.scope.salesDemo)
+    );
+  });
 
   // Every hour from the rollup start is recorded, empty ones included, so the dashboard
   // sees unbroken coverage. `rows` is the table's real count for the hour, which keeps

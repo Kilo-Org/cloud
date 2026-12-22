@@ -1,6 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath, URL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   estimateRequestCostUsd,
+  taxonomyRouteKey,
   type CandidatePricing,
   type RankedCandidate,
 } from '@kilocode/auto-routing-contracts';
@@ -111,6 +114,33 @@ describe('candidate screening', () => {
     ).toEqual(['fixture/free', 'fixture/new']);
   });
 
+  it('uses shared catalog capability eligibility with legacy defaults', () => {
+    const catalog = ScreeningCatalogSchema.parse({
+      data: [
+        {
+          ...catalogModel,
+          id: 'cap/legacy',
+          supported_parameters: undefined,
+          architecture: undefined,
+        },
+        {
+          ...catalogModel,
+          id: 'cap/text-image',
+          architecture: { output_modalities: ['text', 'image'] },
+        },
+        { ...catalogModel, id: 'cap/no-tools', supported_parameters: ['temperature'] },
+        { ...catalogModel, id: 'cap/empty-tools', supported_parameters: [] },
+        { ...catalogModel, id: 'cap/image', architecture: { output_modalities: ['image'] } },
+        { ...catalogModel, id: 'cap/audio', architecture: { output_modalities: ['audio'] } },
+        { ...catalogModel, id: 'cap/empty-output', architecture: { output_modalities: [] } },
+      ],
+    });
+    expect(selectScreenCandidates(catalog, [], 3).map(model => model.id)).toEqual([
+      'cap/legacy',
+      'cap/text-image',
+    ]);
+  });
+
   it('keeps only the cheapest prompt-priced models with a deterministic tie break', () => {
     const catalog = ScreeningCatalogSchema.parse({
       data: [
@@ -162,7 +192,7 @@ describe('candidate screening', () => {
     const savedResult = {
       ...result,
       caseId: benchCase.id,
-      routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+      routeKey: taxonomyRouteKey(benchCase),
     };
     const previous = ScreenResumeSchema.parse({
       startedAt: '2026-10-14T00:00:00.000Z',
@@ -223,6 +253,31 @@ describe('candidate screening', () => {
     expect(() => restoreScreenMeasurements(duplicate, measurements, cases, identity)).toThrow(
       'duplicate case results'
     );
+    const mismatchedResult = ScreenResumeSchema.parse({
+      ...previous,
+      models: [
+        {
+          ...previous.models[0],
+          variants: [
+            {
+              ...previous.models[0].variants[0],
+              results: [{ ...savedResult, routeKey: 'debugging/bug_fixing' }],
+            },
+            previous.models[0].variants[1],
+          ],
+        },
+      ],
+    });
+    expect(() =>
+      restoreScreenMeasurements(mismatchedResult, measurements, cases, identity)
+    ).toThrow('incompatible or duplicate case results');
+    const mismatchedSample = ScreenResumeSchema.parse({
+      ...previous,
+      sampledCases: [{ id: benchCase.id, routeKey: 'debugging/bug_fixing' }],
+    });
+    expect(() =>
+      restoreScreenMeasurements(mismatchedSample, measurements, cases, identity)
+    ).toThrow('same sampled cases');
     const changedPairs: ScreenMeasurement[] = [
       { model: 'fixture/other', variant: null, results: [] },
     ];
@@ -315,6 +370,15 @@ describe('candidate screening', () => {
     expect(screenVariants(model)).toEqual([null]);
   });
 
+  it('builds screen route keys only through the shared taxonomy helper', async () => {
+    const source = await readFile(
+      fileURLToPath(new URL('../scripts/screen-candidates.ts', import.meta.url)),
+      'utf8'
+    );
+    expect(source).not.toMatch(/\$\{[^}]*taskType[^}]*\}\/\$\{[^}]*subtaskType[^}]*\}/);
+    expect(source).toContain('taxonomyRouteKey(');
+  });
+
   it('samples identical cases per route independently of dataset order and excludes agentic routes', () => {
     for (const suite of ['efficient', 'frontier'] as const) {
       const cases = selectSweepCases(suite);
@@ -326,7 +390,7 @@ describe('candidate screening', () => {
       for (const benchCase of selected) {
         expect(benchCase.taskType).not.toBe('agentic_execution');
         if (suite === 'frontier') expect(benchCase.tier).toBe('frontier');
-        const route = `${benchCase.taskType}/${benchCase.subtaskType}`;
+        const route = taxonomyRouteKey(benchCase);
         counts.set(route, (counts.get(route) ?? 0) + 1);
       }
       expect([...counts.values()].every(count => count === 4)).toBe(true);

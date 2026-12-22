@@ -1,6 +1,7 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
+import { renderE2eWorkersTest } from './test/e2e/deploy/render-e2e-worker-config.mjs';
 
 // e2e-surface tests in the real Workers runtime (Miniflare). This is a separate
 // config from `vitest.workers.config.ts`: it exercises the real `src/e2e-entry.ts`
@@ -18,12 +19,15 @@ const databaseUrl =
   'postgres://postgres:postgres@localhost:5432/postgres';
 process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE ??= databaseUrl;
 
+// Derive the test Worker config from wrangler.jsonc before Vitest loads it.
+renderE2eWorkersTest();
+
 export default defineConfig({
   plugins: [
     pgCjsDependenciesPlugin(),
     cloudflareTest({
       wrangler: {
-        configPath: './wrangler.e2e-workers.jsonc',
+        configPath: './.wrangler/wrangler.e2e-workers.jsonc',
       },
       miniflare: {
         compatibilityFlags: ['service_binding_extra_handlers'],

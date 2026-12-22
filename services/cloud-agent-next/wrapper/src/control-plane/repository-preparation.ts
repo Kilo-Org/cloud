@@ -13,6 +13,7 @@ import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { cleanTerminalOutput, gitOperationError, type GitRouteClass } from '../git-errors.js';
 import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
+import { matchesProviderReviewRef } from '../../../src/shared/git-branch.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import { isBloblessReviewCloneEligible, createGitProgressReporter } from '../session-bootstrap.js';
 import {
@@ -35,11 +36,41 @@ import {
 export const SETUP_COMMAND_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const SETUP_COMMAND_HARD_TIMEOUT_MS = 8 * 60_000;
 export const LOCAL_GIT_TIMEOUT_MS = 30_000;
+export const BITMAP_CLONE_HISTORY_DEEPEN = 200;
 /** Spec §7 "Clone or fetch": network errors get 3 attempts with backoff. */
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
 /** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
 export const SETUP_OUTPUT_EVENT_LIMIT = 8_192;
+/** Coalescing window for streamed setup output. */
+export const SETUP_OUTPUT_FLUSH_INTERVAL_MS = 250;
+/** Per-command character budget for live-streamed setup output, including the final tail. */
+export const SETUP_OUTPUT_COMMAND_MAX_CHARS = 64 * 1024;
+/** Per-command event budget for live-streamed setup output, including the final tail. */
+export const SETUP_OUTPUT_COMMAND_MAX_EVENTS = 64;
+const SETUP_OUTPUT_TRUNCATION_NOTICE = '[setup output truncated]\n';
+
+function appendBoundedSetupOutput(pending: string, chunk: string): string {
+  const combined = `${pending}${chunk}`;
+  if (combined.length <= SETUP_OUTPUT_EVENT_LIMIT) return combined;
+  const tailLength = SETUP_OUTPUT_EVENT_LIMIT - SETUP_OUTPUT_TRUNCATION_NOTICE.length;
+  return `${SETUP_OUTPUT_TRUNCATION_NOTICE}${combined.slice(-tailLength)}`;
+}
+
+function boundedSetupOutputEvent(output: string, withNotice: boolean): string {
+  const needsNotice = withNotice && !output.startsWith(SETUP_OUTPUT_TRUNCATION_NOTICE);
+  if (needsNotice || output.length > SETUP_OUTPUT_EVENT_LIMIT) {
+    const tailLength = SETUP_OUTPUT_EVENT_LIMIT - SETUP_OUTPUT_TRUNCATION_NOTICE.length;
+    output = `${SETUP_OUTPUT_TRUNCATION_NOTICE}${output.slice(-tailLength)}`;
+  }
+  if (!output.endsWith('\n')) {
+    output =
+      output.length < SETUP_OUTPUT_EVENT_LIMIT
+        ? `${output}\n`
+        : `${output.slice(0, SETUP_OUTPUT_EVENT_LIMIT - 1)}\n`;
+  }
+  return output;
+}
 
 export type RepositoryGit = NonNullable<ControlPlaneRouteSpec['git']>;
 
@@ -121,6 +152,50 @@ export function managedGitHubPreparationGitArgs(
   return [...MANAGED_GITHUB_PREPARATION_GIT_CONFIG];
 }
 
+const GIT_LFS_DISABLE_ENTRIES = [
+  ['filter.lfs.smudge', ''],
+  ['filter.lfs.clean', ''],
+  ['filter.lfs.process', ''],
+  ['filter.lfs.required', 'false'],
+] as const;
+
+/**
+ * Return a copy of `env` that disables system/global git config and every
+ * git-lfs filter, preserving existing enumerated `GIT_CONFIG_*` slots (the
+ * platform credential helper, useHttpPath, and personal signing) at their
+ * original indices. Re-running it on an environment that already disables
+ * git-lfs is a no-op beyond the fixed keys.
+ */
+export function withGitLfsDisabledEnv(env: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {
+    ...env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
+  const rawCount = env.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const effective = new Map<string, string>();
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key !== undefined) effective.set(key, env[`GIT_CONFIG_VALUE_${index}`] ?? '');
+  }
+  const missing = GIT_LFS_DISABLE_ENTRIES.filter(([key, value]) => effective.get(key) !== value);
+  if (missing.length === 0) return result;
+  // Append at the active count so indices stay contiguous. Slots at or above
+  // the count are inactive by Git's contract and can be safely reused instead
+  // of resurrecting them by raising the count past a stale key.
+  let next = count;
+  for (const [key, value] of missing) {
+    result[`GIT_CONFIG_KEY_${next}`] = key;
+    result[`GIT_CONFIG_VALUE_${next}`] = value;
+    next += 1;
+  }
+  result.GIT_CONFIG_COUNT = String(next);
+  return result;
+}
+
 /**
  * The remote refusals a bounded retry can clear: a transport failure, a rate
  * limit, or a remote HTTP 5xx. Every other failure is a decision about access,
@@ -163,6 +238,8 @@ export type RepositoryPreparationDeps = {
   mkdir: (directory: string) => Promise<void>;
   hasGit: (directory: string) => Promise<boolean>;
   log: (message: string) => void;
+  /** Coalescing cadence for setup output; defaults to SETUP_OUTPUT_FLUSH_INTERVAL_MS. */
+  setupOutputFlushIntervalMs?: number;
   /**
    * The subtype a timed-out `headCommit` reports. The session preparation
    * selects it from the launch gate; the environment builder omits it and keeps
@@ -177,6 +254,8 @@ export type CloneInput = {
   branch?: string;
   branchMode?: ControlPlaneRouteSpec['branchMode'];
   baseSha?: string;
+  reviewBaseBranch?: string;
+  onCloneAttempt?: (scope: 'review_base' | 'default_branch' | 'all') => void;
   git: RepositoryGit | undefined;
   directory: string;
   cloneCwd?: string;
@@ -186,6 +265,21 @@ export type CloneInput = {
   /** A display line for the clone step; `undefined` marks the step start. */
   onProgress: (detail?: string) => void;
 };
+
+/** Eligibility is the same for a new clone and an unstamped checkout retry. */
+export function reviewCloneBase(
+  spec: Pick<
+    ControlPlaneRouteSpec,
+    'createdOnPlatform' | 'git' | 'branch' | 'branchMode' | 'reviewBaseBranch'
+  >
+): string | undefined {
+  return spec.createdOnPlatform === 'code-review' &&
+    spec.branchMode === undefined &&
+    spec.branch !== undefined &&
+    matchesProviderReviewRef(spec.git?.platform, spec.branch)
+    ? spec.reviewBaseBranch
+    : undefined;
+}
 
 export type SetupCommandsInput = {
   commands: readonly string[];
@@ -238,6 +332,8 @@ export function createRepositoryPreparation(
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
+  const setupOutputFlushIntervalMs =
+    deps.setupOutputFlushIntervalMs ?? SETUP_OUTPUT_FLUSH_INTERVAL_MS;
 
   /**
    * The only evidence that a transient remote refusal recovered is the retry
@@ -277,6 +373,7 @@ export function createRepositoryPreparation(
 
   async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
+    const gitEnv = withGitLfsDisabledEnv(env);
     const spec = input;
     onProgress();
     await mkdir(directory);
@@ -295,13 +392,12 @@ export function createRepositoryPreparation(
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
     const useSingleBranch = isSingleBranchCloneEligible(spec);
-    // Two-step bitmap-backed blobless clone: cloning HEAD with --depth=1 lets
+    // Two-step bitmap-backed blobless clone: cloning the tip with --depth=1 lets
     // GitHub/GitLab serve all working-tree blobs from a precomputed reachability
     // bitmap in one packfile instead of forcing checkout to issue a 20k+ individual
     // blob promisor fetch. Step 2 then deepens recent commit/tree metadata bloblessly
     // (--deepen=200, ~0.5s) while remote.origin.fetch is still single-branch, avoiding
     // full --unshallow tree walks across 18k+ commits that time out under concurrent load.
-    const BITMAP_CLONE_HISTORY_DEEPEN = 200;
     const useBitmapBlobless = useBlobless && useSingleBranch && spec.baseSha === undefined;
     const isFilterRejectedOutput = (res: ExecResult): boolean =>
       res.exitCode !== 0 &&
@@ -309,12 +405,18 @@ export function createRepositoryPreparation(
       /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
         `${res.stderr}\n${res.stdout}`
       );
+    // Clone the target; the provider's synthetic head (including forks) is
+    // fetched separately, never by source branch.
+    let reviewBase = useSingleBranch ? reviewCloneBase(spec) : undefined;
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
     const runClone = async (): Promise<ExecResult> => {
       signal.throwIfAborted();
       cloneAttempts += 1;
+      input.onCloneAttempt?.(
+        reviewBase ? 'review_base' : useSingleBranch ? 'default_branch' : 'all'
+      );
       const cloned = await runGit(
         [
           ...gitConfigArgs,
@@ -327,12 +429,13 @@ export function createRepositoryPreparation(
                 ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
               ]),
           ...(noCheckout ? ['--no-checkout'] : []),
+          ...(reviewBase ? [`--branch=${reviewBase}`] : []),
           cloneUrl,
           directory,
         ],
         {
           cwd: input.cloneCwd,
-          env,
+          env: gitEnv,
           inheritEnv: false,
           signal,
           onOutput: createGitProgressReporter(progressText =>
@@ -359,6 +462,17 @@ export function createRepositoryPreparation(
         lastError = undefined;
         break;
       }
+      // A base deleted since dispatch need not prevent fetching the review.
+      // Spend a remaining attempt on the default branch, under the same deadline.
+      if (
+        reviewBase &&
+        attempt < CLONE_RETRY_ATTEMPTS &&
+        !cloned.terminationReason &&
+        cloned.stderr.includes(`Remote branch ${reviewBase} not found in upstream`)
+      ) {
+        reviewBase = undefined;
+        continue;
+      }
       lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
       const { subtype } = lastError;
       if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
@@ -369,7 +483,7 @@ export function createRepositoryPreparation(
     if (useBitmapBlobless) {
       const shallowCheck = await runGit(['rev-parse', '--is-shallow-repository'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -379,7 +493,7 @@ export function createRepositoryPreparation(
         const deepenArg = `--deepen=${BITMAP_CLONE_HISTORY_DEEPEN}`;
         let deepened = await runNetworkGit(
           [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', deepenArg, 'origin'],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal
         );
@@ -391,7 +505,7 @@ export function createRepositoryPreparation(
           );
           deepened = await runNetworkGit(
             [...fetchConfigArgs, 'fetch', '--no-tags', deepenArg, 'origin'],
-            { cwd: directory, env, inheritEnv: false, signal },
+            { cwd: directory, env: gitEnv, inheritEnv: false, signal },
             redact,
             signal
           );
@@ -408,14 +522,14 @@ export function createRepositoryPreparation(
       // work identically to a full-ref clone without downloading unrelated branches.
       const refspec = await runGit(
         ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
-        { cwd: directory, env, inheritEnv: false, signal }
+        { cwd: directory, env: gitEnv, inheritEnv: false, signal }
       );
       if (refspec.exitCode !== 0) {
         throw gitOperationError(refspec, 'clone', redact, gitRoute);
       }
       const tagOpt = await runGit(['config', '--unset', 'remote.origin.tagOpt'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -427,7 +541,7 @@ export function createRepositoryPreparation(
     if (useBlobless && !filterRejected) {
       const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -464,6 +578,80 @@ export function createRepositoryPreparation(
       });
       let outputTail = '';
       let outputLogged = false;
+      let pendingOutput = '';
+      let emittedOutputChars = 0;
+      let emittedOutputEvents = 0;
+      let outputStreamCapped = false;
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const clearFlushTimer = (): void => {
+        if (flushTimer === undefined) return;
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      };
+
+      const emitOutput = (outputText: string): void => {
+        if (signal.aborted || outputText.length === 0) return;
+        onEvent({
+          type: CONTROL_PLANE_SETUP_EVENTS.output,
+          properties: {
+            command: commandNumber,
+            kind,
+            output: outputText,
+          },
+        });
+      };
+
+      const flushPendingOutput = (): void => {
+        clearFlushTimer();
+        if (signal.aborted) {
+          pendingOutput = '';
+          return;
+        }
+        if (pendingOutput === '' || outputStreamCapped) return;
+        const outputText = boundedSetupOutputEvent(pendingOutput, false);
+        const nextChars = emittedOutputChars + outputText.length;
+        const nextEvents = emittedOutputEvents + 1;
+        // Reserve one event and SETUP_OUTPUT_EVENT_LIMIT characters for the final tail.
+        if (
+          nextChars > SETUP_OUTPUT_COMMAND_MAX_CHARS - SETUP_OUTPUT_EVENT_LIMIT ||
+          nextEvents > SETUP_OUTPUT_COMMAND_MAX_EVENTS - 1
+        ) {
+          outputStreamCapped = true;
+          return;
+        }
+        pendingOutput = '';
+        emittedOutputChars = nextChars;
+        emittedOutputEvents = nextEvents;
+        emitOutput(outputText);
+      };
+
+      const flushFinalOutput = (): void => {
+        clearFlushTimer();
+        if (signal.aborted) {
+          pendingOutput = '';
+          return;
+        }
+        if (pendingOutput === '') return;
+        const outputText = boundedSetupOutputEvent(pendingOutput, outputStreamCapped);
+        pendingOutput = '';
+        emitOutput(outputText);
+      };
+
+      const scheduleFlush = (): void => {
+        if (flushTimer !== undefined || signal.aborted || outputStreamCapped) return;
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined;
+          flushPendingOutput();
+        }, setupOutputFlushIntervalMs);
+      };
+
+      const onAbort = (): void => {
+        clearFlushTimer();
+        pendingOutput = '';
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
       const output = createOutputRedactor(
         text => redact(cleanTerminalOutput(text)),
         text => {
@@ -478,65 +666,67 @@ export function createRepositoryPreparation(
           outputTail = `${outputTail}${chunk}`.slice(
             -CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH
           );
+          pendingOutput = appendBoundedSetupOutput(pendingOutput, chunk);
+          if (!outputStreamCapped) scheduleFlush();
+        }
+      );
+      try {
+        const startedAt = Date.now();
+        const result = await execute(command, directory, env, output.onOutput, signal);
+        signal.throwIfAborted();
+        output.flush();
+        signal.throwIfAborted();
+        flushFinalOutput();
+        const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
+        if (result.exitCode !== 0) {
+          const timedOut = result.terminationReason !== undefined;
+          log(
+            `control-plane ${kind} command failed ${logContext} index=${commandNumber} count=${commands.length} exitCode=${result.exitCode} terminationReason=${result.terminationReason ?? 'nonzero'} elapsedMs=${elapsedMs} inactivityTimeoutMs=${SETUP_COMMAND_INACTIVITY_TIMEOUT_MS} hardTimeoutMs=${SETUP_COMMAND_HARD_TIMEOUT_MS}`
+          );
+          const message = `${label} ${commandNumber} ${timedOut ? 'timed out' : 'failed'}`;
           onEvent({
-            type: CONTROL_PLANE_SETUP_EVENTS.output,
+            type: CONTROL_PLANE_SETUP_EVENTS.finished,
             properties: {
               command: commandNumber,
               kind,
-              output: chunk,
+              exitCode: result.exitCode,
+              ...(result.terminationReason === undefined
+                ? {}
+                : { terminationReason: result.terminationReason }),
+              safeError: message,
             },
           });
-        }
-      );
-      const startedAt = Date.now();
-      const result = await execute(command, directory, env, output.onOutput, signal);
-      signal.throwIfAborted();
-      output.flush();
-      const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
-      if (result.exitCode !== 0) {
-        const timedOut = result.terminationReason !== undefined;
-        log(
-          `control-plane ${kind} command failed ${logContext} index=${commandNumber} count=${commands.length} exitCode=${result.exitCode} terminationReason=${result.terminationReason ?? 'nonzero'} elapsedMs=${elapsedMs} inactivityTimeoutMs=${SETUP_COMMAND_INACTIVITY_TIMEOUT_MS} hardTimeoutMs=${SETUP_COMMAND_HARD_TIMEOUT_MS}`
-        );
-        const message = `${label} ${commandNumber} ${timedOut ? 'timed out' : 'failed'}`;
-        onEvent({
-          type: CONTROL_PLANE_SETUP_EVENTS.finished,
-          properties: {
-            command: commandNumber,
+          const failure: ControlPlaneCommandFailure = {
             kind,
+            index: commandNumber,
+            commandText,
             exitCode: result.exitCode,
             ...(result.terminationReason === undefined
               ? {}
               : { terminationReason: result.terminationReason }),
-            safeError: message,
-          },
-        });
-        const failure: ControlPlaneCommandFailure = {
-          kind,
-          index: commandNumber,
-          commandText,
-          exitCode: result.exitCode,
-          ...(result.terminationReason === undefined
-            ? {}
-            : { terminationReason: result.terminationReason }),
-          elapsedMs,
-          ...(outputTail === '' ? {} : { outputTail }),
-        };
-        if (input.continueOnFailure === true) {
-          failures.push(failure);
-          continue;
+            elapsedMs,
+            ...(outputTail === '' ? {} : { outputTail }),
+          };
+          if (input.continueOnFailure === true) {
+            failures.push(failure);
+            continue;
+          }
+          throw new WrapperBootstrapError({
+            code: 'WORKSPACE_SETUP_FAILED',
+            subtype: timedOut ? 'setup_command_timeout' : 'setup_command_failed',
+            message,
+            retryable: true,
+          });
         }
-        throw new WrapperBootstrapError({
-          code: 'WORKSPACE_SETUP_FAILED',
-          subtype: timedOut ? 'setup_command_timeout' : 'setup_command_failed',
-          message,
-          retryable: true,
+        onEvent({
+          type: CONTROL_PLANE_SETUP_EVENTS.finished,
+          properties: { command: commandNumber, kind, exitCode: 0 },
         });
+      } finally {
+        clearFlushTimer();
+        pendingOutput = '';
+        signal.removeEventListener('abort', onAbort);
       }
-      onEvent({
-        type: CONTROL_PLANE_SETUP_EVENTS.finished,
-        properties: { command: commandNumber, kind, exitCode: 0 },
-      });
     }
     return failures;
   }

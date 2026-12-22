@@ -2,11 +2,17 @@ import 'server-only';
 
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
+import { readBoundedGitTokenServiceJson } from '../git-token-service-response';
 import {
   isUnenrolledGitForgeFallbackEnabled,
   logUnenrolledGitForgeFallback,
@@ -26,33 +32,12 @@ import {
 
 export type { BitbucketCodeReviewWorkspaceIdentity };
 
-export const BitbucketRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    workspaceUuid: z.uuid(),
-    name: z.string().min(1),
-    fullName: z.string().min(3),
-    private: z.boolean(),
-    defaultBranch: z.string().min(1).optional(),
-  })
-  .strict();
-
-export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-    })
-    .strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-]);
-
-export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
-export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
+export {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+};
 
 /**
  * A listing answer with its provenance: `refusal` is true only when the UTS arm refused the call
@@ -142,7 +127,7 @@ async function fetchBitbucketRepositoriesOutcome(
 
   try {
     const parsed = BitbucketRepositoryListResultSchema.safeParse(
-      await readBoundedTokenServiceJson(response, BITBUCKET_REPOSITORY_LIST_RESPONSE_MAX_BYTES)
+      await readBoundedGitTokenServiceJson(response, BITBUCKET_REPOSITORY_LIST_RESPONSE_MAX_BYTES)
     );
     return parsed.success ? { result: parsed.data, refusal: false } : unavailable;
   } catch {
@@ -330,47 +315,6 @@ type TokenServiceCallOptions<Result> = {
   resultSchema: z.ZodType<Result>;
 };
 
-async function readBoundedTokenServiceJson(response: Response, maxBytes: number): Promise<unknown> {
-  if (!response.body) throw new Error('invalid_response');
-  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType !== 'application/json') throw new Error('invalid_response');
-  const contentLength = response.headers.get('Content-Length');
-  if (contentLength && (!/^[0-9]+$/.test(contentLength) || Number(contentLength) > maxBytes)) {
-    throw new Error('invalid_response');
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      if (!(chunk.value instanceof Uint8Array)) throw new Error('invalid_response');
-      totalBytes += chunk.value.byteLength;
-      if (totalBytes > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The response remains rejected when cancellation itself fails.
-        }
-        throw new Error('invalid_response');
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body));
-}
-
 /**
  * One Code Reviewer operation. Under the UTS issuer each call mints a fresh token for its own
  * scope from the organization's live grant and acts as the grant's subject; a refused mint, a
@@ -451,7 +395,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
 
   try {
     const parsed = options.resultSchema.safeParse(
-      await readBoundedTokenServiceJson(response, BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES)
+      await readBoundedGitTokenServiceJson(response, BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES)
     );
     return parsed.success ? parsed.data : TEMPORARILY_UNAVAILABLE;
   } catch {

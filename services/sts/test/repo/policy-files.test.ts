@@ -35,6 +35,7 @@ import {
   shippedPolicyDocuments,
   shippedPolicySources,
 } from './repo';
+import { createProvider, providerFetch, signToken } from '../worker/support';
 
 function publicSecretNamesInPolicy(policy: {
   secrets: readonly string[];
@@ -233,6 +234,7 @@ describe('policy files', () => {
       'kwf-scanner',
       'kwf-fixer',
       'kwf-webhook',
+      'kwf-incident-tick',
       'ci-kwf-infra-drift',
     ]) {
       expect(secretsOf(workload), workload).toBeDefined();
@@ -287,7 +289,17 @@ describe('policy files', () => {
         `kwf-e2e-runner must not hold ${forbidden}`
       ).not.toContain(forbidden);
     }
-    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-webhook')).toEqual([
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_AXIOM_INTAKE_TOKEN',
+      'KWF_O11Y_INTAKE_TOKEN',
+      'KWF_SENTRY_INTAKE_SECRET',
+    ]);
+    expect(secretsOf('kwf-incident-tick')).toEqual([
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+      'KWF_AXIOM_PLATFORM_AUDIT_TOKEN',
+    ]);
     expect(secretsOf('kwf-publisher')).toEqual([
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -312,7 +324,7 @@ describe('policy files', () => {
         );
       }
     }
-    for (const workload of ['kwf-fixer-launcher']) {
+    for (const workload of ['kwf-fixer-launcher', 'kwf-incident-tick']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',
@@ -359,6 +371,23 @@ describe('policy files', () => {
         }))
       );
     }
+  });
+
+  it('grants kwf-incident-tick only a contents-read token on cloud and kwf-webhook none', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const tick = policies.get('production', 'kwf-incident-tick');
+    const webhook = policies.get('production', 'kwf-webhook');
+    if (tick === null || webhook === null) throw new Error('missing production KWF policy');
+    expect(githubAppTokenGrants(tick)).toEqual([
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read' },
+        maxPerHour: 60,
+      },
+    ]);
+    expect(githubAppTokenGrants(webhook)).toEqual([]);
   });
 
   it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
@@ -780,6 +809,54 @@ describe('lazy policy index', () => {
       status: 'denied',
       reason: 'identity_rejected',
     });
+  });
+
+  it('parses only the matching policy for a verified GitHub token', async () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const targetFile = 'ci-kilocode-release.yaml';
+    const poisonedFile = 'ci-kilocode-release-macos.yaml';
+    const sibling = documents[poisonedFile];
+    if (documents[targetFile] === undefined || sibling === undefined) {
+      throw new Error('missing GitHub release policy fixture');
+    }
+    const lazy = loadPolicyDocuments(
+      {
+        ...documents,
+        [poisonedFile]: { ...(sibling as Record<string, unknown>), secrets: 42 },
+      },
+      { lazy: true }
+    );
+    const githubIssuer = 'https://token.actions.githubusercontent.com';
+    const provider = await createProvider(githubIssuer, 'https://sts.example');
+    const local = providerFetch([provider]);
+    const verifier = new IdentityVerifier({
+      environment: 'production',
+      audience: 'https://sts.example',
+      fetch: local.fetch,
+      policyIndex: lazy,
+    });
+    const token = await signToken(provider, {
+      sub: 'repo:Kilo-Org/kilocode:environment:release-keys',
+      repository_id: '946087422',
+      repository_owner_id: '201822503',
+      repository: 'Kilo-Org/kilocode',
+      environment: 'release-keys',
+      ref: 'refs/heads/main',
+      event_name: 'workflow_dispatch',
+      job_workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+      workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+      run_id: '9001',
+    });
+    const parseSpy = vi.spyOn(PolicySchema, 'safeParse');
+    try {
+      await expect(verifier.verify(token)).resolves.toMatchObject({
+        status: 'verified',
+        workload: 'ci-kilocode-release',
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {

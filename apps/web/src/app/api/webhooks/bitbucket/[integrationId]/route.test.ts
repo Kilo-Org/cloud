@@ -465,6 +465,27 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     }
   );
 
+  it('rejects a delivery for a soft-deleted organization with 404 and persists nothing', async () => {
+    const integration = await insertIntegrationAndConfig();
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+    try {
+      const response = await callWebhook(integration, webhookRequest(integration));
+
+      expect(response.status).toBe(404);
+      await expect(organizationReviews()).resolves.toHaveLength(0);
+      await expect(organizationWebhookEvents()).resolves.toHaveLength(0);
+      expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, organization.id));
+    }
+  });
+
   it('acknowledges an unselected repository without persistence or provider access', async () => {
     const integration = await insertIntegrationAndConfig([OTHER_REPOSITORY_UUID]);
 

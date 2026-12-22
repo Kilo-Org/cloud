@@ -1,4 +1,6 @@
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_CASE_ADMIT_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -17,6 +19,7 @@ import {
   routeFamily,
   type RouteFamily,
 } from './auth';
+import type * as AuthModule from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
 import { stsBinding } from './test-support/sts-bundle';
@@ -359,12 +362,14 @@ describe('the admin routes', () => {
     );
     expect(response.status).toBe(200);
     const text = await response.text();
-    expect(JSON.parse(text)).toEqual({
+    const metadata = JSON.parse(text);
+    expect(metadata).toEqual({
       resource: 'https://auto-routing-benchmark.kiloapps.io',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
+    expect(metadata.resource).toBe(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN);
     expect(text).not.toContain(secret);
     expect(secretReads()).toBe(0);
   });
@@ -486,6 +491,64 @@ describe('STS token checks', () => {
 });
 
 describe('route table', () => {
+  it('lists each governed route once and classifies it by its manifest family', () => {
+    const routes = GOVERNED_ROUTES.map(route => `${route.method} ${route.path}`);
+    expect(new Set(routes).size).toBe(routes.length);
+    for (const route of GOVERNED_ROUTES) {
+      expect(routeFamily(route.method, route.path)).toBe(route.family);
+    }
+  });
+
+  it('keeps every governed route at its contracted method, path and family', () => {
+    const key = (route: { method: string; path: string }) => `${route.method} ${route.path}`;
+    expect([...GOVERNED_ROUTES].sort((a, b) => key(a).localeCompare(key(b)))).toEqual(
+      [
+        { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/config', family: 'adminRead' },
+        { method: 'GET', path: '/admin/paid-requests', family: 'adminRead' },
+        { method: 'GET', path: '/admin/paid-requests/progress', family: 'adminRead' },
+        { method: 'GET', path: '/admin/platform-measurements', family: 'adminRead' },
+        { method: 'GET', path: '/admin/registry', family: 'adminRead' },
+        { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/runs', family: 'adminRead' },
+        { method: 'GET', path: '/admin/runs/:runId/summaries', family: 'adminRead' },
+        { method: 'GET', path: '/admin/scheduler-config', family: 'adminRead' },
+        { method: 'POST', path: '/admin/alias-promotion', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/custom-router-benchmark', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/custom-router-blocked-models', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-epoch', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/custom-router-status', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-status-batch', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-table', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/custom-router-table-version', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/custom-routing-table', family: 'adminRead' },
+        { method: 'POST', path: '/admin/debug-cli', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/paid-requests/pause', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/paid-requests/routing-table', family: 'adminRead' },
+        { method: 'POST', path: '/admin/profiles/register', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/profiles/status', family: 'adminRead' },
+        { method: 'POST', path: '/admin/profiles/subscriptions', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
+        {
+          method: 'POST',
+          path: '/admin/registry/remeasure-prompt-transport',
+          family: 'adminWrite',
+        },
+        { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/requeue-immediate', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
+        { method: 'POST', path: '/internal/case-admit', family: 'caseAdmit' },
+        { method: 'POST', path: '/v1/eval/case', family: 'clientEval' },
+        { method: 'POST', path: '/v1/eval/plan', family: 'clientEval' },
+        { method: 'POST', path: '/v1/eval/result', family: 'clientEval' },
+        { method: 'PUT', path: '/admin/config', family: 'adminWrite' },
+        { method: 'PUT', path: '/admin/scheduler-config', family: 'adminWrite' },
+      ].sort((a, b) => key(a).localeCompare(key(b)))
+    );
+  });
+
   it('names every registered STS route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
@@ -502,6 +565,90 @@ describe('route table', () => {
       ),
     ].sort();
     expect(GOVERNED_ROUTES.map(r => `${r.method} ${r.path}`).sort()).toEqual(registered);
+  });
+
+  it('governs the benchmark admin read routes at their exact paths', () => {
+    expect(GOVERNED_ROUTES).toEqual(
+      expect.arrayContaining([
+        { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+      ])
+    );
+  });
+
+  it('registers admin routes from the canonical manifest', async () => {
+    const actual = await vi.importActual<typeof AuthModule>('./auth');
+    const manifest = {
+      ...actual.GOVERNED_ROUTE_TABLE,
+      runSummariesGet: {
+        ...actual.GOVERNED_ROUTE_TABLE.runSummariesGet,
+        path: '/admin/runs/:runId/manifest-summaries',
+      },
+    };
+    vi.doMock('./auth', () => ({
+      ...actual,
+      GOVERNED_ROUTE_TABLE: manifest,
+      GOVERNED_ROUTES: Object.values(manifest),
+    }));
+    try {
+      vi.resetModules();
+      const [{ GOVERNED_ROUTES: routes }, { registerAdminRoutes }] = await Promise.all([
+        import('./auth'),
+        import('./admin'),
+      ]);
+
+      expect(routes).toContainEqual({
+        method: 'GET',
+        path: '/admin/runs/:runId/manifest-summaries',
+        family: 'adminRead',
+      });
+
+      const app = new Hono<HonoEnv>();
+      registerAdminRoutes(app);
+      const registered = app.routes.map(route => `${route.method} ${route.path}`);
+      expect(registered).toContain('GET /admin/runs/:runId/manifest-summaries');
+      expect(registered).not.toContain('GET /admin/runs/:runId/summaries');
+    } finally {
+      vi.doUnmock('./auth');
+      vi.resetModules();
+    }
+  });
+
+  it('registers and governs the admin reads at the shared contract paths', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+      BENCHMARK_CLASSIFIER_WINNER_PATH: '/admin/shared-classifier-winner',
+    }));
+    try {
+      vi.resetModules();
+      const [{ GOVERNED_ROUTES: routes, routeFamily: family }, { registerAdminRoutes }] =
+        await Promise.all([import('./auth'), import('./admin')]);
+
+      expect(routes).toEqual(
+        expect.arrayContaining([
+          { method: 'GET', path: '/admin/shared-routing-table', family: 'routingTablesRead' },
+          { method: 'GET', path: '/admin/shared-classifier-winner', family: 'routingTablesRead' },
+        ])
+      );
+      expect(family('GET', '/admin/shared-routing-table')).toBe('routingTablesRead');
+      expect(family('GET', '/admin/shared-classifier-winner')).toBe('routingTablesRead');
+
+      const app = new Hono<HonoEnv>();
+      registerAdminRoutes(app);
+      expect(app.routes.map(route => `${route.method} ${route.path}`)).toEqual(
+        expect.arrayContaining([
+          'GET /admin/shared-routing-table',
+          'GET /admin/shared-classifier-winner',
+        ])
+      );
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
   });
 });
 

@@ -374,4 +374,32 @@ describe('extractSessionPrLink', () => {
       extractSessionPrLink(prLinkItem({ platform: 'github', prUrl: 'https://x', prNumber: 0 }))
     ).toBeUndefined();
   });
+
+  it('drops an invalid set with a prNumber above the PostgreSQL int4 range', () => {
+    expect(
+      extractSessionPrLink(
+        prLinkItem({ platform: 'github', prUrl: 'https://x', prNumber: 2_147_483_648 })
+      )
+    ).toBeUndefined();
+  });
+
+  it('treats over-limit head evidence as absent rather than dropping the link', () => {
+    expect(
+      extractSessionPrLink(
+        prLinkItem({
+          platform: 'github',
+          prUrl: 'https://github.com/acme/widgets/pull/42',
+          prNumber: 42,
+          headRef: 'r'.repeat(257),
+          headSha: 's'.repeat(65),
+        })
+      )
+    ).toEqual({
+      prPlatform: 'github',
+      prUrl: 'https://github.com/acme/widgets/pull/42',
+      prNumber: '42',
+      prHeadRef: null,
+      prHeadSha: null,
+    });
+  });
 });

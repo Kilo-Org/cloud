@@ -23,6 +23,7 @@ import {
 import {
   deleteClientCaseUpload,
   ensureClientProfile,
+  getClientRoutingCaseResults,
   listOwnerClientProfiles,
   materializeOwnerClientProfiles,
   refreshClientProfileRollup,
@@ -507,6 +508,17 @@ describe('client eval (real SQLite)', () => {
     await materializeOwnerClientProfiles(counted.db, context, 'efficient');
     expect(counted.rowsRead()).toBe(45);
     expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('reports an empty-output upload as an error in rollups and routing results', async () => {
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 0, output: '' }), deps)
+    ).toEqual({ score: 0 });
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(profile).toMatchObject({ status: 'pending', results: 1, errors: 1 });
+    const results = await getClientRoutingCaseResults(db, profile ? [profile] : []);
+    const result = results[0]?.results.find(r => r.caseId === exactCase.id && r.rep === 0);
+    expect(result?.error).toBe('empty output');
   });
 
   it('scores a failed run zero without grading', async () => {
@@ -1156,6 +1168,7 @@ describe('rollUpClientCases', () => {
     grader_cost_usd: 0,
     uploaded_at: '',
     revision: 1,
+    ran: false,
   });
 
   it('fails a profile only once every planned case failed', () => {
@@ -1170,10 +1183,17 @@ describe('rollUpClientCases', () => {
     expect(
       rollUpClientCases(
         profile,
-        [failedCase('a'), { ...failedCase('b'), timed_out: false, exit_code: 0 }],
+        [failedCase('a'), { ...failedCase('b'), timed_out: false, exit_code: 0, ran: true }],
         2
       )
     ).toMatchObject({ status: 'ready' });
+    expect(
+      rollUpClientCases(
+        profile,
+        [{ ...failedCase('a'), timed_out: false, exit_code: 0, ran: false }],
+        2
+      )
+    ).toMatchObject({ status: 'pending', errors: 1 });
   });
 
   it('computes rounded accuracy, cost, and p50/p95 latencies', () => {
@@ -1181,6 +1201,7 @@ describe('rollUpClientCases', () => {
       ...failedCase(`c${i}`),
       timed_out: false,
       exit_code: 0,
+      ran: true,
       score: i < 7 ? 1 : 0,
       cost_usd: 0.00001234,
       duration_ms: (i + 1) * 100,

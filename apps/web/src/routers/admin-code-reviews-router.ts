@@ -15,6 +15,7 @@ import {
   staleRunningCodeReviewCutoffSql,
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS } from '@kilocode/worker-utils/cloud-agent-next-client';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
   organizationActionTarget,
@@ -96,7 +97,7 @@ const excludeModelNotFoundAttempt = sql`COALESCE(${cloud_agent_code_review_attem
  */
 const TERMINAL_REASON_LABELS: Record<string, string> = {
   github_installation_required: 'Action Required',
-  github_ip_allow_list: 'Action Required',
+  [GITHUB_IP_ALLOW_LIST_ERROR]: 'Action Required',
   gitlab_project_access_required: 'Action Required',
   byok_invalid_key: 'Action Required',
   selected_model_unavailable: 'Action Required',

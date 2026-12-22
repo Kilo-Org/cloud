@@ -15,9 +15,11 @@ import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/
 import {
   connectTicketQuerySchema,
   RequestDeadlineError,
+  WEBSOCKET_PROTOCOL,
   withDeadline,
 } from '@kilocode/event-service';
 import {
+  classifyDurableObjectFailure,
   extractBearerToken,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
@@ -48,7 +50,6 @@ export { ConnectionTicketDO } from './do/connection-ticket-do';
 type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
 
 const app = new Hono<{ Bindings: Bindings }>();
-const ACCEPTED_WEBSOCKET_PROTOCOL = 'kilo.events.v1';
 const CONNECTION_TICKET_TTL_MS = 30_000;
 const UNAVAILABLE_RETRY_AFTER_SECONDS = '5';
 
@@ -95,44 +96,28 @@ type TicketMintResult =
   | { outcome: 'refused'; response: Response; stage: TicketMintStage }
   | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
 
-const DO_OVERLOADED_PREFIX = 'Durable Object is overloaded.';
-const DO_ACCOUNT_OVERLOAD_PREFIX = 'Your account is generating too much load on Durable Objects.';
-const DO_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
-const DO_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
-const DO_RESET_PREFIXES = [
-  'Durable Object reset because its code was updated',
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  "Durable Object's isolate exceeded its memory limit",
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long.',
-];
-
 /** A fixed label for a transient DO failure, never the raw platform text. */
 function durableObjectFailureReason(error: unknown): DurableObjectFailureReason {
   if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
-  const message =
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string'
-      ? error.message
-      : '';
-  if (message.startsWith(DO_INTERNAL_ERROR_PREFIX)) return 'do_internal_error';
-  if (
-    (typeof error === 'object' &&
-      error !== null &&
-      'overloaded' in error &&
-      error.overloaded === true) ||
-    message.startsWith(DO_OVERLOADED_PREFIX) ||
-    message.startsWith(DO_ACCOUNT_OVERLOAD_PREFIX)
-  ) {
-    return 'do_overloaded';
+  switch (classifyDurableObjectFailure(error)) {
+    case 'deadline_exceeded':
+      return 'deadline_exceeded';
+    case 'internal_error':
+      return 'do_internal_error';
+    case 'overloaded':
+    case 'overloaded_queued_requests':
+    case 'overloaded_queued_bytes':
+    case 'overloaded_queue_timeout':
+    case 'overloaded_object_rate':
+    case 'overloaded_account_rate':
+      return 'do_overloaded';
+    case 'connection_lost':
+      return 'do_connection_lost';
+    case 'reset':
+      return 'do_reset';
+    default:
+      return 'do_retryable';
   }
-  if (message === DO_CONNECTION_LOST_MESSAGE) return 'do_connection_lost';
-  if (DO_RESET_PREFIXES.some(prefix => message.startsWith(prefix))) return 'do_reset';
-  return 'do_retryable';
 }
 
 /**
@@ -287,7 +272,7 @@ app.get('/.well-known/oauth-protected-resource', c =>
 function acceptsWebSocketProtocol(header: string | undefined): boolean {
   if (!header) return false;
   for (const raw of header.split(',')) {
-    if (raw.trim() === ACCEPTED_WEBSOCKET_PROTOCOL) return true;
+    if (raw.trim() === WEBSOCKET_PROTOCOL) return true;
   }
   return false;
 }
@@ -687,7 +672,7 @@ app.get('/connect', async c => {
   const upstreamHeaders = new Headers(c.req.raw.headers);
   setUtsSocketHeaders(upstreamHeaders, utsSession);
   if (shouldEchoProtocol) {
-    upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+    upstreamHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   } else {
     upstreamHeaders.delete('Sec-WebSocket-Protocol');
   }
@@ -717,7 +702,7 @@ app.get('/connect', async c => {
 
   const responseHeaders = new Headers(response.headers);
   if (shouldEchoProtocol && response.status === 101) {
-    responseHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+    responseHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   }
   return new Response(response.body, {
     status: response.status,

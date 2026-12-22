@@ -451,6 +451,45 @@ describe('saveSpendAlertSettings', () => {
     expect(stored.rules.filter(rule => rule.kind === 'threshold')).toHaveLength(1);
     expect(stored.rules.filter(rule => rule.kind === 'anomaly')).toHaveLength(1);
   });
+
+  it('canonicalizes organization UUID casing in settings reads and writes', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Spend alert settings casing org', user.id);
+    const canonicalId = organization.id.toLowerCase();
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 150 }),
+    ];
+
+    try {
+      const upperScope = {
+        type: 'organization',
+        organizationId: organization.id.toUpperCase(),
+      } as const;
+      await saveSpendAlertSettings(db, upperScope, { enabled: true, rules });
+      const mixedId = organization.id
+        .split('')
+        .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+        .join('');
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: mixedId },
+        { enabled: false, rules }
+      );
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, canonicalId));
+      expect(rows).toEqual([{ scopeKey: `org:${canonicalId}` }]);
+
+      const stored = await readSpendAlertSettings(db, upperScope);
+      expect(stored.scopeKey).toBe(`org:${canonicalId}`);
+      expect(stored.enabled).toBe(false);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
+  });
 });
 
 describe('authorizedBillingContacts', () => {

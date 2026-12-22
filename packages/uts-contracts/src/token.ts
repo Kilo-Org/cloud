@@ -1,4 +1,10 @@
 import {
+  ACCESS_TOKEN_TYPE,
+  DpopConfirmationSchema,
+  NumericDateSchema as StsNumericDateSchema,
+  StrictActorSchema,
+} from '@kilocode/sts-contracts';
+import {
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
@@ -25,14 +31,24 @@ import { UtsTokenKidSchema } from './jwks';
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
 
+/** The shortest lifetime a bot-token policy or mint may set. */
+export const UTS_BOT_TOKEN_MIN_LIFETIME_SECONDS = 60;
+
 /** A bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+
+/** The one lifetime contract shared by bot-token policies and store mint validation. */
+export const UtsBotTokenLifetimeSchema = z
+  .number()
+  .int()
+  .min(UTS_BOT_TOKEN_MIN_LIFETIME_SECONDS)
+  .max(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
 
 /** Design 5.3: one token call mints up to 8 access tokens, each with one audience and one scope. */
 export const UTS_MAX_TOKENS_PER_CALL = 8;
 
 /** The JWS `typ` of every UTS access token (RFC 9068, section 2.1). */
-export const UTS_ACCESS_TOKEN_TYPE = 'at+jwt';
+export const UTS_ACCESS_TOKEN_TYPE = ACCESS_TOKEN_TYPE;
 
 /** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
 export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
@@ -75,17 +91,8 @@ export function audienceOfScope(scope: string): string {
   return scope.slice(0, scope.indexOf(':'));
 }
 
-/** RFC 8693 `act`: one entry per delegation hop, the outermost entry is the current actor. */
-type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
-const ActorSchema: z.ZodType<Actor> = z.strictObject({
-  sub: z.string().min(1),
-  client_id: z.string().min(1).optional(),
-  get act() {
-    return ActorSchema.optional();
-  },
-});
-
-const NumericDateSchema = z.number().int().positive();
+/** UTS numeric dates are whole positive seconds, tighter than the shared non-negative date. */
+const NumericDateSchema = StsNumericDateSchema.positive();
 
 /** The claims `isValidRuntimeDelegationClaim` reads. */
 type RuntimeDelegationClaims = {
@@ -159,7 +166,7 @@ const UtsAccessTokenClaimShape = {
    * admission checks, which match it against the credential's `org` authority.
    */
   sso_org: z.string().min(1).max(255).optional(),
-  act: ActorSchema.optional(),
+  act: StrictActorSchema.optional(),
   req: z.string().min(1).optional(),
   sid: z.uuid().optional(),
   /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
@@ -202,6 +209,8 @@ const UtsAccessTokenClaimShape = {
    * answers a lower or unknown one with the RFC 9470 challenge.
    */
   acr: z.string().min(1).max(255).optional(),
+  /** RFC 9449 section 6.1 sender-constrained DPoP key thumbprint (`cnf.jkt`). */
+  cnf: DpopConfirmationSchema.optional(),
   env: UtsEnvironmentSchema,
   bot_user: z.literal(true).optional(),
   sandbox_grant: z.literal(true).optional(),

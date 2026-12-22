@@ -7,6 +7,7 @@ import {
   CLASSIFIER_WINNER_KV_KEY,
   routingTableKvKey,
   AUTO_ROUTERS,
+  BenchmarkKindSchema,
   BenchmarkRunPurposeSchema,
   type AutoRouter,
   type BenchmarkIdentity,
@@ -29,6 +30,7 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
+import { currentProfileContextFromConfig } from './profiles';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
 import caseComplexity from './datasets/case-complexity.json';
 import type { RunModelRow, RunRow } from './db';
@@ -66,6 +68,7 @@ import {
   releaseDeciderGrading,
   getLatestSummariesByModel,
   getQueueRunOccupancy,
+  queueRunAdmissionBlocked,
   getRunningRun,
   getRunWithModels,
   getLatestRoutingTable,
@@ -155,13 +158,14 @@ import {
   buildRoutingTable,
   computeRegistryRoutingTableVersion,
   filterSummariesByProvenance,
+  routingTablePolicyKnobs,
 } from './routing-table-builder';
 import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
   addPriorAttempt,
   type AttemptUsage,
-  BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
+  BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
@@ -181,6 +185,7 @@ import {
   warmUpCliContainer,
   type PaidLaunchExecutionKey,
 } from './cli-runner';
+import { hasMeasuringRun, liveBenchmarkRunSql, unrankedReadyProfileSql } from './profile-readiness';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
   benchmarkPairUnavailability,
@@ -195,6 +200,7 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   isValidNewCaseResult,
   settleProfileRunAttempts,
@@ -313,7 +319,7 @@ export type BenchmarkJobMessage = {
 
 export const BenchmarkJobMessageSchema = z.object({
   runId: z.string().min(1),
-  kind: z.enum(['classifier', 'decider']),
+  kind: BenchmarkKindSchema,
   model: z.string().min(1),
   variant: z.string().trim().min(1).nullable().optional(),
   caseIds: z.array(z.string().min(1)).optional(),
@@ -461,8 +467,6 @@ export async function failRunAndDrain(
   for (const router of AUTO_ROUTERS) await drainQueues(env, 'both', undefined, router, { ctx });
 }
 
-const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
-
 // Fails any run still 'running' past the stale threshold (queue retries
 // exhausted / dead-lettered). Called before starting a run and by the
 // per-minute cron, so a wedged run is recovered without depending on a new run
@@ -475,7 +479,7 @@ const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
 // they do not stay stuck in `running`.
 export async function sweepStaleRuns(env: Env, ctx?: SecretsExecutionContext): Promise<string[]> {
   const db = env.BENCH_DB;
-  const olderThanIso = new Date(Date.now() - STALE_RUN_MAX_AGE_MS).toISOString();
+  const olderThanIso = settledPendingRecoveryCutoffIso(Date.now());
   // Capture ids before the bulk status flip so profile claims can be settled.
   const stale = await listStaleRunningDeciderRuns(db, olderThanIso).catch(
     () => [] as Array<{ id: string; purpose: BenchmarkRunPurpose }>
@@ -675,15 +679,7 @@ export async function syncPlatformRegistry(
     { fetchImpl, ctx }
   );
   const desired = snapshotPairs(snapshot);
-  await syncPlatformRegistryRows(
-    env.BENCH_DB,
-    {
-      router,
-      engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    },
-    desired
-  );
+  await syncPlatformRegistryRows(env.BENCH_DB, currentProfileContextFromConfig(config), desired);
   return { desiredEntries: desired.length };
 }
 
@@ -728,11 +724,7 @@ export async function publishPlatformRoutingTable(
     return null;
   }
 
-  const current = {
-    router,
-    engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-  };
+  const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
   const snapshot = await servingSubscriptionSnapshot(
     env.BENCH_DB,
@@ -1041,21 +1033,12 @@ export async function publishPlatformRoutingTable(
     reasoningEffort: null,
   }));
   const policy = resolveEffectivePolicy(config);
-  const minAccuracy = Math.min(
-    1,
-    policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-  );
+  const policyKnobs = routingTablePolicyKnobs(config, router);
   const table = buildRoutingTable({
     version: generatedAt,
     generatedAt,
-    minAccuracy,
-    accuracyNoiseBand: policy.accuracyNoiseBand,
     accuracyShrinkK: policy.accuracyShrinkK,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    ...policyKnobs,
     prices,
     deciderModels,
     summaries: tableSummaries,
@@ -1069,17 +1052,9 @@ export async function publishPlatformRoutingTable(
   table.version = `${computeRegistryRoutingTableVersion(
     readyEntries.map(r => ({ runId: r.runId, model: r.entry.model, variant: r.entry.variant })),
     {
-      router,
       engineIdentity: current.engineIdentity,
-      accuracyNoiseBand: policy.accuracyNoiseBand,
       accuracyShrinkK: policy.accuracyShrinkK,
-      frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-      minAccuracy,
-      switchCostFactor: policy.switchCostFactor,
-      bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-      productionTokenProfile: policy.productionTokenProfile,
-      switchHorizonTurns: policy.switchHorizonTurns,
-      lowConfidenceThreshold: policy.lowConfidenceThreshold,
+      ...policyKnobs,
       prices,
       summaries: tableSummaries,
       effortByComplexity: table.effortByComplexity,
@@ -1688,7 +1663,7 @@ export async function drainQueue(
   // copies and chunk creation) stays serial. insertRun enforces this atomically;
   // this read skips the claim and catalog work while the queue cannot admit a run.
   const occupancy = await getQueueRunOccupancy(env.BENCH_DB, router, queue);
-  if (occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE) {
+  if (queueRunAdmissionBlocked(occupancy)) {
     options.skipped?.push('active_run');
     logQueueDrainSkipped(router, queue, occupancy);
     return null;
@@ -1698,11 +1673,9 @@ export async function drainQueue(
   if (queue === 'platform' && !options.skipPlatformSync)
     await syncPlatformRegistry(env, fetch, router, options.ctx);
 
-  const engineIdentity = computeEngineIdentity('decider', router);
-  const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
   const maxEntries = 100;
 
-  const current = { router, engineIdentity, repetitions, requestedAfter: cutoverAt };
+  const current = { ...currentProfileContextFromConfig(config), requestedAfter: cutoverAt };
   const pending = await listPendingCurrentProfiles(env.BENCH_DB, current, queue);
   const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue);
   if (pending.length === 0 && remeasures.length === 0) {
@@ -2442,16 +2415,6 @@ const LANE_FAILURE_CLASS_BY_WAIT_REASON = {
 export const PROFILE_MODEL_UNAVAILABLE_FAILURE_REASON =
   'Exact benchmark model or variant is unavailable to the benchmark CLI; retry after availability is restored.';
 
-/**
- * The trusted Worker stop a container may post back. Declared here because zod drops unknown
- * keys: without it the posted stop never reaches `parseContainerRunResponse`, the callback gate
- * is dead code, and a pre-admission stop would be persisted as gradeable pending output.
- */
-const ContainerStopSchema = z.object({
-  reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
-  status: z.number().int(),
-});
-
 const ContainerCaseResultSchema = z.object({
   execution: z.object({
     runId: z.string(),
@@ -2482,7 +2445,8 @@ const ContainerCaseResultSchema = z.object({
         stdoutLines: z.array(z.string()),
         stderrTail: z.string(),
         timedOut: z.boolean().optional(),
-        stop: ContainerStopSchema.optional(),
+        inferenceAttempted: z.boolean().optional(),
+        stop: BenchmarkCaseStopSchema.optional(),
       }),
     }),
     z.object({ kind: z.literal('not_started') }),
@@ -2499,7 +2463,8 @@ const ContainerCaseResultSchema = z.object({
           stdoutLines: z.array(z.string()),
           stderrTail: z.string(),
           timedOut: z.boolean().optional(),
-          stop: ContainerStopSchema.optional(),
+          inferenceAttempted: z.boolean().optional(),
+          stop: BenchmarkCaseStopSchema.optional(),
         })
         .optional(),
     }),
@@ -6195,7 +6160,7 @@ function reopenUnrankedReadyPairStatements(
         `UPDATE benchmark_profiles
         SET status = 'pending', run_id = NULL, completed_at = NULL, updated_at = ?1
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
-          AND status = 'ready' AND (run_id IS NULL OR run_id = '')
+          AND ${unrankedReadyProfileSql('benchmark_profiles')}
           AND variant IN (SELECT value FROM json_each(?6))`
       )
       .bind(
@@ -6257,19 +6222,15 @@ function reopenRetryableFailedPairStatements(
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_runs AS owner_run
             WHERE owner_run.id = benchmark_profiles.run_id
-              AND owner_run.status = 'running'
+              AND ${liveBenchmarkRunSql('owner_run')}
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM scheduler_chunks AS live_chunk
-            JOIN benchmark_runs AS live_run ON live_run.id = live_chunk.run_id
-            WHERE live_run.router = benchmark_profiles.router
-              AND live_run.kind = 'decider'
-              AND live_run.engine_identity = benchmark_profiles.engine_identity
-              AND live_run.repetitions = benchmark_profiles.repetitions
-              AND live_chunk.model = benchmark_profiles.model
-              AND live_chunk.variant = benchmark_profiles.variant
-              AND live_chunk.status IN ('queued', 'active')
-          )`
+          AND NOT ${liveBenchmarkChunksExistSql({
+            router: 'benchmark_profiles.router',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            repetitions: 'benchmark_profiles.repetitions',
+          })}`
       )
       .bind(
         nowIso,
@@ -6349,7 +6310,8 @@ export async function startPaidRequestRun(
   if (!config) throw new BenchmarkRunConfigError('benchmark config not set');
   const policy = resolveEffectivePolicy(config);
   const identity = resolveRunIdentity(config);
-  const engineIdentity = computeEngineIdentity('decider', router);
+  const current = currentProfileContextFromConfig(config);
+  const engineIdentity = current.engineIdentity;
   if (request.engine_identity !== engineIdentity) {
     throw new BenchmarkPaidPlanError(
       'Paid benchmark request was quoted for a different engine identity.'
@@ -6373,9 +6335,9 @@ export async function startPaidRequestRun(
   if (!frozenPlan.success) {
     throw new BenchmarkPaidPlanError('Paid benchmark request has no readable frozen plan.');
   }
-  if (frozenPlan.data.repetitions !== policy.deciderRepetitions) {
+  if (frozenPlan.data.repetitions !== current.repetitions) {
     throw new BenchmarkPaidPlanError(
-      `Paid benchmark request was confirmed for ${frozenPlan.data.repetitions} repetitions but the engine now runs ${policy.deciderRepetitions}.`
+      `Paid benchmark request was confirmed for ${frozenPlan.data.repetitions} repetitions but the engine now runs ${current.repetitions}.`
     );
   }
   if (frozenPlan.data.engineIdentity !== engineIdentity) {
@@ -6423,7 +6385,6 @@ export async function startPaidRequestRun(
     ]);
     return { runId: null, claimed: 0, skipped: ['nothing_left'] };
   }
-  const current = { router, engineIdentity, repetitions: policy.deciderRepetitions };
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, entries);
   // Serving evidence is a ready row that names a real measuring run, the same rule the quote
   // and the alias promotion use: a `ready` row with no (or empty) `run_id` ranks nothing and
@@ -6432,7 +6393,7 @@ export async function startPaidRequestRun(
   // through the same helper, or a default-variant pair never matches its own registry row.
   const readyKeys = new Set(
     readyRows
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
   const entryKey = (entry: { model: string; variant: string | null }) =>
@@ -6456,7 +6417,7 @@ export async function startPaidRequestRun(
         requestId: request.id,
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         model: pair.model,
         variant: pair.variant,
         recount: false,
@@ -6475,7 +6436,7 @@ export async function startPaidRequestRun(
         pairs: readyPairs,
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
       }),
     ]);
     const liveRows = (results[livePairResultIndex]?.results ?? []) as Array<{
@@ -6544,7 +6505,7 @@ export async function startPaidRequestRun(
       readPlatformRequestedPairs(env.BENCH_DB, {
         router,
         engineIdentity,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         pairs: coveredEntries,
       }),
       readCoveredPairsNeedingOwnership(env.BENCH_DB, {
@@ -6567,7 +6528,7 @@ export async function startPaidRequestRun(
           runId,
           router,
           engineIdentity,
-          repetitions: policy.deciderRepetitions,
+          repetitions: current.repetitions,
           pairs: coverageLost.map(entry => ({
             model: entry.model,
             variant: variantToStorage(entry.variant),
@@ -6616,13 +6577,13 @@ export async function startPaidRequestRun(
     ...enrollPaidPairStatements(env.BENCH_DB, {
       router,
       engineIdentity,
-      repetitions: policy.deciderRepetitions,
+      repetitions: current.repetitions,
       entries: measured,
       requestedAt: request.activated_at ?? request.created_at,
     }),
     ...reopenUnrankedReadyPairStatements(
       env.BENCH_DB,
-      { router, engineIdentity, repetitions: policy.deciderRepetitions },
+      current,
       measured,
       request.activated_at ?? request.created_at
     ),
@@ -6631,7 +6592,7 @@ export async function startPaidRequestRun(
     // reopens. The row keeps its failure counters, so the permanent-failure budget is unchanged.
     ...reopenRetryableFailedPairStatements(
       env.BENCH_DB,
-      { router, engineIdentity, repetitions: policy.deciderRepetitions },
+      current,
       measured,
       request.activated_at ?? request.created_at
     ),
@@ -6686,7 +6647,7 @@ export async function startPaidRequestRun(
           runId,
           router,
           engineIdentity,
-          repetitions: policy.deciderRepetitions,
+          repetitions: current.repetitions,
           pairs: unclaimed.map(entry => ({
             model: entry.model,
             variant: variantToStorage(entry.variant),
@@ -6735,7 +6696,7 @@ export async function startPaidRequestRun(
         max_concurrency: 0,
         benchmark_user_id: identity.benchmarkUserId,
         benchmark_org_id: identity.benchmarkOrgId,
-        repetitions: policy.deciderRepetitions,
+        repetitions: current.repetitions,
         classifier_max_p95_latency_ms: null,
         engine_identity: engineIdentity,
         measurement_revision: ACTIVE_MEASUREMENT_REVISION,

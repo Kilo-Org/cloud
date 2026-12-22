@@ -1,14 +1,37 @@
-import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
+import { TRPCError } from '@trpc/server';
+import { sql } from 'drizzle-orm';
+import type {
+  ProfileDatabase,
+  ProfileOwner,
+  ProfileTransaction,
+  RepositoryPlatform,
+} from './types';
 import {
+  countRepoAllocations,
   deleteContextAllocation,
   deleteRepoAllocation,
   selectAllocationCandidates,
   selectAllocationSettings,
+  selectRepoAllocation,
   upsertContextAllocation,
   upsertRepoAllocation,
   type SandboxAllocationSettingRow,
 } from './sandbox-allocation-settings-db';
+import { withProfileTransaction } from './database';
 import { canonicalRepoFullName } from './repo-binding-db';
+
+export const MAX_OWNER_REPO_SANDBOX_ALLOCATIONS = 500;
+
+async function lockOwnerRepoAllocationWrites(
+  db: ProfileTransaction,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `cloud-agent-sandbox-allocation:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
+}
 
 export type RepositoryAllocationSetting = {
   repositoryFullName: string;
@@ -97,6 +120,16 @@ export async function clearContextSandboxAllocation(
   await deleteContextAllocation(db, owner);
 }
 
+export async function getRepoSandboxAllocation(
+  db: ProfileDatabase,
+  owner: ProfileOwner,
+  repoFullName: string,
+  platform: RepositoryPlatform
+): Promise<string | null> {
+  const row = await selectRepoAllocation(db, owner, canonicalRepoFullName(repoFullName), platform);
+  return row?.allocation ?? null;
+}
+
 export async function setRepoSandboxAllocation(
   db: ProfileDatabase,
   owner: ProfileOwner,
@@ -104,7 +137,21 @@ export async function setRepoSandboxAllocation(
   platform: RepositoryPlatform,
   allocation: string
 ): Promise<void> {
-  await upsertRepoAllocation(db, owner, canonicalRepoFullName(repoFullName), platform, allocation);
+  const canonicalFullName = canonicalRepoFullName(repoFullName);
+  await withProfileTransaction(db, async tx => {
+    await lockOwnerRepoAllocationWrites(tx, owner);
+    const existing = await selectRepoAllocation(tx, owner, canonicalFullName, platform);
+    if (!existing) {
+      const repoCount = await countRepoAllocations(tx, owner);
+      if (repoCount >= MAX_OWNER_REPO_SANDBOX_ALLOCATIONS) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: `Repository sandbox allocations are limited to ${MAX_OWNER_REPO_SANDBOX_ALLOCATIONS} per user or organization`,
+        });
+      }
+    }
+    await upsertRepoAllocation(tx, owner, canonicalFullName, platform, allocation);
+  });
 }
 
 export async function clearRepoSandboxAllocation(

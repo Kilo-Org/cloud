@@ -39,6 +39,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
@@ -952,7 +953,7 @@ async function createOwnershipRow(
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,
       profileId: source.ownership.profileId ?? undefined,
-      title: options.title ?? `New session - ${new Date().toISOString()}`,
+      title: options.title ?? formatDefaultSessionTitle(),
       gitUrl: source.ownership.gitUrl ?? canonicalRepositoryUrl(source.repository),
       ...(cloneFromKiloSessionId ? { cloneFromKiloSessionId } : {}),
     });
@@ -1798,7 +1799,8 @@ function isNonRetryableInitialTurnFailure(error: unknown): boolean {
 
 async function discardUnadmittedSibling(
   ctx: TRPCContext,
-  progress: OperationProgress
+  progress: OperationProgress,
+  organizationId: string | undefined
 ): Promise<void> {
   const startedAt = Date.now();
   try {
@@ -1807,6 +1809,7 @@ async function discardUnadmittedSibling(
       workspaceId: progress.worktreeId,
       sessionId: progress.kiloSessionId,
       cloudAgentSessionId: progress.cloudAgentSessionId,
+      ...(organizationId ? { organizationId } : {}),
     });
   } catch (error) {
     // Keep the only remaining root instead of leaving the workspace rootless.
@@ -1992,7 +1995,11 @@ const createHostedWorkspaceSessionHandler = protectedProcedure
         );
       } catch (error) {
         if (isNonRetryableInitialTurnFailure(error)) {
-          await discardUnadmittedSibling(ctx, progress).catch(() => undefined);
+          await discardUnadmittedSibling(
+            ctx,
+            progress,
+            source.ownership.organizationId ?? undefined
+          ).catch(() => undefined);
           await settleOperation(db, {
             rowId,
             status: 'failed',
@@ -2160,7 +2167,11 @@ export async function createWorkspaceCallbackSession(input: {
       );
     } catch (error) {
       if (isNonRetryableInitialTurnFailure(error)) {
-        await discardUnadmittedSibling(ctx, progress).catch(() => undefined);
+        await discardUnadmittedSibling(
+          ctx,
+          progress,
+          source.ownership.organizationId ?? undefined
+        ).catch(() => undefined);
         await settleOperation(db, {
           rowId,
           status: 'failed',

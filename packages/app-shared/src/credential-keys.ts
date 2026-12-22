@@ -81,7 +81,7 @@ const TOKEN_START_EXCLUDED_WORDS: Record<string, true> = { pass: true, key: true
 export function splitCredentialKeyTokens(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter(token => token.length > 0);

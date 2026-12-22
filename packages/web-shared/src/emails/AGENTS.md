@@ -105,15 +105,11 @@ Every template must include this branding footer below the content table:
 | `balanceAlert.html` | `minimum_balance`, `organization_url`, `year` | `16` |
 | `autoTopUpFailed.html` | `reason`, `credits_url`, `year` | `17` |
 | `codeReviewDisabled.html` | `reason`, `recovery_url`, `recovery_label`, `support_email` (populated by `renderTemplate`), `year` | — |
-| `ossInviteNewUser.html` | `tier_name`, `seats`, `seat_value`, `credits_section`, `accept_invite_url`, `integrations_url`, `code_reviews_url`, `year` | `18` |
-| `ossInviteExistingUser.html` | `tier_name`, `seats`, `seat_value`, `credits_section`, `organization_url`, `integrations_url`, `code_reviews_url`, `year` | `19` |
-| `ossExistingOrgProvisioned.html` | `tier_name`, `seats`, `seat_value`, `credits_section`, `organization_url`, `integrations_url`, `code_reviews_url`, `year` | `20` |
+| `ossSponsorship.html` | shared layout for `ossInviteNewUser` (Customer.io `18`), `ossInviteExistingUser` (`19`), and `ossExistingOrgProvisioned` (`20`): `tier_name`, `seats`, `seat_value`, `credits_section`, `cta_url` (mapped from `accept_invite_url` for new-user invites and `organization_url` otherwise), `cta_intro`, `cta_label`, `integrations_url`, `code_reviews_url`, `year`, plus per-name `sponsorship_lead` | `18`, `19`, `20` |
 | `deployFailed.html` | `deployment_name`, `deployment_url`, `repository`, `year` | `21` |
 | `clawTrialEndingSoon.html` | `days_remaining`, `claw_url`, `year` | `22` |
 | `clawTrialExpiresTomorrow.html` | `claw_url`, `year` | `23` |
-| `clawSuspendedTrial.html` | `destruction_date`, `claw_url`, `year` | `24` |
-| `clawSuspendedSubscription.html` | `destruction_date`, `claw_url`, `year` | `25` |
-| `clawSuspendedPayment.html` | `destruction_date`, `claw_url`, `year` | `26` |
+| `clawSuspended.html` | shared layout for `clawSuspendedTrial` (`24`), `clawSuspendedSubscription` (`25`), and `clawSuspendedPayment` (`26`): `destruction_date`, `claw_url`, `year`, plus per-name `title`, `heading`, `intro`, `cta_label` | `24`, `25`, `26` |
 | `clawDestructionWarning.html` | `destruction_date`, `claw_url`, `instance_label`, `instance_id_short`, `year` | `27` |
 | `clawInstanceReady.html` | `claw_url`, `year` | — |
 | `clawInstanceDestroyed.html` | `claw_url`, `year` | `28` |
@@ -134,12 +130,10 @@ Every template must include this branding footer below the content table:
 | `kiloClawSubscriptionStarted.html` | `plan_name`, `price_usd`, `billing_period`, `next_billing_date`, `manage_url`, `year` | — |
 | `maintenanceNotice.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `affected_services_section`, `admin_message_section`, `year`. Both sections are escaped RawHtml built in `email.ts`; the window instants render in UTC. | — |
 | `maintenanceCancelled.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `year` | — |
-| `securityFindingNew.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `action_url`, `manage_notifications_url`, `year` | — |
-| `securityFindingSlaWarning.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |
-| `securityFindingSlaBreach.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |
+| `securityFinding.html` | shared layout for `securityFindingNew`, `securityFindingSlaWarning`, and `securityFindingSlaBreach`: `finding_title`, `finding_description`, `finding_details`, `action_url`, `manage_notifications_url`, `year`, plus per-name `heading` and `intro` built from `severity` and `repository_name` | — |
 | `recommendationsDigest.html` | `organization_name`, `adopted_summary`, `open_count`, `recommendations_section`, `dashboard_url`, `year` | — |
 | `spendAlert.html` | `scope_name`, `kind_label`, `amount_usd`, `threshold_usd`, `spend_url`, `cta_label`, `year`. One email per authorized billing contact; the single CTA opens that scope's spend view (`/usage` for a personal scope, `/organizations/<id>/usage-details` for an organization). | — |
 | `kiloPassOrgBlocked.html` | `organization_name`, `manage_url`, `year` | — |
-| `autoRoutingPoolConverted.html` | `pool_owner`, `router_name`, `model_id`, `manage_url`, `year`. ADR 0005 cutover notice: the owner's saved Efficient pool became a custom router. `manage_url` is `/profile` for a user and `/organizations/<id>/providers-and-models` for an organization. | — |
+| `autoRoutingPoolNotice.html` | `routers`, `cutover_at`, `year`. Auto-routing pool cutover notice: the owner's customized Auto Efficient model pool has its own model ID. `routers` is RawHtml built in `auto-routing-pool-notice-email.ts`: a list of saved pools, each with an escaped label (`Your personal pool` or the organization name), its escaped model ID, and a Manage link to `/profile` for a personal pool or `/organizations/<id>/providers-and-models` for an organization pool. `cutover_at` is the cutover instant formatted in UTC. | — |
 
 Security-notice variables, shared by every account-security notice above and built by `securityNoticeVars()` in `email.ts`: `change_details` (rendered HTML: for the owner's own action the time, IP address, location and browser; for an action by Kilo support the time and "Done by: Kilo support", never the staff member's address, location or browser), `connected_accounts_link` and `profile_link` (rendered HTML anchors; navigation only, never a link that changes state), `support_email` (populated by `renderTemplate`), `email`, `year`.

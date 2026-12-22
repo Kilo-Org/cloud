@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
   cloudAgentSessionIdSchema,
@@ -10,7 +11,12 @@ import {
   workspaceAnchorSessionId,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
-import { AttachmentsSchema } from './cloud-agent-attachments';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+} from './cloud-agent-attachments';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from './kilo-token-version';
 import {
@@ -185,7 +191,7 @@ const scopedPrepareSessionSchema = z
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),
     model: z.string().min(1).max(200),
-    mode: z.enum(['code', 'plan', 'debug', 'orchestrator', 'ask', 'build', 'architect']),
+    mode: z.enum(DIRECT_CLOUD_AGENT_MODES),
     prompt: cloudAgentPromptSchema,
     variant: z.string().min(1).max(50).optional(),
     upstreamBranch: z.string().min(1).max(500).optional(),
@@ -214,6 +220,17 @@ const modelsListInputSchema = z.object({}).strict();
 // The environment catalog route is shared by personal and organization scope
 // (there is no organizations.* mirror), so authority binding is enforced here.
 const CLOUD_ENVIRONMENTS_LIST_PROCEDURE = 'cloudEnvironments.list';
+const REPOSITORY_LIST_PROCEDURE_NAMES = {
+  github: 'listGitHubRepositories',
+  gitlab: 'listGitLabRepositories',
+  bitbucket: 'listBitbucketRepositories',
+} as const;
+const WORKSPACE_FOLDER_PROCEDURE_PREFIX = 'workspaceFolders.';
+const WORKSPACE_FOLDER_PROCEDURE_NAMES = {
+  list: `${WORKSPACE_FOLDER_PROCEDURE_PREFIX}list`,
+  grantStatus: `${WORKSPACE_FOLDER_PROCEDURE_PREFIX}grantStatus`,
+  moveWorktree: `${WORKSPACE_FOLDER_PROCEDURE_PREFIX}moveWorktree`,
+} as const;
 const cloudEnvironmentRepositorySchema = z.discriminatedUnion('platform', [
   z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }).strict(),
   z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }).strict(),
@@ -311,9 +328,9 @@ const scopedChildOperations = {
   },
   syncWorktreeBranch: { kind: 'mutation', workerManagement: true, schema: branchOperationInput },
   restackWorktreeBranch: { kind: 'mutation', workerManagement: true, schema: branchOperationInput },
-  listGitHubRepositories: { kind: 'query', schema: discoveryInput },
-  listGitLabRepositories: { kind: 'query', schema: discoveryInput },
-  listBitbucketRepositories: { kind: 'query', schema: discoveryInput },
+  [REPOSITORY_LIST_PROCEDURE_NAMES.github]: { kind: 'query', schema: discoveryInput },
+  [REPOSITORY_LIST_PROCEDURE_NAMES.gitlab]: { kind: 'query', schema: discoveryInput },
+  [REPOSITORY_LIST_PROCEDURE_NAMES.bitbucket]: { kind: 'query', schema: discoveryInput },
   listRepositoryBranches: {
     kind: 'query',
     schema: z
@@ -330,21 +347,21 @@ const scopedChildOperations = {
         messageUuid: z.uuid(),
         attachmentId: z.uuid(),
         contentType: z.string().min(1).max(128),
-        contentLength: z
-          .number()
-          .int()
-          .positive()
-          .max(20 * 1024 * 1024),
-        extension: z
-          .string()
-          .regex(/^[a-z0-9]{1,16}$/)
-          .optional(),
+        contentLength: z.number().int().positive().max(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES),
+        extension: z.string().regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX).optional(),
       })
       .strict(),
   },
   releasePendingUploads: {
     kind: 'mutation',
-    schema: z.object({ objectKeys: z.array(z.string().min(1).max(1024)).min(1).max(5) }).strict(),
+    schema: z
+      .object({
+        objectKeys: z
+          .array(z.string().min(1).max(1024))
+          .min(1)
+          .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
+      })
+      .strict(),
   },
   sendMessage: {
     kind: 'mutation',
@@ -372,14 +389,16 @@ const scopedChildOperations = {
   },
 } as const;
 
-const WORKSPACE_FOLDER_PROCEDURE_PREFIX = 'workspaceFolders.';
 const scopedFolderOperations = {
-  'workspaceFolders.list': { kind: 'query', schema: z.object({}).strict() },
+  [WORKSPACE_FOLDER_PROCEDURE_NAMES.list]: { kind: 'query', schema: z.object({}).strict() },
   // The scoped MCP gate asks whether the workspace still holds a live sidebar
   // grant. It shares the folder procedures' organization pinning and is the only
   // folder path that answers a visibility question instead of touching folders.
-  'workspaceFolders.grantStatus': { kind: 'query', schema: z.object({}).strict() },
-  'workspaceFolders.moveWorktree': {
+  [WORKSPACE_FOLDER_PROCEDURE_NAMES.grantStatus]: {
+    kind: 'query',
+    schema: z.object({}).strict(),
+  },
+  [WORKSPACE_FOLDER_PROCEDURE_NAMES.moveWorktree]: {
     kind: 'mutation',
     schema: z
       .object({
@@ -389,6 +408,22 @@ const scopedFolderOperations = {
       })
       .strict(),
   },
+} as const;
+
+/**
+ * Canonical names of the procedures the Cloud Agent authority permits, derived
+ * from the operation registries so tool surfaces cannot drift from what the
+ * authority actually validates.
+ */
+export const cloudAgentScopedProcedureNames = {
+  modelsList: MODELS_LIST_PROCEDURE,
+  cloudEnvironmentsList: CLOUD_ENVIRONMENTS_LIST_PROCEDURE,
+  workspaceFolderPrefix: WORKSPACE_FOLDER_PROCEDURE_PREFIX,
+  workspaceFolders: WORKSPACE_FOLDER_PROCEDURE_NAMES,
+  repositoryList: REPOSITORY_LIST_PROCEDURE_NAMES,
+  childOperations: Object.fromEntries(
+    Object.keys(scopedChildOperations).map(name => [name, name])
+  ) as { readonly [Name in keyof typeof scopedChildOperations]: Name },
 } as const;
 
 function scopedOperation(procedure: string) {
@@ -478,7 +513,7 @@ function isCloudEnvironmentsListProcedure(procedure: string): boolean {
   return procedure === CLOUD_ENVIRONMENTS_LIST_PROCEDURE;
 }
 
-function isFolderProcedure(procedure: string): boolean {
+export function isCloudAgentFolderProcedure(procedure: string): boolean {
   return procedure.startsWith(WORKSPACE_FOLDER_PROCEDURE_PREFIX);
 }
 
@@ -685,7 +720,7 @@ function assertAuthorityOrganization(
 ): void {
   const organizationProcedure = procedure.startsWith('organizations.');
   if (
-    (!isFolderProcedure(procedure) &&
+    (!isCloudAgentFolderProcedure(procedure) &&
       !isCloudEnvironmentsListProcedure(procedure) &&
       organizationProcedure !== (authority.organizationId !== null)) ||
     (organizationId ?? null) !== authority.organizationId
@@ -698,6 +733,20 @@ export function cloudAgentNextProcedurePrefix(
   authority: CloudAgentAuthority
 ): 'cloudAgentNext' | 'organizations.cloudAgentNext' {
   return authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+}
+
+export function cloudAgentScopedProcedure(
+  authority: CloudAgentAuthority,
+  procedure: string
+): string {
+  if (
+    isModelsListProcedure(procedure) ||
+    isCloudEnvironmentsListProcedure(procedure) ||
+    isCloudAgentFolderProcedure(procedure)
+  ) {
+    return procedure;
+  }
+  return `${cloudAgentNextProcedurePrefix(authority)}.${procedure}`;
 }
 
 export function cloudAgentAuthorityProcedures(authority: CloudAgentAuthority): string[] {
@@ -751,7 +800,7 @@ export function cloudAgentAuthorityInputSchema(
     return instantiateAdvertisedSchema(variants, authority.organizationId);
   }
   const operation = scopedOperation(procedure);
-  const variants = isFolderProcedure(procedure)
+  const variants = isCloudAgentFolderProcedure(procedure)
     ? folderAdvertisedSchemas.get(operation)
     : nonFolderAdvertisedSchemas.get(operation);
   if (!variants) throw new Error('Cloud Agent launch exceeds its authority');
@@ -759,7 +808,10 @@ export function cloudAgentAuthorityInputSchema(
 }
 
 export function cloudAgentAuthorityProcedure(authority: CloudAgentAuthority) {
-  return `${cloudAgentNextProcedurePrefix(authority)}.prepareSession`;
+  return cloudAgentScopedProcedure(
+    authority,
+    cloudAgentScopedProcedureNames.childOperations.prepareSession
+  );
 }
 
 function validatePrepareSessionRequest(scope: CloudAgentAuthority, input: unknown) {
@@ -819,7 +871,7 @@ export function validateCloudAgentAuthorityRequest(
     return validatePrepareSessionRequest(scope, input);
   }
   const operation = scopedOperation(procedure);
-  if (isFolderProcedure(procedure)) {
+  if (isCloudAgentFolderProcedure(procedure)) {
     const variants = folderValidationSchemas.get(operation);
     if (!variants) throw new Error('Cloud Agent authority does not permit this procedure');
     const schema =

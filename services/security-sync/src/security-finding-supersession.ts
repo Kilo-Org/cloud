@@ -8,10 +8,14 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  SECURITY_SEVERITIES,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 
@@ -19,8 +23,8 @@ export type SecurityFindingSupersessionOwner =
   | { organizationId: string; userId?: never }
   | { userId: string; organizationId?: never };
 
-const securityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored']);
-export const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
+const securityFindingStatusSchema = z.enum(SECURITY_FINDING_DB_STATUSES);
+export const securitySeveritySchema = z.enum(SECURITY_SEVERITIES);
 
 export const dbTimestampSchema = z
   .union([z.string(), z.date()])
@@ -80,18 +84,6 @@ export function findingOwnerPartitionColumn(owner: SecurityFindingSupersessionOw
   return isOrgOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
-}
-
-export function toSecurityFindingAuditOwner(
-  owner: SecurityFindingSupersessionOwner
-): SecurityFindingAuditOwner {
-  return isOrgOwner(owner)
-    ? { type: 'organization', organizationId: owner.organizationId }
-    : { type: 'user', userId: owner.userId };
-}
-
-export function ownerAuditKeyPart(owner: SecurityFindingSupersessionOwner): string {
-  return isOrgOwner(owner) ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
 }
 
 export function toAuditEventFinding(
@@ -170,7 +162,7 @@ export function buildSupersedeDuplicateFindingsQuery(
         UPDATE ${security_findings}
         SET
           ${sql.identifier(security_findings.status.name)} = 'ignored',
-          ${sql.identifier(security_findings.ignored_reason.name)} = 'superseded:' || ranked.canonical_id,
+          ${sql.identifier(security_findings.ignored_reason.name)} = ${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}::text || ranked.canonical_id,
           ${sql.identifier(security_findings.ignored_by.name)} = 'system',
           ${sql.identifier(security_findings.updated_at.name)} = now()
         FROM ranked
@@ -224,7 +216,7 @@ async function writeSupersededFindingAuditEvent(
     action: SecurityAuditLogAction.FindingSuperseded,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(owner),
+      securityFindingAuditOwnerKeyPart(owner),
       finding.findingId,
       SecurityAuditLogAction.FindingSuperseded,
       finding.canonicalFindingId,

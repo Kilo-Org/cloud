@@ -15,6 +15,7 @@ import { exchangeClientCredentialsAssertion } from '../../src/oidc-exchange/clie
 import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import { handleClientCredentialsGrant } from '../../src/oidc-exchange/http-handler';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
+import { OIDC_JWT_CLOCK_SKEW_SECONDS } from '../../src/oidc-exchange/verify-jwt';
 import {
   clearOidcPolicyTouchCache,
   exchangeWorkloadOidcDelegated,
@@ -145,6 +146,7 @@ function fakeStore(
   } = {}
 ) {
   const recorded: RecordedProof[] = [];
+  const auditTypes: string[] = [];
   const db = {
     select: () => ({
       from: () => ({
@@ -153,6 +155,10 @@ function fakeStore(
     }),
     execute: async (query: unknown) => {
       const { text, params } = queryParts(query);
+      const auditType = params.find(
+        (param): param is string => typeof param === 'string' && param.startsWith('ai.kilo.uts.')
+      );
+      if (auditType !== undefined) auditTypes.push(auditType);
       if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
       if (text.includes('authority_fenced')) {
         const authorityVersionParam = params.find(
@@ -197,7 +203,7 @@ function fakeStore(
     drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
     transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   };
-  return { store: store as never, proofs, recorded };
+  return { store: store as never, proofs, recorded, auditTypes };
 }
 
 function jwksFetch(): typeof fetch {
@@ -251,7 +257,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async claims => {
         signedClaims = claims;
-        return 'signed-mcp-cc-token';
+        return { status: 'signed', token: 'signed-mcp-cc-token' };
       },
       fetchImpl: jwksFetch(),
     });
@@ -270,7 +276,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     });
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.jti.length).toBe(64);
-    expect(Date.parse(recorded[0]!.expiresAt)).toBeGreaterThanOrEqual((exp + 30) * 1000);
+    expect(Date.parse(recorded[0]!.expiresAt)).toBe((exp + OIDC_JWT_CLOCK_SKEW_SECONDS + 5) * 1000);
   });
 
   it('refuses gateway inference when the trust policy only opts into an MCP scope', async () => {
@@ -285,7 +291,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -306,7 +312,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async () => {
         signCalls++;
-        return 'never';
+        return { status: 'signed', token: 'never' };
       },
       fetchImpl: jwksFetch(),
     });
@@ -329,7 +335,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
       isServiceAccountActive: async () => 'active',
       signInferenceToken: async claims => {
         signedClaims = claims;
-        return 'signed-gateway-token';
+        return { status: 'signed', token: 'signed-gateway-token' };
       },
       fetchImpl: jwksFetch(),
     });
@@ -362,7 +368,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(fenced).toMatchObject({
@@ -384,7 +390,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(revoked).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -463,7 +469,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [MCP_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -483,7 +489,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
           resources: [GATEWAY_RESOURCE],
         },
         isServiceAccountActive: async () => 'active',
-        signInferenceToken: async () => 'ok-token',
+        signInferenceToken: async () => ({ status: 'signed', token: 'ok-token' }),
         fetchImpl: jwksFetch(),
       });
       expect(res.ok).toBe(true);
@@ -505,7 +511,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(mismatchSub).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -522,7 +528,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(noPolicy).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -540,7 +546,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'first-token',
+      signInferenceToken: async () => ({ status: 'signed', token: 'first-token' }),
       fetchImpl: jwksFetch(),
     });
     expect(first.ok).toBe(true);
@@ -556,7 +562,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'second-token',
+      signInferenceToken: async () => ({ status: 'signed', token: 'second-token' }),
       fetchImpl: jwksFetch(),
     });
     expect(replay).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -565,16 +571,109 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     const rfc8693 = await exchangeWorkloadOidcToken({
       store: fakeStore([policy()]).store,
       utsIssuer: UTS_ISSUER,
+      environment: 'production',
       request: {
         subjectToken: jwt,
         subjectTokenType: UTS_JWT_TOKEN_TYPE_URN,
         serviceAccountId: BOT,
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(rfc8693).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+  });
+
+  it.each([BOT, 'http://idp.acme.example.com'])(
+    'names the unsupported self-issued profile for a non-HTTPS iss %s before any store access',
+    async iss => {
+      const result = await exchangeClientCredentialsAssertion({
+        withStore: async () => {
+          throw new Error('unexpected store access');
+        },
+        utsIssuer: UTS_ISSUER,
+        environment: 'production',
+        request: {
+          clientId: BOT,
+          clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+          clientAssertion: await clientAssertion({ iss }),
+          resources: [],
+        },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
+      });
+      expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+      expect(result).toHaveProperty(
+        'description',
+        expect.stringContaining('self-issued client assertions are not supported')
+      );
+    }
+  );
+
+  it('answers 503 with Retry-After while the signer is unavailable, 500 when it is misconfigured, and audits neither as issued', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = jwksFetch();
+    try {
+      const grant = async (outcome: { status: string }) => {
+        const fake = fakeStore([policy()]);
+        const response = await handleClientCredentialsGrant(
+          new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+          paramsOf(
+            new URLSearchParams([
+              ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+              ['client_assertion', await clientAssertion()],
+            ])
+          ),
+          {
+            config: { endpoints: { issuer: UTS_ISSUER }, environment: 'production' },
+            sign: async () => outcome,
+            ports: { orgs: async () => ({ outcome: 'ok', organizations: [{ id: ORG_ID }] }) },
+          } as never,
+          async work => work(fake.store)
+        );
+        return { response, ...fake };
+      };
+
+      const unavailable = await grant({ status: 'unavailable' });
+      expect(unavailable.response.status).toBe(503);
+      expect(unavailable.response.headers.get('Retry-After')).toBe('2');
+      expect(await unavailable.response.json()).toEqual({
+        error: 'temporarily_unavailable',
+        error_description: expect.stringContaining('generate a new one before retrying'),
+      });
+      expect(unavailable.proofs.size).toBe(1);
+      expect(unavailable.auditTypes).toEqual([]);
+
+      const misconfigured = await grant({ status: 'misconfigured' });
+      expect(misconfigured.response.status).toBe(500);
+      expect(misconfigured.response.headers.get('Retry-After')).toBeNull();
+      expect(await misconfigured.response.json()).toMatchObject({ error: 'server_error' });
+      expect(misconfigured.auditTypes).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('audits an accepted assertion as issued and its replay as denied', async () => {
+    const { store, auditTypes } = fakeStore([policy()]);
+    const assertion = await clientAssertion();
+    const exchange = () =>
+      exchangeClientCredentialsAssertion({
+        store,
+        utsIssuer: UTS_ISSUER,
+        environment: 'production',
+        request: {
+          clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+          clientAssertion: assertion,
+          resources: [],
+        },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => ({ status: 'signed', token: 'ok-token' }),
+        fetchImpl: jwksFetch(),
+      });
+    expect((await exchange()).ok).toBe(true);
+    expect((await exchange()).ok).toBe(false);
+    expect(auditTypes).toEqual(['ai.kilo.uts.token.issued', 'ai.kilo.uts.token.denied']);
   });
 
   it('rejects RFC 10070 violations: wrong typ or token endpoint URL as aud', async () => {
@@ -589,7 +688,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(wrongTyp).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -605,7 +704,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(tokenUrlAud).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -622,7 +721,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(futureIat).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
@@ -640,7 +739,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(missingScopeOnGateway).toMatchObject({
@@ -660,7 +759,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(wrongArrayScopeOnGateway).toMatchObject({
@@ -698,7 +797,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
           resources: [GATEWAY_RESOURCE],
         },
         isServiceAccountActive: async () => 'active',
-        signInferenceToken: async () => 'never',
+        signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
         fetchImpl: jwksFetch(),
       });
       expect(result).toMatchObject({
@@ -722,7 +821,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         resources: [GATEWAY_RESOURCE],
       },
       isServiceAccountActive: async () => 'active',
-      signInferenceToken: async () => 'never',
+      signInferenceToken: async () => ({ status: 'signed', token: 'never' }),
       fetchImpl: jwksFetch(),
     });
     expect(idJagAttempt).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
@@ -764,6 +863,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     const deps = {
       config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
     } as never;
+    let storeCalls = 0;
     const response = await handleClientCredentialsGrant(
       new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
       paramsOf(
@@ -773,13 +873,103 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         ])
       ),
       deps,
-      async work => work(fakeStore([policy()]).store)
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
     );
+    expect(storeCalls).toBe(0);
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ error: 'invalid_client' });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Pragma')).toBe('no-cache');
     expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+  });
+
+  it.each([
+    ['missing client_assertion_type', [['client_assertion', 'not-a-jwt']]],
+    ['missing client_assertion', [['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER]]],
+    [
+      'a repeated scope',
+      [
+        ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+        ['client_assertion', 'not-a-jwt'],
+        ['scope', 'kilo-gateway:inference'],
+        ['scope', 'kilo-gateway:inference'],
+      ],
+    ],
+  ])('refuses %s before any store access', async (_name, form) => {
+    const deps = {
+      config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
+    } as never;
+    let storeCalls = 0;
+    const response = await handleClientCredentialsGrant(
+      new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+      paramsOf(new URLSearchParams(form)),
+      deps,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(storeCalls).toBe(0);
+  });
+
+  it('holds no store connection across discovery, JWKS, membership status, or signing', async () => {
+    const { store } = fakeStore([policy()]);
+    const baseFetcher = jwksFetch();
+    let active = 0;
+    const activeDuringExternal: number[] = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      activeDuringExternal.push(active);
+      return baseFetcher(input, init);
+    }) as typeof fetch;
+    let storePhases = 0;
+    const withStore = async (work: (argument: never) => Promise<unknown>) => {
+      storePhases++;
+      active++;
+      try {
+        return await work(store);
+      } finally {
+        active--;
+      }
+    };
+    const trackedDeps = {
+      config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
+      sign: async () => {
+        activeDuringExternal.push(active);
+        return { status: 'signed' as const, tokens: ['minted-token'] };
+      },
+      ports: {
+        orgs: async () => {
+          activeDuringExternal.push(active);
+          return { outcome: 'ok' as const, organizations: [{ id: ORG_ID }] };
+        },
+      },
+    } as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleClientCredentialsGrant(
+        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+            ['client_assertion', await clientAssertion()],
+          ])
+        ),
+        trackedDeps,
+        withStore as never
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ access_token: 'minted-token' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(storePhases).toBe(3);
+    expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...activeDuringExternal)).toBe(0);
   });
 });
 

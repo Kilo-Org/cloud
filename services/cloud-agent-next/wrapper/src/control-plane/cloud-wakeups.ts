@@ -33,6 +33,7 @@ export function createWrapperWakeups(options: {
     string,
     { spec: ControlPlaneRouteSpec; key: string; pendingId?: string }
   >();
+  const instructionClears = new Map<string, Promise<void>>();
   const requests = new Map<string, (result: CloudWakeupReply, failure?: RequestFailure) => void>();
   let endpoint: ReturnType<typeof start> | undefined;
   let plugin: Promise<{ root: string; package: string }> | undefined;
@@ -95,7 +96,11 @@ export function createWrapperWakeups(options: {
           )
             settle(unavailable, 'send_failed');
           const reply = await result.promise;
-          if (reply.ok && reply.wakeup.state === 'pending') entry.pendingId = reply.wakeup.id;
+          if (reply.ok && reply.wakeup.state === 'pending') {
+            const current = routes.get(input.data.sessionID);
+            if (current !== undefined) current.pendingId = reply.wakeup.id;
+          }
+          await awaitInstructionClears(input.data.sessionID);
           return Response.json(reply);
         } finally {
           clearTimeout(timer);
@@ -131,6 +136,72 @@ export function createWrapperWakeups(options: {
     credentials.delete(key);
   }
 
+  async function clearInstruction(spec: ControlPlaneRouteSpec) {
+    try {
+      await options.clear(spec);
+    } catch {
+      options.report('control.wakeup', { phase: 'wakeup_cleanup_failed' });
+    }
+  }
+
+  function clearInstructionForPending(
+    spec: ControlPlaneRouteSpec,
+    pendingId: string
+  ): Promise<void> {
+    const current = routes.get(spec.kiloSessionId);
+    if (
+      current !== undefined &&
+      current.pendingId !== undefined &&
+      current.pendingId !== pendingId
+    ) {
+      return Promise.resolve();
+    }
+    return clearInstruction(spec);
+  }
+
+  function enqueueInstructionClear(spec: ControlPlaneRouteSpec, pendingId: string): Promise<void> {
+    const sessionId = spec.kiloSessionId;
+    const previous = instructionClears.get(sessionId);
+    const started =
+      previous === undefined
+        ? clearInstructionForPending(spec, pendingId)
+        : previous.catch(() => undefined).then(() => clearInstructionForPending(spec, pendingId));
+    const next = started.finally(() => {
+      if (instructionClears.get(sessionId) === next) instructionClears.delete(sessionId);
+    });
+    instructionClears.set(sessionId, next);
+    return next;
+  }
+
+  async function awaitInstructionClears(sessionId: string): Promise<void> {
+    while (true) {
+      const pending = instructionClears.get(sessionId);
+      if (pending === undefined) return;
+      await pending;
+    }
+  }
+
+  /**
+   * Reconciles the process-local pending ID with the canonical Session DO
+   * snapshot carried by route metadata. Metadata never clobbers a different
+   * locally confirmed ID, and an explicit canonical null leaves local state
+   * alone. A canonical ended state for the known (or unknown) ID clears a stale
+   * instruction while keeping the ID so a later wakeup.end remains idempotent.
+   */
+  function reconcilePendingId(
+    localId: string | undefined,
+    metadata: ControlPlaneRouteSpec['cloudWakeupState']
+  ): { pendingId?: string; clear: boolean } {
+    if (metadata === undefined || metadata === null) return { pendingId: localId, clear: false };
+    if (metadata.state === 'pending') {
+      return { pendingId: localId ?? metadata.id, clear: false };
+    }
+    if (localId !== undefined && localId !== metadata.id) {
+      return { pendingId: localId, clear: false };
+    }
+    return { pendingId: metadata.id, clear: true };
+  }
+
   return {
     async environment(spec: ControlPlaneRouteSpec, key: string, env: Record<string, string>) {
       const trustedEnv = { ...env };
@@ -157,8 +228,23 @@ export function createWrapperWakeups(options: {
       };
     },
     register(spec: ControlPlaneRouteSpec, key: string) {
-      if (!spec.cloudWakeup) release(spec.sessionId);
-      else if (!routes.has(spec.kiloSessionId)) routes.set(spec.kiloSessionId, { spec, key });
+      if (!spec.cloudWakeup) {
+        release(spec.sessionId);
+        return;
+      }
+      const existing = routes.get(spec.kiloSessionId);
+      const reconciled = reconcilePendingId(existing?.pendingId, spec.cloudWakeupState);
+      const entry: { spec: ControlPlaneRouteSpec; key: string; pendingId?: string } = existing ?? {
+        spec,
+        key,
+      };
+      entry.spec = spec;
+      entry.key = key;
+      if (reconciled.pendingId === undefined) delete entry.pendingId;
+      else entry.pendingId = reconciled.pendingId;
+      routes.set(spec.kiloSessionId, entry);
+      if (reconciled.clear && reconciled.pendingId !== undefined)
+        void enqueueInstructionClear(spec, reconciled.pendingId);
     },
     release,
     releaseKey,
@@ -169,11 +255,7 @@ export function createWrapperWakeups(options: {
       for (const entry of routes.values()) {
         if (entry.spec.sessionId !== sessionId || entry.pendingId !== id) continue;
         delete entry.pendingId;
-        try {
-          await options.clear(entry.spec);
-        } catch {
-          options.report('control.wakeup', { phase: 'wakeup_cleanup_failed' });
-        }
+        await enqueueInstructionClear(entry.spec, id);
       }
     },
     disconnected,

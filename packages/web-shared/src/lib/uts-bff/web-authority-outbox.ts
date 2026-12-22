@@ -329,9 +329,31 @@ export async function enqueueUserAuthority(
   subject: string,
   ...events: (UserAuthorityEvent | undefined)[]
 ): Promise<void> {
+  await enqueueUserAuthorityEvents(tx, subject, events, false);
+}
+
+/**
+ * Enqueues authority events for a hold-enrolled subject during credential-recovery clear. The
+ * subject keeps its hold_required flag; only the recovery clear may advance it without a
+ * prepared hold.
+ */
+export async function enqueueUserAuthorityAllowHeld(
+  tx: DrizzleTransaction,
+  subject: string,
+  ...events: (UserAuthorityEvent | undefined)[]
+): Promise<void> {
+  await enqueueUserAuthorityEvents(tx, subject, events, true);
+}
+
+async function enqueueUserAuthorityEvents(
+  tx: DrizzleTransaction,
+  subject: string,
+  events: (UserAuthorityEvent | undefined)[],
+  allowHeld: boolean
+): Promise<void> {
   const input = events.flatMap(event => (event ? [{ subject, ...event }] : []));
   // A read-proxy token outlives the UTS feed window, so its revocation never waits for the switch.
-  if (webAuthorityEnabled()) await enqueue(tx, input);
+  if (webAuthorityEnabled()) await enqueue(tx, input, { allowHeld });
   else await revokeInternalReadProxyOnAuthorityEvents(tx, input);
 }
 
@@ -349,7 +371,12 @@ export async function advanceUserAuthorityVersion(
   {
     invalidates = false,
     precomputedSubjectKey,
-  }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
+    allowHeld = false,
+  }: {
+    invalidates?: boolean;
+    precomputedSubjectKey?: UtsImportSubject;
+    allowHeld?: boolean;
+  } = {}
 ) {
   if (!webAuthorityEnabled()) return;
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
@@ -375,13 +402,13 @@ export async function advanceUserAuthorityVersion(
           last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
             THEN greatest(v.source_version + 1, excluded.source_version)
             ELSE v.last_invalidating_version END
-        WHERE NOT v.deleted AND NOT v.hold_required
+        ${allowHeld ? sql`WHERE NOT v.deleted` : sql`WHERE NOT v.deleted AND NOT v.hold_required`}
       RETURNING subject, source_version, deleted
     )
     SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
     FROM versions JOIN source ON source.id = versions.subject
   `);
-  if (updated.rowCount !== 1 && (await holdsWebAuthority(tx, subject))) {
+  if (updated.rowCount !== 1 && !allowHeld && (await holdsWebAuthority(tx, subject))) {
     throw new Error('Enrolled authority mutation has no prepared hold');
   }
   if (copy)
@@ -655,7 +682,11 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
   }
 }
 
-async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInput[]) {
+async function enqueue(
+  tx: DrizzleTransaction,
+  input: readonly UserAuthorityInput[],
+  { allowHeld = false }: { allowHeld?: boolean } = {}
+) {
   if (input.length === 0) return [];
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
@@ -748,7 +779,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
           THEN greatest(v.source_version + (SELECT (entries -> excluded.subject ->> 'span')::bigint FROM seed_lookup), excluded.source_version)
           ELSE v.last_invalidating_version END
-      WHERE NOT v.deleted AND NOT v.hold_required
+      ${allowHeld ? sql`WHERE NOT v.deleted` : sql`WHERE NOT v.deleted AND NOT v.hold_required`}
       RETURNING subject, source_version, deleted
     ), ordered AS (
       SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
@@ -774,21 +805,23 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       if (row.copy_subject || row.direct_lifecycle_op) operations?.push(row.operation_id);
     }
   }
-  const [held] = await tx
-    .select({ subject: uts_web_authority_versions.subject })
-    .from(uts_web_authority_versions)
-    .where(
-      and(
-        eq(uts_web_authority_versions.stream, 'user'),
-        eq(uts_web_authority_versions.hold_required, true),
-        eq(uts_web_authority_versions.deleted, false),
-        inArray(uts_web_authority_versions.subject, [
-          ...new Set(events.map(event => event.subject)),
-        ])
+  if (!allowHeld) {
+    const [held] = await tx
+      .select({ subject: uts_web_authority_versions.subject })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          eq(uts_web_authority_versions.hold_required, true),
+          eq(uts_web_authority_versions.deleted, false),
+          inArray(uts_web_authority_versions.subject, [
+            ...new Set(events.map(event => event.subject)),
+          ])
+        )
       )
-    )
-    .limit(1);
-  if (held) throw new Error('Enrolled authority mutation has no prepared hold');
+      .limit(1);
+    if (held) throw new Error('Enrolled authority mutation has no prepared hold');
+  }
 
   const terminalSubjects = rows.filter(row => row.terminal).map(row => row.subject);
   if (terminalSubjects.length > 0) {

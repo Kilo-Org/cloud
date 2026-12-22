@@ -87,7 +87,7 @@ test('apl uses the saved Axiom token and formats CSV for an explicit UTC window'
       },
     }
   );
-  assert.equal(output, 'message\n"hello, ""there"""\n');
+  assert.equal(output, '"message"\n"hello, ""there"""\n');
 });
 
 test('apl accepts the seven-day preset and renders a table', async t => {
@@ -118,7 +118,7 @@ test('apl reports estimates on stderr without changing CSV output', async t => {
       output += text;
     },
   });
-  assert.equal(output, 'message\n"hello, ""there"""\n');
+  assert.equal(output, '"message"\n"hello, ""there"""\n');
   assert.deepEqual(
     stderr.mock.calls.map(call => call.arguments[0]),
     ['(Axiom returned estimated results)\n']

@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import { fitsKiloSdkMessagesCursorId, messageIdSchema } from '@kilocode/session-ingest-contracts';
+import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
+import {
+  fitsKiloSdkMessagesCursorId,
+  gitBranchValueSchema,
+  gitUrlValueSchema,
+  messageIdSchema,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+  sessionStatusValueSchema,
+} from '@kilocode/session-ingest-contracts';
 
 // Session ingest payload.
 // Intentionally minimal validation: enforce only identity fields needed for compaction.
@@ -15,10 +27,6 @@ const storageKeySegmentSchema = z
     message: 'storage key segments must not contain / or U+0000',
   });
 
-// Status labels are short tokens (`idle`, `busy`, `question`, `scheduled`, …). The
-// bound keeps the value set open while stopping one field from dominating the item's
-// size and its RPC projection.
-const SESSION_STATUS_MAX_CHARS = 256;
 // An ISO-8601 timestamp, with room for every offset/precision variant.
 const SESSION_STATUS_TIMESTAMP_MAX_CHARS = 64;
 
@@ -76,6 +84,8 @@ const sessionCloseRequestedModelSchema = z.object({
   variant: modelSelectionValue.optional(),
 });
 
+export const sessionCloseReasonSchema = z.enum(SESSION_CLOSED_TURN_REASONS);
+
 export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('kilo_meta'),
@@ -86,8 +96,8 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // longer dominate the item's size (and its RPC projection).
       platform: z.string().min(1).max(256),
       orgId: z.uuid().optional(),
-      gitUrl: z.string().max(2048).optional(),
-      gitBranch: z.string().max(256).optional(),
+      gitUrl: gitUrlValueSchema.optional(),
+      gitBranch: gitBranchValueSchema.optional(),
     }),
   }),
   z.object({
@@ -130,7 +140,7 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // `superseded` is a deliberate handoff to a queued follow-up turn, distinct
       // from `interrupted` so clients do not show a premature-stop warning. The
       // CLI already reports it, and it ends a turn like a completion.
-      reason: z.enum(['completed', 'error', 'interrupted', 'superseded']),
+      reason: sessionCloseReasonSchema,
       // Clients send these flat fields. Invalid attribution must not discard the close.
       turnId: messageStorageKeySegmentSchema.optional().catch(undefined),
       requestedModel: sessionCloseRequestedModelSchema.optional().catch(undefined),
@@ -153,13 +163,13 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // event. Any string is relayed as-is rather than dropped or coerced to `idle`.
       // Only its length is bounded: status labels are short, and an unbounded string
       // could dominate the item's size and its RPC projection.
-      status: z.string().max(SESSION_STATUS_MAX_CHARS),
+      status: sessionStatusValueSchema,
       // Wake time for a `scheduled` session (ISO-8601). Absent for every other
       // status and when the producer omits it; null is tolerated like the stored
       // row schema, because a missing time must never drop the item.
       scheduledAt: z.string().max(SESSION_STATUS_TIMESTAMP_MAX_CHARS).nullable().optional(),
       occurredAt: z.string().datetime().optional(),
-      previousStatus: z.string().max(SESSION_STATUS_MAX_CHARS).nullable().optional(),
+      previousStatus: sessionStatusValueSchema.nullable().optional(),
       transitionId: z
         .string()
         .regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
@@ -181,16 +191,16 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
     data: z.object({
       // PR host (e.g. "github"), NOT the OS platform. All three keys are always sent;
       // any null field clears the whole link.
-      platform: z.string().min(1).max(32).nullable(),
-      prUrl: z.string().min(1).max(2048).nullable(),
-      prNumber: z.number().int().positive().max(2_147_483_647).nullable(),
+      platform: prPlatformSchema.nullable(),
+      prUrl: prUrlSchema.nullable(),
+      prNumber: prNumberSchema.nullable(),
       // The branch the session pushed and the commit it pushed to that branch.
       // Optional so CLIs that predate the fields still parse. When `headSha` is
       // present the link is later shown only if GitHub reports that SHA as the
       // PR's head or as one of its commits; when it is absent the repo, head
       // repo, and head ref checks stand in — never a branch-name match alone.
-      headRef: z.string().min(1).max(256).nullable().optional(),
-      headSha: z.string().min(1).max(64).nullable().optional(),
+      headRef: prHeadRefSchema.nullable().optional(),
+      headSha: prHeadShaSchema.nullable().optional(),
     }),
   }),
 ]);

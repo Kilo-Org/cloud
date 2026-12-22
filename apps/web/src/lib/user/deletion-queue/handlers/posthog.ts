@@ -1,11 +1,11 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
-import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -48,23 +48,17 @@ type PosthogIdentity = {
 type PosthogPerson = {
   uuid: string;
   emails: string[];
+  distinctIds: string[];
 };
 
 type ParsePersonsResult =
-  | { kind: 'ok'; persons: PosthogPerson[] }
+  | { kind: 'ok'; persons: PosthogPerson[]; next: string | null }
   | { kind: 'incomplete' }
   | { kind: 'missing_uuid' };
 
 function posthogHost(): string {
   const configured = getEnvVariable('POSTHOG_HOST').trim().replace(/\/$/, '');
   return configured || USER_DELETION_DEFAULT_POSTHOG_HOST;
-}
-
-export function getPostHogPersonsSearchUrl(email: string): string {
-  const host = posthogHost();
-  const projectId = getEnvVariable('POSTHOG_ENVIRONMENT_ID').trim();
-  const path = projectId ? `/project/${encodeURIComponent(projectId)}/persons` : '/persons';
-  return `${host}${path}?search=${encodeURIComponent(email.trim().toLowerCase())}`;
 }
 
 function environmentsBase(host: string, environmentId: string): string {
@@ -84,40 +78,72 @@ function collectEmails(person: Record<string, unknown>): string[] {
   return [...emails];
 }
 
-function parsePersons(payload: unknown, distinctId?: string): ParsePersonsResult {
+function parsePersons(
+  payload: unknown,
+  options: { distinctId?: string; email?: string } = {}
+): ParsePersonsResult {
   if (!isRecord(payload) || !Array.isArray(payload.results)) return { kind: 'incomplete' };
-  if (distinctId !== undefined && payload.next) return { kind: 'incomplete' };
+  let next: string | null = null;
+  if (payload.next !== undefined && payload.next !== null) {
+    if (typeof payload.next !== 'string' || payload.next.trim().length === 0) {
+      return { kind: 'incomplete' };
+    }
+    next = payload.next;
+  }
   const byUuid = new Map<string, PosthogPerson>();
   let missingUuid = false;
   for (const entry of payload.results) {
-    if (!isRecord(entry)) {
-      if (distinctId !== undefined) return { kind: 'incomplete' };
+    if (!isRecord(entry)) return { kind: 'incomplete' };
+    if (
+      !Array.isArray(entry.distinct_ids) ||
+      entry.distinct_ids.some(value => typeof value !== 'string')
+    ) {
+      return { kind: 'incomplete' };
+    }
+    if (options.distinctId !== undefined && !entry.distinct_ids.includes(options.distinctId)) {
       continue;
     }
-    if (distinctId !== undefined) {
-      if (
-        !Array.isArray(entry.distinct_ids) ||
-        entry.distinct_ids.some(value => typeof value !== 'string')
-      ) {
-        return { kind: 'incomplete' };
-      }
-      if (!entry.distinct_ids.includes(distinctId)) continue;
+    const emails = collectEmails(entry);
+    const targetEmail = options.email;
+    if (
+      targetEmail !== undefined &&
+      !emails.some(email => deletionEmailsEqual(email, targetEmail))
+    ) {
+      continue;
     }
     const uuid = typeof entry.uuid === 'string' && entry.uuid.length > 0 ? entry.uuid : null;
     if (!uuid) {
       missingUuid = true;
       continue;
     }
+    const distinctIds = Array.isArray(entry.distinct_ids)
+      ? entry.distinct_ids.filter((value): value is string => typeof value === 'string')
+      : [];
     const existing = byUuid.get(uuid);
-    const emails = collectEmails(entry);
     if (existing) {
       existing.emails = [...new Set([...existing.emails, ...emails])];
+      existing.distinctIds = [...new Set([...existing.distinctIds, ...distinctIds])];
       continue;
     }
-    byUuid.set(uuid, { uuid, emails });
+    byUuid.set(uuid, { uuid, emails, distinctIds });
   }
   if (missingUuid) return { kind: 'missing_uuid' };
-  return { kind: 'ok', persons: [...byUuid.values()] };
+  return { kind: 'ok', persons: [...byUuid.values()], next };
+}
+
+function validatePersonsNextUrl(next: string, host: string, environmentId: string): string | null {
+  const expected = new URL(`${environmentsBase(host, environmentId)}/persons/`);
+  let candidate: URL;
+  try {
+    candidate = new URL(next, expected);
+  } catch {
+    return null;
+  }
+  if (candidate.username || candidate.password) return null;
+  if (candidate.origin !== expected.origin) return null;
+  if (candidate.pathname !== expected.pathname) return null;
+  candidate.hash = '';
+  return candidate.href;
 }
 
 function isAcceptedBulkDelete(status: number, body: unknown, ids: string[]): boolean {
@@ -207,13 +233,28 @@ async function extraKiloUserIds(
         .map(normalizeDeletionEmail)
     ),
   ];
-  if (extraEmails.length === 0) return [];
+  const extraDistinctIds = [
+    ...new Set(
+      persons.flatMap(person =>
+        person.distinctIds.filter(distinctId => !subjectUserId || distinctId !== subjectUserId)
+      )
+    ),
+  ];
+  if (extraEmails.length === 0 && extraDistinctIds.length === 0) return [];
+  const conditions = [
+    ...(extraEmails.length > 0
+      ? [inArray(sql`lower(${kilocode_users.google_user_email})`, extraEmails)]
+      : []),
+    ...(extraDistinctIds.length > 0 ? [inArray(kilocode_users.id, extraDistinctIds)] : []),
+  ];
+  const match = or(...conditions);
+  if (!match) return [];
   const users = (
     await db
       .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
       .from(kilocode_users)
-      .where(inArray(sql`lower(${kilocode_users.google_user_email})`, extraEmails))
-  ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
+      .where(match)
+  ).filter(user => !isGoneOrDeletingBlockedReason(user.blocked_reason));
   const ids = new Set<string>();
   for (const user of users) {
     if (subjectUserId && user.id === subjectUserId) continue;
@@ -227,36 +268,82 @@ async function lookupPersons(
   host: string,
   environmentId: string,
   headers: Record<string, string>,
-  identity: PosthogIdentity
+  identity: PosthogIdentity,
+  userId?: string | null
 ): Promise<{ persons: PosthogPerson[] } | { outcome: DeletionHandlerOutcome }> {
   const base = environmentsBase(host, environmentId);
   const merged = new Map<string, PosthogPerson>();
-  const params = identity.kind === 'user_id' ? ['distinct_id'] : ['distinct_id', 'email'];
-  for (const param of params) {
-    const lookup = await deletionFetch(
-      context,
-      `${base}/persons/?${param}=${encodeURIComponent(identity.value)}`,
-      { headers }
-    );
-    if ('outcome' in lookup) return lookup;
-    if (!lookup.response.ok) return { outcome: classifyPosthogResponse(lookup.response) };
-    const parsed = parsePersons(
-      await readJsonUnknown(lookup.response),
-      identity.kind === 'user_id' ? identity.value : undefined
-    );
-    if (parsed.kind === 'incomplete') {
-      return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
-    }
-    if (parsed.kind === 'missing_uuid') {
-      return { outcome: { kind: 'manual_action_required', errorCode: 'posthog_manual_required' } };
-    }
-    for (const person of parsed.persons) {
-      const existing = merged.get(person.uuid);
-      if (existing) {
-        existing.emails = [...new Set([...existing.emails, ...person.emails])];
+  const lookups: Array<{
+    param: 'distinct_id' | 'email';
+    value: string;
+    filter: { distinctId?: string; email?: string };
+  }> =
+    identity.kind === 'user_id'
+      ? [
+          {
+            param: 'distinct_id',
+            value: identity.value,
+            filter: { distinctId: identity.value },
+          },
+        ]
+      : [
+          { param: 'distinct_id', value: identity.value, filter: { email: identity.value } },
+          { param: 'email', value: identity.value, filter: { email: identity.value } },
+          ...(userId
+            ? [
+                {
+                  param: 'distinct_id' as const,
+                  value: userId,
+                  filter: { distinctId: userId },
+                },
+              ]
+            : []),
+        ];
+  for (const lookupQuery of lookups) {
+    const visited = new Set<string>();
+    let nextUrl: string | null =
+      `${base}/persons/?${lookupQuery.param}=${encodeURIComponent(lookupQuery.value)}`;
+    while (nextUrl) {
+      const normalizedUrl = new URL(nextUrl);
+      normalizedUrl.hash = '';
+      const requestUrl = normalizedUrl.href;
+      if (visited.has(requestUrl)) {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
+      visited.add(requestUrl);
+
+      const pageStop = continueIfLowTime(context);
+      if (pageStop) return { outcome: pageStop };
+
+      const lookup = await deletionFetch(context, requestUrl, { headers });
+      if ('outcome' in lookup) return lookup;
+      if (!lookup.response.ok) return { outcome: classifyPosthogResponse(lookup.response) };
+      const parsed = parsePersons(await readJsonUnknown(lookup.response), lookupQuery.filter);
+      if (parsed.kind === 'incomplete') {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
+      if (parsed.kind === 'missing_uuid') {
+        return {
+          outcome: { kind: 'manual_action_required', errorCode: 'posthog_manual_required' },
+        };
+      }
+      for (const person of parsed.persons) {
+        const existing = merged.get(person.uuid);
+        if (existing) {
+          existing.emails = [...new Set([...existing.emails, ...person.emails])];
+          existing.distinctIds = [...new Set([...existing.distinctIds, ...person.distinctIds])];
+          continue;
+        }
+        merged.set(person.uuid, person);
+      }
+      if (parsed.next === null) {
+        nextUrl = null;
         continue;
       }
-      merged.set(person.uuid, person);
+      nextUrl = validatePersonsNextUrl(parsed.next, host, environmentId);
+      if (!nextUrl) {
+        return { outcome: { kind: 'needs_attention', errorCode: 'posthog_lookup_incomplete' } };
+      }
     }
   }
   return { persons: [...merged.values()] };
@@ -359,10 +446,7 @@ async function verifyPersonsGone(
   const lost = await assertCurrentClaim(context);
   if (lost) return lost;
   await recordPosthogActivity(requestId, 'posthog_verify_unconfirmed');
-  // PostHog's deletion process can take multiple days.
-  // After these limited checks, let account deletion continue without waiting for
-  // PostHog to finish.
-  return { kind: 'succeeded', progress };
+  return { kind: 'needs_attention', errorCode: 'posthog_verify_timeout' };
 }
 
 export const handlePosthog: DeletionHandler = async ({ request, step, context }) => {
@@ -412,7 +496,14 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     personIds = decrypted;
   }
 
-  const lookup = await lookupPersons(context, host, environmentId, headers, identity);
+  const lookup = await lookupPersons(
+    context,
+    host,
+    environmentId,
+    headers,
+    identity,
+    request.user_id
+  );
   if ('outcome' in lookup) return lookup.outcome;
 
   if (lookup.persons.length === 0) {
@@ -444,6 +535,9 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
       'posthog_shared_identity',
       await hmacResourceRef(userId)
     );
+  }
+  if (extraUserIds.length > 0) {
+    return { kind: 'needs_attention', errorCode: 'posthog_shared_identity' };
   }
 
   personIds = [...new Set(lookup.persons.map(person => person.uuid))];

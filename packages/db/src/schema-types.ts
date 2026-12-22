@@ -13,20 +13,33 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
+import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import {
   AUDIT_REGION_TAGS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptPiiGroupSchema,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES,
 } from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
-  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type STRIPE_SUBSCRIPTION_STATUSES,
+} from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,
@@ -102,11 +115,7 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export enum KiloPassTier {
-  Tier19 = 'tier_19',
-  Tier49 = 'tier_49',
-  Tier199 = 'tier_199',
-}
+export { KiloPassTier } from '@kilocode/app-shared/commerce';
 
 export enum KiloPassCadence {
   Monthly = 'monthly',
@@ -196,28 +205,6 @@ export enum KiloPassScheduledChangeStatus {
 
 // --- Kilo Pass for Organizations enums ---
 
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
-
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',
   Manual: 'manual',
@@ -291,6 +278,29 @@ export const WorkspaceFolderColor = {
 } as const;
 
 export type WorkspaceFolderColor = (typeof WorkspaceFolderColor)[keyof typeof WorkspaceFolderColor];
+
+export const WorkspaceFolderKind = {
+  Manual: 'manual',
+  Smart: 'smart',
+} as const;
+
+export type WorkspaceFolderKind = (typeof WorkspaceFolderKind)[keyof typeof WorkspaceFolderKind];
+
+export const SmartFolderPreset = {
+  NeedsYou: 'needs_you',
+  InReview: 'in_review',
+  Done: 'done',
+} as const;
+
+export type SmartFolderPreset = (typeof SmartFolderPreset)[keyof typeof SmartFolderPreset];
+
+export const WorkspaceSortMode = {
+  Manual: 'manual',
+  Created: 'created',
+  Activity: 'activity',
+} as const;
+
+export type WorkspaceSortMode = (typeof WorkspaceSortMode)[keyof typeof WorkspaceSortMode];
 
 export const TodoItemSessionOrigin = {
   Started: 'started',
@@ -1219,6 +1229,7 @@ export const AdminActionAuditAction = z.enum([
   'auto_free_config.set',
   'blacklist_domains.set',
   'chatgpt.reservation.release',
+  'claude_billing.connection.unlink',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',
@@ -1235,6 +1246,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'byok_only_providers.set',
@@ -1439,15 +1451,15 @@ export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 
 export type OrganizationPlan = z.infer<typeof OrganizationPlanSchema>;
 
-export const ORGANIZATION_AUTO_MODEL_ID = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}org`;
+export const ORGANIZATION_AUTO_MODEL_ID = KILO_AUTO_MODEL_TIERS.organization.id;
 export const MAX_ORGANIZATION_AUTO_ROUTES = 100;
 
 const OrganizationAutoModelRouteSlugSchema = z
   .string()
   .min(1, 'Organization Auto route slug is required')
-  .max(50, 'Organization Auto route slug must be less than 50 characters')
+  .max(MODE_SLUG_MAX_LENGTH, 'Organization Auto route slug must be less than 50 characters')
   .regex(
-    /^[a-z0-9-]+$/,
+    MODE_SLUG_PATTERN,
     'Organization Auto route slug must contain only lowercase letters, numbers, and hyphens'
   );
 
@@ -1479,8 +1491,7 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export { ENKRYPT_PII_GROUPS };
-export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
+export { ENKRYPT_PII_GROUPS, ENKRYPT_REVISE_DETECTOR_ACTIONS, EnkryptPiiGroupSchema };
 export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
 /*
@@ -1516,13 +1527,6 @@ export const ENKRYPT_RULE_FRAMEWORKS = [
 ] as const;
 
 export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
-
-/**
- * What a revise-type input detector or a configurable input detector does when it fires. The
- * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
- * to only log any of them.
- */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
 
 export const ENKRYPT_DETECTOR_LIMITS = {
   topics: 50,
@@ -1801,10 +1805,9 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
 
 /**
- * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
- * blocked. Blocking scans fail closed while Enkrypt is unavailable; log-only scans do not gate
- * requests. Without `detectors` the gateway applies `createDefaultEnkryptInputDetectors`. The
- * gateway checks every input, including tool results.
+ * Opt-in input scans for gateway chat requests. Without `detectors` the gateway applies
+ * `createDefaultEnkryptInputDetectors`. For scope and outage behavior, see
+ * packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md.
  * With `group_id`, only members of that organization group are scanned; without it, every member.
  *
  * `detectors` is validated with `EnkryptInputDetectorsSchema` where it is written and read, not
@@ -2089,7 +2092,7 @@ export type OrganizationGroupPolicies = OrganizationGroupPolicy[];
 
 export type NamedOrganizationPolicyKind = 'agent_permissions' | 'client_configuration';
 
-const GroupNameSchema = z.enum(['read', 'edit', 'browser', 'command', 'mcp']);
+const GroupNameSchema = z.enum(MODE_TOOL_GROUPS);
 
 const EditGroupConfigSchema = z.object({
   fileRegex: z.string().min(1, 'File regex cannot be empty'),
@@ -2127,6 +2130,135 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
+export const MAX_PERMISSION_TOOL_ENTRIES = 64;
+export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+
+const jsonByteEncoder = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+type AgentOptionStackEntry =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'leave'; value: object };
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * active reference cycles, excessive nesting, key/node counts, key lengths,
+ * and serialized byte size. Budgets are checked before children are queued
+ * and bytes are accumulated during traversal, so oversized payloads do not
+ * allocate a stack entry per item or trigger a full serialization.
+ */
+function validateAgentOptions(root: Record<string, unknown>): string | null {
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const active = new Set<object>();
+  let nodes = 0;
+  let queued = 1;
+  let bytes = 0;
+  const stack: AgentOptionStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (entry === undefined) continue;
+    if (entry.kind === 'leave') {
+      active.delete(entry.value);
+      continue;
+    }
+    queued -= 1;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
+        return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (active.has(value)) return 'Agent options must not contain cycles';
+      active.add(value);
+      stack.push({ kind: 'leave', value });
+      if (depth >= MAX_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        if (nodes + queued + value.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, value.length - 1);
+        if (bytes + value.length > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        const items: readonly unknown[] = value;
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
+        }
+        queued += value.length;
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        if (nodes + queued + keys.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, keys.length - 1);
+        if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        for (const key of keys.reverse()) {
+          if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+            return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+          }
+          stack.push({ kind: 'value', value: value[key], depth: depth + 1 });
+        }
+        queued += keys.length;
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+      return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
@@ -2134,7 +2266,17 @@ const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()])
  */
 const PermissionRuleSchema = z.union([
   PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
+  z
+    .record(z.string(), PermissionActionOrNullSchema)
+    .refine(rule => Object.keys(rule).length <= MAX_PERMISSION_PATTERN_ENTRIES, {
+      message: `Permission rules may contain at most ${MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+    })
+    .refine(rule => Object.keys(rule).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH), {
+      message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
+    })
+    .refine(rule => serializedJsonByteLength(rule) <= MAX_PERMISSION_RULE_JSON_BYTES, {
+      message: `Permission rules must serialize to at most ${MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+    }),
 ]);
 
 /**
@@ -2165,7 +2307,50 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(permission => Object.keys(permission).length <= MAX_PERMISSION_TOOL_ENTRIES, {
+      message: `Permission config may contain at most ${MAX_PERMISSION_TOOL_ENTRIES} tools`,
+    })
+    .refine(
+      permission => Object.keys(permission).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH),
+      { message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters` }
+    )
+    .refine(
+      permission => serializedJsonByteLength(permission) <= MAX_PERMISSION_CONFIG_JSON_BYTES,
+      {
+        message: `Permission config must serialize to at most ${MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
+      }
+    ),
+]);
+
+const StoredPermissionRuleSchema = z.union([
+  PermissionActionOrNullSchema,
+  z.record(z.string(), PermissionActionOrNullSchema),
+]);
+
+const StoredPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z
+    .object({
+      read: StoredPermissionRuleSchema.optional(),
+      edit: StoredPermissionRuleSchema.optional(),
+      glob: StoredPermissionRuleSchema.optional(),
+      grep: StoredPermissionRuleSchema.optional(),
+      list: StoredPermissionRuleSchema.optional(),
+      bash: StoredPermissionRuleSchema.optional(),
+      task: StoredPermissionRuleSchema.optional(),
+      external_directory: StoredPermissionRuleSchema.optional(),
+      todowrite: PermissionActionOrNullSchema.optional(),
+      question: PermissionActionOrNullSchema.optional(),
+      webfetch: PermissionActionOrNullSchema.optional(),
+      websearch: PermissionActionOrNullSchema.optional(),
+      codesearch: PermissionActionOrNullSchema.optional(),
+      doom_loop: PermissionActionOrNullSchema.optional(),
+      lsp: StoredPermissionRuleSchema.optional(),
+      skill: StoredPermissionRuleSchema.optional(),
+      agent_manager: StoredPermissionRuleSchema.optional(),
+    })
+    .catchall(StoredPermissionRuleSchema),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2200,11 +2385,45 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .superRefine((value, ctx) => {
+        const message = validateAgentOptions(value);
+        if (message !== null) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
+/**
+ * Read-path validator for already stored agent configs. Rows written before
+ * the map and options limits were added may exceed them, so reading keeps the
+ * prior structural checks without applying the new write-time caps.
+ */
+export const StoredAgentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
+    mode: AgentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: AgentColorSchema.optional(),
+    permission: StoredPermissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
   .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
     message: 'variant requires a model — variants are model-specific',
     path: ['variant'],
@@ -2356,20 +2575,7 @@ export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---
 
-export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
-  | 'claude'
-  | 'fake-login'
-  | 'workos';
+export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 // --- Integration types ---
 
@@ -2386,16 +2592,10 @@ export type PlatformRepository<TId extends number | string = number> = {
 export const REVIEW_MEMORY_PLATFORMS = ['github'] as const;
 export type ReviewMemoryPlatform = (typeof REVIEW_MEMORY_PLATFORMS)[number];
 
-export const REVIEW_MEMORY_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'rejected',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-  'superseded',
-] as const;
-export type ReviewMemoryProposalStatus = (typeof REVIEW_MEMORY_PROPOSAL_STATUSES)[number];
+export {
+  REVIEW_MEMORY_PROPOSAL_STATUSES,
+  type ReviewMemoryProposalStatus,
+} from '@kilocode/app-shared/code-review';
 
 export type ReviewMemoryEvidenceItem = { excerpt: string; prNumber: number | null };
 
@@ -2965,23 +3165,7 @@ export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema
 
 // --- Security types ---
 
-export const DependabotAlertState = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  DISMISSED: 'dismissed',
-  AUTO_DISMISSED: 'auto_dismissed',
-} as const;
-
-export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
-
-export const SecuritySeverity = {
-  CRITICAL: 'critical',
-  HIGH: 'high',
-  MEDIUM: 'medium',
-  LOW: 'low',
-} as const;
-
-export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
+export { DependabotAlertState, SecuritySeverity };
 
 export const SecurityFindingNotificationKind = {
   NewFinding: 'new_finding',
@@ -3049,6 +3233,28 @@ export type DependabotAlertRaw = {
   html_url: string;
   url: string;
 };
+
+export const AUTO_ANALYSIS_FAILURE_CODES = [
+  'NETWORK_TIMEOUT',
+  'UPSTREAM_5XX',
+  'TEMP_TOKEN_FAILURE',
+  'START_CALL_AMBIGUOUS',
+  'REQUEUE_TEMPORARY_PRECONDITION',
+  'ACTOR_RESOLUTION_FAILED',
+  'GITHUB_TOKEN_UNAVAILABLE',
+  'INVALID_CONFIG',
+  'MISSING_OWNERSHIP',
+  'PERMISSION_DENIED_PERMANENT',
+  'UNSUPPORTED_SEVERITY',
+  'INSUFFICIENT_CREDITS',
+  'STATE_GUARD_REJECTED',
+  'SKIPPED_ALREADY_IN_PROGRESS',
+  'SKIPPED_NO_LONGER_ELIGIBLE',
+  'REOPEN_LOOP_GUARD',
+  'RUN_LOST',
+] as const;
+
+export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
 
 export type SecurityFindingTriage = {
   needsSandboxAnalysis: boolean;
@@ -3236,6 +3442,8 @@ export const OpenRouterProvider = z.object({
     .object({
       url: z.string(),
       className: z.string().optional(),
+      treatment: z.string().optional().catch(undefined),
+      darkUrl: z.string().optional().catch(undefined),
     })
     .optional(),
 });
@@ -3262,12 +3470,7 @@ export const NormalizedProvider = z.object({
   }),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+  icon: OpenRouterProvider.shape.icon,
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3788,7 +3991,7 @@ export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
 
 export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
 
-const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );
@@ -5001,14 +5204,7 @@ export const EndpointsSchema = z.object({
 // provider can return a value a pinned SDK version does not list. The column
 // stores the provider's value unchanged, so the domain type mirrors that.
 export type StripeSubscriptionStatus =
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'active'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
+  | (typeof STRIPE_SUBSCRIPTION_STATUSES)[number]
   | (string & {});
 
 // --- Code review terminal reasons ---

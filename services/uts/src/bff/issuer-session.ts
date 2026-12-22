@@ -1,4 +1,6 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import {
@@ -6,8 +8,10 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { browserSessionLivenessSql } from '../subjects/predicates';
 import {
   authorityAnswerVersion,
+  authorityFenceSql,
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -90,23 +94,19 @@ type SelectedIssuerSessionRow = {
 };
 
 // The live-session match as compact raw SQL with only the token hash bound, so repeated reads do
-// not rebuild a Drizzle expression tree per request. It mirrors `subjectNotRevoked` over
-// `browser_sessions.account_id`/`created_at`, matching the candidate lookup and live snapshot.
+// not rebuild a Drizzle expression tree per request. It is the shared session-liveness predicate
+// over `browser_sessions.account_id`/`created_at`, matching the candidate lookup and live snapshot.
+const liveSessionMatchSql = new PgDialect().sqlToQuery(
+  browserSessionLivenessSql({
+    status: sql`uts.browser_sessions.status`,
+    idleExpiresAt: sql`uts.browser_sessions.idle_expires_at`,
+    expiresAt: sql`uts.browser_sessions.expires_at`,
+    accountId: sql`uts.browser_sessions.account_id`,
+    issuedAt: sql`uts.browser_sessions.created_at`,
+  })
+).sql;
 const liveSessionMatchAfterToken = `
-          and uts.browser_sessions.status = 'active'
-          and uts.browser_sessions.idle_expires_at > now()
-          and uts.browser_sessions.expires_at > now()
-          and not exists (
-            select 1 from uts.revocations
-            where kind = 'subject'
-              and subject_id = uts.browser_sessions.account_id
-              and revoked_before >= uts.browser_sessions.created_at
-          )
-          and not exists (
-            select 1 from uts.accounts as subject_cutoff
-            where subject_cutoff.id = uts.browser_sessions.account_id
-              and subject_cutoff.revoked_before >= uts.browser_sessions.created_at
-          )`;
+          and ${liveSessionMatchSql}`;
 const liveSessionMatchPrefix = sql.raw(`(uts.browser_sessions.token_hash = `);
 const liveSessionMatchSuffix = sql.raw(`${liveSessionMatchAfterToken})`);
 
@@ -137,24 +137,6 @@ const selectedSnapshotBody = `
         FROM uts.browser_sessions
         INNER JOIN uts.accounts ON uts.accounts.id = uts.browser_sessions.account_id
         WHERE (uts.browser_sessions.token_hash = `;
-const selectedSnapshotHoldHead = sql.raw(`
-      WITH fence AS (
-        SELECT (EXISTS (
-          SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotHoldTail = sql.raw(
-  ` AND state = 'prepared')) AS fenced)${selectedSnapshotBody}`
-);
-const selectedSnapshotVersionHead = sql.raw(`
-      WITH fence AS (
-        SELECT ((EXISTS (
-          SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotVersionMid = sql.raw(` AND state = 'prepared') OR EXISTS (
-          SELECT 1 FROM uts.subject_operations
-          WHERE target = `);
-const selectedSnapshotVersionAfterSubject = sql.raw(` AND source_version > `);
-const selectedSnapshotVersionTail = sql.raw(`::bigint))) AS fenced)${selectedSnapshotBody}`);
 const selectedSnapshotAfterToken = sql.raw(`${liveSessionMatchAfterToken})
           and uts.accounts.status = 'active'
         LIMIT 1
@@ -176,9 +158,7 @@ export async function readIssuerBrowserSession(
     const [candidate] = await tx
       .select({
         subject: browserSessions.accountId,
-        locked: sql<boolean>`pg_try_advisory_xact_lock_shared(
-          hashtextextended('uts.subject:' || ${browserSessions.accountId}::text, 0)
-        )`,
+        locked: sql<boolean>`${advisoryTryLockSharedSql('subject', sql`${browserSessions.accountId}::text`)}`,
       })
       .from(browserSessions)
       .where(match);
@@ -189,11 +169,12 @@ export async function readIssuerBrowserSession(
     // even when the joined account is blocked, because a prepared hold stays retryable.
     const token = byteaParameter(tokenHash);
     const fenceVersion = authorityAnswerVersion(authority);
-    const { rows } = await tx.execute<SelectedIssuerSessionRow>(
-      fenceVersion === undefined
-        ? sql`${selectedSnapshotHoldHead}${candidate.subject}${selectedSnapshotHoldTail}${token}${selectedSnapshotAfterToken}`
-        : sql`${selectedSnapshotVersionHead}${candidate.subject}${selectedSnapshotVersionMid}${candidate.subject}${selectedSnapshotVersionAfterSubject}${String(fenceVersion)}${selectedSnapshotVersionTail}${token}${selectedSnapshotAfterToken}`
-    );
+    const { rows } = await tx.execute<SelectedIssuerSessionRow>(sql`
+      WITH fence AS (
+        SELECT (${authorityFenceSql(candidate.subject, fenceVersion)}) AS fenced)${sql.raw(
+          selectedSnapshotBody
+        )}${token}${selectedSnapshotAfterToken}
+    `);
     const row = rows[0];
     if (row?.fenced === true) orgAuthorityUnavailable();
     if (

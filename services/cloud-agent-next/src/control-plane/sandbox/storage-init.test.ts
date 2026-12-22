@@ -11,8 +11,13 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { listRoutes, listRouteSessionIds } from './routes.js';
+import { deleteRoute, listRoutes, listRouteSessionIds } from './routes.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
+import {
+  CONTROL_PLANE_STORAGE_GENERATION,
+  CONTROL_PLANE_STORAGE_GENERATION_KEY,
+  storageRequiresGenerationWipe,
+} from '../storage-generation.js';
 import migrations from './drizzle/migrations.js';
 
 const { armMock } = vi.hoisted(() => ({ armMock: vi.fn(async () => {}) }));
@@ -118,12 +123,20 @@ async function fixture(
         throw error;
       }
     },
-    get: async (key: string) => (key === 'control_plane_generation' ? 2 : kvStore.get(key)),
+    get: async (key: string) =>
+      key === CONTROL_PLANE_STORAGE_GENERATION_KEY && !kvStore.has(key)
+        ? CONTROL_PLANE_STORAGE_GENERATION
+        : kvStore.get(key),
     put: async (key: string, value: unknown) => {
       kvStore.set(key, value);
     },
     delete: async (key: string) => kvStore.delete(key),
-    list: async () => kvStore.entries(),
+    list: async (options?: { prefix?: string }) => {
+      const prefix = options?.prefix;
+      return [...kvStore.entries()].filter(
+        ([key]) => prefix === undefined || key.startsWith(prefix)
+      );
+    },
     deleteAll: async () => kvStore.clear(),
     getAlarm: async () => null,
     setAlarm: async () => {},
@@ -184,9 +197,7 @@ async function fixture(
     const owners = {
       allocation: { adopt: async () => {} },
       provider: {
-        build: () => {
-          throw new Error('unexpected build');
-        },
+        build: () => ({}) as never,
         bind: async () => {},
         restore: async () => pin(containment),
       },
@@ -219,6 +230,7 @@ async function fixture(
   return {
     sqlite,
     db,
+    storage,
     statements,
     kvStore,
     kvDeletes,
@@ -230,6 +242,33 @@ async function fixture(
 }
 
 describe('sandbox storage initialization', () => {
+  it('wipes storage recorded under a stale generation while keeping billing keys', async () => {
+    const f = await fixture({
+      allocation: false,
+      kv: {
+        [CONTROL_PLANE_STORAGE_GENERATION_KEY]: 1,
+        'container-usage:old': { tokens: 1 },
+        'vercel-billing:old': { amount: 2 },
+        'stale-application-key': { stale: true },
+      },
+    });
+
+    await f.initialize();
+
+    expect(f.kvStore.has('stale-application-key')).toBe(false);
+    expect(f.kvStore.get('container-usage:old')).toEqual({ tokens: 1 });
+    expect(f.kvStore.get('vercel-billing:old')).toEqual({ amount: 2 });
+    expect(f.kvStore.get(CONTROL_PLANE_STORAGE_GENERATION_KEY)).toBe(
+      CONTROL_PLANE_STORAGE_GENERATION
+    );
+  });
+
+  it('treats only the current generation as current', () => {
+    expect(storageRequiresGenerationWipe(undefined)).toBe(true);
+    expect(storageRequiresGenerationWipe(1)).toBe(true);
+    expect(storageRequiresGenerationWipe(CONTROL_PLANE_STORAGE_GENERATION)).toBe(false);
+  });
+
   it('does not delete absent legacy KV keys on a steady-state wake-up', async () => {
     const f = await fixture({ allocation: false });
 
@@ -429,6 +468,26 @@ describe('listRouteSessionIds', () => {
     );
     expect(f.scopeGrantSelects()).toHaveLength(0);
     expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('deleteRoute', () => {
+  it('deletes the session startup command failure note with the route', async () => {
+    const noteKey = `command_failure_note:${SESSION_ID}`;
+    const otherNoteKey = 'command_failure_note:workspace_other';
+    const f = await fixture({
+      routes: [{ sessionId: SESSION_ID }, { sessionId: 'workspace_other' }],
+      kv: {
+        [noteKey]: { attemptId: 'attempt-0', note: 'startup failed' },
+        [otherNoteKey]: { attemptId: 'attempt-1', note: 'keep' },
+      },
+    });
+
+    await deleteRoute(f.db, f.storage.kv, SESSION_ID);
+
+    expect(f.kvStore.has(noteKey)).toBe(false);
+    expect(f.kvStore.has(otherNoteKey)).toBe(true);
+    expect(f.routes().some(route => route.session_id === SESSION_ID)).toBe(false);
   });
 });
 

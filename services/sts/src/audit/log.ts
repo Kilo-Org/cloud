@@ -590,14 +590,24 @@ export class AuditLog {
       .orderBy(desc(auditEvent.seq))
       .limit(1)
       .get();
-    const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
-    const rows = this.db
-      .select({ seq: auditEvent.seq, event: auditEvent.event })
-      .from(auditEvent)
-      .where(or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)))
-      .orderBy(asc(auditEvent.seq))
-      .limit(5_001)
-      .all();
+    const newestSeq = newest?.seq ?? 0;
+    const producerHighSeq = Math.max(watermark, newestSeq);
+    const range = this.#deliveryTailRange(watermark, sinceMs, newestSeq);
+    const rows =
+      range === undefined
+        ? []
+        : this.db
+            .select({ seq: auditEvent.seq, eventText: sql<string>`${auditEvent.event}` })
+            .from(auditEvent)
+            .where(
+              and(
+                between(auditEvent.seq, range.scannedFromSeq, range.scannedMaxSeq),
+                or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs))
+              )
+            )
+            .orderBy(asc(auditEvent.seq))
+            .limit(5_001)
+            .all();
     const scannedFromSeq = rows.length > 0 ? rows[0].seq : watermark + 1;
     const scannedMaxSeq = rows.length > 0 ? rows[rows.length - 1].seq : watermark;
     // The scanned set must be the whole retained suffix it claims: a retained row inside
@@ -618,9 +628,26 @@ export class AuditLog {
     const capped = rows.length > 5_000;
     for (const row of rows) {
       if (row.seq > watermark) unrelayedCount += 1;
-      if (capped || row.event.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
+      if (capped) continue;
+      const raw = row.eventText;
+      // Every stored event is a JSON object. A plain object that cannot mention the delivery
+      // type or use a `\u` escape cannot be a delivery event, so skip the parse entirely.
+      if (
+        (raw === '{}' || (raw.startsWith('{"') && raw.endsWith('}'))) &&
+        !raw.includes(BUNDLE_DELIVERED_EVENT_TYPE) &&
+        !raw.includes('\\u')
+      ) {
+        continue;
+      }
       try {
-        const projected = projectBundleDeliveredKeys(row.event);
+        const event: unknown = JSON.parse(raw);
+        if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+          allWellFormed = false;
+          continue;
+        }
+        const typed = event as AuditEvent;
+        if (typed.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
+        const projected = projectBundleDeliveredKeys(typed);
         if (
           projected.some(entry => entry.key === key && (!ownFolderOnly || entry.ownFolder === 1))
         ) {
@@ -640,6 +667,48 @@ export class AuditLog {
       scannedFromSeq,
       scannedMaxSeq,
     };
+  }
+
+  /**
+   * The active sequence window for a delivery tail: every row with `seq > watermark` (unrelayed)
+   * or `created_at > sinceMs` (recent). Resolves each side with its own index seek — the
+   * `created_at` covering index for the recent rows and the primary key for the unrelayed suffix —
+   * so retained history older than the window is never scanned.
+   */
+  #deliveryTailRange(
+    watermark: number,
+    sinceMs: number,
+    newestSeq: number
+  ): { scannedFromSeq: number; scannedMaxSeq: number } | undefined {
+    const firstUnrelayed = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .where(gt(auditEvent.seq, watermark))
+      .orderBy(asc(auditEvent.seq))
+      .limit(1)
+      .get();
+    const recent = this.db
+      .select({
+        minSeq: sql<number | null>`min(${auditEvent.seq})`,
+        maxSeq: sql<number | null>`max(${auditEvent.seq})`,
+      })
+      .from(auditEvent)
+      .where(gt(auditEvent.createdAt, sinceMs))
+      .get();
+    let scannedFromSeq = recent?.minSeq ?? null;
+    if (
+      firstUnrelayed !== undefined &&
+      (scannedFromSeq === null || firstUnrelayed.seq < scannedFromSeq)
+    ) {
+      scannedFromSeq = firstUnrelayed.seq;
+    }
+    let scannedMaxSeq = recent?.maxSeq ?? null;
+    if (newestSeq > watermark) {
+      scannedMaxSeq = scannedMaxSeq === null ? newestSeq : Math.max(scannedMaxSeq, newestSeq);
+    }
+    return scannedFromSeq === null || scannedMaxSeq === null
+      ? undefined
+      : { scannedFromSeq, scannedMaxSeq };
   }
 
   /**
@@ -670,15 +739,8 @@ export class AuditLog {
     if (checkpoint !== producerHighSeq) {
       return this.deliveryTail(key, sinceMs, ownFolderOnly);
     }
-    const range = this.db
-      .select({
-        minSeq: sql<number | null>`min(${auditEvent.seq})`,
-        maxSeq: sql<number | null>`max(${auditEvent.seq})`,
-      })
-      .from(auditEvent)
-      .where(or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)))
-      .get();
-    if (range === undefined || range.minSeq === null || range.maxSeq === null) {
+    const range = this.#deliveryTailRange(watermark, sinceMs, newest?.seq ?? 0);
+    if (range === undefined) {
       return {
         deliveriesNamingKey: 0,
         unrelayedCount: this.unrelayedCount(),
@@ -688,10 +750,11 @@ export class AuditLog {
         scannedMaxSeq: watermark,
       };
     }
-    const scannedFromSeq = range.minSeq;
-    const scannedMaxSeq = range.maxSeq;
+    const scannedFromSeq = range.scannedFromSeq;
+    const scannedMaxSeq = range.scannedMaxSeq;
     const conditions = [
       eq(bundleDeliveredKey.key, key),
+      between(bundleDeliveredKey.seq, scannedFromSeq, scannedMaxSeq),
       or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)),
     ];
     if (ownFolderOnly) conditions.push(eq(bundleDeliveredKey.ownFolder, 1));
@@ -701,18 +764,23 @@ export class AuditLog {
       .innerJoin(auditEvent, eq(bundleDeliveredKey.seq, auditEvent.seq))
       .where(and(...conditions))
       .get();
-    const holeRow = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .where(
-        and(
-          between(auditEvent.seq, scannedFromSeq, scannedMaxSeq),
-          lte(auditEvent.seq, watermark),
-          lte(auditEvent.createdAt, sinceMs)
-        )
-      )
-      .limit(1)
-      .get();
+    // Bound the hole probe to the PK range at or below the watermark so SQLite walks only
+    // the active window instead of using the old `created_at <= sinceMs` index range.
+    const holeMaxSeq = Math.min(scannedMaxSeq, watermark);
+    const holeRow =
+      scannedFromSeq > holeMaxSeq
+        ? undefined
+        : this.db
+            .select({ seq: auditEvent.seq })
+            .from(auditEvent)
+            .where(
+              and(
+                between(auditEvent.seq, scannedFromSeq, holeMaxSeq),
+                lte(auditEvent.createdAt, sinceMs)
+              )
+            )
+            .limit(1)
+            .get();
     return {
       deliveriesNamingKey: counted?.n ?? 0,
       unrelayedCount: this.unrelayedCount(),
@@ -802,9 +870,11 @@ export class AuditLog {
         return { pruned: false, more: false };
       }
       // Bound eligible parents to a small primary-key range before joining child rows, so even
-      // the widest (95-key) deliveries aggregate at most 200 parents instead of a 5,000-row
-      // batch. Always include the oldest eligible parent (`rn = 1`) so a single parent above
-      // `maxChildKeys` still makes forward progress.
+      // the widest deliveries aggregate at most 200 parents instead of a 5,000-row batch.
+      // Current policy lists cap at 256 secrets and the bundle contract at 1,024 secrets, each
+      // projecting at most its own key plus one shared-target key (up to 2,048 keys). Always
+      // include the oldest eligible parent (`rn = 1`) so a single parent above `maxChildKeys`
+      // still makes forward progress.
       const eligibleTo = Math.min(watermark, oldest.seq + 200 - 1);
       const selected = this.storage.sql
         .exec<{ seq: number }>(

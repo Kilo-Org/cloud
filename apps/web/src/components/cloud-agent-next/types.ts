@@ -8,6 +8,8 @@
  * to avoid circular dependencies. It serves as the base types file.
  */
 
+import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import type { LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 import type { AssociatedPr } from './utils/github-pr-link';
@@ -158,11 +160,7 @@ export function isMessageStreaming(message: StoredMessage): boolean {
  * accepting custom slugs.
  */
 export type AgentMode =
-  | 'code'
-  | 'plan'
-  | 'debug'
-  | 'orchestrator'
-  | 'ask'
+  | BuiltinAgentMode
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
   | (string & {});
 
@@ -305,7 +303,7 @@ export type StoredSession = {
   worktreeId?: string | null;
   sessionStatus?: string | null;
   sessionStatusUpdatedAt?: string | null;
-  latestRunFailureKind?: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind?: LatestRunFailureKind | null;
   latestRunTerminalAt?: string | null;
   /**
    * Associated GitHub pull request for this session's own verified link, if

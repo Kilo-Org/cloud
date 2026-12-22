@@ -13,7 +13,7 @@ import {
   getDynamicRequestLoggingMode,
   type RequestLoggingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
@@ -35,6 +35,7 @@ import {
 import {
   FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS,
   KEEP_ALIVE_COMMENT,
+  MAX_CAPTURED_RESPONSE_BYTES,
   startFirstByteKeepAlive,
   type RewriteResponseParams,
 } from './rewriteModelResponse.shared';
@@ -2865,6 +2866,35 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
 
       expect(payload.model).toBe(expectedModel);
     });
+
+    test.each([
+      ['requested/alias', 'global.openai.gpt-6.2-sol', 'requested/alias'],
+      [
+        '~deepseek/deepseek-flash-latest',
+        'deepseek-v4-1-flash-1017',
+        'deepseek/deepseek-v4.1-flash-1017',
+      ],
+      ['openrouter/free', 'recursive/flint-v1.1-20261202:free', 'recursive/flint-v1.1:free'],
+      ['~openai/gpt-sol-latest', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol'],
+      ['~openai/gpt-sol-latest:free', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol:free'],
+    ])('handles requested model %s served as %s', async (requestedModel, served, expectedModel) => {
+      const { payload, objects } = await rewriteUsageFixture(
+        shape,
+        stream,
+        { ...freeUsageContext, requested_model: requestedModel, api_kind: shape.kind },
+        { ...shape.tokens },
+        { model: served }
+      );
+
+      expect(payload.model).toBe(expectedModel);
+      if (shape.kind === 'chat_completions') {
+        expect(payload).toMatchObject({
+          choices: [{ [stream ? 'delta' : 'message']: { model: expectedModel } }],
+        });
+      } else if (stream) {
+        expect(objects[0]).toMatchObject({ model: expectedModel });
+      }
+    });
   });
 });
 
@@ -3431,6 +3461,32 @@ describe('rewriteModelResponse', () => {
     expect(mockedAfter).not.toHaveBeenCalled();
     expect(mockedOptIn).toHaveBeenCalledWith({ accountId: LOG_USER_ID, organizationId: null });
   });
+
+  test('starts cancelling an unlogged response without waiting for it to settle', async () => {
+    const pendingCancel = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => pendingCancel.promise);
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel,
+      }),
+      { status: 400 }
+    );
+
+    await Promise.race([
+      logUnrewrittenResponse({
+        response,
+        model: 'kilo-internal/my-model',
+        logging: makeLogging(),
+        error: null,
+      }),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('logging waited for cancellation')), 1000);
+      }),
+    ]);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    pendingCancel.resolve();
+  });
 });
 
 describe('api_request_log_2 storage', () => {
@@ -3938,16 +3994,64 @@ describe('api_request_log_2 storage', () => {
     expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
   });
 
-  test('ignores SSE tool-call events that arrive after cancellation settled the capture', async () => {
+  test.each(['all', 'errors_only'] as const)(
+    'delivers the terminal event after capture fills (%s)',
+    async mode => {
+      mockedOptIn.mockResolvedValueOnce(mode);
+      const model = 'upstream-model';
+      const terminal =
+        'data: {"choices":[{"delta":{"content":"only-for-client"}}]}\n\ndata: [DONE]\n\n';
+      // One valid event larger than the old per-event cutoff. Keep the output small.
+      const prefix = 'data: ' + ' '.repeat(MAX_CAPTURED_RESPONSE_BYTES - 6);
+      const result = await rewriteModelResponse({
+        response: sseResponse(prefix + '{"choices":[]}\n\n' + terminal),
+        model,
+        providerId: 'openrouter',
+        kind: 'chat_completions',
+        isFree: true,
+        userByok: false,
+        pricing: null,
+        logging: storageLogging({
+          request: { kind: 'chat_completions', body: { model, messages: [], stream: true } },
+        }),
+        responseTransforms: null,
+      });
+      const output = await readOutputStream(result);
+      expect(result.status).toBe(200);
+      expect(output).toContain('only-for-client');
+      expect(output.endsWith('data: [DONE]\n\n')).toBe(true);
+      await runScheduledLogInsert();
+      if (mode === 'errors_only') {
+        expect(fakeR2.objects.size).toBe(0);
+        expect(await selectLoggedRows()).toHaveLength(0);
+      } else {
+        const blob = storedBlob(await selectLoggedRow());
+        expect(blob.error).toBeNull();
+        expect(blob.response_truncated).toBe(true);
+        expect(blob.response === prefix).toBe(true);
+      }
+    },
+    20_000
+  );
+
+  test('does not mark a capture exactly at the byte limit as truncated', async () => {
+    const text = 'é'.repeat(MAX_CAPTURED_RESPONSE_BYTES / 2);
+    await logUpstreamResponse(new Response(text), 'all', null);
+    const blob = storedBlob(await selectLoggedRow());
+    expect(blob.response === text).toBe(true);
+    expect(blob.response_truncated).toBeUndefined();
+  }, 20_000);
+
+  test('cancels upstream and keeps the cancellation error in the log', async () => {
     const encoder = new TextEncoder();
-    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstreamCancel = jest.fn();
     const initialChunk = 'data: {"id":"gen-1","choices":[]}\n\n';
     const upstream = new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          upstreamController = controller;
           controller.enqueue(encoder.encode(initialChunk));
         },
+        cancel: upstreamCancel,
       }),
       { headers: { 'content-type': 'text/event-stream' } }
     );
@@ -3987,34 +4091,10 @@ describe('api_request_log_2 storage', () => {
     const reader = result.body!.getReader();
     await reader.read();
     await reader.cancel();
-    upstreamController.enqueue(
-      encoder.encode(
-        `data: ${JSON.stringify({
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call-1',
-                    function: { name: 'get_weather', arguments: '{"city":' },
-                  },
-                  {
-                    index: 1,
-                    id: 'call-2',
-                    function: { name: 'unknown_tool', arguments: '{}' },
-                  },
-                ],
-              },
-            },
-          ],
-        })}\n\n`
-      )
-    );
     await new Promise(resolve => setTimeout(resolve, 0));
     await runScheduledLogInsert();
 
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
     expect(storedBlob(await selectLoggedRow()).error).toEqual({
       response_body_read_error: 'Error: response stream was cancelled',
     });
@@ -4432,11 +4512,20 @@ describe('startFirstByteKeepAlive', () => {
     const { controller } = clientStream();
     const ok = new Response('');
     const failed = new Response('', { status: 500 });
+    const signal = new AbortController().signal;
 
-    expect(startFirstByteKeepAlive(controller, { enabled: undefined, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: false, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: failed })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: ok })).not.toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: undefined, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: false, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: failed, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: ok, signal })
+    ).not.toBeNull();
   });
 
   test('the first forwarded write stops the comments', async () => {
@@ -4445,6 +4534,7 @@ describe('startFirstByteKeepAlive', () => {
     const keepAlive = startFirstByteKeepAlive(controller, {
       enabled: true,
       response: new Response(''),
+      signal: new AbortController().signal,
     });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
 
@@ -4453,16 +4543,64 @@ describe('startFirstByteKeepAlive', () => {
     await expect(reader.read()).resolves.toEqual({ done: false, value: 'data: {}\n\n' });
   });
 
-  test('stops its timer when the client stream no longer accepts a comment', async () => {
+  test('does not start when the cancellation signal is already aborted', () => {
+    const { controller, reader } = clientStream();
+    const abort = new AbortController();
+    abort.abort();
+    expect(
+      startFirstByteKeepAlive(controller, {
+        enabled: true,
+        response: new Response(''),
+        signal: abort.signal,
+      })
+    ).toBeNull();
+    void reader.cancel().catch(() => {});
+  });
+
+  test('requires a cancellation signal to start', () => {
+    const { controller, reader } = clientStream();
+    const options = {
+      enabled: true,
+      response: new Response(''),
+    } as unknown as Parameters<typeof startFirstByteKeepAlive>[1];
+    expect(() => startFirstByteKeepAlive(controller, options)).toThrow(TypeError);
+    void reader.cancel().catch(() => {});
+  });
+
+  test('stops its timer when the cancellation signal fires', async () => {
     const timer = keepAliveTimer();
     const { controller, reader } = clientStream();
-    startFirstByteKeepAlive(controller, { enabled: true, response: new Response('') });
+    const abort = new AbortController();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: abort.signal,
+    });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
-
-    // A cancelled stream refuses the next comment; the timer ends instead of firing forever.
-    await reader.cancel('client closed');
-    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    abort.abort();
     expect(timer.stopped()).toBe(true);
+    keepAlive?.stop();
+  });
+
+  test('skips a full queue tick and resumes after the client drains', async () => {
+    const { controller, reader } = clientStream();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: new AbortController().signal,
+    });
+    expect(controller.desiredSize).toBe(0);
+
+    // The queue is full, so this tick is skipped rather than stopping the timer.
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(controller.desiredSize).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+    expect(controller.desiredSize).toBe(1);
+
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(controller.desiredSize).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+    keepAlive?.stop();
   });
 });
 

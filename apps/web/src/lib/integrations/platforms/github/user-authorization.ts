@@ -6,13 +6,15 @@ import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
-import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
-  resolveGitHubForgeGrant,
-  retireGitHubForgeGrants,
-  type GitHubForgeGrantConsent,
-} from './forge-grant';
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
+import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
 import { isUnenrolledGitForgeFallbackEnabled, mintGitForgeToken } from '../git-forge-grants';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {
@@ -99,6 +101,7 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
         client_secret: credentials.clientSecret,
         code,
         code_verifier: codeVerifier,
+        redirect_uri: new URL('/api/integrations/github/user-connect/callback', APP_URL).toString(),
       }),
     });
   } catch (error) {
@@ -148,6 +151,18 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   );
   const githubUserId = user.id;
   const now = Date.now();
+  const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+    encryptUserGithubTokenEnvelope(tokens.access_token, {
+      kiloUserId: input.kiloUserId,
+      githubUserId,
+      tokenType: 'access',
+    }),
+    encryptUserGithubTokenEnvelope(tokens.refresh_token, {
+      kiloUserId: input.kiloUserId,
+      githubUserId,
+      tokenType: 'refresh',
+    }),
+  ]);
   const result = await storeGitHubIdentity(
     {
       kilo_user_id: input.kiloUserId,
@@ -155,17 +170,9 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
       credential_source: 'github_app',
       github_user_id: githubUserId,
       github_login: user.login,
-      access_token_encrypted: await encryptUserGithubTokenEnvelope(tokens.access_token, {
-        kiloUserId: input.kiloUserId,
-        githubUserId,
-        tokenType: 'access',
-      }),
+      access_token_encrypted: accessTokenEncrypted,
       access_token_expires_at: new Date(now + tokens.expires_in * 1000).toISOString(),
-      refresh_token_encrypted: await encryptUserGithubTokenEnvelope(tokens.refresh_token, {
-        kiloUserId: input.kiloUserId,
-        githubUserId,
-        tokenType: 'refresh',
-      }),
+      refresh_token_encrypted: refreshTokenEncrypted,
       refresh_token_expires_at: new Date(
         now + tokens.refresh_token_expires_in * 1000
       ).toISOString(),
@@ -173,6 +180,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     input.expected,
     input.forgeGrantConsent
   );
+  invalidateGitHubForgeGrantProbeCache(input.kiloUserId);
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
     // revoke a grant already owned by another Kilo user or a provided token.
@@ -200,36 +208,55 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
 }
 
 export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
-  const [row] = await db
-    .select({
-      authorizationId: user_github_app_tokens.id,
-      credentialVersion: user_github_app_tokens.credential_version,
-      githubLogin: user_github_app_tokens.github_login,
-      githubUserId: user_github_app_tokens.github_user_id,
-      revokedAt: user_github_app_tokens.revoked_at,
-      credentialSource: user_github_app_tokens.credential_source,
-      expiresAt: user_github_app_tokens.access_token_expires_at,
-      connectionGeneration: user_github_app_tokens.connection_generation,
-      signingKeyVersion: user_github_app_tokens.signing_key_version,
-      signingPublicKey: user_github_app_tokens.signing_public_key,
-      signingKeyKmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn,
-      signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
-    })
-    .from(kilocode_users)
-    .leftJoin(
-      user_github_app_tokens,
-      and(
-        eq(user_github_app_tokens.kilo_user_id, kilocode_users.id),
-        eq(user_github_app_tokens.github_app_type, 'standard')
+  const [rows, signingKeyEnabled] = await Promise.all([
+    db
+      .select({
+        authorizationId: user_github_app_tokens.id,
+        credentialVersion: user_github_app_tokens.credential_version,
+        githubLogin: user_github_app_tokens.github_login,
+        githubUserId: user_github_app_tokens.github_user_id,
+        revokedAt: user_github_app_tokens.revoked_at,
+        credentialSource: user_github_app_tokens.credential_source,
+        expiresAt: user_github_app_tokens.access_token_expires_at,
+        connectionGeneration: user_github_app_tokens.connection_generation,
+        signingKeyVersion: user_github_app_tokens.signing_key_version,
+        signingPublicKey: user_github_app_tokens.signing_public_key,
+        signingKeyKmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn,
+        signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
+        forgeGrantId: user_github_forge_grants.grant_id,
+        forgeGrantEnvironment: user_github_forge_grants.environment,
+      })
+      .from(kilocode_users)
+      .leftJoin(
+        user_github_app_tokens,
+        and(
+          eq(user_github_app_tokens.kilo_user_id, kilocode_users.id),
+          eq(user_github_app_tokens.github_app_type, 'standard')
+        )
       )
-    )
-    .where(eq(kilocode_users.id, kiloUserId))
-    .limit(1);
+      .leftJoin(
+        user_github_forge_grants,
+        and(
+          eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
+          eq(
+            user_github_forge_grants.connection_generation,
+            user_github_app_tokens.connection_generation
+          )
+        )
+      )
+      .where(eq(kilocode_users.id, kiloUserId))
+      .limit(1),
+    isGitHubUserSigningKeyEnabled(kiloUserId),
+  ]);
+  const [row] = rows;
   if (!row) throw new Error('github_identity_unavailable');
   const expired = isExpiredProvidedToken(row.credentialSource, row.expiresAt);
   const connected = row.authorizationId !== null && row.revokedAt === null && !expired;
   const grant = connected
-    ? await githubForgeGrantState(kiloUserId)
+    ? await githubForgeGrantState(kiloUserId, {
+        grantId: row.forgeGrantId,
+        environment: row.forgeGrantEnvironment,
+      })
     : { grantBound: false, grantReconnectRequired: false };
   return {
     authorizationId: row.authorizationId,
@@ -249,7 +276,7 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     // signing grant until the user connects again.
     reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
     signingKeyVersion: row.signingKeyVersion ?? 0,
-    signingKeyEnabled: await isGitHubUserSigningKeyEnabled(kiloUserId),
+    signingKeyEnabled,
     signingKeySource: row.signingPublicKey
       ? row.signingKeyKmsKeyArn
         ? ('kms' as const)
@@ -270,6 +297,64 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
   };
 }
 
+type GitHubForgeGrantState = { grantBound: boolean; grantReconnectRequired: boolean };
+
+export const GITHUB_FORGE_GRANT_PROBE_CACHE_TTL_MS = 60_000;
+export const GITHUB_FORGE_GRANT_PROBE_CACHE_MAX_ENTRIES = 256;
+
+type GitHubForgeGrantProbeCacheEntry = {
+  grantId: string;
+  state: GitHubForgeGrantState;
+  expiresAt: number;
+};
+
+// Map insertion order is the LRU order: a hit re-inserts the entry at the end,
+// and a write evicts from the front once capacity is exceeded.
+const githubForgeGrantProbeCache = new Map<string, GitHubForgeGrantProbeCacheEntry>();
+// Bumped by every invalidation so a probe that started before the invalidation
+// cannot repopulate the cache with a stale outcome.
+let githubForgeGrantProbeCacheEpoch = 0;
+
+function readGitHubForgeGrantProbeCache(
+  kiloUserId: string,
+  grantId: string
+): GitHubForgeGrantState | null {
+  const entry = githubForgeGrantProbeCache.get(kiloUserId);
+  if (!entry) return null;
+  if (entry.grantId !== grantId || entry.expiresAt <= Date.now()) {
+    githubForgeGrantProbeCache.delete(kiloUserId);
+    return null;
+  }
+  githubForgeGrantProbeCache.delete(kiloUserId);
+  githubForgeGrantProbeCache.set(kiloUserId, entry);
+  return entry.state;
+}
+
+function writeGitHubForgeGrantProbeCache(
+  kiloUserId: string,
+  grantId: string,
+  state: GitHubForgeGrantState,
+  expectedEpoch: number
+): void {
+  if (githubForgeGrantProbeCacheEpoch !== expectedEpoch) return;
+  githubForgeGrantProbeCache.delete(kiloUserId);
+  githubForgeGrantProbeCache.set(kiloUserId, {
+    grantId,
+    state,
+    expiresAt: Date.now() + GITHUB_FORGE_GRANT_PROBE_CACHE_TTL_MS,
+  });
+  while (githubForgeGrantProbeCache.size > GITHUB_FORGE_GRANT_PROBE_CACHE_MAX_ENTRIES) {
+    const oldest = githubForgeGrantProbeCache.keys().next().value;
+    if (oldest === undefined) break;
+    githubForgeGrantProbeCache.delete(oldest);
+  }
+}
+
+function invalidateGitHubForgeGrantProbeCache(kiloUserId: string): void {
+  githubForgeGrantProbeCacheEpoch += 1;
+  githubForgeGrantProbeCache.delete(kiloUserId);
+}
+
 /**
  * The caller's live connection's `git-forge` state, read once per status. A binding grants the
  * connection only while one mint still succeeds: a terminal UTS refusal (the subject was revoked
@@ -282,34 +367,47 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
  * account can still start by hand re-mints the grant.
  */
 async function githubForgeGrantState(
-  kiloUserId: string
-): Promise<{ grantBound: boolean; grantReconnectRequired: boolean }> {
+  kiloUserId: string,
+  binding: { grantId: string | null; environment: string | null }
+): Promise<GitHubForgeGrantState> {
   try {
-    const resolved = await resolveGitHubForgeGrant(kiloUserId);
-    if (resolved.kind === 'bound') {
-      // A binding row alone does not prove the grant is still live: a subject revoked after an
-      // API-key reset or a rotation keeps its row but can never mint again. One mint is the
-      // probe; a terminal refusal is the reconnect the account can repair, while a transient
-      // UTS outage keeps the connection usable and never locks the user out of its status.
-      const minted = await mintGitForgeToken({
-        grantId: resolved.grantId,
-        scope: GITHUB_USER_TOKEN_SCOPE,
-        userId: kiloUserId,
-        org: null,
-        destination: GIT_TOKEN_SERVICE_API_URL,
-      });
-      return minted.kind === 'refused'
-        ? { grantBound: false, grantReconnectRequired: true }
-        : { grantBound: true, grantReconnectRequired: false };
-    }
-    if (resolved.kind === 'refused') return { grantBound: false, grantReconnectRequired: true };
-    if (resolved.kind === 'unenrolled') {
+    const environment = utsBrowserSessionServingEnvironment();
+    if (environment === null) return { grantBound: false, grantReconnectRequired: false };
+    if (binding.grantId === null) {
       return {
         grantBound: false,
         grantReconnectRequired: !isUnenrolledGitForgeFallbackEnabled(),
       };
     }
-    return { grantBound: false, grantReconnectRequired: false };
+    if (binding.environment !== environment) {
+      return { grantBound: false, grantReconnectRequired: true };
+    }
+    const { grantId } = binding;
+    const cached = readGitHubForgeGrantProbeCache(kiloUserId, grantId);
+    if (cached) return cached;
+    const probeEpoch = githubForgeGrantProbeCacheEpoch;
+    // A binding row alone does not prove the grant is still live: a subject revoked after an
+    // API-key reset or a rotation keeps its row but can never mint again. One mint is the
+    // probe; a terminal refusal is the reconnect the account can repair, while a transient
+    // UTS outage keeps the connection usable and never locks the user out of its status.
+    const minted = await mintGitForgeToken({
+      grantId,
+      scope: GITHUB_USER_TOKEN_SCOPE,
+      userId: kiloUserId,
+      org: null,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') {
+      const state = { grantBound: false, grantReconnectRequired: true };
+      writeGitHubForgeGrantProbeCache(kiloUserId, grantId, state, probeEpoch);
+      return state;
+    }
+    if (minted.kind === 'ok') {
+      const state = { grantBound: true, grantReconnectRequired: false };
+      writeGitHubForgeGrantProbeCache(kiloUserId, grantId, state, probeEpoch);
+      return state;
+    }
+    return { grantBound: true, grantReconnectRequired: false };
   } catch {
     return { grantBound: false, grantReconnectRequired: false };
   }
@@ -331,6 +429,7 @@ export async function disconnectGitHubUserAuthorization(
     }
     throw error;
   }
+  invalidateGitHubForgeGrantProbeCache(kiloUserId);
   if (expected.authorizationId !== null) await retireGitHubForgeGrants(expected.authorizationId);
 }
 
@@ -340,6 +439,7 @@ export async function revokeStoredGitHubUserAuthorization(
   reason: string
 ): Promise<{ kiloUserId: string } | null> {
   if (appType !== 'standard') return null;
+  const revokedKiloUserIds = new Set<string>();
   const authorization = await db.transaction(async tx => {
     const rows = await tx
       .select({
@@ -357,6 +457,7 @@ export async function revokeStoredGitHubUserAuthorization(
       )
       .for('update');
     if (rows.length === 0) return null;
+    for (const row of rows) revokedKiloUserIds.add(row.kiloUserId);
     const now = new Date().toISOString();
     for (const row of rows) {
       await tx
@@ -379,6 +480,7 @@ export async function revokeStoredGitHubUserAuthorization(
     return rows[0];
   });
   if (!authorization) return null;
+  for (const kiloUserId of revokedKiloUserIds) invalidateGitHubForgeGrantProbeCache(kiloUserId);
   await retireGitHubForgeGrants(authorization.id);
   return { kiloUserId: authorization.kiloUserId };
 }

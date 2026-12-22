@@ -1,4 +1,8 @@
 import * as z from 'zod';
+import {
+  EXPORT_MESSAGE_OPERATION,
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+} from '@kilocode/db/user-data-export-file';
 
 /**
  * The queue and download message contract, not the export file's format.
@@ -7,7 +11,7 @@ import * as z from 'zod';
  * validation and be acknowledged and dropped by `consumeExportBatch` (`export_queue_message_invalid`),
  * not dead-lettered. It changes only when the message shape does.
  */
-export const EXPORT_SCHEMA_VERSION = 1;
+export const EXPORT_SCHEMA_VERSION = EXPORT_MESSAGE_SCHEMA_VERSION;
 
 /**
  * Re-exported from `@kilocode/db` so the Worker and the web router cannot disagree about
@@ -15,11 +19,12 @@ export const EXPORT_SCHEMA_VERSION = 1;
  * versions mean and why this one is safe to raise while `EXPORT_SCHEMA_VERSION` is not.
  */
 export { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+export { EXPORT_MESSAGE_OPERATION };
 
 export const ExportQueueMessageSchema = z
   .object({
     version: z.literal(EXPORT_SCHEMA_VERSION),
-    operation: z.literal('generate'),
+    operation: z.literal(EXPORT_MESSAGE_OPERATION),
     exportId: z.string().uuid(),
     generation: z.number().int().nonnegative(),
   })

@@ -1,5 +1,6 @@
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
+  OUTCOME_FILTERS,
   type SecurityFindingFilters,
   type SecurityFindingSortBy,
   type SecurityFindingStatusFilter,
@@ -7,6 +8,9 @@ import {
   type SecuritySeverityFilter,
   selectSecurityFindingOutcome,
   selectSecurityFindingStatus,
+  SEVERITY_FILTERS,
+  SORT_OPTIONS,
+  STATUS_FILTERS,
 } from '@kilocode/app-shared/security-agent';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -19,41 +23,58 @@ import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 
-const STATUS_OPTIONS = [
-  { value: 'all', labelKey: 'common.all' },
-  { value: 'open', labelKey: 'securityAgent.filter.statusOpen' },
-  { value: 'fixed', labelKey: 'securityAgent.filter.fixed' },
-  { value: 'ignored', labelKey: 'securityAgent.filter.statusIgnored' },
-  { value: 'closed', labelKey: 'common.closed' },
-] as const satisfies readonly { value: SecurityFindingStatusFilter; labelKey: string }[];
+const STATUS_LABEL_KEYS = {
+  all: 'common.all',
+  open: 'securityAgent.filter.statusOpen',
+  fixed: 'securityAgent.filter.fixed',
+  ignored: 'securityAgent.filter.statusIgnored',
+  closed: 'common.closed',
+} as const satisfies Record<SecurityFindingStatusFilter, string>;
 
-const SEVERITY_OPTIONS = [
-  { value: 'all', labelKey: 'common.all' },
-  { value: 'critical', labelKey: 'common.critical' },
-  { value: 'high', labelKey: 'securityAgent.filter.severityHigh' },
-  { value: 'medium', labelKey: 'securityAgent.filter.severityMedium' },
-  { value: 'low', labelKey: 'securityAgent.filter.severityLow' },
-] as const satisfies readonly { value: SecuritySeverityFilter; labelKey: string }[];
+const STATUS_OPTIONS = STATUS_FILTERS.map(value => ({ value, labelKey: STATUS_LABEL_KEYS[value] }));
 
-const OUTCOME_OPTIONS = [
-  { value: 'all', labelKey: 'common.all' },
-  { value: 'not_analyzed', labelKey: 'securityAgent.analysisState.notAnalyzed' },
-  { value: 'analyzing', labelKey: 'securityAgent.analysisState.analyzing' },
-  { value: 'failed', labelKey: 'securityAgent.analysisState.failed' },
-  { value: 'exploitable', labelKey: 'securityAgent.analysis.exploitable' },
-  { value: 'not_exploitable', labelKey: 'securityAgent.dashboard.notExploitable' },
-  { value: 'safe_to_dismiss', labelKey: 'securityAgent.analysisState.safeToDismiss' },
-  { value: 'needs_review', labelKey: 'securityAgent.analysisState.unknown' },
-  { value: 'triage_complete', labelKey: 'securityAgent.filter.outcomeTriageComplete' },
-  { value: 'fixed', labelKey: 'securityAgent.filter.fixed' },
-  { value: 'dismissed', labelKey: 'common.dismissed' },
-] as const satisfies readonly { value: SecurityOutcomeFilter; labelKey: string }[];
+const SEVERITY_LABEL_KEYS = {
+  all: 'common.all',
+  critical: 'common.critical',
+  high: 'securityAgent.filter.severityHigh',
+  medium: 'securityAgent.filter.severityMedium',
+  low: 'securityAgent.filter.severityLow',
+} as const satisfies Record<SecuritySeverityFilter, string>;
 
-const SORT_OPTIONS = [
-  { value: 'severity_desc', labelKey: 'securityAgent.filter.sortSeverityDesc' },
-  { value: 'severity_asc', labelKey: 'securityAgent.filter.sortSeverityAsc' },
-  { value: 'sla_due_at_asc', labelKey: 'securityAgent.filter.sortSlaDue' },
-] as const satisfies readonly { value: SecurityFindingSortBy; labelKey: string }[];
+const SEVERITY_OPTIONS = SEVERITY_FILTERS.map(value => ({
+  value,
+  labelKey: SEVERITY_LABEL_KEYS[value],
+}));
+
+const OUTCOME_LABEL_KEYS = {
+  all: 'common.all',
+  not_analyzed: 'securityAgent.analysisState.notAnalyzed',
+  analyzing: 'securityAgent.analysisState.analyzing',
+  failed: 'securityAgent.analysisState.failed',
+  exploitable: 'securityAgent.analysis.exploitable',
+  not_exploitable: 'securityAgent.dashboard.notExploitable',
+  safe_to_dismiss: 'securityAgent.analysisState.safeToDismiss',
+  needs_review: 'securityAgent.analysisState.unknown',
+  triage_complete: 'securityAgent.filter.outcomeTriageComplete',
+  fixed: 'securityAgent.filter.fixed',
+  dismissed: 'common.dismissed',
+} as const satisfies Record<SecurityOutcomeFilter, string>;
+
+const OUTCOME_OPTIONS = OUTCOME_FILTERS.map(value => ({
+  value,
+  labelKey: OUTCOME_LABEL_KEYS[value],
+}));
+
+const SORT_LABEL_KEYS = {
+  severity_desc: 'securityAgent.filter.sortSeverityDesc',
+  severity_asc: 'securityAgent.filter.sortSeverityAsc',
+  sla_due_at_asc: 'securityAgent.filter.sortSlaDue',
+} as const satisfies Record<SecurityFindingSortBy, string>;
+
+const SORT_OPTIONS_MAPPED = SORT_OPTIONS.map(value => ({
+  value,
+  labelKey: SORT_LABEL_KEYS[value],
+}));
 
 const SLA_STATUS_OPTIONS = [
   { value: false, labelKey: 'common.all' },
@@ -134,7 +155,10 @@ export function FindingFilterModal({
     value,
     label: t(labelKey),
   }));
-  const sortOptions = SORT_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }));
+  const sortOptions = SORT_OPTIONS_MAPPED.map(({ value, labelKey }) => ({
+    value,
+    label: t(labelKey),
+  }));
   const slaStatusOptions = SLA_STATUS_OPTIONS.map(({ value, labelKey }) => ({
     value,
     label: t(labelKey),

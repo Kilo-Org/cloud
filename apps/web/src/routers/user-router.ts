@@ -1,4 +1,10 @@
 import {
+  NOTIFICATION_CATEGORY_KEYS,
+  NOTIFICATION_PREFERENCE_COLUMNS,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NotificationPreferenceUpdateSchema,
+} from '@kilocode/notifications';
+import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
   UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
@@ -6,6 +12,7 @@ import {
   describePasskeyAuthenticator,
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
+import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
 import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
@@ -67,6 +74,7 @@ import {
   consumeSignInCode,
   createSignInCode,
   deleteSignInCode,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
@@ -199,7 +207,7 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { legacyDeliveryTokenCleanupCtes, revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
@@ -291,21 +299,24 @@ async function revokeOwnedDeviceSession(
   userId: string,
   reason: 'user_revoked' | 'logout'
 ): Promise<{ userAgent: string | null } | null> {
-  const [revoked] = await db
-    .update(device_sessions)
-    .set({ revoked_at: sql`now()`, revoked_reason: reason })
-    .where(
-      and(
-        eq(device_sessions.id, sessionId),
-        eq(device_sessions.kilo_user_id, userId),
-        isNull(device_sessions.revoked_at)
-      )
-    )
-    .returning({ userAgent: device_sessions.user_agent });
+  const result = await db.execute(sql`
+    WITH
+      revoked_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = now(), revoked_reason = ${reason}
+        WHERE id = ${sessionId}
+          AND kilo_user_id = ${userId}
+          AND revoked_at IS NULL
+        RETURNING id, kilo_user_id, user_agent
+      ),
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}
+    SELECT user_agent FROM revoked_sessions
+  `);
+  const revoked = (result.rows as Array<{ user_agent: string | null }>)[0];
   invalidateDeviceSession(sessionId);
   if (revoked)
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId, deviceSessionId: sessionId });
-  return revoked ?? null;
+  return revoked ? { userAgent: revoked.user_agent } : null;
 }
 
 /**
@@ -798,21 +809,6 @@ async function enrichDeductionsWithInstanceNames(
   });
 }
 
-// The eight notification category keys are owned by the mobile app:
-// `NOTIFICATION_CATEGORY_KEYS` / `NotificationCategoryKey` in
-// `apps/mobile/src/lib/hooks/agent-push-preference.ts`. The server hard-codes
-// the same string literals; do not define a duplicate server category-key type.
-const NOTIFICATION_CATEGORY_KEYS = [
-  'chatMessages',
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'kiloclawActivity',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
-
 /** Machine-readable reason a gated category is unavailable. The client owns the
  *  wording: it maps each code to a catalog key, so the row reads in the reader's
  *  language. A server sentence rendered in English on every locale. */
@@ -825,10 +821,7 @@ type NotificationCapability = {
   available: boolean;
   unavailableReasonCode: NotificationCapabilityReason | null;
 };
-type NotificationCapabilities = Record<
-  (typeof NOTIFICATION_CATEGORY_KEYS)[number],
-  NotificationCapability
->;
+type NotificationCapabilities = Record<NotificationCategoryKey, NotificationCapability>;
 
 const ALWAYS_AVAILABLE_CAPABILITY: NotificationCapability = {
   available: true,
@@ -2484,7 +2477,9 @@ export const userRouter = createTRPCRouter({
         });
       }
 
-      const { code, challengeId } = await createSignInCode(userEmail);
+      const { code, challengeId } = await createSignInCode(userEmail, {
+        purpose: 'account_deletion',
+      });
       const sendResult = await sendSignInCodeEmail(userEmail, code);
       const includeDevCode = process.env.NODE_ENV !== 'production';
 
@@ -2502,7 +2497,7 @@ export const userRouter = createTRPCRouter({
         // treat this like any other send failure: discard the code and fail so
         // the user is not left stuck with a cooldown and no code.
         if (!includeDevCode) {
-          await deleteSignInCode(userEmail, code);
+          await deleteSignInCode(userEmail, code, 'account_deletion');
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to send confirmation code. Please try again.',
@@ -2517,7 +2512,7 @@ export const userRouter = createTRPCRouter({
 
       // Discard the code and leave the stamp untouched so a retry / resend
       // stays available.
-      await deleteSignInCode(userEmail, code);
+      await deleteSignInCode(userEmail, code, 'account_deletion');
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Failed to send confirmation code. Please try again.',
@@ -2573,7 +2568,19 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
-      const reserveResult = await reserveSignInCode(userEmail, input.code, input.challengeId);
+      // ponytail: remove legacy 'sign_in_code' fallback in the contract PR once
+      // this expand deploy is at 100% and in-flight 10-minute codes have drained.
+      const deletionCodePurpose =
+        (await findEmailCodeChallengePurpose(userEmail, input.challengeId, [
+          'account_deletion',
+          'sign_in_code',
+        ])) ?? 'account_deletion';
+      const reserveResult = await reserveSignInCode(
+        userEmail,
+        input.code,
+        input.challengeId,
+        deletionCodePurpose
+      );
       if (reserveResult === 'invalid') {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid confirmation code' });
       }
@@ -2603,7 +2610,7 @@ export const userRouter = createTRPCRouter({
           },
         });
       } catch (error) {
-        await releaseSignInCode(userEmail, input.code, input.challengeId);
+        await releaseSignInCode(userEmail, input.code, input.challengeId, deletionCodePurpose);
         // A precondition race inside performGdprRemoval (re-asserted there) maps
         // to the same PRECONDITION_FAILED surface.
         if (error instanceof SoftDeletePreconditionError) {
@@ -2612,7 +2619,7 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
-      await consumeSignInCode(userEmail, input.code, input.challengeId);
+      await consumeSignInCode(userEmail, input.code, input.challengeId, deletionCodePurpose);
 
       return { status: 'deleted' as const };
     }),
@@ -3156,18 +3163,19 @@ export const userRouter = createTRPCRouter({
         .limit(1);
       // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
       // column `agent_push_enabled`; ship both keys for shipped-client compat.
-      const agentPushEnabled = row?.agent_push_enabled ?? true;
+      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+      const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
       const capabilities = await computeNotificationCapabilities(ctx.user.id);
       return {
-        chatMessages: row?.chat_messages_enabled ?? true,
-        agentAttention: row?.agent_attention_enabled ?? true,
+        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
+        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
         agentUpdates: agentPushEnabled,
-        sessionStatus: row?.session_status_enabled ?? true,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-        balanceAlerts: row?.balance_alerts_enabled ?? true,
-        spendAlerts: row?.spend_alerts_enabled ?? true,
-        securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
+        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
+        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
+        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
+        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
         agentPushEnabled,
         capabilities,
       };
@@ -3202,67 +3210,29 @@ export const userRouter = createTRPCRouter({
 
   setNotificationPreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
-    .input(
-      z.object({
-        chatMessages: z.boolean().optional(),
-        agentAttention: z.boolean().optional(),
-        agentUpdates: z.boolean().optional(),
-        sessionStatus: z.boolean().optional(),
-        kiloclawActivity: z.boolean().optional(),
-        balanceAlerts: z.boolean().optional(),
-        spendAlerts: z.boolean().optional(),
-        securityFindings: z.boolean().optional(),
-        notificationPreviews: z.enum(['generic', 'full']).optional(),
-        // Legacy shipped-client input: still accepted and writes the same column as `agentUpdates`.
-        agentPushEnabled: z.boolean().optional(),
-      })
-    )
+    .input(NotificationPreferenceUpdateSchema)
     .mutation(async ({ ctx, input }) => {
       // When both are provided, the explicit `agentUpdates` key wins over the legacy
       // `agentPushEnabled` key. Clients normally send only one.
       const agentPush = input.agentUpdates ?? input.agentPushEnabled;
 
-      // Map the new camelCase API keys to the underlying physical columns. Only
+      // Map the canonical camelCase keys to the underlying physical columns. Only
       // include a column in the upsert when the caller actually provided it, so
       // omitted columns keep their DB default on insert and are left untouched
       // on update.
       const set: Record<string, boolean | string> = {};
       const values: Record<string, boolean | string> = {};
-      if (input.chatMessages !== undefined) {
-        set.chat_messages_enabled = input.chatMessages;
-        values.chat_messages_enabled = input.chatMessages;
-      }
-      if (input.agentAttention !== undefined) {
-        set.agent_attention_enabled = input.agentAttention;
-        values.agent_attention_enabled = input.agentAttention;
-      }
-      if (input.sessionStatus !== undefined) {
-        set.session_status_enabled = input.sessionStatus;
-        values.session_status_enabled = input.sessionStatus;
-      }
-      if (input.kiloclawActivity !== undefined) {
-        set.kiloclaw_activity_enabled = input.kiloclawActivity;
-        values.kiloclaw_activity_enabled = input.kiloclawActivity;
-      }
-      if (input.balanceAlerts !== undefined) {
-        set.balance_alerts_enabled = input.balanceAlerts;
-        values.balance_alerts_enabled = input.balanceAlerts;
-      }
-      if (input.spendAlerts !== undefined) {
-        set.spend_alerts_enabled = input.spendAlerts;
-        values.spend_alerts_enabled = input.spendAlerts;
-      }
-      if (input.securityFindings !== undefined) {
-        set.security_findings_enabled = input.securityFindings;
-        values.security_findings_enabled = input.securityFindings;
+      for (const key of NOTIFICATION_CATEGORY_KEYS) {
+        const value = key === 'agentUpdates' ? agentPush : input[key];
+        if (value !== undefined) {
+          const column = NOTIFICATION_PREFERENCE_COLUMNS[key];
+          set[column] = value;
+          values[column] = value;
+        }
       }
       if (input.notificationPreviews !== undefined) {
         set.notification_previews = input.notificationPreviews;
         values.notification_previews = input.notificationPreviews;
-      }
-      if (agentPush !== undefined) {
-        set.agent_push_enabled = agentPush;
-        values.agent_push_enabled = agentPush;
       }
 
       if (Object.keys(set).length > 0) {
@@ -3292,17 +3262,18 @@ export const userRouter = createTRPCRouter({
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      const effectiveAgentPush = row?.agent_push_enabled ?? true;
+      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+      const effectiveAgentPush = row?.agent_push_enabled ?? defaults.agentUpdates;
       return {
-        chatMessages: row?.chat_messages_enabled ?? true,
-        agentAttention: row?.agent_attention_enabled ?? true,
+        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
+        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
         agentUpdates: effectiveAgentPush,
-        sessionStatus: row?.session_status_enabled ?? true,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-        balanceAlerts: row?.balance_alerts_enabled ?? true,
-        spendAlerts: row?.spend_alerts_enabled ?? true,
-        securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
+        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
+        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
+        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
+        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
         agentPushEnabled: effectiveAgentPush,
       };
     }),

@@ -166,6 +166,11 @@ describe('dispatchPendingCodeReviewOwners acceptance', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
     mockFetchPullRequestByNumber.mockResolvedValue({
       state: 'open',
@@ -210,6 +215,8 @@ describe('dispatchPendingCodeReviewOwners acceptance', () => {
       repo: expect.stringContaining('owner-drain-acceptance'),
       number: 2,
       appType: 'standard',
+      expectedIntegrationId: testIntegrationId,
+      purpose: 'workflow',
       signal: expect.any(AbortSignal),
     });
     expect(mockDispatchReview).toHaveBeenCalledWith(

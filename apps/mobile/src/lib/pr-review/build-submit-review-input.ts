@@ -1,10 +1,11 @@
+import { type ReviewEvent, type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { i18n } from '@/i18n';
 import {
   type SubmitReviewComment,
   type SubmitReviewInput,
 } from '@/lib/pr-review/use-pr-review-mutations';
 
-export type ReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+export type { ReviewEvent } from '@kilocode/app-shared/pr-review';
 
 /**
  * GitHub rejects REQUEST_CHANGES and COMMENT reviews that carry neither a
@@ -39,7 +40,7 @@ type BuildSubmitReviewInputArgs = {
   items: readonly {
     path: string;
     line: number;
-    side: 'LEFT' | 'RIGHT';
+    side: ReviewSide;
     startLine?: number;
     body: string;
   }[];

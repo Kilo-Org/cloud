@@ -2,7 +2,13 @@ import type { Event } from '@workos-inc/node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppCallContext } from '../../src/dispatch/app-client';
-import { applyEvent } from '../../src/dispatch/apply-event';
+import { applyEvent, directoryIdOf } from '../../src/dispatch/apply-event';
+import {
+  DSYNC_EVENT_TAXONOMY,
+  DSYNC_EVENTS,
+  type DsyncEventName,
+  isDsyncActivation,
+} from '../../src/dsync-events';
 
 const ctx: AppCallContext = {
   origin: 'https://app.test',
@@ -269,5 +275,111 @@ describe('applyEvent dsync.user.created', () => {
     expect(calls).toEqual([
       { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
     ]);
+  });
+
+  it('classifies a user_provisioning_refused conflict as terminal', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              code: 'user_provisioning_refused',
+              error: 'Could not provision directory user: refused',
+            },
+            { status: 409 }
+          )
+        )
+      )
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toMatchObject({
+      class: 'terminal',
+      status: 409,
+      code: 'user_provisioning_refused',
+    });
+  });
+
+  it('keeps user_provisioning_failed retryable across an older app release', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              code: 'user_provisioning_failed',
+              error: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+            },
+            { status: 409 }
+          )
+        )
+      )
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, state: 'active' }));
+
+    expect(outcome).toMatchObject({
+      class: 'conflict',
+      status: 409,
+      code: 'user_provisioning_failed',
+    });
+  });
+});
+
+describe('directory sync event taxonomy', () => {
+  it('derives the exact allowlist and directory-id field for every event', () => {
+    expect(DSYNC_EVENTS).toEqual([
+      'dsync.activated',
+      'dsync.deleted',
+      'dsync.user.created',
+      'dsync.user.updated',
+      'dsync.user.deleted',
+      'dsync.group.created',
+      'dsync.group.updated',
+      'dsync.group.deleted',
+      'dsync.group.user_added',
+      'dsync.group.user_removed',
+    ]);
+
+    const expectedDirectoryIdField: Record<DsyncEventName, 'id' | 'directoryId'> = {
+      'dsync.activated': 'id',
+      'dsync.deleted': 'id',
+      'dsync.user.created': 'directoryId',
+      'dsync.user.updated': 'directoryId',
+      'dsync.user.deleted': 'directoryId',
+      'dsync.group.created': 'directoryId',
+      'dsync.group.updated': 'directoryId',
+      'dsync.group.deleted': 'directoryId',
+      'dsync.group.user_added': 'directoryId',
+      'dsync.group.user_removed': 'directoryId',
+    };
+
+    for (const name of DSYNC_EVENTS) {
+      const expectedField = expectedDirectoryIdField[name];
+      const expectedId =
+        expectedField === 'id' ? 'directory_from_id' : 'directory_from_directoryId';
+      const event = {
+        id: `evt_${name}`,
+        event: name,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        data: { [expectedField]: expectedId },
+      } as unknown as Event;
+
+      expect(DSYNC_EVENT_TAXONOMY[name].directoryIdField).toBe(expectedField);
+      expect(directoryIdOf(event)).toBe(expectedId);
+      expect(directoryIdOf({ ...event, data: {} } as unknown as Event)).toBeNull();
+      expect(isDsyncActivation(name)).toBe(name === 'dsync.activated');
+    }
+
+    expect(
+      directoryIdOf({
+        id: 'evt_unknown',
+        event: 'dsync.token.created',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        data: { id: 'token_1' },
+      } as unknown as Event)
+    ).toBeNull();
   });
 });

@@ -320,7 +320,7 @@ describe('getModelCapabilities', () => {
     });
   });
 
-  it('returns an empty map and does NOT write to KV when the DB throws', async () => {
+  it('propagates the lookup error and does NOT write to KV when the DB throws', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const put = vi.fn(async () => undefined);
     const env = {
@@ -344,8 +344,7 @@ describe('getModelCapabilities', () => {
     } as unknown as Env;
     dbWhere.mockImplementation(() => Promise.reject(new Error('db down')));
 
-    const result = await getModelCapabilities(env);
-    expect(result.size).toBe(0);
+    await expect(getModelCapabilities(env)).rejects.toThrow('db down');
     // The model_capabilities_v2 key is never written; the routing-table
     // lookup on the cache-miss path may write the routing_table_v1 key,
     // and that is unrelated to capability data.
@@ -357,7 +356,7 @@ describe('getModelCapabilities', () => {
     warn.mockRestore();
   });
 
-  it('returns an empty map promptly when the underlying load exceeds the sub-budget (named timing test)', async () => {
+  it('rejects promptly when the underlying load exceeds the sub-budget (named timing test)', async () => {
     vi.useFakeTimers();
     try {
       // Simulate a slow Hyperdrive: the DB promise never resolves in real
@@ -366,11 +365,10 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
 
       const resultP = getModelCapabilities(env);
-      // Advance the fake clock past the 500ms budget; the budget timer
-      // fires and rejects, which the wrapper converts to an empty Map.
+      const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
+      // Advance the fake clock past the 500ms budget; the budget timer fires and rejects.
       await vi.advanceTimersByTimeAsync(600);
-      const result = await resultP;
-      expect(result.size).toBe(0);
+      await rejection;
     } finally {
       vi.useRealTimers();
     }
@@ -394,9 +392,9 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
 
       const resultP = getModelCapabilities(env);
+      const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
-      const result = await resultP;
-      expect(result.size).toBe(0);
+      await rejection;
 
       // Now reject the original DB promise; without a no-op catch it would
       // surface as an unhandledRejection.
@@ -411,7 +409,7 @@ describe('getModelCapabilities', () => {
     }
   });
 
-  it('returns an empty map promptly when the routing table fetch exceeds the sub-budget', async () => {
+  it('rejects promptly when the routing table fetch exceeds the sub-budget', async () => {
     vi.useFakeTimers();
     try {
       mockGetRoutingTable.mockImplementation(
@@ -420,9 +418,9 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
 
       const resultP = getModelCapabilities(env);
+      const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
-      const result = await resultP;
-      expect(result.size).toBe(0);
+      await rejection;
     } finally {
       vi.useRealTimers();
     }
@@ -446,9 +444,9 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
 
       const resultP = getModelCapabilities(env);
+      const rejection = expect(resultP).rejects.toThrow('capability lookup budget exceeded');
       await vi.advanceTimersByTimeAsync(600);
-      const result = await resultP;
-      expect(result.size).toBe(0);
+      await rejection;
 
       // Now reject the original routing-table promise; without a no-op catch
       // it would surface as an unhandledRejection.

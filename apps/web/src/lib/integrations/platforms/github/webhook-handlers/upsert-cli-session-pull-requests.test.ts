@@ -9,10 +9,8 @@ import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
-import {
-  upsertCliSessionPullRequestsFromWebhook,
-  type WebhookInstallationOwner,
-} from './upsert-cli-session-pull-requests';
+import { upsertCliSessionPullRequestsFromWebhook } from './upsert-cli-session-pull-requests';
+import type { WebhookInstallationOwner } from './tenant-predicates';
 import { createEmptyPrObservations, getPrObservationSummary } from '../pr-observations';
 
 const REPO = 'acme/widgets';
@@ -209,6 +207,11 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
     await upsertCliSessionPullRequestsFromWebhook(payload, testOwner);
 
     const [initial] = await readUserRow({ userId: testUserId, prNumber: 999 });
+    expect((initial.pr_observations as { summary?: unknown }).summary).toMatchObject({
+      checks: null,
+      unresolvedThreads: null,
+      hasUnknownThread: false,
+    });
     expect(getPrObservationSummary(initial.pr_observations, headSha)?.mergeability).toMatchObject({
       mergeable: false,
       state: 'dirty',

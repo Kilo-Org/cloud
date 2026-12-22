@@ -7,6 +7,11 @@ import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/or
 import { z } from 'zod';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 export function useOrganizationWithMembers(id: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
@@ -60,7 +65,7 @@ export function useSubOrganizationOverview(id: string) {
 type SubOrganizationPeopleFilters = {
   search?: string;
   subOrganizationId?: string;
-  role?: 'owner' | 'admin' | 'billing_manager' | 'member';
+  role?: OrganizationRole;
   status?: 'accepted' | 'pending';
   assignment?: 'assigned' | 'unassigned';
   sortBy?: 'identity' | 'parentRole' | 'membershipCount';
@@ -270,6 +275,26 @@ export function useUpdateOrganizationSettings() {
   return useMutation(
     trpc.organizations.settings.updateAllowLists.mutationOptions({
       onSuccess,
+    })
+  );
+}
+
+export function useUpdateOrganizationDataCollection() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateDataCollection.mutationOptions({
+      onSuccess: async (_, { organizationId }) => {
+        // Denying data collection also hides models, so refresh the model lists and default model.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        });
+        void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
+        void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
+        await queryClient.invalidateQueries({
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        });
+      },
     })
   );
 }
@@ -666,7 +691,16 @@ export function useOrganizationAvailableModels(
 
 export function useOrganizationModes(organizationId: string) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.modes.list.queryOptions({ organizationId }));
+  return useQuery(
+    trpc.organizations.modes.list.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
+  );
 }
 
 export function useOrganizationModeById(organizationId: string, modeId: string) {

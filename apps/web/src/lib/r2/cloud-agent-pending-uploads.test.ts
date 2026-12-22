@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import type {
   admitPendingUpload as AdmitPendingUpload,
   admitPendingUploads as AdmitPendingUploads,
+  discardServerPendingUploads as DiscardServerPendingUploads,
   linkAttachmentsForDispatch as LinkAttachmentsForDispatch,
   linkPendingUploads as LinkPendingUploads,
   purgeUserPendingUploads as PurgeUserPendingUploads,
@@ -53,6 +54,7 @@ import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 
 let admitPendingUpload: typeof AdmitPendingUpload;
 let admitPendingUploads: typeof AdmitPendingUploads;
+let discardServerPendingUploads: typeof DiscardServerPendingUploads;
 let linkAttachmentsForDispatch: typeof LinkAttachmentsForDispatch;
 let updatePendingUploadByteSize: typeof UpdatePendingUploadByteSize;
 let linkPendingUploads: typeof LinkPendingUploads;
@@ -101,6 +103,7 @@ describe('cloud-agent pending-upload ledger', () => {
     const pendingUploadsModule = await import('./cloud-agent-pending-uploads');
     admitPendingUpload = pendingUploadsModule.admitPendingUpload;
     admitPendingUploads = pendingUploadsModule.admitPendingUploads;
+    discardServerPendingUploads = pendingUploadsModule.discardServerPendingUploads;
     linkAttachmentsForDispatch = pendingUploadsModule.linkAttachmentsForDispatch;
     updatePendingUploadByteSize = pendingUploadsModule.updatePendingUploadByteSize;
     linkPendingUploads = pendingUploadsModule.linkPendingUploads;
@@ -914,6 +917,47 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(byId.get(otherUserRow)).toBe('pending');
   });
 
+  it('discardServerPendingUploads reclaims quota only after its object delete succeeds', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const attachmentId = crypto.randomUUID();
+    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
+    const rowId = await insertPendingRow({
+      kiloUserId,
+      messageUuid,
+      attachmentId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    mockSend.mockRejectedValueOnce(new Error('R2 unavailable'));
+    await expect(discardServerPendingUploads(kiloUserId, [objectKey])).resolves.toEqual({
+      claimed: 1,
+      deleted: 0,
+    });
+    expect(
+      (
+        await db
+          .select({ status: cloud_agent_pending_uploads.status })
+          .from(cloud_agent_pending_uploads)
+          .where(eq(cloud_agent_pending_uploads.id, rowId))
+      )[0]?.status
+    ).toBe('pending');
+
+    mockSend.mockResolvedValue({});
+    await expect(discardServerPendingUploads(kiloUserId, [objectKey])).resolves.toEqual({
+      claimed: 1,
+      deleted: 1,
+    });
+    expect(
+      (
+        await db
+          .select({ status: cloud_agent_pending_uploads.status })
+          .from(cloud_agent_pending_uploads)
+          .where(eq(cloud_agent_pending_uploads.id, rowId))
+      )[0]?.status
+    ).toBe('reaped');
+  });
+
   it('moves a released row out of pending before deleting its R2 object', async () => {
     const kiloUserId = `ca-user-${crypto.randomUUID()}`;
     const messageUuid = crypto.randomUUID();
@@ -1363,7 +1407,7 @@ describe('cloud-agent pending-upload ledger', () => {
     ).toEqual([{ id: row, status: 'reaped' }]);
   });
 
-  it('does not count a released row against the per-message or per-account ceiling', async () => {
+  it('counts the per-message ceiling only pending rows after a release', async () => {
     mockSend.mockResolvedValue({});
 
     // Per message: fill the file-count bound, release one, admit one more.
@@ -1400,8 +1444,25 @@ describe('cloud-agent pending-upload ledger', () => {
       })
     ).resolves.toBeDefined();
 
-    // Per account: fill the bound across distinct messages, release one row,
-    // and a fresh message's first admit must fit.
+    // The replacement fills the message bound again.
+    const extraId = crypto.randomUUID();
+    await expect(
+      admit({
+        kiloUserId,
+        messageUuid,
+        attachmentId: extraId,
+        objectKey: buildObjectKey(kiloUserId, messageUuid, extraId),
+        byteSize: 1,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
+    });
+  }, 60_000);
+
+  it('counts released rows against the per-account ceiling until reaped', async () => {
+    mockSend.mockResolvedValue({});
+
     const accountUserId = `ca-user-${crypto.randomUUID()}`;
     const releasedMessage = crypto.randomUUID();
     const releasedAttachmentId = crypto.randomUUID();
@@ -1419,13 +1480,73 @@ describe('cloud-agent pending-upload ledger', () => {
     }
     await releasePendingUploads(accountUserId, [releasedKey]);
 
-    const accountMessage = crypto.randomUUID();
+    const accountError = {
+      code: 'BAD_REQUEST',
+      message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+    };
+    const freshMessage = crypto.randomUUID();
+    const freshAttachmentId = crypto.randomUUID();
     await expect(
       admit({
         kiloUserId: accountUserId,
-        messageUuid: accountMessage,
-        attachmentId: crypto.randomUUID(),
-        objectKey: buildObjectKey(accountUserId, accountMessage, crypto.randomUUID()),
+        messageUuid: freshMessage,
+        attachmentId: freshAttachmentId,
+        objectKey: buildObjectKey(accountUserId, freshMessage, freshAttachmentId),
+        byteSize: 1,
+      })
+    ).rejects.toMatchObject(accountError);
+
+    // A same-attachment retry after a release inserts a fresh key, so it must
+    // not be exempted from the per-account ceiling by the released row.
+    await expect(
+      admit({
+        kiloUserId: accountUserId,
+        messageUuid: releasedMessage,
+        attachmentId: releasedAttachmentId,
+        objectKey: releasedKey,
+        byteSize: 1,
+      })
+    ).rejects.toMatchObject(accountError);
+
+    const batchResults = await admitPendingUploads([
+      {
+        kiloUserId: accountUserId,
+        messageUuid: freshMessage,
+        attachmentId: freshAttachmentId,
+        objectKey: buildObjectKey(accountUserId, freshMessage, freshAttachmentId),
+        freshObjectKey: buildObjectKey(accountUserId, freshMessage, crypto.randomUUID()),
+        byteSize: 1,
+      },
+      {
+        kiloUserId: accountUserId,
+        messageUuid: releasedMessage,
+        attachmentId: releasedAttachmentId,
+        objectKey: releasedKey,
+        freshObjectKey: buildObjectKey(accountUserId, releasedMessage, crypto.randomUUID()),
+        byteSize: 1,
+      },
+    ]);
+    expect(batchResults).toHaveLength(2);
+    for (const result of batchResults) {
+      expect(result.admitted).toBe(false);
+      if (!result.admitted) expect(result.error).toMatchObject(accountError);
+    }
+
+    // Once the reaper deletes the released object and marks it reaped, the
+    // account has room again.
+    await db
+      .update(cloud_agent_pending_uploads)
+      .set({ expires_at: new Date(Date.now() - 1_000).toISOString() })
+      .where(eq(cloud_agent_pending_uploads.object_key, releasedKey));
+    mockSend.mockClear();
+    expect(await reapAbandonedUploads()).toEqual({ reaped: 1 });
+
+    await expect(
+      admit({
+        kiloUserId: accountUserId,
+        messageUuid: freshMessage,
+        attachmentId: freshAttachmentId,
+        objectKey: buildObjectKey(accountUserId, freshMessage, freshAttachmentId),
         byteSize: 1,
       })
     ).resolves.toBeDefined();

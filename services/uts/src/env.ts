@@ -110,6 +110,14 @@ const EnvVarsSchema = z
      */
     UTS_DPOP_NONCE_MODE: z.enum(['expand', 'strict']).optional(),
     /**
+     * RFC 9449 section 6.1 sender-constrained access tokens. `on` emits `cnf.jkt` and
+     * `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof; absent or `off`
+     * (default) emits Bearer access tokens. Before enabling `on`, every target resource server
+     * must pass the `Request` (or `ctx.dpop`) into `@kilocode/verify` and accept `Authorization:
+     * DPoP`, and first-party clients must present `Authorization: DPoP` with a `DPoP` proof.
+     */
+    UTS_BIND_DPOP_ACCESS_TOKENS: z.enum(['on', 'off']).optional(),
+    /**
      * `on` admits only a device-bound passkey (created without the backup-eligible flag) to a
      * passkey step-up. Absent or `off` (the default) admits every passkey of the account.
      */
@@ -216,6 +224,8 @@ export type UtsConfig = {
    * issues nonces where the key is readable and checks only the nonces proofs carry.
    */
   dpopNonceStrict?: true;
+  /** Emits `cnf.jkt` and `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof. */
+  bindDpopAccessTokens?: true;
   /**
    * Admits only device-bound passkeys to every passkey step-up (src/signin/passkey/hardware.ts).
    * Absent admits every passkey of the account, synced or not.
@@ -268,6 +278,8 @@ export type Env = {
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
   UTS_DPOP_NONCE_MODE?: string;
+  /** `on` emits `cnf.jkt` + `token_type: 'DPoP'` on DPoP-minted access tokens; absent or `off` emits Bearer. */
+  UTS_BIND_DPOP_ACCESS_TOKENS?: string;
   /** `on` admits only device-bound passkeys to a step-up; absent or `off` admits every passkey. */
   UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
@@ -299,9 +311,16 @@ export type Env = {
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
-  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  /**
+   * Exact production registration pairs with approved owned-account evidence, inline JSON or the
+   * `bundled:production` selector derived from `import-continuity-evidence.json`. Unset disables
+   * continuity.
+   */
   UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
-  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
+  /**
+   * Digests of the reviewed registration evidence for the registrations this Worker serves, inline
+   * JSON or `bundled:production`.
+   */
   UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
    * The one app user id the production account read and import admit.
@@ -418,6 +437,7 @@ export function readConfig(env: Env): UtsConfig {
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
+    ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on' ? { bindDpopAccessTokens: true as const } : {}),
     ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
       ? { stepUpRequireHardwarePasskey: true as const }
       : {}),

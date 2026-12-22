@@ -28,6 +28,7 @@ const mockUpsertCliSessionPullRequestsFromWebhook = jest.fn();
 const mockLinkStackedPullRequestsFromWebhook = jest.fn();
 const mockHandleGitHubReviewCommentReply = jest.fn();
 const mockHandleInstallationTargetRenamed = jest.fn();
+const mockHandleRepositoryRenamed = jest.fn();
 const mockRevokeStoredGitHubUserAuthorization = jest.fn();
 const mockHandleInstallationDeleted = jest.fn();
 const mockHandleInstallationSuspend = jest.fn();
@@ -60,8 +61,12 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   findIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
-    githubAppType?: string
-  ) => mockFindIntegrationByInstallationId(platform, installationId, githubAppType),
+    githubAppType?: string,
+    options?: unknown
+  ) =>
+    options === undefined
+      ? mockFindIntegrationByInstallationId(platform, installationId, githubAppType)
+      : mockFindIntegrationByInstallationId(platform, installationId, githubAppType, options),
   findConnectedIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
@@ -126,6 +131,8 @@ jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
     mockHandleInstallationUnsuspend(payload, appType),
   handleInstallationTargetRenamed: (payload: unknown, appType: string) =>
     mockHandleInstallationTargetRenamed(payload, appType),
+  handleRepositoryRenamed: (payload: unknown, appType: string) =>
+    mockHandleRepositoryRenamed(payload, appType),
   handlePullRequest: (payload: unknown, platformIntegration: unknown) =>
     mockHandlePullRequest(payload, platformIntegration),
   upsertCliSessionPullRequestsFromWebhook: (payload: unknown, owner: unknown) =>
@@ -1543,6 +1550,84 @@ describe('handleGitHubWebhook', () => {
       expect.objectContaining(payload),
       'standard'
     );
+  });
+
+  it('routes repository.renamed webhooks to handleRepositoryRenamed', async () => {
+    mockHandleRepositoryRenamed.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Repository renamed' }), { status: 200 })
+    );
+    const payload = {
+      action: 'renamed',
+      installation: { id: 98765 },
+      repository: {
+        id: 1250230415,
+        name: 'hq',
+        full_name: 'acme/hq',
+        private: true,
+      },
+    };
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', payload),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith(
+      'github',
+      '98765',
+      'standard',
+      {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      }
+    );
+    expect(mockHandleRepositoryRenamed).toHaveBeenCalledWith(
+      expect.objectContaining(payload),
+      'standard'
+    );
+  });
+
+  it('returns 400 for malformed repository.renamed webhook payloads', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'renamed',
+        installation: { id: 98765 },
+        repository: { id: 'not-a-number' },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(400);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
+  it('ignores non-renamed repository webhook actions', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'edited',
+        installation: { id: 98765 },
+        repository: { id: 1250230415, name: 'hq', full_name: 'acme/hq' },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates repository.renamed redeliveries before mutating cached repository names', async () => {
+    mockLogWebhookEvent.mockResolvedValueOnce({ webhookEvent: null, isDuplicate: true });
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'renamed',
+        installation: { id: 98765 },
+        repository: { id: 1250230415, name: 'old-name', full_name: 'acme/old-name', private: true },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
   });
 
   it('handleGitHubWebhookWithContext reads the body once and reports the synchronous runtime authorization', async () => {

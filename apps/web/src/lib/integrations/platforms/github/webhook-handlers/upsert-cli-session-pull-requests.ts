@@ -6,6 +6,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import type { PullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -17,16 +18,13 @@ import type { PullRequestPayload } from '@/lib/integrations/platforms/github/web
 import {
   createEmptyPrObservations,
   prMergeabilitySchema,
+  withPrObservationSummary,
 } from '@/lib/integrations/platforms/github/pr-observations';
-
-/**
- * Identity of the GitHub installation that delivered a webhook. The cache
- * row is written under this owner so a webhook from one tenant can never
- * populate PR metadata read by another tenant.
- */
-export type WebhookInstallationOwner =
-  | { kind: 'organization'; organizationId: string }
-  | { kind: 'user'; userId: string };
+import {
+  tenantSessionPredicate,
+  tenantWorktreePredicate,
+  type WebhookInstallationOwner,
+} from './tenant-predicates';
 
 /**
  * Result of the per-session verified gate check.
@@ -66,20 +64,12 @@ const REVIEW_DECISION_PENDING_ACTIONS: ReadonlySet<string> = new Set([
   GITHUB_ACTION.SYNCHRONIZE,
 ]);
 
-type PrState = 'open' | 'closed' | 'merged' | 'draft';
-
-function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PrState {
+function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PullRequestState {
   if (action === GITHUB_ACTION.CLOSED) {
     return pr.merged === true ? 'merged' : 'closed';
   }
   if (pr.state === 'closed') return 'closed';
   return pr.draft === true ? 'draft' : 'open';
-}
-
-function tenantPredicateForOwner(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(cli_sessions_v2.organization_id, owner.organizationId)
-    : and(isNull(cli_sessions_v2.organization_id), eq(cli_sessions_v2.kilo_user_id, owner.userId));
 }
 
 /**
@@ -183,7 +173,7 @@ export async function markSessionsVerifyingPullRequest(
     eq(cli_sessions_v2.git_url, evidence.gitUrl),
     eq(cli_sessions_v2.pr_number, evidence.prNumber),
     isNotNull(cli_sessions_v2.pr_url),
-    tenantPredicateForOwner(owner),
+    tenantSessionPredicate(owner),
     headEvidence,
     matchingHeadRef
   );
@@ -243,12 +233,7 @@ export async function hasCloudAgentWorkspaceOnBranch(
         eq(cloud_agent_worktrees.git_url, branch.gitUrl),
         eq(cloud_agent_worktrees.git_branch, branch.headRef),
         isNull(cloud_agent_worktrees.deletion_started_at),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, owner.userId)
-            )
+        tenantWorktreePredicate(owner)
       )
     )
     .limit(1);
@@ -377,13 +362,14 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       state: pull_request.mergeable_state ?? null,
       observedAt: new Date().toISOString(),
     });
-    const observations = {
+    const observations = withPrObservationSummary({
       ...createEmptyPrObservations(),
       ...(mergeability.success ? { mergeability: mergeability.data } : {}),
-    };
+    });
+    const emptyObservations = withPrObservationSummary(createEmptyPrObservations());
     const observationsSet = mergeability.success
       ? sql`jsonb_set(
-          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(createEmptyPrObservations())}::jsonb),
+          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(emptyObservations)}::jsonb),
           '{mergeability}', ${JSON.stringify(mergeability.data)}::jsonb
         )`
       : sql`${github_branch_pull_requests.pr_observations} - 'mergeability'`;

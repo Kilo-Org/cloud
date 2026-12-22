@@ -29,7 +29,7 @@ async function sendToBedrock(base_url: string) {
   global.fetch = fetchMock;
 
   const result = await upstreamRequest({
-    search: '',
+    search: '?token=client-secret',
     method: 'POST',
     request: {
       kind: 'chat_completions',
@@ -121,6 +121,7 @@ describe('upstreamRequest with aws_bedrock credentials', () => {
     );
 
     expect(url).toBe('https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1/chat/completions');
+    expect(url).not.toContain('client-secret');
     expect(headers.has('x-api-key')).toBe(false);
     expect(headers.get('x-amz-date')).toMatch(/^\d{8}T\d{6}Z$/);
 

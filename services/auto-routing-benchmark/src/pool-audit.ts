@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
 import {
+  ACCURACY_WEIGHT,
+  LATENCY_TOTAL_WEIGHT,
+  LATENCY_WEIGHT,
   getReasoningVariantKeys,
   type CandidatePricing,
   type ProductionTokenProfile,
@@ -10,6 +13,7 @@ import {
   BenchmarkModelCatalogSchema,
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogModelInputRoom,
+  catalogModelIsBenchmarkEligible,
   catalogModelSupportsTools,
   type CatalogModel,
 } from './platform-models';
@@ -72,25 +76,9 @@ export type ParsedAaRow = {
   contextWindowTokens: number | null;
 };
 
-export type PoolAuditCatalogModel = CatalogModel & {
-  architecture?: {
-    input_modalities?: string[];
-    output_modalities?: string[];
-  };
-};
+export type PoolAuditCatalogModel = CatalogModel;
 
-export const PoolAuditCatalogSchema = z.object({
-  data: z.array(
-    BenchmarkModelCatalogSchema.shape.data.element.extend({
-      architecture: z
-        .object({
-          input_modalities: z.array(z.string()).optional(),
-          output_modalities: z.array(z.string()).optional(),
-        })
-        .optional(),
-    })
-  ),
-});
+export const PoolAuditCatalogSchema = BenchmarkModelCatalogSchema;
 
 export type PoolCandidateReport = {
   kiloId: string;
@@ -447,8 +435,11 @@ export function computeRankValueProxy(params: {
   const ratio = params.topScore > 0 ? params.aaScore / params.topScore : 0.01;
   const accuracy = Math.max(0.01, Math.min(1, ratio));
   const totalSec = Math.max(0.1, params.timePerTaskMin * 60);
-  const effectiveLatencySec = Math.max(0.1, params.ttftSec + 0.15 * totalSec);
-  return (params.prodWeightedCostUsd * effectiveLatencySec ** 1.5) / accuracy ** 15;
+  const effectiveLatencySec = Math.max(0.1, params.ttftSec + LATENCY_TOTAL_WEIGHT * totalSec);
+  return (
+    (params.prodWeightedCostUsd * effectiveLatencySec ** LATENCY_WEIGHT) /
+    accuracy ** ACCURACY_WEIGHT
+  );
 }
 
 export function isWithinParetoBand<T>(
@@ -613,8 +604,11 @@ export function auditPlatformPools(params: {
       recordExclusion(kiloId, 'missing_from_catalog');
       return null;
     }
-    if (!catalogModelSupportsTools(resolved)) {
-      recordExclusion(kiloId, 'no_tool_support');
+    if (!catalogModelIsBenchmarkEligible(resolved)) {
+      recordExclusion(
+        kiloId,
+        catalogModelSupportsTools(resolved) ? 'no_text_output' : 'no_tool_support'
+      );
       return null;
     }
     const room = catalogModelInputRoom(resolved);

@@ -5,7 +5,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
+import { parseCustomLlmRows } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
   TEST_BYOK_DATA_KEY,
@@ -681,6 +682,71 @@ describe('adminCustomLlmRouter', () => {
         expect(copiedRow?.encrypted_api_key).toEqual(sourceRow?.encrypted_api_key);
       }
     );
+
+    describe('from a generate_content source', () => {
+      const sourcePublicId = 'kilo-internal/test-gemini-copy-source';
+      const copiedPublicId = 'kilo-internal/test-gemini-copy-target';
+      const geminiDefinition: CustomLlmDefinition = {
+        ...validDefinition,
+        internal_id: 'gemini-source',
+        base_url: 'https://generativelanguage.googleapis.com/v1beta',
+        api_kinds: ['chat_completions', 'generate_content'],
+      };
+
+      beforeEach(async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+        await caller.admin.customLlm.upsert({
+          public_id: sourcePublicId,
+          definition: geminiDefinition,
+          credentials: { type: 'api_key', api_key: 'sk-source-secret' },
+        });
+      });
+
+      it('rejects a copy without an internal ID and stores no row', async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+
+        await expect(
+          caller.admin.customLlm.copy({
+            source_public_id: sourcePublicId,
+            public_id: copiedPublicId,
+            display_name: 'Copied Gemini',
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'internal_id: api_kinds with generate_content needs internal_id, the upstream model',
+        });
+
+        const rows = await db.select().from(custom_llm2);
+        expect(rows.map(row => row.public_id)).toEqual([sourcePublicId]);
+        expect(rows[0].definition).toEqual(geminiDefinition);
+      });
+
+      it('copies with an internal ID to a row the catalog can parse', async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+
+        await caller.admin.customLlm.copy({
+          source_public_id: sourcePublicId,
+          public_id: copiedPublicId,
+          display_name: 'Copied Gemini',
+          internal_id: 'gemini-copy',
+        });
+
+        const rows = await db.select().from(custom_llm2);
+        const sourceRow = rows.find(row => row.public_id === sourcePublicId);
+        const copiedRow = rows.find(row => row.public_id === copiedPublicId);
+        expect(copiedRow?.encrypted_api_key).toEqual(sourceRow?.encrypted_api_key);
+        expect(parseCustomLlmRows(rows)).toContainEqual({
+          public_id: copiedPublicId,
+          definition: {
+            ...geminiDefinition,
+            display_name: 'Copied Gemini',
+            internal_id: 'gemini-copy',
+          },
+          encrypted_api_key: sourceRow?.encrypted_api_key,
+        });
+      });
+    });
 
     it('does not overwrite a custom LLM with the requested new ID', async () => {
       const caller = await createSessionCallerForUser(admin.id);

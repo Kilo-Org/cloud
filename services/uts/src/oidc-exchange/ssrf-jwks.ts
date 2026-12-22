@@ -61,6 +61,8 @@ export type JwkKey = {
   crv?: string;
   x?: string;
   y?: string;
+  /** The public key of an `AKP` (ML-DSA) key. */
+  pub?: string;
 };
 
 export type JwksDocument = {
@@ -69,6 +71,7 @@ export type JwksDocument = {
 
 type CacheEntry = {
   jwks: JwksDocument;
+  issuer: string;
   expiresAt: number;
 };
 
@@ -156,7 +159,28 @@ function discoveryUrlOf(issuer: URL, normalizedIssuer: string, metadata: IssuerM
     : `${issuer.origin}/.well-known/ssf-configuration${issuer.pathname.replace(/\/+$/, '')}`;
 }
 
-export async function fetchIssuerJwks(
+export type IssuerJwksResult = {
+  jwks: JwksDocument;
+  /**
+   * The issuer exactly as the metadata document spells it (host case, `:443`, trailing slash). It
+   * always names the same URL as the requested issuer.
+   */
+  issuer: string;
+  /** True only when this call fetched fresh keys from the network. */
+  refreshed: boolean;
+};
+
+/** OIDC Discovery 1.0 section 4.3 and RFC 8414 section 3.3: the document must name its issuer. */
+function declaredIssuer(discovery: Record<string, unknown>, normalizedIssuer: string): string {
+  const { issuer } = discovery;
+  if (typeof issuer !== 'string') throw new Error('OIDC discovery document missing issuer');
+  if (isAllowedOidcHttpsUrl(issuer)?.toString().replace(/\/+$/, '') !== normalizedIssuer) {
+    throw new Error('OIDC discovery issuer does not match the trusted issuer');
+  }
+  return issuer;
+}
+
+export async function fetchIssuerJwksWithStatus(
   issuer: string,
   options: {
     fetcher?: typeof fetch;
@@ -164,7 +188,7 @@ export async function fetchIssuerJwks(
     forceRefresh?: boolean;
     metadata?: IssuerMetadataDocument;
   } = {}
-): Promise<JwksDocument> {
+): Promise<IssuerJwksResult> {
   const parsedIssuer = isAllowedOidcHttpsUrl(issuer);
   if (!parsedIssuer) {
     throw new Error('OIDC issuer must be a public HTTPS URL');
@@ -188,7 +212,7 @@ export async function fetchIssuerJwks(
       console.info(
         JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
       );
-      return cached.jwks;
+      return { jwks: cached.jwks, issuer: cached.issuer, refreshed: false };
     }
     const negativeUntil = negativeCache.get(discoveryUrl);
     if (negativeUntil !== undefined && negativeUntil > currentNow) {
@@ -224,7 +248,8 @@ export async function fetchIssuerJwks(
 
   try {
     const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
-    if (typeof discovery?.jwks_uri !== 'string') {
+    const declared = declaredIssuer(discovery ?? {}, normalizedIssuer);
+    if (typeof discovery.jwks_uri !== 'string') {
       throw new Error('OIDC discovery document missing jwks_uri');
     }
     const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
@@ -251,8 +276,12 @@ export async function fetchIssuerJwks(
       if (oldestKey !== undefined) jwksCache.delete(oldestKey);
     }
     negativeCache.delete(discoveryUrl);
-    jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
-    return jwks;
+    jwksCache.set(discoveryUrl, {
+      jwks,
+      issuer: declared,
+      expiresAt: currentNow + JWKS_CACHE_TTL_MS,
+    });
+    return { jwks, issuer: declared, refreshed: true };
   } catch (err) {
     if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
       const oldestKey = negativeCache.keys().next().value;

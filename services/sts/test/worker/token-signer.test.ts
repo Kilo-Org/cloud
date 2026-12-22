@@ -13,6 +13,7 @@ import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
+import { serveMint } from '../../src/tokens/mint';
 import type { PolicyIndex } from '../../src/policy/load';
 import type { Policy } from '../../src/policy/schema';
 import type { KeyRing } from '../../src/tokens/key-ring';
@@ -548,5 +549,35 @@ describe('service-token key set route', () => {
     await resetTokenSignerObject(signer());
     const [{ kid: fresh }] = (await signer().getJwks()).keys;
     expect(await fetchKids('B'.repeat(43))).toContain(fresh);
+  });
+
+  it('mints cnf.jkt sender-constrained STS service tokens through serveMint when dpopJkt is supplied', async () => {
+    const jkt = 'A'.repeat(43);
+    const authority = {
+      policies: TokenSignerDO.policyIndexOverride!,
+      scopes: TokenSignerDO.scopeRegistryOverride!,
+    };
+    const result = await serveMint(env, config, {
+      caller: {
+        channel: 'worker-binding',
+        workload: 'probe',
+        identity: 'worker-binding',
+        attestationExp: null,
+        claims: {},
+      },
+      request: { tokens: entries(1), dpopJkt: jkt },
+      waitUntil: () => {},
+      authority,
+    });
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    const first = result.tokens[0];
+    expect(first.status).toBe('issued');
+    if (first.status !== 'issued') return;
+    const [, payloadB64] = first.token.split('.');
+    const payload = JSON.parse(atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'))) as {
+      cnf?: { jkt?: string };
+    };
+    expect(payload.cnf).toEqual({ jkt });
   });
 });

@@ -1,4 +1,7 @@
-import { type SessionShareDuration } from '@kilocode/session-ingest-contracts';
+import {
+  DEFAULT_SESSION_SHARE_DURATION,
+  type SessionShareDuration,
+} from '@kilocode/session-ingest-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
@@ -46,7 +49,7 @@ export function SessionShareSection({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { confirm, dialog } = useConfirmDialog();
-  const [duration, setDuration] = useState<SessionShareDuration>('7d');
+  const [duration, setDuration] = useState<SessionShareDuration>(DEFAULT_SESSION_SHARE_DURATION);
   const [includeNewMessages, setIncludeNewMessages] = useState(false);
   /** The link this sheet made, or null. Everything the panel draws about it is on it. */
   const [created, setCreated] = useState<CreatedLink | null>(null);

@@ -11,11 +11,12 @@ import {
   methodNotAllowed,
 } from '../account/responses';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, revocations, signInMethods, thirdPartyGrantFamilies } from '../db/schema';
+import { primaryEmailVerified } from '../db/email-verification';
+import { accounts, revocations, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 import { identifyClient } from './clients';
-import { failureResponse } from './errors';
+import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
 
 /**
  * GET or POST /userinfo (OIDC Core 1.0 section 5.3): the claims of the account an OIDC access
@@ -53,9 +54,6 @@ export type UserinfoDeps = {
   nowSeconds: () => number;
 };
 
-/** Seconds a client waits before it retries while the signer keys cannot be read. */
-const RETRY_AFTER_SECONDS = 2;
-
 const FamilyIdSchema = z.uuid();
 
 /** Each call opens one primary connection for its one read-only statement. */
@@ -68,7 +66,7 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
         const [row] = await db
           .select({
             email: accounts.primaryEmail,
-            verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+            verified: primaryEmailVerified(),
           })
           .from(accounts)
           .innerJoin(family, eq(family.accountId, accounts.id))

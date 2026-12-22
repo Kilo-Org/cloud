@@ -302,6 +302,7 @@ async function prepareWarmRoute(
     reviewPublication?: boolean;
     autoGit?: boolean;
     reviewExpectedHead?: boolean;
+    reviewBaseBranch?: boolean;
   } = {}
 ): Promise<{
   wrapper: FakeWrapper;
@@ -1464,6 +1465,39 @@ describe('SandboxControlV2 credentials (B3)', () => {
       mergeRequestIid: 7,
     });
   });
+
+  it.each([
+    { frame: 'session.prepare', capable: true },
+    { frame: 'session.prepare', capable: false },
+    { frame: 'session.attach', capable: true },
+    { frame: 'session.attach', capable: false },
+  ] as const)(
+    'gates the review base on $frame independently of expected-head support (capable: $capable)',
+    async ({ frame, capable }) => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider, createScmBroker());
+      const input = prepareInput(
+        SESSION,
+        {
+          ...credentialsSource(SESSION, {
+            repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+          }),
+          createdOnPlatform: 'code-review',
+        },
+        { ...routeSpec(SESSION), branch: 'refs/pull/12/head', reviewBaseBranch: 'release/2.x' }
+      );
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        workspaceConfiguration: frame === 'session.attach',
+        reviewExpectedHead: true,
+        reviewBaseBranch: capable,
+      });
+      if (prepareFrame?.type !== frame) throw new Error(`missing ${frame} frame`);
+      if (capable) expect(prepareFrame.spec.reviewBaseBranch).toBe('release/2.x');
+      else expect(prepareFrame.spec).not.toHaveProperty('reviewBaseBranch');
+      const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+      expect(stored.reviewBaseBranch).toBe('release/2.x');
+    }
+  );
 
   it('sends the expected review head commit to a capable wrapper and keeps it stored', async () => {
     const provider = createFakeProvider();

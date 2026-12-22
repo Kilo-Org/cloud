@@ -1,10 +1,16 @@
+/* eslint-disable import/max-dependencies -- one cleanup routine owns every account-scoped store. */
 import { storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
+import { getDefaultStore } from 'jotai';
 import { clearAccountStorage } from '@/src/shared/account-storage';
-import { removeAccountScopedAgentsQueries } from '@/src/shared/side-panel-query-options';
+import { clearToolImages } from '@/src/shared/agent-tool-images';
+import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-storage';
+import { removeAccountScopedSidePanelQueries } from '@/src/shared/side-panel-query-options';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { clearStoredDrafts } from './agent-draft-storage';
+import { clearPendingApproval } from './pending-approval';
 import { clearRemoteMcpSessionPool } from './remote-mcp-client';
+import { workflowRunRequestAtom } from './workflow-settings-state';
 
 /*
  * Every store that belongs to the signed-in account: its storage.local keys,
@@ -18,11 +24,16 @@ export const clearAccountScopedState = async (
   subject: string | null
 ): Promise<void> => {
   try {
+    // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
+    await clearPendingApproval();
     await clearAccountStorage(storage, subject);
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();
+    getDefaultStore().set(workflowRunRequestAtom, undefined);
+    clearToolImages();
+    invalidateAgentWorkflowsCache();
+    removeAccountScopedSidePanelQueries(queryClient);
     await clearStoredDrafts();
-    removeAccountScopedAgentsQueries(queryClient);
   }
 };

@@ -1,7 +1,7 @@
 import {
   ACCESS_TOKEN_ALGORITHMS,
-  ACCESS_TOKEN_TYPE,
   AccessTokenClaimsSchema,
+  isAccessTokenType,
   AudienceSchema,
   STS_ENVIRONMENTS,
   STS_SCOPE_REGISTRY,
@@ -15,6 +15,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
+import {
+  createDpopReplayCache,
+  verifyResourceDpopProof,
+  type DpopReplayCheck,
+  type DpopRequestInput,
+} from './dpop';
 import { createFailures, type FailureReason, type VerifyFailure } from './failure';
 import { handOff, newCallScope, type CallScope, type WaitUntil } from './flight';
 import {
@@ -139,6 +145,11 @@ export type VerifierConfig = {
    * service publishes no such document; its challenges then name none.
    */
   resourceMetadataUrl?: string;
+  /**
+   * Optional single-use DPoP `jti` replay guard (RFC 9449 §11.1). Defaults to a bounded
+   * per-verifier in-memory TTL cache covering the ±60s `iat` skew window.
+   */
+  dpopReplay?: DpopReplayCheck;
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
@@ -204,6 +215,11 @@ export type Route = {
    * (`FEED_MAX_FETCHED_HEAD_AGE_MS`), after which this mode answers unavailable.
    */
   feed?: 'refresh';
+  /**
+   * When true, refuses plain Bearer access tokens (without `cnf.jkt`) and requires an RFC 9449
+   * DPoP-bound access token with a valid `DPoP` proof header.
+   */
+  requireDpop?: boolean;
 };
 
 /**
@@ -215,6 +231,11 @@ export type VerifyContext<RequireAddress extends boolean = true> = {
   waitUntil: WaitUntil;
   /** Optional per-request PAT lookup override so a shared isolate verifier never shares mutable request bindings. */
   patLookup?: PatLookup;
+  /**
+   * Explicit HTTP DPoP proof context when `verify()` is called with an `Authorization` header
+   * string instead of a `Request` object. Ignored when a `Request` is passed unless provided.
+   */
+  dpop?: DpopRequestInput;
 } & (RequireAddress extends true
   ? { clientAddress: string | null }
   : { clientAddress?: string | null });
@@ -360,9 +381,15 @@ const ConfigSchema = z.object({
 
 export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
-const BEARER = /^Bearer +([^\s]+) *$/i;
+const AUTH_HEADER = /^(Bearer|DPoP) +([^\s]+) *$/i;
+type AuthScheme = 'bearer' | 'dpop';
 
-type InspectedBearer = { authorization: string; token: string; jws: InspectedJws | null };
+type InspectedBearer = {
+  authorization: string;
+  scheme: AuthScheme;
+  token: string;
+  jws: InspectedJws | null;
+};
 type SignedTokenSource = string | InspectedJws | null;
 
 const inspections = new WeakMap<BearerInspection, InspectedBearer>();
@@ -377,11 +404,21 @@ export type BearerInspection = {
   readonly header?: Readonly<Record<string, unknown>> | null;
 };
 
+function parseAuthHeader(authorization: string): { scheme: AuthScheme; token: string } | null {
+  const match = AUTH_HEADER.exec(authorization);
+  if (match === null) return null;
+  return {
+    scheme: match[1].toLowerCase() === 'dpop' ? 'dpop' : 'bearer',
+    token: match[2],
+  };
+}
+
 /** Only the verifier can read the parsed claims, and only for the exact header it inspected. */
 export function inspectBearerScope(authorization: string | null): BearerInspection | null {
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
-  const token = BEARER.exec(authorization)?.[1];
-  if (token === undefined) return null;
+  const parsed = parseAuthHeader(authorization);
+  if (parsed === null) return null;
+  const { scheme, token } = parsed;
   const jws = inspectJwsPayload(token);
   const payload = jws?.payload;
   const scope =
@@ -395,7 +432,7 @@ export function inspectBearerScope(authorization: string | null): BearerInspecti
     scopeHint: typeof scope === 'string' ? scope : null,
     header: jws === null || jws.header === null ? null : Object.freeze({ ...jws.header }),
   };
-  inspections.set(inspection, { authorization, token, jws });
+  inspections.set(inspection, { authorization, scheme, token, jws });
   return inspection;
 }
 
@@ -574,6 +611,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   const audience = config.audience;
   const environment = config.environment;
   const failures = createFailures(config.resourceMetadataUrl);
+  const dpopReplay = config.dpopReplay ?? createDpopReplayCache();
   const sts: StsIssuer | null =
     config.sts === undefined
       ? null
@@ -855,7 +893,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const kid = header.kid;
     if (typeof kid !== 'string' || kid === '') return failures.invalidToken('kid_missing');
-    if (header.typ !== ACCESS_TOKEN_TYPE) return failures.invalidToken('type');
+    if (!isAccessTokenType(header.typ)) return failures.invalidToken('type');
 
     // Rows 3 and 14: the route's one issuer; the key comes only from that issuer's set.
     const payload = jws.payload;
@@ -925,17 +963,57 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return route.org === undefined || org === route.org;
   }
 
+  /**
+   * RFC 9449 §7.1 sender-constrained access token check. Runs live on every request (including
+   * positive verification cache hits) because `htm`, `htu`, `iat`, and `ath` are per-request
+   * (stateless resource servers bound replay to the ±60s `iat` window).
+   */
+  async function checkDpopBinding(
+    claims: VerifiedAccessTokenClaims,
+    token: string,
+    scheme: AuthScheme,
+    dpop: DpopRequestInput | null,
+    route: Route
+  ): Promise<VerifyFailure | null> {
+    const expectedJkt = claims.cnf?.jkt;
+    if (expectedJkt !== undefined) {
+      if (scheme !== 'dpop') return failures.invalidDpopToken('dpop_required');
+      if (dpop === null || dpop.proof === null) return failures.invalidDpopToken('dpop_missing');
+      const verified = await verifyResourceDpopProof({
+        proof: dpop.proof,
+        method: dpop.method,
+        url: dpop.url,
+        accessToken: token,
+        expectedJkt,
+        consumeJti: dpopReplay,
+      });
+      return verified.ok ? null : failures.invalidDpopToken(verified.reason);
+    }
+    if (scheme === 'dpop') return failures.invalidDpopToken('dpop_unbound_token');
+    if (route.requireDpop === true) return failures.invalidDpopToken('dpop_required');
+    return null;
+  }
+
   async function verifyStsToken(
     source: SignedTokenSource,
     route: Route,
     issuer: StsIssuer,
     scope: CallScope,
-    token: string
+    token: string,
+    scheme: AuthScheme,
+    dpop: DpopRequestInput | null
   ): Promise<VerifyResult> {
     const cached = stsVerificationCache.get(token, route, issuer, scope);
     if (cached !== null) {
       const hit = await cached;
-      if (hit !== null) return hit;
+      if (hit !== null) {
+        if (!hit.ok) return hit;
+        if (hit.credential === 'access_token') {
+          const dpopFailure = await checkDpopBinding(hit.claims, token, scheme, dpop, route);
+          if (dpopFailure !== null) return dpopFailure;
+        }
+        return hit;
+      }
     }
     const inspected = inspectSignedToken(source, issuer, uts?.acceptedIssuers ?? null);
     if (!inspected.ok) return inspected;
@@ -963,6 +1041,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // (decision Q4); row 9 does not apply, as an STS route cannot be org-scoped.
     const caller: Caller = { kind: 'service', workload: claims.client_id };
     stsVerificationCache.remember(token, route, inspected.kid, signed.key, claims, caller);
+    const dpopFailure = await checkDpopBinding(claims, token, scheme, dpop, route);
+    if (dpopFailure !== null) return dpopFailure;
     return {
       ok: true,
       credential: 'access_token',
@@ -1052,7 +1132,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     route: Route,
     issuer: UtsIssuer,
     scope: CallScope,
-    token: string
+    token: string,
+    scheme: AuthScheme,
+    dpop: DpopRequestInput | null
   ): Promise<VerifyResult> {
     const cached = utsVerificationCache.get(token, route, issuer, scope);
     if (cached !== null) {
@@ -1064,6 +1146,11 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         if (!result.ok) {
           // A token refused by the feed (or its own time) must not keep a cache entry.
           utsVerificationCache.forget(token, route);
+          return result;
+        }
+        if (result.credential === 'access_token') {
+          const dpopFailure = await checkDpopBinding(result.claims, token, scheme, dpop, route);
+          if (dpopFailure !== null) return dpopFailure;
         }
         return result;
       }
@@ -1083,6 +1170,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const result = await decideUtsToken(claims, signed.kid, route, issuer, scope, refreshFeed);
     if (result.ok) {
       utsVerificationCache.remember(token, route, signed.kid, signed.key, claims, undefined);
+      if (result.credential === 'access_token') {
+        const dpopFailure = await checkDpopBinding(claims, token, scheme, dpop, route);
+        if (dpopFailure !== null) return dpopFailure;
+      }
     }
     return result;
   }
@@ -1367,6 +1458,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
 
   function dispatch(
     token: string,
+    scheme: AuthScheme,
+    dpop: DpopRequestInput | null,
     route: Route,
     ctx: VerifyContext<boolean>,
     scope: CallScope,
@@ -1378,20 +1471,31 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       // Row 14: a PAT and an org bot key are UTS credentials.
       if (hasPatPrefix(token) || hasBotKeyPrefix(token))
         return Promise.resolve(failures.invalidToken('issuer_per_route'));
-      return verifyStsToken(signedToken, route, sts, scope, token);
+      return verifyStsToken(signedToken, route, sts, scope, token, scheme, dpop);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
-    if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, ctx, scope);
-    return hasPatPrefix(token)
-      ? verifyPat(token, route, uts, ctx, scope)
-      : verifyUtsToken(signedToken, route, uts, scope, token);
+    if (hasBotKeyPrefix(token)) {
+      if (scheme === 'dpop')
+        return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
+      if (route.requireDpop === true)
+        return Promise.resolve(failures.invalidDpopToken('dpop_required'));
+      return verifyBotKey(token, route, uts, ctx, scope);
+    }
+    if (hasPatPrefix(token)) {
+      if (scheme === 'dpop')
+        return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
+      if (route.requireDpop === true)
+        return Promise.resolve(failures.invalidDpopToken('dpop_required'));
+      return verifyPat(token, route, uts, ctx, scope);
+    }
+    return verifyUtsToken(signedToken, route, uts, scope, token, scheme, dpop);
   }
 
   return {
     async verify(input, route, ctx, inspection) {
       assertRoute(route);
-      const authorization =
-        typeof input === 'string' || input === null ? input : input.headers.get('authorization');
+      const isRequest = typeof input !== 'string' && input !== null;
+      const authorization = isRequest ? input.headers.get('authorization') : input;
       if (authorization === null || authorization.trim() === '') {
         return failures.missingCredential();
       }
@@ -1400,15 +1504,28 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       }
       const inspected = inspection === undefined ? undefined : inspections.get(inspection);
       const held = inspected?.authorization === authorization ? inspected : undefined;
-      const token = held?.token ?? BEARER.exec(authorization)?.[1];
-      if (token === undefined) {
-        return /^Bearer\b/i.test(authorization)
+      const parsedAuth = held !== undefined ? held : parseAuthHeader(authorization);
+      if (parsedAuth === null) {
+        return /^(Bearer|DPoP)\b/i.test(authorization)
           ? failures.invalidToken('malformed_token')
           : failures.missingCredential();
       }
+      const dpop: DpopRequestInput | null =
+        ctx.dpop ??
+        (isRequest
+          ? { proof: input.headers.get('dpop'), method: input.method, url: input.url }
+          : null);
       const scope = newCallScope();
       try {
-        return await dispatch(token, route, ctx, scope, held?.jws);
+        return await dispatch(
+          parsedAuth.token,
+          parsedAuth.scheme,
+          dpop,
+          route,
+          ctx,
+          scope,
+          held?.jws
+        );
       } finally {
         handOff(scope, ctx.waitUntil);
       }

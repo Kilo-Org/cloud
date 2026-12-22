@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { z } from 'zod';
 
 import {
@@ -308,29 +310,18 @@ export function buildChecksResult(args: {
   const merged = [...checkRunDtos, ...statusDtos];
   const rollup = {
     total: merged.length,
-    success: merged.filter(c => rollupState(c.status, c.conclusion) === 'success').length,
-    failure: merged.filter(c => rollupState(c.status, c.conclusion) === 'failure').length,
-    pending: merged.filter(c => rollupState(c.status, c.conclusion) === 'pending').length,
-    skipped: merged.filter(c => rollupState(c.status, c.conclusion) === 'skipped').length,
+    success: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'success')
+      .length,
+    failure: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'failure')
+      .length,
+    pending: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'pending')
+      .length,
+    skipped: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'skipped')
+      .length,
   };
   return args.truncated
     ? { checkRuns: merged, rollup, truncated: true }
     : { checkRuns: merged, rollup };
-}
-
-// Classify a merged check/status into exactly one rollup bucket. Anything that
-// has not reached a terminal conclusion (non-completed status, or completed
-// with a null/unknown conclusion) counts as pending so no check is dropped.
-function rollupState(
-  status: string,
-  conclusion: string | null
-): 'success' | 'failure' | 'pending' | 'skipped' {
-  if (status !== 'completed') return 'pending';
-  const value = conclusion ?? '';
-  if (/^success$/i.test(value)) return 'success';
-  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) return 'failure';
-  if (/skipped|neutral/i.test(value)) return 'skipped';
-  return 'pending';
 }
 
 type PullRequestFileInput = {
@@ -417,7 +408,7 @@ export type GraphQlReviewThreadInput = {
   startLine?: number | null;
   originalLine?: number | null;
   originalStartLine?: number | null;
-  diffSide?: 'LEFT' | 'RIGHT' | null;
+  diffSide?: ReviewSide | null;
   diffHunk?: string | null;
   comments: GraphQlReviewCommentInput[];
 };

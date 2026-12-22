@@ -10,12 +10,19 @@ import {
   REVIEW_PUBLICATION_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../../src/shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../../../src/shared/cloud-wakeup.js';
 import {
   KILO_CLI_VERSION_HEADER,
   WRAPPER_VERSION_HEADER,
@@ -40,7 +47,9 @@ export type FakeWrapperConnectInput = {
   reviewPublication?: boolean;
   /** Advertise review expected-head commit support on the upgrade. */
   reviewExpectedHead?: boolean;
+  reviewBaseBranch?: boolean;
   cloudWakeups?: boolean;
+  cloudWakeupState?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -148,7 +157,13 @@ export class FakeWrapper {
         ...(input.reviewExpectedHead
           ? { [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION }
           : {}),
+        ...(input.reviewBaseBranch
+          ? { [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION }
+          : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
+        ...(input.cloudWakeupState
+          ? { [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY }
+          : {}),
         ...(input.runtimeHarness === undefined
           ? {}
           : { [RUNTIME_HARNESS_HEADER]: input.runtimeHarness }),

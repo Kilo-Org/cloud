@@ -258,6 +258,75 @@ describe('claudeBillingRouter.share and multi-account flows', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain(organizationPayer.user_profile_id);
   });
 
+  it('forbids a former connector with a personal grant from sharing a payer reconnected by another admin', async () => {
+    const alice = await insertTestUser();
+    const bob = await insertTestUser();
+    const org = await createTestOrganization('Reconnected Guard Org', alice.id, 0);
+    const targetOne = await createTestOrganization('Reconnected Target One', alice.id, 0);
+    const targetTwo = await createTestOrganization('Reconnected Target Two', alice.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: bob.id,
+      role: 'admin',
+    });
+    const payer = await seedConnectedOrganization(org.id, alice.id);
+    await db.insert(claude_billing_connection_grants).values([
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: org.id,
+        created_by: alice.id,
+      },
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: alice.id,
+        organization_id: null,
+        created_by: alice.id,
+      },
+    ]);
+    // Another organization admin reconnects the shared payer; Alice keeps her
+    // personal grant but is no longer the connector.
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: bob.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+
+    const aliceCaller = await callerFor(alice.id);
+    const aliceStatus = await aliceCaller.status({});
+    expect(aliceStatus).toMatchObject({ canSharePersonal: false, shareableLinks: [] });
+    const aliceOrganizationStatus = await aliceCaller.status({ organizationId: org.id });
+    expect(aliceOrganizationStatus.shareableLinks).toEqual([]);
+
+    await expect(aliceCaller.sharePersonal({ organizationId: targetOne.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      aliceCaller.share({
+        source: { organizationId: org.id },
+        target: { organizationId: targetTwo.id },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await aliceCaller.status({ organizationId: targetOne.id })).state).toBe(
+      'not_connected'
+    );
+    expect((await aliceCaller.status({ organizationId: targetTwo.id })).state).toBe(
+      'not_connected'
+    );
+    const targetGrants = await db
+      .select()
+      .from(claude_billing_connection_grants)
+      .where(eq(claude_billing_connection_grants.payer_connection_id, payer.id));
+    expect(targetGrants.map(grant => grant.organization_id)).not.toContain(targetOne.id);
+    expect(targetGrants.map(grant => grant.organization_id)).not.toContain(targetTwo.id);
+
+    const bobCaller = await callerFor(bob.id);
+    const bobAfterShare = await bobCaller.share({
+      source: { organizationId: org.id },
+      target: {},
+    });
+    expect(bobAfterShare).toMatchObject({ state: 'connected' });
+  });
+
   it('forbids another admin from sharing an organization payer they did not connect', async () => {
     const alice = await insertTestUser();
     const bob = await insertTestUser();
@@ -397,6 +466,44 @@ describe('claudeBillingRouter organization connector state', () => {
 
     expect(status).toMatchObject({ state: 'reconnect_required', canManage: true });
     expect(status.connectedAt).not.toBeNull();
+  });
+
+  it('reports reconnect_required for an organization row whose payer connector is gone while the grant writer is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Diverged Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(payerConnector.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'reconnect_required', canManage: true });
+  });
+
+  it('keeps connected when an organization row grant writer is erased but the payer connector is live', async () => {
+    const payerConnector = await insertTestUser();
+    const grantWriter = await insertTestUser();
+    const organization = await createTestOrganization('Live Connector Org', grantWriter.id, 0);
+    const row = await seedConnectedOrganization(organization.id, payerConnector.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: row.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantWriter.id,
+    });
+    const manager = await addManager(organization.id);
+    await eraseAccount(grantWriter.id);
+
+    const status = await (await callerFor(manager.id)).status({ organizationId: organization.id });
+
+    expect(status).toMatchObject({ state: 'connected', canManage: true });
   });
 
   it('keeps connected for a live connector and for a personal row', async () => {

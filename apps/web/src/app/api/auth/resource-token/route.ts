@@ -98,5 +98,8 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
     return refusal(minted.error ?? 'invalid_scope', 400);
   }
 
-  return NextResponse.json({ token: minted.token, expiresAt: minted.expiresAt, scope });
+  return NextResponse.json(
+    { token: minted.token, expiresAt: minted.expiresAt, scope },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

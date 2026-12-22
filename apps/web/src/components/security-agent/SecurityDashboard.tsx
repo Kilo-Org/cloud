@@ -28,6 +28,9 @@ import { cn } from '@/lib/utils';
 import type { DashboardStats } from '@/lib/security-agent/db/dashboard-stats';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
+  SECURITY_SEVERITIES,
+  SecurityFindingStatus,
+  SecuritySeverity,
   buildSecurityDashboardMetrics,
   type DashboardMetricKey,
   getAnalysisIncompleteCount as getSharedAnalysisIncompleteCount,
@@ -45,16 +48,25 @@ const emptyDashboardStats: DashboardStats = {
   sla: {
     overall: { total: 0, withinSla: 0, overdue: 0 },
     bySeverity: {
-      critical: { total: 0, withinSla: 0, overdue: 0 },
-      high: { total: 0, withinSla: 0, overdue: 0 },
-      medium: { total: 0, withinSla: 0, overdue: 0 },
-      low: { total: 0, withinSla: 0, overdue: 0 },
+      [SecuritySeverity.CRITICAL]: { total: 0, withinSla: 0, overdue: 0 },
+      [SecuritySeverity.HIGH]: { total: 0, withinSla: 0, overdue: 0 },
+      [SecuritySeverity.MEDIUM]: { total: 0, withinSla: 0, overdue: 0 },
+      [SecuritySeverity.LOW]: { total: 0, withinSla: 0, overdue: 0 },
     },
     dueSoon: { total: 0, exploitable: 0 },
     untrackedCount: 0,
   },
-  severity: { critical: 0, high: 0, medium: 0, low: 0 },
-  status: { open: 0, fixed: 0, ignored: 0 },
+  severity: {
+    [SecuritySeverity.CRITICAL]: 0,
+    [SecuritySeverity.HIGH]: 0,
+    [SecuritySeverity.MEDIUM]: 0,
+    [SecuritySeverity.LOW]: 0,
+  },
+  status: {
+    [SecurityFindingStatus.OPEN]: 0,
+    [SecurityFindingStatus.FIXED]: 0,
+    [SecurityFindingStatus.IGNORED]: 0,
+  },
   analysis: {
     total: 0,
     analyzed: 0,
@@ -69,10 +81,10 @@ const emptyDashboardStats: DashboardStats = {
   },
   mttr: {
     bySeverity: {
-      critical: { avgDays: null, medianDays: null, count: 0, slaDays: 15 },
-      high: { avgDays: null, medianDays: null, count: 0, slaDays: 30 },
-      medium: { avgDays: null, medianDays: null, count: 0, slaDays: 45 },
-      low: { avgDays: null, medianDays: null, count: 0, slaDays: 90 },
+      [SecuritySeverity.CRITICAL]: { avgDays: null, medianDays: null, count: 0, slaDays: 15 },
+      [SecuritySeverity.HIGH]: { avgDays: null, medianDays: null, count: 0, slaDays: 30 },
+      [SecuritySeverity.MEDIUM]: { avgDays: null, medianDays: null, count: 0, slaDays: 45 },
+      [SecuritySeverity.LOW]: { avgDays: null, medianDays: null, count: 0, slaDays: 90 },
     },
   },
   overdue: [],
@@ -662,7 +674,7 @@ function DeadlinePostureCard({ data, basePath }: { data: DashboardStats; basePat
         indicatorClassName={toneIndicatorClass(postureTone)}
       />
       <div className="mt-6 space-y-5">
-        {(['critical', 'high', 'medium', 'low'] as const).map(severity => {
+        {SECURITY_SEVERITIES.map(severity => {
           const sla = data.sla.bySeverity[severity];
           const severityCompliance =
             sla.total > 0 ? Math.round((sla.withinSla / sla.total) * 100) : 100;

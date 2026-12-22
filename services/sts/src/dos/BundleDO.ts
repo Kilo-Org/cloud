@@ -154,6 +154,26 @@ function deliveredOf(secrets: BundleSecrets): Record<string, BundleSecret> {
   return delivered;
 }
 
+const NO_RETAINED_NAMES: ReadonlySet<string> = new Set();
+
+/**
+ * True when any retained stamp is past `STALE_AFTER_MS`. Iterates only the own keys of
+ * `retainedSince` (which is normally empty or tiny), so a bundle with no stale stamp can
+ * skip opening and scanning its secrets.
+ */
+function hasStaleRetainedStamp(
+  retainedSince: RetainedSinceMap | undefined,
+  nowMs: number
+): boolean {
+  if (retainedSince === undefined) return false;
+  for (const name in retainedSince) {
+    if (!Object.hasOwn(retainedSince, name)) continue;
+    const retainedAt = retainedSince[name];
+    if (retainedAt !== undefined && nowMs - retainedAt > STALE_AFTER_MS) return true;
+  }
+  return false;
+}
+
 /**
  * True when a served secret has been a retained last-good copy past `STALE_AFTER_MS`: its
  * canonical source vanished that long ago, so the (still served, advisory-only) value is
@@ -161,13 +181,26 @@ function deliveredOf(secrets: BundleSecrets): Record<string, BundleSecret> {
  * Stamps live in the `retained_since` KV sidecar beside the sealed bundle, never inside it,
  * so the sealed secrets stay byte-compatible with a binary that predates retention
  * tracking when this one rolls back. A secret with no stamp was never retained, or
- * predates retention tracking.
+ * predates retention tracking. Iterates only the stamped names rather than the bundle's
+ * secrets; `Object.hasOwn` keeps prototype keys (e.g. `toString`) from matching.
  */
-function retainedStale(retainedSince: RetainedSinceMap, names: Iterable<string>): boolean {
+function retainedStale(
+  retainedSince: RetainedSinceMap | undefined,
+  secrets: Readonly<Record<string, unknown>>,
+  missing?: readonly string[]
+): boolean {
+  if (retainedSince === undefined) return false;
   const now = Date.now();
-  for (const name of names) {
+  let missingSet: Set<string> | undefined;
+  for (const name in retainedSince) {
+    if (!Object.hasOwn(retainedSince, name)) continue;
     const retainedAt = retainedSince[name];
-    if (retainedAt !== undefined && now - retainedAt > STALE_AFTER_MS) return true;
+    if (retainedAt === undefined || now - retainedAt <= STALE_AFTER_MS) continue;
+    if (Object.hasOwn(secrets, name)) return true;
+    if (missing !== undefined) {
+      missingSet ??= new Set(missing);
+      if (missingSet.has(name)) return true;
+    }
   }
   return false;
 }
@@ -176,13 +209,22 @@ function retainedStale(retainedSince: RetainedSinceMap, names: Iterable<string>)
  * Names whose retained last-good stamp is past the hard cap: they stop serving and are
  * served missing instead. A name with no stamp was never retained (or the sidecar was
  * absent or malformed), so it never expires here and live canonical secrets are safe.
+ * Returns a shared empty set when there is nothing to expire.
  */
-function expiredRetainedNames(retainedSince: RetainedSinceMap, nowMs: number): Set<string> {
-  const expired = new Set<string>();
-  for (const [name, retainedAt] of Object.entries(retainedSince)) {
-    if (nowMs - retainedAt > RETAINED_LAST_GOOD_MAX_MS) expired.add(name);
+function expiredRetainedNames(
+  retainedSince: RetainedSinceMap | undefined,
+  nowMs: number
+): ReadonlySet<string> {
+  if (retainedSince === undefined) return NO_RETAINED_NAMES;
+  let expired: Set<string> | undefined;
+  for (const name in retainedSince) {
+    if (!Object.hasOwn(retainedSince, name)) continue;
+    const retainedAt = retainedSince[name];
+    if (retainedAt !== undefined && nowMs - retainedAt > RETAINED_LAST_GOOD_MAX_MS) {
+      (expired ??= new Set()).add(name);
+    }
   }
-  return expired;
+  return expired ?? NO_RETAINED_NAMES;
 }
 
 /** The pusher-supplied retention stamps, or undefined when absent or malformed. */
@@ -265,8 +307,9 @@ type BundleWrite =
  * One object per environment and workload. It holds the workload's bundle sealed with a key it
  * generated itself, and it appends the delivery audit row in the same call that hands the bundle
  * out. Callers do not retry a delivery: a retry after a committed append would audit twice. A stub
- * can call every prototype method, so everything but `getBundle`, `putBundleV2` and `alarm` is
- * ECMAScript-private: no caller reaches the seal or ETag key.
+ * can call every prototype method, so everything but `getBundle`, `putBundleV2`, `touchBundleV2`,
+ * `secretCrudDeliveryTail` and `alarm` is ECMAScript-private: no caller reaches the seal or ETag
+ * key.
  */
 export class BundleDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -287,8 +330,16 @@ export class BundleDO extends DurableObject<Env> {
   #cachedKeys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
-  /** The stored row, loaded once per instance and replaced only by `#writeBundle`'s transaction. */
+  /**
+   * The stored row, loaded lazily on first read, replaced after committed writes and touches,
+   * and cleared when a fill fails or returns null so the next read reloads.
+   */
   #cachedRow: BundleRow | null | undefined = undefined;
+  /**
+   * The `retained_since` KV sidecar, loaded lazily on first read and updated after committed
+   * writes: null when absent, empty, or malformed, and undefined before the first load.
+   */
+  #cachedRetainedSince: RetainedSinceMap | null | undefined = undefined;
   /** The decrypted row above, with its delivery precomputation; null until first opened. */
   #cachedOpened: CachedOpened | null = null;
   /** Bumped inside `#writeBundle`'s transaction whenever the stored row's content changes. */
@@ -511,7 +562,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
 
-    const retainedSince = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY)) ?? {};
+    const retainedSince = this.#readRetainedSince();
     const served = await this.#serve(row, policy, retainedSince);
     if (served === null) {
       return {
@@ -534,10 +585,12 @@ export class BundleDO extends DurableObject<Env> {
         // Missing names count too: an expired retained name was partitioned into
         // `missing` by `#serve`, and its stamp (past the cap, so past the stale
         // window) still marks this delivery stale.
-        stale = retainedStale(retainedSince, [...Object.keys(served.secrets), ...served.missing]);
-      } else {
+        stale = retainedStale(retainedSince, served.secrets, served.missing);
+      } else if (hasStaleRetainedStamp(retainedSince, Date.now())) {
+        // Only open when some stamp is actually past the stale window: fresh retained
+        // copies and bundles without stamps skip decryption on this check.
         const opened = await this.#open(row);
-        if (opened !== null) stale = retainedStale(retainedSince, Object.keys(opened.secrets));
+        if (opened !== null) stale = retainedStale(retainedSince, opened.secrets);
       }
     }
     if (ifNoneMatch === etag) {
@@ -733,7 +786,24 @@ export class BundleDO extends DurableObject<Env> {
     });
     if (!updated) return { status: 'miss' };
     this.#cachedRow = refreshed;
+    this.#cacheRetainedSince(retainedSince);
     return { status: 'ok' };
+  }
+
+  /** Loads the retention sidecar once; a later read never touches KV. */
+  #readRetainedSince(): RetainedSinceMap | undefined {
+    if (this.#cachedRetainedSince !== undefined) return this.#cachedRetainedSince ?? undefined;
+    const parsed = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY));
+    this.#cachedRetainedSince =
+      parsed === undefined || Object.keys(parsed).length === 0 ? null : { ...parsed };
+    return this.#cachedRetainedSince ?? undefined;
+  }
+
+  /** Mirrors a committed sidecar write; undefined leaves both KV and the cache unchanged. */
+  #cacheRetainedSince(retainedSince: RetainedSinceMap | undefined): void {
+    if (retainedSince === undefined) return;
+    this.#cachedRetainedSince =
+      Object.keys(retainedSince).length === 0 ? null : { ...retainedSince };
   }
 
   /** Replaces the retention sidecar when the pusher supplied stamps; a no-op otherwise. */
@@ -914,6 +984,7 @@ export class BundleDO extends DurableObject<Env> {
       });
       if (fill === null) {
         this.#cachedRow = undefined;
+        this.#cachedRetainedSince = undefined;
         return this.#readBundle();
       }
       const bundle = VersionedWorkloadBundleSchema.parse(fill.bundle);
@@ -925,6 +996,7 @@ export class BundleDO extends DurableObject<Env> {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
       this.#cachedRow = undefined;
+      this.#cachedRetainedSince = undefined;
       const row = this.#readBundle();
       return row !== null && hasBundlePolicyPrefix(policy, row.policyHash) ? row : 'retry_soon';
     }
@@ -952,7 +1024,7 @@ export class BundleDO extends DurableObject<Env> {
   async #serve(
     row: BundleRow,
     policy: Policy,
-    retainedSince: RetainedSinceMap
+    retainedSince: RetainedSinceMap | undefined
   ): Promise<ServedBundle | null> {
     const { policyHash, groupedHash } = await this.#policyHashes(policy);
     const expired = expiredRetainedNames(retainedSince, Date.now());
@@ -1215,6 +1287,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     );
     this.#cachedRow = committed.row;
+    if (committed.status === 'stored') this.#cacheRetainedSince(retainedSince);
     if (committed.contentChanged) {
       // The new ciphertext retires every earlier opened copy and revalidation stamp.
       this.#cachedOpened = null;

@@ -162,7 +162,7 @@ describe('profileVarResponseSchema', () => {
 });
 
 describe('profileAgentResponseSchema', () => {
-  test('validates config with the shared AgentConfigSchema', () => {
+  test('validates config with the stored agent config schema', () => {
     const base = {
       id: ID,
       slug: 'reviewer',
@@ -177,6 +177,20 @@ describe('profileAgentResponseSchema', () => {
     expect(
       profileAgentResponseSchema.safeParse({ ...base, config: { variant: 'fast' } }).success
     ).toBe(false);
+  });
+
+  test('keeps stored configs with maps beyond current write bounds readable', () => {
+    const base = {
+      id: ID,
+      slug: 'reviewer',
+      name: 'Reviewer',
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+    };
+    const config = {
+      options: { entries: Array.from({ length: 3_000 }, () => null) },
+    };
+    expect(profileAgentResponseSchema.safeParse({ ...base, config }).success).toBe(true);
   });
 });
 

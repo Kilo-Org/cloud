@@ -11,6 +11,8 @@ export type {
   NativeSocket,
   NativeSocketConstructor,
 } from './native-sync';
+export { NATIVE_COMMANDS, isNativeCommand, nativeCommandOutcomeSchema } from './native-command';
+export type { NativeCommand, NativeCommandOutcome } from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';
 export { projectNativeSnapshot } from './native-sync-snapshot';
@@ -267,3 +269,13 @@ export { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 export { createConversationSourceReader } from './conversation-source';
 export type { ConversationSource } from './conversation-source';
 export type { CloudSessionMessagesWirePage } from './schemas';
+
+export {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+  streamTicketRequestSchema,
+  StreamTicketResponseSchema,
+} from './stream-ticket';
+export type { StreamTicketParseResult } from './stream-ticket';

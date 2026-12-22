@@ -19,10 +19,7 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_ACCOUNT_ERASURE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
@@ -63,7 +60,7 @@ import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizat
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
-import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
+import { CLI_RELAY_GRANT_HEADER, serializeCliRelayGrantWire } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { readLiveRoster } from '../services/live-roster';
@@ -87,6 +84,13 @@ import {
   signSessionShareToken,
 } from '../services/session-share-token';
 import { requestContext } from '../request-context';
+import {
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+  sessionIngestRoute,
+} from '../internal-service-config';
+import { readSessionIngestSecret } from '../secrets';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import {
@@ -143,19 +147,18 @@ export type ApiContext = {
 };
 
 export const accountErasureApi = new Hono<ApiContext>();
-const accountErasureRoute = {
+const accountErasureRoute = sessionIngestRoute({
   label: 'account_erasure_leaf',
   scope: STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
   workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
-};
+});
 const accountErasureReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
   routes: [accountErasureRoute],
   resourcePath: '/internal/account-erasure',
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 const erasureTarget = z.strictObject({
   requestId: z.uuid(),
@@ -1273,6 +1276,7 @@ api.delete('/session/:sessionId', async c => {
             cloud_agent_worktree_id: deletionTarget.cloud_agent_worktree_id,
             parent_session_id: deletionTarget.parent_session_id,
           },
+          organizationId: deletionTarget.organization_id,
         });
       }
       if (deletionSessionScopeId) {
@@ -1559,8 +1563,8 @@ api.get('/session/:sessionId/diff', async c => {
  *
  * The read runs alongside the history read and the page is complete without
  * its result, so it may never extend the page. It is a `withCallScope` bound
- * rather than `withinBudget` because the bound also caps the stub's native
- * retry window and abandons an answer the page can no longer use.
+ * because the bound also caps the stub's native retry window and abandons an
+ * answer the page can no longer use.
  * Comfortably above this read's normal cost and above the history read's own
  * p95, and far below the budget the control plane allows the page.
  */
@@ -2591,105 +2595,10 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ title: session.title ?? bodyParse.data.title, applied: true }, 200);
 });
 
-/**
- * Budget for the best-effort `cli_sessions_v2` title overlay on
- * `/sessions/active`. The heartbeat answer is already complete without it, so
- * the overlay may never extend the request: a stalled Postgres hop falls back
- * to the heartbeat titles instead of spending the caller's budget. Generous
- * against this route's normal p99, and a small fraction of the budget its
- * control-plane caller allows.
- */
-const ACTIVE_SESSION_TITLE_OVERLAY_BUDGET_MS = 1_500;
-
-/**
- * Resolve with `work` when it settles inside `budgetMs`, otherwise reject with
- * a budget error. `PromiseLike` rather than `Promise` because the caller passes
- * a Drizzle query builder, which is thenable but not a platform promise, and
- * `Promise.resolve` is what normalizes a thenable that forwards its own pending
- * value onward. `work` keeps its handlers, so an abandoned query that settles
- * late is consumed instead of surfacing as an unhandled rejection.
- */
-function withinBudget<T>(work: PromiseLike<T>, budgetMs: number, label: string): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  const timer = setTimeout(
-    () => reject(new Error(`${label} exceeded its ${budgetMs}ms budget`)),
-    budgetMs
-  );
-  Promise.resolve(work).then(
-    value => {
-      clearTimeout(timer);
-      resolve(value);
-    },
-    error => {
-      clearTimeout(timer);
-      reject(error);
-    }
-  );
-  return promise;
-}
-
 api.get('/sessions/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessions = await stub.getActiveSessions();
-
-  // Overlay the heartbeat snapshot titles with the latest persisted
-  // `cli_sessions_v2.title` for this user, so that a rename (which writes
-  // only to Postgres) is reflected on the next poll instead of waiting for
-  // the CLI's next heartbeat. The overlay is best-effort: a DB failure must
-  // not blank the entire Remote section, so we fall back to the heartbeat
-  // titles and return 200. It is also bounded: it is an embellishment on an
-  // answer that is already complete, so it may never hold the request open
-  // and spend the caller's budget on a stalled Postgres hop.
-  if (sessions.length > 0) {
-    const ids = sessions.map(s => s.id);
-    try {
-      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-      const titleRows = await withinBudget(
-        db
-          .select({
-            session_id: cli_sessions_v2.session_id,
-            title: cli_sessions_v2.title,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              inArray(cli_sessions_v2.session_id, ids)
-            )
-          ),
-        ACTIVE_SESSION_TITLE_OVERLAY_BUDGET_MS,
-        'active-session title overlay'
-      );
-
-      const titleBySessionId = new Map<string, string>();
-      for (const row of titleRows) {
-        // `cli_sessions_v2.title` is nullable, unconstrained text, and
-        // ingest can persist `''` or whitespace. Only honor DB titles that
-        // are actually meaningful; otherwise keep the heartbeat title so we
-        // never blank a valid row.
-        if (typeof row.title === 'string' && row.title.trim().length > 0) {
-          titleBySessionId.set(row.session_id, row.title);
-        }
-      }
-
-      if (titleBySessionId.size > 0) {
-        for (const session of sessions) {
-          const dbTitle = titleBySessionId.get(session.id);
-          if (dbTitle !== undefined) {
-            session.title = dbTitle;
-          }
-        }
-      }
-    } catch (error) {
-      console.warn('Failed to overlay active-session titles from Postgres (non-fatal)', {
-        kiloUserId,
-        sessionCount: sessions.length,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   return c.json({ sessions }, 200);
 });
 
@@ -2747,7 +2656,9 @@ api.get('/user/cli', async c => {
   if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
   const headers = new Headers({ Upgrade: 'websocket' });
   const grant = c.get('cliRelayGrant');
-  if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
+  if (grant) {
+    headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(serializeCliRelayGrantWire(grant)));
+  }
   return stub.fetch(new Request(url, { headers }));
 });
 
@@ -2812,8 +2723,23 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
       'cache-control': 'no-store',
     });
   }
-  const { ticket, secret, getStub } = createConnectionTicket(
+  let signingSecret: string;
+  try {
+    signingSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+  } catch {
+    return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (signingSecret === '') {
+    return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
+  }
+  const { ticket, secret, getStub } = await createConnectionTicket(
     c.env.CONNECTION_TICKET_DO,
+    signingSecret,
+    expiresAt,
     subscriptionOnly
   );
   const mintId = crypto.randomUUID();

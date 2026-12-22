@@ -2,12 +2,7 @@ import * as z from 'zod';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
-import {
-  ReasoningEffortSchema,
-  refineVariantExclusivity,
-  ReasoningComplexitySchema,
-  VariantSchema,
-} from './reasoning';
+import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
 import { AutoRoutingPreviewComparisonContextReadSchema } from './preview-comparisons';
 import {
@@ -23,8 +18,11 @@ import { AutoRouterSchema, AutoRoutingModeSchema } from './router';
 import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  ContextComplexitySchema,
+  ExecutionModeSchema,
+  ReasoningComplexitySchema,
+  RiskLevelSchema,
   SUBTYPES_BY_TASK_TYPE,
-  type ClassifierSubtaskType,
 } from './taxonomy';
 
 export {
@@ -35,11 +33,14 @@ export {
 
 export {
   AUTO_ROUTERS,
+  AUTO_ROUTER_MODEL_IDS,
+  AutoRouterModelIdSchema,
   AutoRouterSchema,
   AutoRoutingModeSchema,
   DEFAULT_AUTO_ROUTER,
   DEFAULT_AUTO_ROUTING_MODE,
   type AutoRouter,
+  type AutoRouterModelId,
   type AutoRoutingMode,
 } from './router';
 
@@ -59,6 +60,12 @@ export const RoutingConstraintsSchema = z.object({
 export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
+export {
+  AUTO_ROUTING_BILLING_MODEL_PREFIX,
+  AUTO_ROUTING_CLASSIFIER_MODEL,
+  AUTO_ROUTING_GRADER_MODEL,
+  isAutoRoutingBillingModelId,
+} from './billing-models';
 export {
   AutoRoutingPreviewComparisonContextSchema,
   AutoRoutingPreviewComparisonsSchema,
@@ -144,23 +151,16 @@ export const ClassifierOutputSchema = z
   .strictObject({
     taskType: ClassifierTaskTypeSchema,
     subtaskType: ClassifierSubtaskTypeSchema,
-    contextComplexity: z.enum(['small', 'medium', 'large']),
+    contextComplexity: ContextComplexitySchema,
     reasoningComplexity: ReasoningComplexitySchema,
-    riskLevel: z.enum(['low', 'medium', 'high']),
-    executionMode: z.enum([
-      'answer_only',
-      'code_change',
-      'command_execution',
-      'multi_step_project',
-    ]),
+    riskLevel: RiskLevelSchema,
+    executionMode: ExecutionModeSchema,
     requiresTools: z.boolean(),
     confidence: z.number().min(0).max(1),
   })
   .superRefine((output, ctx) => {
-    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[
-      output.taskType
-    ] as readonly ClassifierSubtaskType[];
-    if (!allowedSubtypes.includes(output.subtaskType)) {
+    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[output.taskType];
+    if (!allowedSubtypes.some(subtype => subtype === output.subtaskType)) {
       ctx.addIssue({
         code: 'custom',
         path: ['subtaskType'],
@@ -391,6 +391,7 @@ export {
   normalizeClassifierInput,
   redactProviderHints,
   detectRequiredInputModalities,
+  ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
@@ -403,6 +404,8 @@ export * from './reasoning-variants';
 export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
+export * from './router-snapshot';
+export * from './model-capabilities';
 export * from './policy-settings';
 export * from './benchmark';
 export * from './custom-router';
@@ -411,3 +414,5 @@ export * from './benchmark-inference';
 export * from './benchmark-project';
 export * from './paid-benchmark-admin';
 export * from './alias-promotion';
+export * from './decision-timings';
+export * from './worker-origins';

@@ -11,6 +11,7 @@ import {
   MAX_BROWSER_TOOL_REFS,
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
+  resolveScriptingTabNavigation,
 } from './browser-tool-session';
 import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
@@ -1064,6 +1065,82 @@ describe('browser tool session', () => {
     expect(messages.some(message => message.text === 'line 0')).toBe(false);
   });
 
+  it('scopes console messages by top-level navigation origin and keeps them across subframe navigation', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const log = (text: string) => {
+      debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+        args: [{ type: 'string', value: text }],
+        type: 'log',
+      });
+    };
+
+    log('before subframe navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { parentId: 'frame-1', url: 'https://example.com/frame' },
+    });
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'before subframe navigation',
+    ]);
+
+    log('before same-origin navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://example.com',
+        url: 'https://example.com/next',
+      },
+    });
+    expect(session.consoleMessages()).toStrictEqual([]);
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'before subframe navigation',
+      'before same-origin navigation',
+    ]);
+
+    log('after same-origin navigation');
+    expect(session.consoleMessages().map(message => message.text)).toStrictEqual([
+      'after same-origin navigation',
+    ]);
+    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '[log] after same-origin navigation',
+    });
+    await expect(
+      session.callTool('browser_console_messages', { all: true })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '[log] before subframe navigation',
+        '[log] before same-origin navigation',
+        '[log] after same-origin navigation',
+      ].join('\n'),
+    });
+
+    log('before cross-origin navigation');
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://other.example',
+        url: 'https://other.example/',
+      },
+    });
+    expect(session.consoleMessages({ all: true })).toStrictEqual([]);
+
+    log('after cross-origin navigation');
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'after cross-origin navigation',
+    ]);
+
+    log('before document update');
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated', {});
+    expect(session.consoleMessages()).toStrictEqual([]);
+    expect(session.consoleMessages({ all: true }).map(message => message.text)).toStrictEqual([
+      'after cross-origin navigation',
+      'before document update',
+    ]);
+  });
+
   it('keys network requests by requestId and merges request, response and finish events', async () => {
     const { debuggerApi, session } = createSession();
 
@@ -1640,6 +1717,37 @@ describe('browser tool session', () => {
     );
   });
 
+  it('releases a background attachment after the call using it finishes, and reattaches later', async () => {
+    const commandGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: commandGate.wait },
+    });
+
+    await session.attach();
+
+    const sending = session.send('Runtime.evaluate', {});
+
+    await flushPendingWork();
+
+    // A background watch releases while the call is still in flight: the attachment stays until the call settles.
+    await session.releaseAttachment();
+
+    expect(session.isAttached()).toBe(true);
+    expect(debuggerApi.detachCalls).toStrictEqual([]);
+
+    commandGate.release();
+    await sending;
+    await session.releaseAttachment();
+
+    expect(session.isAttached()).toBe(false);
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+
+    await session.send('Runtime.evaluate', {});
+
+    expect(session.isAttached()).toBe(true);
+    expect(debuggerApi.attachCalls).toStrictEqual([7, 7]);
+  });
+
   it('does not report attached when the debugger detaches while attach is in flight', async () => {
     const enableGate = createGate();
     const { debuggerApi, session } = createSession({
@@ -2178,7 +2286,86 @@ describe('browser tool session scripting backend', () => {
     });
   });
 
-  it('refuses a data: navigation without touching the tab', async () => {
+  it.each([
+    ['data:text/html,<p>hi</p>', 'data'],
+    [['javascript', 'alert(1)'].join(':'), 'javascript'],
+    ['file:///etc/passwd', 'file'],
+    ['chrome-extension://abcdef/page.html', 'chrome-extension'],
+    ['chrome://settings', 'chrome'],
+  ])('refuses a %s navigation without touching the tab', async (url, scheme) => {
+    const updates: unknown[] = [];
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+      update: (tabId, properties) => {
+        updates.push(properties);
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+
+    await expect(session.callTool('browser_navigate', { url })).resolves.toStrictEqual({
+      error: `Refusing to navigate to a ${scheme}: URL.`,
+      ok: false,
+    });
+    expect(updates).toStrictEqual([]);
+  });
+
+  it('allows a granted file navigation on the scripting backend', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://example.com/' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onRemoved: { addListener: () => {}, removeListener: () => {} },
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Local', url: 'file:///tmp/page.html' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = session.callTool(
+      'browser_navigate',
+      { url: 'file:///tmp/page.html' },
+      { navigateOrigins: ['file://'], readableOrigins: [] }
+    );
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'file:///tmp/page.html' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Local', url: 'file:///tmp/page.html' },
+    });
+  });
+
+  it('refuses a file navigation for a scoped caller without that navigate grant', async () => {
     const updates: unknown[] = [];
     const tabsApi: BrowserTabsApi = {
       ...createTabsApi().api,
@@ -2196,9 +2383,14 @@ describe('browser tool session scripting backend', () => {
     });
 
     await expect(
-      session.callTool('browser_navigate', { url: 'data:text/html,<p>hi</p>' })
+      session.callTool(
+        'browser_navigate',
+        { url: 'file:///tmp/page.html' },
+        { navigateOrigins: [], readableOrigins: [] }
+      )
     ).resolves.toStrictEqual({
-      error: 'Refusing to navigate to a data: URL.',
+      error:
+        'Navigating to file:///tmp/page.html needs a navigate grant for that origin (blocked).',
       ok: false,
     });
     expect(updates).toStrictEqual([]);
@@ -2682,6 +2874,41 @@ describe('browser tool session scripting backend', () => {
     await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toStrictEqual({
       error: STALE_REF_ERROR,
       ok: false,
+    });
+  });
+
+  it('takes a scripting loading update from its pending destination and drops an unknown origin', () => {
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://other.example/page',
+        url: 'https://example.com/',
+      })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://other.example',
+    });
+
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://example.com/next',
+      })
+    ).toStrictEqual({
+      clearConsole: false,
+      nextOrigin: 'https://example.com',
+    });
+
+    const unknown = resolveScriptingTabNavigation('https://example.com', {
+      pendingUrl: 'about:blank',
+      url: 'https://example.com/',
+    });
+
+    expect(unknown).toStrictEqual({ clearConsole: true, nextOrigin: undefined });
+    // Returning to the earlier origin after an unknown document still clears prior messages.
+    expect(
+      resolveScriptingTabNavigation(unknown.nextOrigin, { url: 'https://example.com/' })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://example.com',
     });
   });
 

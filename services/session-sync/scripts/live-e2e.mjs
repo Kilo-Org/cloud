@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SignJWT } from 'jose';
+import { signSessionGrant } from './session-grant.mjs';
 
 // This proof deliberately uses only the local, synthetic wrangler.test.jsonc.
 // It never exchanges a real credential, connects to PostgreSQL, or contacts production.
@@ -25,15 +25,13 @@ const check = (actual, expected) => {
 };
 
 async function grant(expiresIn = 300) {
-  const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ version: 1, tenant, env: 'development' })
-    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-    .setIssuer('session-sync')
-    .setAudience('session-sync')
-    .setSubject(userID)
-    .setIssuedAt(now)
-    .setExpirationTime(now + expiresIn)
-    .sign(new TextEncoder().encode(secret));
+  return signSessionGrant({
+    subject: userID,
+    tenant,
+    environment: 'development',
+    secret,
+    ttlSeconds: expiresIn,
+  });
 }
 async function request(path, method = 'GET', value, expectedStatus) {
   const response = await fetch(`${origin}/v1${path}`, {

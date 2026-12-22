@@ -137,6 +137,7 @@ export function createSessionExecutionV2Handlers() {
             authToken: ctx.authToken,
             replayBudget,
             prefetchedMetadata,
+            signal,
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           } satisfies QueueMessageContext;
           let discordRunStreamReference: string | undefined;
@@ -260,6 +261,7 @@ export function createSessionExecutionV2Handlers() {
             authToken: ctx.authToken,
             botModelAuthorized: ctx.botWorkGrant !== undefined,
             replayBudget: createDOReplayBudget(signal),
+            signal,
             ...(botMetadata === undefined ? {} : { prefetchedMetadata: botMetadata }),
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };

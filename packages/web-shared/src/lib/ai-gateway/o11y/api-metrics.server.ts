@@ -7,33 +7,65 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
+import {
+  API_METRICS_INGEST_PATH,
+  ApiMetricsParamsSchema,
+  STREAM_OUTCOMES,
+  type ApiMetricsParams,
+  type ApiMetricsTokens,
+  type StreamOutcome,
+} from '@kilocode/app-shared/observability';
+import { isErrorFinishReason } from '../finishReason';
 
-export type ApiMetricsTokens = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheWriteTokens?: number;
-  cacheHitTokens?: number;
-  totalTokens?: number;
-};
+export { STREAM_OUTCOMES };
+export type { ApiMetricsParams, ApiMetricsTokens, StreamOutcome };
 
-export type ApiMetricsParams = {
-  kiloUserId: string;
-  organizationId?: string;
-  isAnonymous: boolean;
-  isStreaming: boolean;
-  userByok: boolean;
-  mode?: string;
-  provider: string;
-  inferenceProvider?: string;
-  requestedModel: string;
-  resolvedModel: string;
-  toolsAvailable: string[];
-  toolsUsed: string[];
-  ttfbMs: number;
-  completeRequestMs: number;
-  statusCode: number;
-  tokens?: ApiMetricsTokens;
-};
+export type StreamUsageStats = Pick<MicrodollarUsageStats, 'inference_provider'> &
+  Partial<
+    Pick<
+      MicrodollarUsageStats,
+      'status_code' | 'hasError' | 'finish_reason' | 'responseContent' | 'cancelled' | 'wasAborted'
+    >
+  >;
+
+/**
+ * The effective status and stream outcome for one response. An HTTP 200 SSE stream can still
+ * carry an in-stream error: usage parsing overwrites `status_code` with the numeric error code,
+ * so a stats `status_code >= 400` wins over the initial HTTP status. The upstream code is
+ * unvalidated, so only an integer in 400..599 may replace the HTTP status (o11y rejects a
+ * metric whose `statusCode` falls outside 100..599); an out-of-range code still classifies
+ * the stream as `upstream_error` under the initial HTTP status. Non-streamed responses
+ * (embeddings, transcriptions) carry no stream outcome at all.
+ */
+export function deriveStreamOutcome(
+  stats: StreamUsageStats | null,
+  httpStatusCode: number,
+  isStreaming: boolean
+): { statusCode: number; streamOutcome?: StreamOutcome } {
+  if (!stats) return { statusCode: httpStatusCode };
+  const rawStatus = stats.status_code;
+  const hasInStreamErrorStatus = typeof rawStatus === 'number' && rawStatus >= 400;
+  const inStreamStatus =
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 400 &&
+    rawStatus <= 599
+      ? rawStatus
+      : undefined;
+  const statusCode = inStreamStatus ?? httpStatusCode;
+  if (!isStreaming) return { statusCode };
+  if (stats.wasAborted === true || stats.cancelled === true)
+    return { statusCode, streamOutcome: 'aborted' };
+  if (hasInStreamErrorStatus) return { statusCode, streamOutcome: 'upstream_error' };
+  if (isErrorFinishReason(stats.finish_reason))
+    return { statusCode, streamOutcome: 'error_finish' };
+  if (stats.hasError) return { statusCode, streamOutcome: 'upstream_error' };
+  const finishReason = stats.finish_reason;
+  if (stats.responseContent === '' && (typeof finishReason !== 'string' || finishReason === '')) {
+    return { statusCode, streamOutcome: 'empty' };
+  }
+  return { statusCode, streamOutcome: 'completed' };
+}
 
 function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -178,7 +210,7 @@ export function getToolsUsed(request: GatewayRequest): string[] {
 const apiMetricsSender = (() => {
   const baseUrl = parseInternalServiceUrl(O11Y_SERVICE_URL);
   return resolveApiMetricsSender({
-    url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
+    url: baseUrl ? new URL(API_METRICS_INGEST_PATH, baseUrl) : null,
     runtime: process.env,
   });
 })();
@@ -283,21 +315,42 @@ async function stsAuthorization(
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'sts') return;
+
+  const parsed = ApiMetricsParamsSchema.safeParse(params);
+  if (!parsed.success) {
+    console.error('o11y api metrics: dropping invalid metric', {
+      issues: parsed.error.issues.map(issue => ({
+        path: issue.path.join('.'),
+        code: issue.code,
+      })),
+    });
+    return;
+  }
+
   const credential = await stsAuthorization(sender.environment);
   if (credential === null) return;
 
-  await fetch(sender.url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...credential,
-    },
-    body: JSON.stringify(params),
-    // The credential is for this origin only; a redirect never carries it elsewhere.
-    redirect: 'error',
-  }).catch(() => {
+  try {
+    const response = await fetch(sender.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...credential,
+      },
+      body: JSON.stringify(parsed.data),
+      // The credential is for this origin only; a redirect never carries it elsewhere.
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      console.error('o11y api metrics: ingest rejected metric', { status: response.status });
+    }
+  } catch (error) {
     // Best-effort only; never fail the caller request.
-  });
+    console.error('o11y api metrics: send failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {
@@ -317,7 +370,7 @@ export function emitGatewayApiMetrics(params: ApiMetricsParams) {
 
 export function emitApiMetricsForResponse(
   params: Omit<ApiMetricsParams, 'completeRequestMs'>,
-  statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null>,
+  statsPromise: Promise<StreamUsageStats | null>,
   requestStartedAt: number
 ) {
   if (!sends()) {
@@ -332,8 +385,11 @@ export function emitApiMetricsForResponse(
       .then(async stats => {
         const completeRequestMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
 
+        const derived = deriveStreamOutcome(stats, params.statusCode, params.isStreaming);
         await sendApiMetrics({
           ...params,
+          statusCode: derived.statusCode,
+          streamOutcome: derived.streamOutcome ?? params.streamOutcome,
           inferenceProvider: stats?.inference_provider ?? undefined,
           completeRequestMs,
         } satisfies ApiMetricsParams);

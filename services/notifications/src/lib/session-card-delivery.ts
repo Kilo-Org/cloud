@@ -8,8 +8,14 @@
  * same ends. Pure: all IO is injected.
  */
 
-import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
-import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  glanceableStatusKind,
+  GLANCEABLE_STALE_MS,
+  SESSION_CARD_FINISHED_DISMISS_MS,
+  SESSION_LIVE_ACTIVITY_NAME,
+  sessionCardSourceSchema,
+  type SessionCardSource,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
   isFinishedSessionCardStatus,
@@ -19,58 +25,24 @@ import {
   type SessionLiveActivityContentState,
   type SessionCardStatusKind,
 } from '@kilocode/notifications';
-import {
-  SESSION_LIVE_COMMAND_LIMIT,
-  sessionLiveSummarySchema,
-} from '@kilocode/session-ingest-contracts';
-import { z } from 'zod';
 
 import type { LiveActivityPriority } from './apns-live-activity';
 import type { ExpoPushMessage } from './expo-push';
 import type { GlanceableApnsContentState } from './glanceable-delivery';
 
-/** Matches the session card factory name in the widget extension. */
-export const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
-
-/** A finished session card stays on the Lock Screen this long (spec "Ending" rule 1). */
-export const SESSION_CARD_FINISHED_DISMISS_MS = 15 * 60_000;
+export {
+  SESSION_CARD_FINISHED_DISMISS_MS,
+  SESSION_LIVE_ACTIVITY_NAME,
+  sessionCardSourceSchema,
+  type SessionCardSource,
+};
 
 /**
  * The stale window of a card that is not waiting on activity: the same window
  * the aggregate card uses, so an update iOS never confirms reads as last-known
  * after half an hour instead of staying current forever.
  */
-export const SESSION_CARD_AGGREGATE_STALE_MS = 30 * 60_000;
-
-/**
- * The facts the web snapshot route reads for one followed session. `row` is
- * null when the session is gone or no longer in the scope.
- */
-export const sessionCardSourceSchema = z.object({
-  sessionId: z.string().min(1),
-  row: z
-    .object({
-      title: z.string().nullable(),
-      status: z.string(),
-      statusUpdatedAt: z.string().nullable(),
-      scheduledAt: z.string().nullable(),
-      approvalKey: approvalKeySchema,
-      /** The small derived summary the ingest service stored, or null. */
-      summary: sessionLiveSummarySchema.nullable().optional(),
-      /** The command of the request Approve answers, trimmed; null without one. */
-      permissionCommand: z.string().max(SESSION_LIVE_COMMAND_LIMIT).nullable().optional(),
-      /** ISO 8601; the last activity the server saw. */
-      lastActivityAt: z.string().nullable().optional(),
-      /** The cost so far, in microdollars. */
-      costMicrodollars: z.number().int().nonnegative().nullable().optional(),
-      /** ISO 8601; when the session started. */
-      startedAt: z.string().nullable().optional(),
-      /** True when the session has an open pull request. */
-      prOpened: z.boolean().optional(),
-    })
-    .nullable(),
-});
-export type SessionCardSource = z.infer<typeof sessionCardSourceSchema>;
+export const SESSION_CARD_AGGREGATE_STALE_MS = GLANCEABLE_STALE_MS;
 
 export type IosSessionActivityToken = { token: string; sessionId: string };
 

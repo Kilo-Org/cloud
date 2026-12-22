@@ -551,6 +551,28 @@ describe('webhook-only PR observations', () => {
     expect(state?.threads).toHaveLength(PR_OBSERVATION_LIMIT);
     expect(getPrObservationSummary(apply(state, comment()), head)?.truncated).toBe(true);
   });
+  it('reads the compact persisted summary when arrays are omitted and falls back for legacy rows', () => {
+    const state = apply(apply(null, check()), comment());
+    if (!state) throw new Error('Expected state');
+    expect(state.summary).toEqual({
+      checks: { total: 1, failed: 1, passed: 0, pending: 0, skipped: 0, unknown: 0 },
+      unresolvedThreads: 1,
+      hasUnknownThread: false,
+    });
+
+    const compact = Object.fromEntries(
+      Object.entries(state).filter(([key]) => key !== 'checks' && key !== 'threads')
+    );
+    expect(getPrObservationSummary(compact, head)).toEqual(getPrObservationSummary(state, head));
+    expect(getPrObservationSummary(compact, oldHead)).toEqual(
+      getPrObservationSummary(state, oldHead)
+    );
+
+    const legacy: Record<string, unknown> = { ...state };
+    delete legacy.summary;
+    expect(getPrObservationSummary(legacy, head)).toEqual(getPrObservationSummary(state, head));
+  });
+
   it('matches sequential reduction when events are applied as a batch', () => {
     const events = [
       check(1, 'build'),

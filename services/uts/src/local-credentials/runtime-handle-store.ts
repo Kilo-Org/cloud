@@ -1,4 +1,5 @@
 import {
+  parseSandboxSessionKey,
   RuntimeHandleBindingSchema,
   RuntimeHandleClaimsSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
@@ -59,11 +60,9 @@ export async function issueRuntimeHandle(
   binding: RuntimeHandleBinding,
   authority: OrgAuthorityAnswer | null
 ) {
-  if (
-    !binding.sandboxSessionKey ||
-    binding.sandboxSessionKey.replace(/:(0|[1-9][0-9]*)$/, '') !== binding.sessionId
-  )
-    return null;
+  if (!binding.sandboxSessionKey) return null;
+  const sandboxSession = parseSandboxSessionKey(binding.sandboxSessionKey);
+  if (sandboxSession === null || sandboxSession.sessionId !== binding.sessionId) return null;
 
   const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + interval '24 hours')`;
   const [grant] = await tx

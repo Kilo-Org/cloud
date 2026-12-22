@@ -4,6 +4,11 @@ import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_TIERS,
+} from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
 import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
@@ -33,7 +38,7 @@ import {
   organizationBillingMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 
-const TierSchema = z.enum(['tier_19', 'tier_49', 'tier_199']);
+const TierSchema = z.enum(KILO_PASS_TIERS);
 const AllocationSchema = z.object({
   childOrganizationId: z.uuid(),
   passCount: z.number().int().nonnegative(),
@@ -59,20 +64,8 @@ const OrganizationKiloPassStateSchema = z.enum([
   'blocked',
   'failed',
 ]);
-const CommercialStateSchema = z.enum([
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-]);
-const ProcessingConditionSchema = z.enum([
-  'ready',
-  'manual',
-  'blocked',
-  'overallocated',
-  'failed',
-  'suspended_for_review',
-]);
+const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
+const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);
 const TermsSchema = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),

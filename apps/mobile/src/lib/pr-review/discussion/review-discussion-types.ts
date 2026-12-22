@@ -18,6 +18,11 @@
 // unit-tested in plain Node and reused by the diff viewer if it later
 // wants to compute its own indicators from the same cache.
 
+import {
+  REACTION_CONTENTS,
+  type ReactionContent,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
@@ -26,26 +31,9 @@ import { parseTimestamp } from '@/lib/utils';
 // GitHub's 8 review-comment reaction content values. The trpc DTO
 // exposes this as a plain `string`; we narrow to the union here so
 // the reducer and the pill row get exhaustiveness checking.
-export type ReviewReactionContent =
-  | 'THUMBS_UP'
-  | 'THUMBS_DOWN'
-  | 'LAUGH'
-  | 'HOORAY'
-  | 'CONFUSED'
-  | 'HEART'
-  | 'ROCKET'
-  | 'EYES';
+export type ReviewReactionContent = ReactionContent;
 
-export const REVIEW_REACTION_CONTENTS: readonly ReviewReactionContent[] = [
-  'THUMBS_UP',
-  'THUMBS_DOWN',
-  'LAUGH',
-  'HOORAY',
-  'CONFUSED',
-  'HEART',
-  'ROCKET',
-  'EYES',
-] as const;
+export const REVIEW_REACTION_CONTENTS: readonly ReviewReactionContent[] = REACTION_CONTENTS;
 
 // Derive the wire (DTO) shapes from the tRPC `listReviewThreads` output so a
 // backend contract change (fields, nullability) is type-checked here rather
@@ -167,7 +155,7 @@ export function selectThreadAnchorLabel(thread: ReviewThread): string {
 }
 
 /** `sideLeft` / `sideRight` label for a non-null thread diff side. */
-function sideLabel(diffSide: 'LEFT' | 'RIGHT'): string {
+function sideLabel(diffSide: ReviewSide): string {
   return i18n.t(
     diffSide === 'LEFT'
       ? 'prReview.discussion.anchor.sideLeft'

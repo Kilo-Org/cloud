@@ -20,7 +20,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
@@ -305,40 +305,55 @@ export function botRuntimeDelegations(
               return { status: 'invalid_grant' };
           }
           const launchScope = source?.scope ?? scope;
-          await tx.execute(sql`
+          const {
+            rows: [inserted],
+          } = await tx.execute<{ id: string }>(sql`
           insert into ${leases} (id, environment, work_grant_id, launch_scope, launch_kid, launch_issued_at,
             deadline, pepper_generation, pepper_tag, automation_source)
           values (${id}, ${environment}, ${link.grantId}, ${launchScope}, ${kid}, ${issuedAt.toISOString()},
             ${deadline.toISOString()}, ${pepper.generation}, ${Buffer.from(pepper.tag)},
             ${source === null ? null : JSON.stringify(source)}::jsonb)
           on conflict (id) do nothing
+          returning id
         `);
-          const [existing] = await tx
-            .select({ id: leases.id, launchIssuedAt: leases.launchIssuedAt })
-            .from(leases)
-            .where(
-              and(
-                eq(leases.id, id),
-                eq(leases.environment, environment),
-                eq(leases.workGrantId, link.grantId),
-                eq(leases.launchScope, launchScope),
-                eq(leases.deadline, deadline.toISOString()),
-                gt(leases.deadline, sql`clock_timestamp()`),
-                eq(leases.pepperGeneration, pepper.generation),
-                eq(leases.pepperTag, Buffer.from(pepper.tag)),
-                isNull(leases.revokedAt),
-                notExists(
-                  tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
-                ),
-                source === null
-                  ? isNull(leases.automationSource)
-                  : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+          if (inserted === undefined) {
+            const [existing] = await tx
+              .select({ id: leases.id, launchIssuedAt: leases.launchIssuedAt })
+              .from(leases)
+              .where(
+                and(
+                  eq(leases.id, id),
+                  eq(leases.environment, environment),
+                  eq(leases.workGrantId, link.grantId),
+                  eq(leases.launchScope, launchScope),
+                  eq(leases.deadline, deadline.toISOString()),
+                  gt(leases.deadline, sql`clock_timestamp()`),
+                  eq(leases.pepperGeneration, pepper.generation),
+                  eq(leases.pepperTag, Buffer.from(pepper.tag)),
+                  isNull(leases.revokedAt),
+                  notExists(
+                    tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
+                  ),
+                  source === null
+                    ? isNull(leases.automationSource)
+                    : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+                )
               )
+              .for('update');
+            if (existing === undefined) return { status: 'invalid_grant' };
+            if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
+              return { status: 'invalid_grant' };
+          } else if (
+            await freshLeaseRevoked(
+              tx,
+              link.subject,
+              issuedAt.toISOString(),
+              kid,
+              deadline.toISOString()
             )
-            .for('update');
-          if (existing === undefined) return { status: 'invalid_grant' };
-          if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
+          ) {
             return { status: 'invalid_grant' };
+          }
           if (tokenIssuedAt === undefined || lifetime === null) return { status: 'registered' };
           const tokenId = crypto.randomUUID();
           let live: {
@@ -597,17 +612,43 @@ export function botRuntimeDelegations(
   };
 }
 
+function subjectRevokedSql(subject: string, issuedAt: string): SQL {
+  return sql`(exists (select 1 from ${accounts} where ${accounts.id} = ${subject}
+    and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
+    or exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
+      and ${revocations.subjectId} = ${subject}
+      and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz))`;
+}
+
 async function subjectRevoked(tx: UtsDb, subject: string, issuedAt: string) {
   const {
     rows: [row],
   } = await tx.execute<{ revoked: boolean }>(sql`
-    select exists (select 1 from ${accounts} where ${accounts.id} = ${subject}
-      and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
-      or exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
-        and ${revocations.subjectId} = ${subject}
-        and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz) as revoked
+    select ${subjectRevokedSql(subject, issuedAt)} as revoked
   `);
   return row.revoked;
+}
+
+/**
+ * A fresh insert cannot rely on the pre-insert probes: signing-key revocations do not take the
+ * shared subject lock and a revocation can commit after the probes but before this transaction
+ * commits. Re-check in a fresh statement after the write, including the lease deadline.
+ */
+async function freshLeaseRevoked(
+  tx: UtsDb,
+  subject: string,
+  issuedAt: string,
+  kid: string,
+  deadline: string
+) {
+  const {
+    rows: [row],
+  } = await tx.execute<{ revoked: boolean }>(sql`
+    select (${deadline}::timestamptz <= clock_timestamp()
+      or exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
+      or ${subjectRevokedSql(subject, issuedAt)}) as revoked
+  `);
+  return row?.revoked === true;
 }
 
 async function liveAutomationLease(

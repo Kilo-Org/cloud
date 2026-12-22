@@ -366,6 +366,30 @@ describe('CodeReviewJobsCard', () => {
     }
   );
 
+  it('renders plain text when a persisted review URL is not a safe HTTP(S) URL', async () => {
+    await render('bitbucket', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [
+          {
+            ...REVIEW,
+            pr_url: 'javascript:alert(1)',
+          },
+        ],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    const links = Array.from(dom.container.querySelectorAll('a'));
+    expect(links.some(link => link.getAttribute('href')?.includes('javascript:'))).toBe(false);
+    expect(links.some(link => link.textContent?.includes('workspace/repo'))).toBe(false);
+    expect(links.some(link => link.textContent?.includes('#1'))).toBe(false);
+    expect(dom.container.textContent).toContain('workspace/repo');
+    expect(dom.container.textContent).toContain('#1');
+  });
+
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
     const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
       .message;

@@ -90,6 +90,9 @@ import {
   cloudAgentWorktreeIdSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   isDefaultSessionTitle,
+  latestRunFailureKindSchema,
+  latestRunFailureKindSqlCase,
+  type LatestRunFailureKind,
   sessionShareOptionsSchema,
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
@@ -117,6 +120,7 @@ import {
   fetchPullRequestByNumber,
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -154,13 +158,16 @@ import {
   parseGitHubPrUrl,
   samePullRequest,
   type AssociatedPrRow,
+  type ReviewDecision,
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
 import {
   sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
+import { HOSTED_DELETE_INTENT, hostedDeleteOperationKey } from '@kilocode/db/operation-ledger';
 
 import {
   changeWatchPr,
@@ -415,7 +422,7 @@ const createdOnPlatformField = z.string().min(1).max(100);
 
 type LatestRunOutcome = {
   latest_run_status: CloudAgentSessionRunStatus | null;
-  latest_run_failure_kind: 'failed' | 'system_interrupted' | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
   latest_run_terminal_at: string | null;
 };
 
@@ -430,17 +437,18 @@ function latestRunField<T>(field: SQL<T>): SQL<T | null> {
   )`;
 }
 
+const latestRunFailureKindCase = latestRunFailureKindSqlCase(
+  'cloud_agent_session_runs.status',
+  'cloud_agent_session_runs.failure_code'
+);
+
 const latestRunFields = {
   latest_run_status: latestRunField(
     sql<CloudAgentSessionRunStatus>`${cloud_agent_session_runs.status}`
   ),
-  latest_run_failure_kind: latestRunField(sql<LatestRunOutcome['latest_run_failure_kind']>`CASE
-    WHEN ${cloud_agent_session_runs.status} = 'failed' THEN 'failed'
-    WHEN ${cloud_agent_session_runs.status} = 'interrupted'
-      AND ${cloud_agent_session_runs.failure_code} IN ('system_interrupt', 'container_shutdown')
-      THEN 'system_interrupted'
-    ELSE NULL
-  END`),
+  latest_run_failure_kind: latestRunField(
+    sql<LatestRunOutcome['latest_run_failure_kind']>`${sql.raw(latestRunFailureKindCase)}`
+  ),
   latest_run_terminal_at: latestRunField(
     sql<string>`${cloud_agent_session_runs.terminal_at}`
   ).mapWith((value: string | null) => (value === null ? null : new Date(value).toISOString())),
@@ -2495,7 +2503,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         latest_run_status: z
           .enum(['queued', 'accepted', 'completed', 'failed', 'interrupted'])
           .nullable(),
-        latest_run_failure_kind: z.enum(['failed', 'system_interrupted']).nullable(),
+        latest_run_failure_kind: latestRunFailureKindSchema.nullable(),
         latest_run_terminal_at: z.string().datetime().nullable(),
         // Runtime state from DO (null for CLI sessions without cloud_agent_session_id)
         runtimeState: baseGetSessionNextOutputSchema.nullable(),
@@ -2664,11 +2672,11 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPr),
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             eq(cli_sessions_v2.session_id, sessionId),
@@ -2888,7 +2896,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
         if (isGitHubIpAllowListDenial(error)) {
           logExceptInTest(
-            JSON.stringify({ event: 'github.pr_refresh_denied', reason: 'github_ip_allow_list' })
+            JSON.stringify({
+              event: 'github.pr_refresh_denied',
+              reason: GITHUB_IP_ALLOW_LIST_ERROR,
+            })
           );
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -2960,7 +2971,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       let observations = previousObservations.success
         ? previousObservations.data
         : createEmptyPrObservations();
-      let reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null = null;
+      let reviewDecision: ReviewDecision | null = null;
       let reviewDecisionFetched = false;
       try {
         ({ observations, reviewDecision, reviewDecisionFetched } =
@@ -3362,8 +3373,8 @@ export const cliSessionsV2Router = createTRPCRouter({
               and(
                 eq(operation_ledgers.kilo_user_id, ctx.user.id),
                 eq(operation_ledgers.domain, 'session'),
-                eq(operation_ledgers.intent, 'delete_hosted_session'),
-                eq(operation_ledgers.operation_key, `delete_hosted:${session_id}`)
+                eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
+                eq(operation_ledgers.operation_key, hostedDeleteOperationKey(session_id))
               )
             )
             .limit(1);

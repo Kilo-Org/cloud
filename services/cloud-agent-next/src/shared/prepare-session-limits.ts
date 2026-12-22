@@ -47,6 +47,9 @@ export const MAX_MCP_SECRET_VALUE_LENGTH = 8192;
 /** Attach schema caps a remote server URL at 4096 characters. */
 export const MAX_MCP_REMOTE_URL_LENGTH = 4096;
 
+/** Attach schema caps each MCP server timeout at 3600000 ms. */
+export const MAX_MCP_TIMEOUT_MS = 3_600_000;
+
 /** Caps one skill's companion files. */
 export const MAX_RUNTIME_SKILL_COMPANION_FILES =
   RuntimeProfileLimits.MAX_RUNTIME_SKILL_COMPANION_FILES;
@@ -79,6 +82,11 @@ export const MAX_ENCRYPTED_DEK_LENGTH = 684;
  * one.
  */
 export const MAX_MCP_PLAINTEXT_BYTES = 80 * 1024;
+
+/** Validation messages shared by the attach schema and its reason mapper. */
+export const MAX_MCP_SERVERS_MESSAGE = `A session can have at most ${MAX_MCP_SERVERS} MCP servers`;
+export const MAX_MCP_ENTRIES_MESSAGE = `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`;
+export const MAX_MCP_SERIALIZED_SIZE_MESSAGE = `Serialized MCP configuration exceeds the ${MAX_MCP_PLAINTEXT_BYTES / 1024} KiB limit`;
 
 /** AES-256-GCM frames `encryptedData` with a 16-byte IV and a 16-byte tag. */
 const ENVELOPE_FRAMING_BYTES = 32;
@@ -165,7 +173,7 @@ export function mcpServersRecordSchema<ServerSchema extends z.ZodType>(serverSch
   return z
     .record(z.string().min(1).max(MAX_MCP_SERVER_NAME_LENGTH), serverSchema)
     .refine(servers => Object.keys(servers).length <= MAX_MCP_SERVERS, {
-      message: `A session can have at most ${MAX_MCP_SERVERS} MCP servers`,
+      message: MAX_MCP_SERVERS_MESSAGE,
     })
     .refine(servers => materializedBytes(servers) <= MAX_MCP_PLAINTEXT_BYTES, {
       message: `MCP configuration would materialize more than ${MAX_MCP_PLAINTEXT_BYTES} bytes of plaintext`,
@@ -182,7 +190,7 @@ export function mcpEnvOrHeadersRecordSchema<ValueSchema extends z.ZodType>(
   return z
     .record(z.string().min(1).max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH), valueSchema)
     .refine(values => Object.keys(values).length <= MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
-      message: `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`,
+      message: MAX_MCP_ENTRIES_MESSAGE,
     });
 }
 
@@ -200,3 +208,72 @@ export const mcpRemoteUrlSchema = z
     MAX_MCP_REMOTE_URL_LENGTH,
     `Remote MCP server URL must be at most ${MAX_MCP_REMOTE_URL_LENGTH} characters`
   );
+
+/** Caller-supplied RSA+AES secret envelope accepted by the web input and Worker persistence. */
+export const encryptedEnvelopeSchema = z.object({
+  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH).describe('AES-encrypted value (base64)'),
+  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH).describe('RSA-encrypted DEK (base64)'),
+  algorithm: z.literal('rsa-aes-256-gcm'),
+  version: z.literal(1),
+});
+
+/** A plain MCP environment or header value: capped at the attach schema's value limit. */
+export const mcpPlainSecretValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
+
+/** A caller's MCP env or header value: a plain string or a caller secret envelope. */
+export const mcpSecretValueSchema = z.union([mcpPlainSecretValueSchema, encryptedEnvelopeSchema]);
+
+/**
+ * MCP server timeout in milliseconds: a positive integer no greater than the
+ * attach schema's cap. Expressed with `.min(1)` plus an integer refinement
+ * rather than `.int().positive()` so the generated JSON Schema keeps its
+ * published `type: number, minimum: 1` contract.
+ */
+const mcpTimeoutSchema = z
+  .number()
+  .min(1)
+  .max(MAX_MCP_TIMEOUT_MS)
+  .refine(value => Number.isInteger(value), {
+    message: 'MCP server timeout must be an integer number of milliseconds',
+  });
+
+/**
+ * Timeout of a stored MCP server. Persisted metadata and credential snapshots
+ * written before integer validation was unified may carry fractional
+ * milliseconds, so reading them keeps the previous tolerance instead of making
+ * the session unreadable.
+ */
+export const storedMcpTimeoutSchema = z.number().min(1).max(MAX_MCP_TIMEOUT_MS);
+
+/**
+ * MCP server configuration shape shared by the web input, Worker persistence,
+ * and sandbox attach protocol. The caller supplies the value schema because
+ * attach only accepts plaintext while storage may also carry envelopes. The
+ * timeout schema defaults to the integer rule used for new caller input and the
+ * attach protocol; persisted metadata passes `storedMcpTimeoutSchema` instead.
+ */
+export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(
+  valueSchema: ValueSchema,
+  timeoutSchema: z.ZodType<number> = mcpTimeoutSchema
+) {
+  return z.discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('local'),
+        command: mcpCommandSchema,
+        environment: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
+        enabled: z.boolean().optional(),
+        timeout: timeoutSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('remote'),
+        url: mcpRemoteUrlSchema,
+        headers: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
+        enabled: z.boolean().optional(),
+        timeout: timeoutSchema.optional(),
+      })
+      .strict(),
+  ]);
+}

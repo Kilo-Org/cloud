@@ -1,11 +1,34 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
-import { assertManifestIdentity, checkWatchdog } from './perf-identity.mjs';
+import { budgetLimits } from './perf-budget.mjs';
+import {
+  assertDedicatedResources,
+  assertManifestIdentity,
+  assertRequiredStagingSecretBindings,
+  checkWatchdog,
+} from './perf-identity.mjs';
+import { signSessionGrant } from './session-grant.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
 export const nativeBundleHash = '9388572658ea4c0a6a3184e872485f51e4959637cafd369fea4d4b70885b6120';
+export const checkpointSeconds = 5;
+export const workloadDefaults = Object.freeze({
+  sourceTrafficMode: 'all-streaming-sources',
+  warmSeconds: 10,
+  measuredSeconds: 45,
+  drainSeconds: 10,
+  checkpointSeconds,
+  requestConcurrency: 512,
+  pendingLimit: 100000,
+  pendingTTLms: 10000,
+  maxBufferedBytes: 1048576,
+  maxRequests: 1000000,
+});
+export const maxShards = 64;
+export const maxShardIndex = 63;
+export const maxShardsPerNode = 16;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.number().int().positive();
 const receiptSchema = z.strictObject({
@@ -34,25 +57,25 @@ export const configSchema = z.strictObject({
   keysFile: z.string(),
   sessions: positive.max(100000),
   streamingSources: positive.max(100000),
-  sourceTrafficMode: z.literal('all-streaming-sources'),
+  sourceTrafficMode: z.literal(workloadDefaults.sourceTrafficMode),
   watched: positive.max(10000),
   sdkViewers: z.number().int().min(0).max(10000),
   rawViewers: z.number().int().min(0).max(10000).default(0),
   rawMirror: z.boolean().default(false),
   shard: z.number().int().min(0),
-  shards: positive.max(64),
+  shards: positive.max(maxShards),
   eventHz: positive.max(20),
-  warmSeconds: positive.max(10),
-  measuredSeconds: positive.max(45),
-  drainSeconds: positive.max(10),
+  warmSeconds: positive.max(workloadDefaults.warmSeconds),
+  measuredSeconds: positive.max(workloadDefaults.measuredSeconds),
+  drainSeconds: positive.max(workloadDefaults.drainSeconds),
   startAt: positive,
   stopAt: positive,
-  checkpointSeconds: z.literal(5),
+  checkpointSeconds: z.literal(checkpointSeconds),
   maxRequests: positive,
-  requestConcurrency: positive.min(65).max(512),
+  requestConcurrency: positive.min(65).max(workloadDefaults.requestConcurrency),
   pendingLimit: positive.max(200000),
-  pendingTTLms: positive.max(10000),
-  maxBufferedBytes: positive.max(1048576),
+  pendingTTLms: positive.max(workloadDefaults.pendingTTLms),
+  maxBufferedBytes: positive.max(workloadDefaults.maxBufferedBytes),
   audience: z.enum(['development', 'staging']),
   organizationID: z.string().optional(),
   rawCopies: positive.max(100).default(1),
@@ -127,7 +150,7 @@ export function readConfig(path) {
     const budget = JSON.parse(readFileSync(go.budgetFile, 'utf8'));
     assert.equal(
       go.hardLimitUSD,
-      budget.hardLimitUSD ?? 50,
+      budget.hardLimitUSD ?? budgetLimits.hardLimitDefaultUSD,
       'Parent GO cap must equal the hashed forecast cap'
     );
     const inspection = validateAttestation(config, manifest, go, path);
@@ -144,7 +167,7 @@ export function readConfig(path) {
 
 export function validateTarget(config, manifest) {
   assertManifestIdentity(manifest, true);
-  assert.equal(manifest.accountID, 'e115e769bcdd4c3d66af59d3332cb394');
+  assertDedicatedResources(manifest);
   assert.equal(manifest.runID, config.runID);
   assert.equal(manifest.workerName, `session-sync-${config.runID}-loadtest`);
   const target = new URL(config.baseURL);
@@ -155,22 +178,9 @@ export function validateTarget(config, manifest) {
       /^[a-z0-9-]+\.workers\.dev$/.test(target.hostname.slice(manifest.workerName.length + 1))
   );
   assert.equal(manifest.productionBindings, false);
-  assert.equal(manifest.syntheticDatabase, true);
-  assert.equal(manifest.independentSigningSecrets, true);
-  assert.equal(manifest.hyperdriveCaching, false);
-  assert.equal(manifest.r2Bucket, manifest.workerName);
   assert(Array.isArray(manifest.routes) && manifest.routes.length === 0);
   assert(Array.isArray(manifest.services) && manifest.services.length === 0);
-  assert(
-    manifest.secretNames.length > 0 &&
-      manifest.secretNames.every(name => name.endsWith('_STAGING_LOADTEST'))
-  );
-  assert(
-    !['624ec80650dd414199349f4e217ddb10', '2dd5d842a72e432c96b83f8757585ddc'].includes(
-      manifest.hyperdriveID
-    )
-  );
-  assert(/^[a-f0-9]{32}$/.test(manifest.hyperdriveID));
+  assert(Array.isArray(manifest.secretNames) && manifest.secretNames.length > 0);
   assert.equal(manifest.configHash, sha256(readFileSync(manifest.configFile)));
   const rendered = JSON.parse(readFileSync(manifest.configFile, 'utf8'));
   const allowedKeys = new Set([
@@ -204,10 +214,6 @@ export function validateTarget(config, manifest) {
   );
   assert.deepEqual(rendered.vars, {
     ENVIRONMENT: 'staging',
-    USER_TENANT_SESSIONS: '10000',
-    USER_TENANT_BYTES: '107374182400',
-    ORGANIZATION_TENANT_SESSIONS: '200000',
-    ORGANIZATION_TENANT_BYTES: '2199023255552',
   });
   assert.deepEqual(
     rendered.ratelimits,
@@ -236,13 +242,8 @@ export function validateTarget(config, manifest) {
     { name: 'SESSION_PRESENCE_DO', class_name: 'SessionPresenceDO' },
     { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
   ]);
-  assert(/^[a-f0-9]{32}$/.test(manifest.secretsStoreID));
   assert.equal(rendered.secrets_store_secrets.length, 3);
-  assert.deepEqual(rendered.secrets_store_secrets.map(secret => secret.binding).sort(), [
-    'INTERNAL_API_SECRET_PROD',
-    'NEXTAUTH_SECRET',
-    'SESSION_SYNC_SECRET',
-  ]);
+  assertRequiredStagingSecretBindings(rendered.secrets_store_secrets.map(secret => secret.binding));
   assert(
     rendered.secrets_store_secrets.every(
       secret =>
@@ -359,25 +360,15 @@ export function event(s, sequence, scheduled, sent) {
   return { channel: 'events', type, body };
 }
 export function grant(s, secret, environment, organizationID, ttlSeconds = 300) {
-  const now = Math.floor(Date.now() / 1000);
-  const input =
-    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url') +
-    '.' +
-    Buffer.from(
-      JSON.stringify({
-        version: 1,
-        iss: 'session-sync',
-        aud: 'session-sync',
-        sub: s.user,
-        iat: now,
-        exp: now + ttlSeconds,
-        env: environment,
-        tenant: organizationID
-          ? { type: 'organization', id: organizationID }
-          : { type: 'user', id: s.user },
-      })
-    ).toString('base64url');
-  return input + '.' + createHmac('sha256', secret).update(input).digest('base64url');
+  return signSessionGrant({
+    subject: s.user,
+    tenant: organizationID
+      ? { type: 'organization', id: organizationID }
+      : { type: 'user', id: s.user },
+    environment,
+    secret,
+    ttlSeconds,
+  });
 }
 export function histogram() {
   return { count: 0, sum: 0, max: 0, negative: 0, bins: new Uint32Array(10002) };
@@ -520,17 +511,22 @@ export function validateCloudAdmission(
   assert.equal(config.stopAt, manifest.teardownAt);
   assert(manifest.teardownAt > now);
   assert.equal(budget.passed, true);
-  const hardLimitUSD = budget.hardLimitUSD ?? 50;
+  const hardLimitUSD = budget.hardLimitUSD ?? budgetLimits.hardLimitDefaultUSD;
   const alreadySpentUSD = budget.alreadySpentUSD;
-  assert(Number.isFinite(hardLimitUSD) && hardLimitUSD >= 50 && hardLimitUSD <= 100);
+  assert(
+    Number.isFinite(hardLimitUSD) &&
+      hardLimitUSD >= budgetLimits.hardLimitMinUSD &&
+      hardLimitUSD <= budgetLimits.hardLimitMaxUSD
+  );
   assert(Number.isFinite(alreadySpentUSD) && alreadySpentUSD >= 0);
   assert(
     budget.pessimisticCFUSD >= 0 &&
-      budget.pessimisticCFUSD <= hardLimitUSD - alreadySpentUSD - budget.reserveUSD - 5 &&
+      budget.pessimisticCFUSD <=
+        hardLimitUSD - alreadySpentUSD - budget.reserveUSD - budgetLimits.cloudflareHeadroomUSD &&
       budget.vmUSD >= 0 &&
-      budget.vmUSD <= 5 &&
+      budget.vmUSD <= budgetLimits.vmCapUSD &&
       Number.isFinite(budget.reserveUSD) &&
-      budget.reserveUSD >= 10 &&
+      budget.reserveUSD >= budgetLimits.minimumDelayedBillingReserveUSD &&
       budget.committedCeilingUSD >=
         budget.pessimisticCFUSD + budget.vmUSD + budget.reserveUSD + alreadySpentUSD &&
       budget.committedCeilingUSD <= hardLimitUSD
@@ -555,7 +551,7 @@ export function validateCloudAdmission(
   );
   assert(
     stage.checkpoints >=
-      config.sessions * Math.ceil((config.warmSeconds + config.measuredSeconds) / 5)
+      config.sessions * Math.ceil((config.warmSeconds + config.measuredSeconds) / checkpointSeconds)
   );
   assert(stage.finalCheckpoints >= config.sessions);
   assert(

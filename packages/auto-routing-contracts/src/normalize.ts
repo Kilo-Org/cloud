@@ -236,11 +236,11 @@ function inputToMessages(input: unknown): Message[] {
   }
 
   return input.flatMap(item => {
-    if (!isRecord(item) || typeof item.role !== 'string') {
+    if (!isRecord(item) || typeof item['role'] !== 'string') {
       return [];
     }
 
-    return [{ role: item.role, content: item.content }];
+    return [{ role: item['role'], content: item['content'] }];
   });
 }
 
@@ -271,7 +271,7 @@ function firstPromptPrefix(messages: Message[], role: string): string | null {
 function lastPromptPrefix(messages: Message[], role: string): string | null {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role !== role) continue;
+    if (message === undefined || message.role !== role) continue;
     const prefix = textPrefix(message.content);
     if (prefix) return prefix;
   }
@@ -466,22 +466,22 @@ function textFromValue(value: unknown): string {
       continue;
     }
 
-    if (typeof node.type === 'string' && isToolResultContentType(node.type)) {
+    if (typeof node['type'] === 'string' && isToolResultContentType(node['type'])) {
       results.push('');
       continue;
     }
 
-    if (typeof node.text === 'string') {
-      keep(node.text);
+    if (typeof node['text'] === 'string') {
+      keep(node['text']);
       continue;
     }
 
-    if (typeof node.content === 'string') {
-      keep(node.content);
+    if (typeof node['content'] === 'string') {
+      keep(node['content']);
       continue;
     }
 
-    work.push({ kind: 'value', value: node.content, depth: frame.depth + 1 });
+    work.push({ kind: 'value', value: node['content'], depth: frame.depth + 1 });
   }
 
   return results.pop() ?? '';
@@ -579,6 +579,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export type MediaPartModality = 'image' | 'file';
 
+// Modalities the routing worker actively enforces against
+// `model_stats.input_modalities`. Required modalities outside this set are
+// intentionally ignored: they pass the filter today even though we have no way
+// to confirm candidate support. The web pool-coverage warning reads this same
+// list so it claims fallback behavior only for modalities the worker enforces.
+export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<MediaPartModality> = ['image', 'file'];
+
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted
 // set of capability tokens the request demands. This is independent of
@@ -662,7 +669,9 @@ function collectModalities(
   // keeps it out of tool payloads, which reuse these names.
   const childRoles = MODALITY_CHILD_ROLES[role];
   for (const key of Object.keys(childRoles)) {
-    collectModalities(value[key], out, depth + 1, childRoles[key]);
+    const childRole = childRoles[key];
+    if (childRole === undefined) continue;
+    collectModalities(value[key], out, depth + 1, childRole);
   }
 
   // A tool record can list content blocks that the model receives, and those
@@ -670,11 +679,11 @@ function collectModalities(
   // `content`; an OpenAI Responses `function_call_output` item holds them
   // under `output`. Only an array is such a list. A string or an object is
   // tool payload, so the walk leaves it alone.
-  if (role === 'part' && Array.isArray(value.content)) {
-    collectModalities(value.content, out, depth + 1, 'part');
+  if (role === 'part' && Array.isArray(value['content'])) {
+    collectModalities(value['content'], out, depth + 1, 'part');
   }
-  if (role === 'message' && Array.isArray(value.output)) {
-    collectModalities(value.output, out, depth + 1, 'part');
+  if (role === 'message' && Array.isArray(value['output'])) {
+    collectModalities(value['output'], out, depth + 1, 'part');
   }
 
   // Media detection runs only on a content part. Nothing else in the body
@@ -685,7 +694,7 @@ function collectModalities(
   // OpenAI chat `image_url`, Anthropic `image` / `document`. `type` is
   // client-supplied, so the lookup takes an own key only: an index read would
   // also answer for inherited keys such as `constructor` or `toString`.
-  const type = value.type;
+  const type = value['type'];
   if (typeof type === 'string') {
     const modality = Object.hasOwn(MEDIA_PART_MODALITY, type)
       ? MEDIA_PART_MODALITY[type]
@@ -711,10 +720,12 @@ function collectModalities(
   }
 
   // Gemini parts carry media as `inlineData` or `fileData`, typed by their MIME type.
-  for (const media of [value.inlineData, value.fileData]) {
+  for (const media of [value['inlineData'], value['fileData']]) {
     if (!isRecord(media)) continue;
     out.add(
-      typeof media.mimeType === 'string' && media.mimeType.startsWith('image/') ? 'image' : 'file'
+      typeof media['mimeType'] === 'string' && media['mimeType'].startsWith('image/')
+        ? 'image'
+        : 'file'
     );
   }
 }
@@ -756,14 +767,14 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
   let total = 0;
 
   // OpenAI chat completions / Anthropic messages: messages[]
-  if (Array.isArray(body.messages)) {
-    for (const msg of body.messages) {
+  if (Array.isArray(body['messages'])) {
+    for (const msg of body['messages']) {
       total += sumMessageTextChars(msg, depth + 1);
     }
   }
 
   // Anthropic: top-level system field (string or parts array)
-  const system = body.system;
+  const system = body['system'];
   if (typeof system === 'string') {
     total += system.length;
   } else if (Array.isArray(system)) {
@@ -773,21 +784,21 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
   }
 
   // Gemini generateContent: contents[] and systemInstruction, whose content is in `parts`
-  if (Array.isArray(body.contents)) {
-    for (const content of body.contents) {
+  if (Array.isArray(body['contents'])) {
+    for (const content of body['contents']) {
       total += sumMessageTextChars(content, depth + 1);
     }
   }
-  if (isRecord(body.systemInstruction)) {
-    total += sumMessageTextChars(body.systemInstruction, depth + 1);
+  if (isRecord(body['systemInstruction'])) {
+    total += sumMessageTextChars(body['systemInstruction'], depth + 1);
   }
 
   // Responses API: instructions (string) and input (string or array)
-  if (typeof body.instructions === 'string') {
-    total += body.instructions.length;
+  if (typeof body['instructions'] === 'string') {
+    total += body['instructions'].length;
   }
   if ('input' in body) {
-    total += sumResponsesInputChars(body.input, depth + 1);
+    total += sumResponsesInputChars(body['input'], depth + 1);
   }
 
   return total;
@@ -800,7 +811,7 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
   let total = 0;
 
   // Content: string, parts array, or part object
-  const content = msg.content;
+  const content = msg['content'];
   if (typeof content === 'string') {
     total += content.length;
   } else if (Array.isArray(content)) {
@@ -812,22 +823,28 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
   }
 
   // Gemini parts: text, and function call arguments and results as JSON
-  if (Array.isArray(msg.parts)) {
-    for (const part of msg.parts) {
+  if (Array.isArray(msg['parts'])) {
+    for (const part of msg['parts']) {
       if (!isRecord(part)) continue;
-      if (typeof part.text === 'string') total += part.text.length;
-      if (isRecord(part.functionCall)) total += JSON.stringify(part.functionCall.args ?? {}).length;
-      if (isRecord(part.functionResponse)) {
-        total += JSON.stringify(part.functionResponse.response ?? {}).length;
+      if (typeof part['text'] === 'string') total += part['text'].length;
+      if (isRecord(part['functionCall'])) {
+        total += JSON.stringify(part['functionCall']['args'] ?? {}).length;
+      }
+      if (isRecord(part['functionResponse'])) {
+        total += JSON.stringify(part['functionResponse']['response'] ?? {}).length;
       }
     }
   }
 
   // OpenAI assistant tool_calls: count function.arguments strings
-  if (Array.isArray(msg.tool_calls)) {
-    for (const tc of msg.tool_calls) {
-      if (isRecord(tc) && isRecord(tc.function) && typeof tc.function.arguments === 'string') {
-        total += tc.function.arguments.length;
+  if (Array.isArray(msg['tool_calls'])) {
+    for (const tc of msg['tool_calls']) {
+      if (
+        isRecord(tc) &&
+        isRecord(tc['function']) &&
+        typeof tc['function']['arguments'] === 'string'
+      ) {
+        total += tc['function']['arguments'].length;
       }
     }
   }
@@ -840,7 +857,7 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
   if (!isRecord(part)) return 0;
   if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
 
-  const type = part.type;
+  const type = part['type'];
 
   // Media parts: zero contribution regardless of payload size. The own-key
   // check keeps an inherited key such as `constructor` from reading as media.
@@ -851,13 +868,13 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
 
     // Text parts
     if (type === 'text' || type === 'input_text') {
-      return typeof part.text === 'string' ? part.text.length : 0;
+      return typeof part['text'] === 'string' ? part['text'].length : 0;
     }
 
     // Anthropic tool_use: count serialized input (can dominate agentic traffic)
     if (type === 'tool_use') {
-      if (part.input !== undefined && part.input !== null) {
-        return JSON.stringify(part.input).length;
+      if (part['input'] !== undefined && part['input'] !== null) {
+        return JSON.stringify(part['input']).length;
       }
       return 0;
     }
@@ -866,7 +883,9 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
     // Anthropic/Chat Completions tool results use `content`; OpenAI Responses
     // `function_call_output` and `tool_call_output` items use `output`.
     if (isToolResultContentType(type)) {
-      const text = isOutputKeyedResultType(type) ? (part.output ?? part.content) : part.content;
+      const text = isOutputKeyedResultType(type)
+        ? (part['output'] ?? part['content'])
+        : part['content'];
       if (typeof text === 'string') return text.length;
       if (Array.isArray(text)) {
         return text.reduce(
@@ -879,10 +898,10 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
   }
 
   // Untyped part: try to extract text from common fields
-  if (typeof part.text === 'string') return part.text.length;
-  if (typeof part.content === 'string') return part.content.length;
-  if (Array.isArray(part.content)) {
-    return part.content.reduce(
+  if (typeof part['text'] === 'string') return part['text'].length;
+  if (typeof part['content'] === 'string') return part['content'].length;
+  if (Array.isArray(part['content'])) {
+    return part['content'].reduce(
       (sum: number, p: unknown) => sum + sumContentPartTextChars(p, depth + 1),
       0
     );
@@ -902,14 +921,14 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
       if (typeof item === 'string') {
         total += item.length;
       } else if (isRecord(item)) {
-        const type = item.type;
+        const type = item['type'];
         // Responses API typed parts
         if (typeof type === 'string' && isOutputKeyedResultType(type)) {
           total += sumContentPartTextChars(item, depth + 1);
         } else if (typeof type === 'string' && type === 'function_call') {
           // Responses API function_call: count arguments string
-          if (typeof item.arguments === 'string') {
-            total += item.arguments.length;
+          if (typeof item['arguments'] === 'string') {
+            total += item['arguments'].length;
           }
         } else {
           // Message-like object with role and content
@@ -927,12 +946,14 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
 }
 
 function readOutputReservation(body: Record<string, unknown>): number {
-  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
+  const generationConfig = isRecord(body['generationConfig'])
+    ? body['generationConfig']
+    : undefined;
   const candidates = [
-    body.max_tokens,
-    body.max_completion_tokens,
-    body.max_output_tokens,
-    generationConfig?.maxOutputTokens,
+    body['max_tokens'],
+    body['max_completion_tokens'],
+    body['max_output_tokens'],
+    generationConfig?.['maxOutputTokens'],
   ];
   for (const candidate of candidates) {
     if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {

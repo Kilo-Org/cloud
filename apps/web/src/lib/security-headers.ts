@@ -1,3 +1,5 @@
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
+
 export type ContentSecurityPolicyOptions = {
   isDevelopment?: boolean;
   connectSrcUrls?: Array<string | undefined>;
@@ -43,6 +45,7 @@ export function getConfiguredConnectSrcOrigins(
       ? env.NEXT_PUBLIC_SESSION_SYNC_URL || 'http://localhost:8817'
       : undefined;
   return compactUnique([
+    originFromUrl(env.NEXT_PUBLIC_SENTRY_DSN),
     originFromUrl(env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL),
     originFromUrl(env.NEXT_PUBLIC_SESSION_INGEST_WS_URL),
     originFromUrl(sessionSyncUrl),
@@ -143,6 +146,9 @@ export function buildContentSecurityPolicy({
       'https://*.churnkey.co',
       'https://www.gravatar.com',
       'https://openrouter.ai',
+      'https://t0.gstatic.com/faviconV2',
+      'https://placehold.co/100',
+      VERCEL_LOGO_BASE,
       KILO_CHAT_R2_ATTACHMENT_ORIGIN,
     ],
     'style-src': ["'self'", "'unsafe-inline'"],

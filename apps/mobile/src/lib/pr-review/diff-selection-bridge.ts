@@ -9,10 +9,11 @@
 // if both entries remain mounted in the navigation stack: `getDiffSelection`
 // returns null unless the requested PR matches the stored selection.
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { prDiffSelectionSlot, prRouteKey, type RouteKey } from '../route-registry';
 import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 
-type DiffSelectionSide = 'LEFT' | 'RIGHT';
+type DiffSelectionSide = ReviewSide;
 
 export type PrIdentity = {
   owner: string;

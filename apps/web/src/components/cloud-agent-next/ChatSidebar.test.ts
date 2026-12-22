@@ -175,6 +175,7 @@ import { SessionPrIndicator } from './SessionPrIndicator';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDefaultStore } from 'jotai';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 
 type ChatSidebarProps = React.ComponentProps<typeof ChatSidebar>;
 
@@ -432,6 +433,45 @@ describe('ChatSidebar row rendering', () => {
       root.render(React.createElement(ChatSidebar, props));
     });
   }
+
+  it('disables New session and explains why while repository provider onboarding is active', () => {
+    const store = getDefaultStore();
+    store.set(repositoryProviderOnboardingActiveAtom, true);
+    try {
+      renderSidebar({ organizationId: 'org_1' });
+
+      const button = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New session"]'
+      );
+      expect(button).not.toBeNull();
+      expect(button?.disabled).toBe(true);
+      expect(button?.parentElement?.getAttribute('tabindex')).toBe('0');
+      expect(dom.container.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'Connect a repository provider to start a new session'
+      );
+
+      act(() => button?.click());
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      store.set(repositoryProviderOnboardingActiveAtom, false);
+    }
+  });
+
+  it('keeps New session enabled and navigates to the base path when a provider is connected', () => {
+    const onMobileSheetOpenChange = jest.fn();
+    renderSidebar({ organizationId: 'org_1', onMobileSheetOpenChange });
+
+    const button = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New session"]'
+    );
+    expect(button).not.toBeNull();
+    expect(button?.disabled).toBe(false);
+    expect(dom.container.querySelector('[role="tooltip"]')?.textContent).toBe('New session');
+
+    act(() => button?.click());
+    expect(mockRouterPush).toHaveBeenCalledWith('/organizations/org_1/cloud');
+    expect(onMobileSheetOpenChange).toHaveBeenCalledWith(false);
+  });
 
   it('does not flash an empty state while the session list loads', () => {
     renderSidebar({ isLoading: true });
@@ -1551,7 +1591,7 @@ describe('ChatSidebar stacked workspaces', () => {
       repository: 'kilo/repo',
       branch: 'feature/child',
     });
-    const prSession = {
+    const prSession: StoredSession = {
       ...rootSession,
       associatedPr: {
         url: 'https://github.com/kilo/repo/pull/12',
@@ -2144,7 +2184,7 @@ describe('ChatSidebar phase 4 drag ordering', () => {
     preset => {
       const folders = workspaceFolders();
       const groups = [phase4Group(0, 'a1'), phase4Group(1, 'a2')].map(group => {
-        const session = {
+        const session: StoredSession = {
           ...group.latestSession,
           sessionStatus: preset === 'needs_you' ? 'question' : 'idle',
           associatedPr:
@@ -2583,5 +2623,62 @@ describe('ChatSidebar phase 4 drag ordering end placement', () => {
     expect(worktreeId).toBe('worktree_drag_0');
     expect(folderId).toBeNull();
     expect((position as string) > 'a2').toBe(true);
+  });
+
+  it('shows Interrupt only for scoped-fenced sessions and hides it on merged legacy rows', () => {
+    const onInterruptSession = jest.fn();
+    const storedFenced = makeSession(10, { prompt: 'Stored fenced CLI' });
+    const storedLegacy = makeSession(11, { prompt: 'Stored legacy CLI' });
+    const remoteFenced = makeSession(12, { prompt: 'Remote fenced CLI' });
+    const remoteLegacy = makeSession(13, { prompt: 'Remote legacy CLI' });
+
+    act(() => {
+      root.render(
+        React.createElement(
+          ChatSidebar,
+          baseProps({
+            sessions: [storedFenced, storedLegacy],
+            onInterruptSession,
+            activeSessions: [
+              {
+                ...activeSession(storedFenced, 'busy'),
+                scopedRosterFence: '11111111-1111-4111-8111-111111111111',
+                scopedRosterWorktreeId: null,
+              },
+              activeSession(storedLegacy, 'busy'),
+              {
+                ...activeSession(remoteFenced, 'busy'),
+                scopedRosterFence: '22222222-2222-4222-8222-222222222222',
+                scopedRosterWorktreeId: null,
+              },
+              activeSession(remoteLegacy, 'busy'),
+            ],
+          })
+        )
+      );
+    });
+
+    const interruptButtons = [...dom.container.querySelectorAll('button')].filter(
+      button => button.textContent?.trim() === 'Interrupt'
+    );
+    expect(interruptButtons).toHaveLength(1);
+    expect(interruptButtons[0]?.parentElement?.textContent).toContain('Remote fenced CLI');
+    expect(interruptButtons[0]?.parentElement?.textContent).not.toContain('Remote legacy CLI');
+
+    act(() => {
+      interruptButtons[0]?.click();
+    });
+    expect(onInterruptSession).toHaveBeenCalledWith(remoteFenced.sessionId);
+
+    const interruptMenuItems = [...dom.container.querySelectorAll('[role="menuitem"]')].filter(
+      item => item.textContent?.trim() === 'Interrupt session'
+    );
+    expect(interruptMenuItems).toHaveLength(1);
+
+    act(() => {
+      (interruptMenuItems[0] as HTMLElement | undefined)?.click();
+    });
+    expect(onInterruptSession).toHaveBeenCalledWith(storedFenced.sessionId);
+    expect(onInterruptSession).toHaveBeenCalledTimes(2);
   });
 });

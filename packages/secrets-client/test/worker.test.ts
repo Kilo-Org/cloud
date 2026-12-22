@@ -8,8 +8,12 @@ import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import {
   brokerProofFromEnv,
+  createStsSourceReadMarker,
   createWorkerSecrets,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
   secretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
   workerBrokerProofFromEnv,
   workerSecretsFor,
 } from '../src/worker';
@@ -191,6 +195,24 @@ describe('createWorkerSecrets', () => {
   });
 });
 
+describe('parseWorkerEnvironment', () => {
+  it('classifies only exact production and development values', () => {
+    expect(parseWorkerEnvironment('production')).toBe('production');
+    expect(parseWorkerEnvironment('development')).toBe('development');
+    for (const value of [undefined, '', 'staging', 'sts', 'Production', 'development ']) {
+      expect(parseWorkerEnvironment(value)).toBeUndefined();
+    }
+  });
+
+  it('requireWorkerEnvironment refuses unsupported values with the fixed message', () => {
+    expect(requireWorkerEnvironment('production')).toBe('production');
+    expect(requireWorkerEnvironment('development')).toBe('development');
+    for (const value of [undefined, '', 'staging', 'sts', 'Production']) {
+      expect(() => requireWorkerEnvironment(value)).toThrow(WORKER_ENV_ERROR_MESSAGE);
+    }
+  });
+});
+
 describe('workerBrokerProofFromEnv', () => {
   it('selects development only for the development selector', () => {
     const env = { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
@@ -221,5 +243,23 @@ describe('workerBrokerProofFromEnv', () => {
 describe('secretsSource', () => {
   it('fails closed on a selector its development deployment does not name', () => {
     expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
+  });
+});
+
+describe('createStsSourceReadMarker', () => {
+  it('logs once on the first non-empty value and never latches on an empty one', () => {
+    const log = vi.fn();
+    const marker = createStsSourceReadMarker(log);
+
+    marker.record('');
+    expect(log).not.toHaveBeenCalled();
+
+    marker.record('value');
+    marker.record('later');
+    expect(log).toHaveBeenCalledTimes(1);
+
+    marker.resetForTest();
+    marker.record('again');
+    expect(log).toHaveBeenCalledTimes(2);
   });
 });

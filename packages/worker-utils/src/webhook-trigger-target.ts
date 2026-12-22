@@ -1,6 +1,11 @@
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
+export {
+  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  meetsCreatorWebhookSecretStrength,
+} from '@kilocode/app-shared/utils';
+
 export const webhookTriggerTargetSchema = z.enum([
   'cloud_agent',
   'cloud_agent_chat',

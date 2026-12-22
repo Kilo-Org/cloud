@@ -99,14 +99,17 @@ export default {
     if (url.origin !== LOCAL_STS_ISSUER || env.STS_ISSUER !== LOCAL_STS_ISSUER) {
       return new Response(null, { status: 403 });
     }
-    if (request.method === 'GET' && [MANAGER_JWKS_PATH, JWKS_PATH].includes(url.pathname)) {
+    if ([MANAGER_JWKS_PATH, JWKS_PATH].includes(url.pathname)) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+      }
       return await http.handleRequest(request, env, ctx, authority);
     }
-    if (
-      request.method !== 'POST' ||
-      ![STS_TOKEN_HTTP_PATH, STS_BUNDLE_HTTP_PATH].includes(url.pathname)
-    ) {
+    if (![STS_TOKEN_HTTP_PATH, STS_BUNDLE_HTTP_PATH].includes(url.pathname)) {
       return new Response(null, { status: 404 });
+    }
+    if (request.method !== 'POST') {
+      return new Response(null, { status: 405, headers: { allow: 'POST' } });
     }
     const caller = localCaller(request, env);
     if (

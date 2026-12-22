@@ -12,6 +12,7 @@ import {
   DEFAULT_CODE_REVIEW_MODEL,
   MAX_INLINE_COMMENT_BODY_CHARS,
 } from '@/lib/code-reviews/core/constants';
+import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from '@/lib/code-reviews/prompts/default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from '@/lib/code-reviews/prompts/default-prompt-template.json';
@@ -90,9 +91,35 @@ export const PromptTemplateSchema = z
 
 type PromptTemplate = z.infer<typeof PromptTemplateSchema>;
 
-const githubPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_GITHUB);
-const gitlabPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_GITLAB);
-const bitbucketPromptTemplate = PromptTemplateSchema.parse(DEFAULT_PROMPT_TEMPLATE_BITBUCKET);
+/**
+ * Replaces the marker placeholder in checked-in prompt templates with the
+ * canonical review-summary marker at load time. Works recursively so nested
+ * style overrides resolve the same placeholder as top-level fields.
+ */
+function resolveTemplateMarkers<T>(value: T): T {
+  if (typeof value === 'string') {
+    return value.replaceAll('{REVIEW_SUMMARY_MARKER}', REVIEW_SUMMARY_MARKER) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(resolveTemplateMarkers) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, resolveTemplateMarkers(entry)])
+    ) as T;
+  }
+  return value;
+}
+
+const githubPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_GITHUB)
+);
+const gitlabPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_GITLAB)
+);
+const bitbucketPromptTemplate = PromptTemplateSchema.parse(
+  resolveTemplateMarkers(DEFAULT_PROMPT_TEMPLATE_BITBUCKET)
+);
 
 function getPromptTemplate(platform: CodeReviewPlatform): PromptTemplate {
   switch (platform) {

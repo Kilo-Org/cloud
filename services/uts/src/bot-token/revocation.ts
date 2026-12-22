@@ -4,10 +4,14 @@ import type { UtsDb } from '../db/client';
 import { accounts, revocations, subjectTombstones } from '../db/schema';
 
 /**
- * Whether a bot account stands revoked. The subject feed row expires and is pruned after
- * 70 minutes, and a subject-wide reset/recovery keeps `accounts.status = 'active'`, so the
- * durable `accounts.revoked_before` cut-off is part of every bot class's check: without it
- * minting and provisioning resume once the feed row is gone.
+ * Whether a bot account stands revoked. A subject revocation feed row normally expires and
+ * is pruned after 70 minutes, while `account_deleted` retains its revocation/block data for
+ * 24 hours. A subject-wide reset/recovery keeps `accounts.status = 'active'`, so the durable
+ * `accounts.revoked_before` cut-off is part of every bot class's check: without it minting
+ * and provisioning resume once the feed row is gone. Ensurable/recreatable internal bot
+ * accounts also check the permanent `subject_tombstones` `account_deleted` record, because
+ * account deletion removes the `accounts` row and re-provisioning must never recreate or
+ * re-mint a deleted bot.
  */
 export function botAccountRevoked(tx: UtsDb, accountId: string, cutOff?: SQL) {
   const feed = exists(

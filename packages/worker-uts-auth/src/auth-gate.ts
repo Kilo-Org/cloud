@@ -239,7 +239,8 @@ function refused(
   code: string,
   reason: string,
   extraHeaders: Record<string, string> = {},
-  retryAfterSeconds?: number
+  retryAfterSeconds?: number,
+  body: Record<string, string> = { error: code }
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
   return {
     kind: 'refused',
@@ -247,7 +248,7 @@ function refused(
     code,
     reason,
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-    response: Response.json({ error: code }, { status, headers: { ...NO_STORE, ...extraHeaders } }),
+    response: Response.json(body, { status, headers: { ...NO_STORE, ...extraHeaders } }),
   };
 }
 
@@ -256,8 +257,8 @@ function challenged(
   metadataUrl: string | null,
   insufficientScope?: string
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
-  const { status, code, header } = bearerChallenge(metadataUrl, insufficientScope);
-  return refused(status, code, reason, { 'www-authenticate': header });
+  const { status, code, header, body } = bearerChallenge(metadataUrl, insufficientScope);
+  return refused(status, code, reason, { 'www-authenticate': header }, undefined, body);
 }
 
 function refusalFromFailure(failure: VerifyFailure): Extract<UtsAuthDecision, { kind: 'refused' }> {

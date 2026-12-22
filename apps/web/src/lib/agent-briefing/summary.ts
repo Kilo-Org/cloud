@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { z, ZodError } from 'zod';
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -22,6 +22,7 @@ import {
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getVercelPricingMetadata } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-endpoint-pricing';
 import {
@@ -250,7 +251,7 @@ async function briefingPriceRates(
   const unavailable = await getUnavailableModelIds();
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   if (
-    unavailable.has(model) ||
+    isModelInUnavailableSet(unavailable, model) ||
     model.endsWith(':batch') ||
     (!extra && hasEndpointsMetadata && endpointsMetadata[model] === undefined)
   )
@@ -561,69 +562,6 @@ function briefingChargePatch(
   };
 }
 
-async function quarantineUnreadableCharge(tx: BriefingTransaction, id: string): Promise<void> {
-  await tx
-    .update(agent_briefing_snapshots)
-    .set({ next_charge_check_at: null })
-    .where(eq(agent_briefing_snapshots.id, id));
-}
-
-async function reconcileLockedBriefingCharge(
-  tx: BriefingTransaction,
-  row: BriefingReportRow
-): Promise<BriefingReportRow> {
-  const parsedAccounting = briefingChargeAccountingSchema.safeParse(chargeAccountingCandidate(row));
-  if (!parsedAccounting.success || !briefingSummarySchema.safeParse(row.summary).success) {
-    await quarantineUnreadableCharge(tx, row.id);
-    return row;
-  }
-  const accounting = parsedAccounting.data;
-  if (accounting.generations.length === 0) return row;
-  const generationIds = accounting.generations.map(generation => generation.id);
-  const charges = await tx
-    .select({
-      generationId: microdollar_usage_metadata.session_id,
-      cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
-      usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
-    })
-    .from(microdollar_usage)
-    .innerJoin(microdollar_usage_metadata, eq(microdollar_usage_metadata.id, microdollar_usage.id))
-    .where(
-      and(
-        eq(microdollar_usage.kilo_user_id, row.kilo_user_id),
-        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-        row.organization_id
-          ? eq(microdollar_usage.organization_id, row.organization_id)
-          : sql`${microdollar_usage.organization_id} IS NULL`
-      )
-    )
-    .groupBy(microdollar_usage_metadata.session_id);
-  const chargesByGeneration = new Map<string, BriefingChargeUsage>();
-  for (const charge of charges) {
-    if (charge.generationId === null) continue;
-    chargesByGeneration.set(charge.generationId, {
-      cost: Number(charge.cost),
-      usageIds: charge.usageIds,
-    });
-  }
-  const patch = briefingChargePatch(
-    row,
-    accounting,
-    generationId => chargesByGeneration.get(generationId),
-    Date.now()
-  );
-  if (!patch) return row;
-  const [updated] = await tx
-    .update(agent_briefing_snapshots)
-    .set({
-      next_charge_check_at: patch.nextChargeCheckAt,
-      summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify(patch.summary)}::jsonb`,
-    })
-    .where(eq(agent_briefing_snapshots.id, row.id))
-    .returning();
-  return updated ?? row;
-}
-
 export const BRIEFING_CHARGE_BATCH_SIZE = 50;
 
 async function reconcileBriefingChargeChunk(
@@ -673,33 +611,10 @@ async function reconcileBriefingChargeChunk(
   const active = prepared.filter(item => item.accounting.generations.length > 0);
   const chargesByKey = new Map<string, BriefingChargeUsage>();
   if (active.length > 0) {
-    const contexts = new Map<
-      string,
-      { userId: string; organizationId: string | null; generationIds: Set<string> }
-    >();
-    for (const { row, accounting } of active) {
-      const contextKey = JSON.stringify([row.kilo_user_id, row.organization_id]);
-      const context = contexts.get(contextKey) ?? {
-        userId: row.kilo_user_id,
-        organizationId: row.organization_id,
-        generationIds: new Set<string>(),
-      };
-      for (const generation of accounting.generations) context.generationIds.add(generation.id);
-      contexts.set(contextKey, context);
-    }
-    const conditions = Array.from(contexts.values(), context =>
-      and(
-        eq(microdollar_usage.kilo_user_id, context.userId),
-        context.organizationId === null
-          ? isNull(microdollar_usage.organization_id)
-          : eq(microdollar_usage.organization_id, context.organizationId),
-        inArray(microdollar_usage_metadata.session_id, Array.from(context.generationIds))
-      )
-    );
-    const userIds = Array.from(new Set(Array.from(contexts.values(), c => c.userId)));
     const generationIds = Array.from(
-      new Set(Array.from(contexts.values(), c => Array.from(c.generationIds)).flat())
+      new Set(active.flatMap(({ accounting }) => accounting.generations.map(g => g.id)))
     );
+    // User/org scoping is enforced by the chargeKey lookup below, keeping session_id as the sole SQL predicate so PostgreSQL always drives from idx_microdollar_usage_metadata_session_id instead of scanning a user's full microdollar_usage history.
     const charges = await tx
       .select({
         userId: microdollar_usage.kilo_user_id,
@@ -714,11 +629,7 @@ async function reconcileBriefingChargeChunk(
         eq(microdollar_usage_metadata.id, microdollar_usage.id)
       )
       .where(
-        and(
-          sql`${microdollar_usage.kilo_user_id} = ANY(${sql.param(userIds)}::text[])`,
-          sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-          or(...conditions)
-        )
+        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`
       )
       .groupBy(
         microdollar_usage.kilo_user_id,
@@ -772,21 +683,6 @@ export async function reconcileBriefingCharges(
   return updated;
 }
 
-export async function reconcileBriefingCharge(row: BriefingReportRow): Promise<BriefingReportRow> {
-  return db.transaction(async tx => {
-    const [current] = await tx
-      .select()
-      .from(agent_briefing_snapshots)
-      .where(
-        and(
-          eq(agent_briefing_snapshots.id, row.id),
-          eq(agent_briefing_snapshots.kilo_user_id, row.kilo_user_id)
-        )
-      )
-      .for('update');
-    return current ? reconcileLockedBriefingCharge(tx, current) : row;
-  });
-}
 /** The context settings the authorization match reads, as live settings report them. */
 type BriefingContextSetting = {
   enabled: boolean;

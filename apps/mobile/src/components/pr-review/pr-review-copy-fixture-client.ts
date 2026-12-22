@@ -150,17 +150,11 @@ const providerMergeState: ProviderPrMergeState = {
 };
 
 /**
- * GitLab's capability list as the ROUTER answers it, which is not the shared
- * constant: the server's MR list drops `request_changes` because the provider
- * has no such review event (`GITLAB_MR_REVIEW_CAPABILITIES`,
- * apps/web/src/lib/provider-review/gitlab-write.ts). The submit screen feeds
- * this list straight into its chips, so a fixture on the shared constant would
- * paint a control the real route never shows.
+ * GitLab's capability list as the ROUTER answers it: the shared constant
+ * already omits `request_changes` because the provider has no such review
+ * event, so the fixture and route stay aligned.
  */
-const gitlabCapabilities: ProviderReviewCapabilities = {
-  ...GITLAB_REVIEW_CAPABILITIES,
-  reviewEvents: ['approve', 'comment'],
-};
+const gitlabCapabilities: ProviderReviewCapabilities = GITLAB_REVIEW_CAPABILITIES;
 
 /**
  * The GitHub overview a surface reads. The navigator prints fetch-to-completion

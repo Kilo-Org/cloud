@@ -851,6 +851,13 @@ describe('model and provider dimensions', () => {
 });
 
 describe('model dimension', () => {
+  test('filters a missing model as unknown even without an unknown lookup entry', async () => {
+    await usage({ requestedModel: null, model: null, requestCount: 2 });
+    await usage({ requestedModel: 'acme/model', model: 'acme/model', requestCount: 1 });
+    await expect(summaryRequests({ models: ['unknown'] })).resolves.toBe(2);
+    await expect(summaryRequests({ excludedModels: ['unknown'] })).resolves.toBe(1);
+  });
+
   test('reports the model the gateway response reports', async () => {
     await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
     // Routed models report the model that served them, like the gateway response.
@@ -1205,6 +1212,36 @@ describe('scopes', () => {
     });
     expect(orgCoverage).toHaveProperty('historyIncomplete');
   });
+  test('a personal-only grant refuses include-orgs but keeps personal-only', async () => {
+    const personalGrant = createCaller({
+      user,
+      userBearerFamily: 'uts' as const,
+      utsPersonalScopeOnly: true as const,
+    });
+
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'include-orgs' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getBreakdown({
+        ...baseInput,
+        dimension: 'organization',
+        metric: 'requests',
+        limit: 100,
+        personalScope: 'include-orgs',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'personal-only' })
+    ).resolves.toMatchObject({ requestCount: 1 });
+  });
+
   test('reads the organization usage spelled in either case', async () => {
     const lowerSummary = await callerFor().getSummary({
       ...baseInput,

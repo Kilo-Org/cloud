@@ -35,6 +35,7 @@ export type SessionRepositoryRequest =
       pullRequestNumber?: number;
       /** Exact pull-request head commit recorded for a synthetic review checkout. */
       expectedHeadSha?: string;
+      reviewBaseBranch?: string;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;
@@ -44,6 +45,7 @@ export type SessionRepositoryRequest =
       url: string;
       /** GitLab merge request IID a code review must publish its summary to. */
       mergeRequestIid?: number;
+      reviewBaseBranch?: string;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;

@@ -3,6 +3,7 @@ import {
   buildGlanceableSnapshot,
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
+  type GlanceableStatusKind,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetData,
@@ -18,7 +19,6 @@ import { type GlanceableLiveActivityContentState } from '@kilocode/notifications
 
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
-  type GlanceableCountKind,
   glanceableCountLines,
   glanceableScheduledAt,
   glanceableSpokenLabel,
@@ -35,7 +35,7 @@ import {
 } from '@/lib/glanceable/surface-extras';
 
 /** One translated count line. `kind` picks the glyph and the color. */
-type GlanceableCount = { label: string; kind: GlanceableCountKind; count: number };
+type GlanceableCount = { label: string; kind: GlanceableStatusKind; count: number };
 
 /** Generic accessory props and a separate Home-only presentation. */
 export type GlanceableViewProps = {
@@ -48,7 +48,7 @@ export type GlanceableViewProps = {
   /** Top-ranked count label for compact surfaces; null when no eligible work. */
   primaryLabel: string | null;
   /** Top-ranked count state for compact surfaces; null when no eligible work. */
-  primaryKind: GlanceableCountKind | null;
+  primaryKind: GlanceableStatusKind | null;
   /** Top-ranked count value for compact surfaces; 0 when no eligible work. */
   primaryCount: number;
   /**
@@ -86,7 +86,7 @@ export type GlanceableViewProps = {
    * The locked frames (waiting/empty/expired/signed-out/privacy) report no
    * work at all, so their card draws only the status line.
    */
-  newestResultKind: GlanceableCountKind | null;
+  newestResultKind: GlanceableStatusKind | null;
   /**
    * The translated label for that kind, taken from the matching `countLines`
    * row, so the footer can never name the work differently from the count

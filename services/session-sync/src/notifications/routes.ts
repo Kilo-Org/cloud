@@ -4,6 +4,7 @@ import { authorize } from '../auth';
 import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
 import { authorizeSocketTicket, mintTicket } from '../live/ticket';
+import { NOTIFICATION_SOCKET_CONTRACT } from './protocol';
 import { rateLimit } from '../rate-limit';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -19,8 +20,8 @@ notifications.post('/notifications/ticket', async c => {
       c.req.raw,
       c.env,
       principal,
-      'session-notifications',
-      'viewer',
+      NOTIFICATION_SOCKET_CONTRACT.audience,
+      NOTIFICATION_SOCKET_CONTRACT.role,
       undefined,
       honoExecutionCtx(c)
     )
@@ -29,9 +30,9 @@ notifications.post('/notifications/ticket', async c => {
 
 notifications.get('/notifications', async c => {
   const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
-    audience: 'session-notifications',
+    audience: NOTIFICATION_SOCKET_CONTRACT.audience,
     invalidMessage: 'A notification ticket is required',
-    scope: () => ({ role: 'viewer' }),
+    scope: () => ({ role: NOTIFICATION_SOCKET_CONTRACT.role }),
     ctx: honoExecutionCtx(c),
   });
   if (authorized instanceof Response) return authorized;

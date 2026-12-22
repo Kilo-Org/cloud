@@ -11,6 +11,14 @@ export const CODE_REVIEW_ACTION_REQUIRED_REASONS = [
 
 export type CodeReviewActionRequiredReason = (typeof CODE_REVIEW_ACTION_REQUIRED_REASONS)[number];
 
+const ACTION_REQUIRED_REASON_SET = new Set<string>(CODE_REVIEW_ACTION_REQUIRED_REASONS);
+
+export function isCodeReviewActionRequiredReason(
+  reason: string | null | undefined
+): reason is CodeReviewActionRequiredReason {
+  return reason !== null && reason !== undefined && ACTION_REQUIRED_REASON_SET.has(reason);
+}
+
 export type CodeReviewActionRequiredState = {
   reason: CodeReviewActionRequiredReason;
   detectedAt: string;

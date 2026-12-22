@@ -171,6 +171,8 @@ export const runIsolatedAgentProbe = (
       ? 'payment'
       : null;
   };
+  const isSensitiveField = (element: Element): boolean =>
+    ['input', 'select', 'textarea'].includes(htmlNameOf(element)) && kindOf(element) !== null;
   const classify = (element: Element) => {
     const control = retarget(element) ?? element;
     const fields: { kind: string }[] = [];
@@ -501,10 +503,7 @@ export const runIsolatedAgentProbe = (
     const values: string[] = [];
     const scan = (root: Document | ShadowRoot): void => {
       for (const element of root.querySelectorAll('*')) {
-        if (
-          ['input', 'textarea', 'select'].includes(htmlNameOf(element)) &&
-          kindOf(element) !== null
-        ) {
+        if (isSensitiveField(element)) {
           // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
           const value = String((element as HTMLInputElement).value);
 
@@ -541,7 +540,7 @@ export const runIsolatedAgentProbe = (
     const boxes: { height: number; width: number; x: number; y: number }[] = [];
     const scan = (root: Document | ShadowRoot): void => {
       for (const element of root.querySelectorAll('*')) {
-        if (htmlNameOf(element) === 'input' && kindOf(element) !== null) {
+        if (isSensitiveField(element)) {
           const rect = element.getBoundingClientRect();
 
           if (rect.width > 0 && rect.height > 0) {
@@ -554,6 +553,14 @@ export const runIsolatedAgentProbe = (
 
         if (shadow !== null) {
           scan(shadow);
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
+          // A custom element may hold a closed root this world cannot open, so its whole box is masked.
+          const rect = element.getBoundingClientRect();
+
+          if (rect.width > 0 && rect.height > 0) {
+            // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+            boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+          }
         }
       }
     };
@@ -602,7 +609,7 @@ export const runIsolatedAgentProbe = (
     }[] = [];
     const scan = (root: Document | ShadowRoot): void => {
       for (const element of root.querySelectorAll('*')) {
-        if (htmlNameOf(element) === 'input' && kindOf(element) !== null) {
+        if (isSensitiveField(element)) {
           fields.push(boxOf(element));
         }
 
@@ -633,6 +640,7 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({
       fields: fields.filter(box => box.width > 0 && box.height > 0),
       owners,
+      viewport: { height: window.innerHeight, width: window.innerWidth },
     });
   }
 

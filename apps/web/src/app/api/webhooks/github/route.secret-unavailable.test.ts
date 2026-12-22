@@ -105,7 +105,7 @@ describe.each([
         githubInstallationId: 'installation',
         deliveryId: 'same-delivery',
       });
-      expect(after).toHaveBeenCalledTimes(route === 'github' ? 1 : 0);
+      expect(after).not.toHaveBeenCalled();
     } finally {
       globalThis.__kilocodeServerSecretRead = originalReader;
     }

@@ -1,12 +1,13 @@
 import {
+  encodeLiveEnvelope,
   LIVE_RECONNECT_BOUNDS_MS,
   LIVE_TICKET_SUBPROTOCOL_PREFIX,
   type LiveEnvelope,
+  type LiveEnvelopeHeader,
 } from '@kilocode/session-ingest-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
 import type { Env } from '../env';
-import type { LiveTicket } from './ticket';
 
 export type { LiveEnvelope };
 
@@ -59,24 +60,9 @@ export function socketTicket(request: Request): string | undefined {
   return socketProtocol(request)?.slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
 }
 
-/** Reauthorization can extend expiry, never change the socket's identity or capability. */
-export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
-  return (
-    a.aud === b.aud &&
-    a.env === b.env &&
-    a.tenant.type === b.tenant.type &&
-    a.tenant.id === b.tenant.id &&
-    a.sessionID === b.sessionID &&
-    a.userID === b.userID &&
-    a.role === b.role &&
-    a.sid === b.sid &&
-    a.runnerInstanceID === b.runnerInstanceID
-  );
-}
-
-export function send(ws: WebSocket, value: unknown): boolean {
+function sendText(ws: WebSocket, text: () => string): boolean {
   try {
-    ws.send(JSON.stringify(value));
+    ws.send(text());
     return true;
   } catch {
     try {
@@ -86,6 +72,14 @@ export function send(ws: WebSocket, value: unknown): boolean {
     }
     return false;
   }
+}
+
+export function sendEnvelope(ws: WebSocket, header: LiveEnvelopeHeader, body: unknown): boolean {
+  return sendText(ws, () => encodeLiveEnvelope(header, body));
+}
+
+export function send(ws: WebSocket, value: unknown): boolean {
+  return sendText(ws, () => JSON.stringify(value));
 }
 
 export function liveMetric(

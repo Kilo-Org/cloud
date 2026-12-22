@@ -171,6 +171,8 @@ describe('sandbox grant store issue', () => {
       { ttlSeconds: 100_000 },
       { scopes: [] },
       { sessionId: 'missing-counter' },
+      { sessionId: 'session-1\n:0' },
+      { sessionId: 'session-1:01' },
       { authorizationId: '' },
     ]) {
       await expect(store.issue(input(overrides))).rejects.toMatchObject(invalidInput);
@@ -179,6 +181,30 @@ describe('sandbox grant store issue', () => {
     expect(ports.orgs).not.toHaveBeenCalled();
     expect(ports.sso).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsafe-integer session generations before authority resolution and accepts the max safe integer', async () => {
+    const ports = authorityPorts();
+    const { store, transaction } = storeWith(scriptedTx().tx, ports);
+
+    for (const generation of ['9007199254740992', '9007199254740993', '999999999999999999999999']) {
+      await expect(
+        store.issue(input({ sessionId: `session-1:${generation}` }))
+      ).rejects.toMatchObject(invalidInput);
+    }
+
+    expect(ports.orgs).not.toHaveBeenCalled();
+    expect(ports.sso).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+
+    const issued = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+    );
+    await expect(
+      storeWith(issued.tx, authorityPorts(42)).store.issue(
+        input({ sessionId: `session-1:${Number.MAX_SAFE_INTEGER}` })
+      )
+    ).resolves.toEqual({ outcome: 'issued', grantId: 'grant-1', expiresAt: 1_800_003_600 });
   });
 
   it('fails unavailable org authority before opening a transaction', async () => {

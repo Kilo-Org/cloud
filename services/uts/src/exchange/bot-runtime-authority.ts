@@ -1,6 +1,7 @@
 import { BOT_LAUNCH_PURPOSES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { advisoryLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -20,6 +21,7 @@ import {
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
 const leaseRows = alias(leases, 'lease_row');
@@ -51,12 +53,7 @@ export const botRuntimeLeaseColumns = {
   organizationId: grants.orgId,
   purpose: grants.purpose,
   target: workSources.target,
-  ssoConnectionId: sql<
-    string | null
-  >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
-  ssoOrganizationId: sql<
-    string | null
-  >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
+  ...effectiveSsoBinding(grants),
   grantId: leaseRows.workGrantId,
   scope: leaseRows.launchScope,
   issuedAt: leaseRows.launchIssuedAt,
@@ -66,7 +63,7 @@ export const botRuntimeLeaseColumns = {
 
 export async function lockBotRuntime(tx: UtsDb, environment: string, id: string) {
   await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('bot_runtime:' || ${environment} || ':' || ${id}::uuid::text, 0))`
+    sql`select ${advisoryLockSql('botRuntime', sql`${environment} || ':' || ${id}::uuid::text`, 'exclusive')}`
   );
 }
 
@@ -222,12 +219,7 @@ export async function botRuntimeSource(
       organizationId: grants.orgId,
       purpose: grants.purpose,
       target: workSources.target,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
-      ssoOrganizationId: sql<
-        string | null
-      >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
+      ...effectiveSsoBinding(grants),
     })
     .from(grants)
     .innerJoin(workSources, eq(workSources.grantId, grants.id))

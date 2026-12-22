@@ -7,12 +7,17 @@ identity:
   repositoryOwnerId: '201822503'
   environment: preview
   refs: [refs/heads/main]
+  requireRefProtected: true
   repoContextRef:
     callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/build.yml@refs/heads/main
   jobWorkflowRefs:
     - Kilo-Org/kilo-desktop/.github/workflows/build_macos_sts.yml@refs/heads/main
   events: [workflow_dispatch]
 secrets:
+  - OSX_BUILD_CERTIFICATE_BASE64
+  - OSX_P12_PASSWORD
+  - OSX_NOTARIZATION_KEY
+localOnlySecrets:
   - OSX_BUILD_CERTIFICATE_BASE64
   - OSX_P12_PASSWORD
   - OSX_NOTARIZATION_KEY

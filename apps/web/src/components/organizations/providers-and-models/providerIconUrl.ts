@@ -1,3 +1,5 @@
+import { isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
+
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
 /**
@@ -21,6 +23,7 @@ const PROVIDER_ICON_HOSTNAMES: Readonly<Record<string, true>> = {
 export function normalizeProviderIconUrl(rawUrl: string | null | undefined): string | null {
   const trimmed = rawUrl?.trim();
   if (!trimmed || trimmed.startsWith('//')) return null;
+  if (isVercelLogoUrl(trimmed)) return trimmed;
 
   let url: URL;
   try {

@@ -15,6 +15,7 @@ export const wiringSuites = [
   'scripts/deploy-bundle.test.mjs',
   'scripts/deploy-prebuilt-worker.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/axiom-deploy-annotations.test.mjs',
   'scripts/sync-eas-secrets.test.mjs',
   'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',
@@ -44,6 +45,7 @@ export const wiringSuites = [
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
+  'scripts/ci/cancel-destroyed-merge-group.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

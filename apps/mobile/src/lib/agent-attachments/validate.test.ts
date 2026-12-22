@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import {
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS as SHARED_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME as SHARED_MIME_BY_EXTENSION,
+} from '@kilocode/app-shared/cloud-agent';
 
 import {
   AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   AGENT_ATTACHMENT_MAX_BYTES,
+  AGENT_ATTACHMENT_MAX_FILES,
   AGENT_ATTACHMENT_MIME_BY_EXTENSION,
   type AgentAttachmentExtension,
 } from './constants';
@@ -45,11 +51,8 @@ describe('normalizeAttachmentExtension', () => {
 });
 
 describe('sanitizeAttachmentFilename', () => {
-  it('passes a safe picker name unchanged', () => {
+  it('passes safe picker names unchanged', () => {
     expect(sanitizeAttachmentFilename('inbound-8mib.bin')).toBe('inbound-8mib.bin');
-  });
-
-  it('passes common safe names unchanged', () => {
     expect(sanitizeAttachmentFilename('archive.zip')).toBe('archive.zip');
     expect(sanitizeAttachmentFilename('notes.txt')).toBe('notes.txt');
     expect(sanitizeAttachmentFilename('image.png')).toBe('image.png');
@@ -72,15 +75,9 @@ describe('sanitizeAttachmentFilename', () => {
     expect(sanitizeAttachmentFilename(String.raw`C:\Users\admin\desktop.ini`)).toBe('desktop.ini');
   });
 
-  it('maps bare traversal tokens to safe fallback', () => {
-    // Direct traversal tokens reach the sanitizer when the picker
-    // reports a raw name that IS the traversal entry itself.
+  it('maps bare and path-prefixed traversal tokens to safe fallback', () => {
     expect(sanitizeAttachmentFilename('.')).toBe('file.bin');
     expect(sanitizeAttachmentFilename('..')).toBe('file.bin');
-  });
-
-  it('maps path-prefixed traversal tokens to safe fallback', () => {
-    // The basename is `..` after prefix stripping; it must fall back.
     expect(sanitizeAttachmentFilename('../..')).toBe('file.bin');
     expect(sanitizeAttachmentFilename('a/..')).toBe('file.bin');
     expect(sanitizeAttachmentFilename(String.raw`..\..`)).toBe('file.bin');
@@ -243,14 +240,11 @@ describe('classifyAttachment', () => {
     });
   });
 
-  it('rejects a zero-byte file with reason=empty', () => {
+  it('rejects zero-byte and negative sizes with reason=empty', () => {
     expect(classifyAttachment({ name: 'empty.pdf', size: 0 })).toEqual({
       ok: false,
       reason: 'empty',
     });
-  });
-
-  it('rejects a negative size (defensive) with reason=empty', () => {
     expect(classifyAttachment({ name: 'neg.pdf', size: -1 })).toEqual({
       ok: false,
       reason: 'empty',
@@ -287,14 +281,11 @@ describe('classifyAttachment', () => {
     });
   });
 
-  it('checks the deny list before the size cap (a 20 MB .exe is denied, not too-large)', () => {
+  it('checks empty, then deny list, then size cap', () => {
     expect(classifyAttachment({ name: 'big.exe', size: AGENT_ATTACHMENT_MAX_BYTES + 1 })).toEqual({
       ok: false,
       reason: 'denied',
     });
-  });
-
-  it('checks empty before the deny list (a 0-byte .exe is empty, not denied)', () => {
     expect(classifyAttachment({ name: 'zero.exe', size: 0 })).toEqual({
       ok: false,
       reason: 'empty',
@@ -303,11 +294,8 @@ describe('classifyAttachment', () => {
 });
 
 describe('canAddAttachments', () => {
-  it('allows up to 5 total', () => {
+  it('allows up to 5 total and truncates past it', () => {
     expect(canAddAttachments(3, 2)).toEqual({ ok: true, acceptedCount: 2 });
-  });
-
-  it('truncates past 5 and reports partial', () => {
     expect(canAddAttachments(4, 3)).toEqual({ ok: true, acceptedCount: 1, truncated: true });
   });
 
@@ -368,5 +356,17 @@ describe('AGENT_ATTACHMENT_MIME_BY_EXTENSION (server parity)', () => {
     for (const ext of AGENT_ATTACHMENT_DENIED_EXTENSIONS) {
       expect(Object.hasOwn(AGENT_ATTACHMENT_MIME_BY_EXTENSION, ext)).toBe(false);
     }
+  });
+});
+
+describe('shared attachment contract parity', () => {
+  it('derives count, deny-list, and common MIME entries from the shared contract', () => {
+    expect(AGENT_ATTACHMENT_MAX_FILES).toBe(CLOUD_AGENT_ATTACHMENT_MAX_COUNT);
+    expect([...AGENT_ATTACHMENT_DENIED_EXTENSIONS]).toEqual([...SHARED_DENIED_EXTENSIONS]);
+    const mobileMime: Readonly<Record<string, string>> = AGENT_ATTACHMENT_MIME_BY_EXTENSION;
+    for (const [ext, mime] of Object.entries(SHARED_MIME_BY_EXTENSION)) {
+      expect(mobileMime[ext]).toBe(mime);
+    }
+    expect([mobileMime.heic, mobileMime.heif]).toEqual(['image/heic', 'image/heif']);
   });
 });

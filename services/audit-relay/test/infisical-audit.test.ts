@@ -8,6 +8,8 @@ import { getRegistryDOStub, type InfisicalAuditCursor } from '../src/dos/Registr
 import * as archive from '../src/relay/archive';
 import { gzipText, putImmutable } from '../src/relay/archive';
 import {
+  INFISICAL_AUDIT_ATTRIBUTE_FIELDS,
+  INFISICAL_AUDIT_LOG_FIELDS,
   INFISICAL_AUDIT_TOKEN_SECRET,
   createFetchBudget,
   fetchInfisicalAuditWindow,
@@ -184,7 +186,18 @@ describe('sanitizeInfisicalAuditLog', () => {
       time: '2026-12-08T09:10:00.000Z',
       data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
     });
-    expect(event.data.attributes.eventType).toBe('login-identity-universal-auth-failed');
+    expect(event.data.attributes).toEqual({
+      eventType: 'login-identity-universal-auth-failed',
+      eventClass: 'authentication',
+      actorType: 'user',
+      orgId: '00000000-0000-4000-8000-000000000001',
+      projectId: 'project-1',
+      projectName: 'Kilo',
+      userAgentType: 'web',
+    });
+    expect(event.data.attributes).not.toHaveProperty('actorId');
+    expect(event.data.attributes).not.toHaveProperty('id');
+    expect(event.data.attributes).not.toHaveProperty('createdAt');
   });
 
   it('fails a required field visibly and omits only the invalid optional field', () => {
@@ -257,6 +270,78 @@ describe('sanitizeInfisicalAuditLog', () => {
         actorId: null,
       });
     }
+  });
+
+  it('keeps sanitization and archive replay on the same field contract', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: { type: 'x'.repeat(128), class: 'data-access' },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(parseInfisicalJsonl(infisicalJsonl([sanitized.log]))).toEqual([sanitized.log]);
+    expect(
+      sanitizeInfisicalAuditLog(
+        rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+          event: { type: 'x'.repeat(129), class: 'data-access' },
+        })
+      )
+    ).toEqual({ ok: false, reason: 'required_field' });
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, eventType: 'x'.repeat(129) })}\n`)
+    ).toThrow();
+    const unsafeVersion = Number.MAX_SAFE_INTEGER + 1;
+    const versionSanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: {
+          type: 'get-secret',
+          class: 'data-access',
+          metadata: { secretVersion: unsafeVersion },
+        },
+      })
+    );
+    if (!versionSanitized.ok) throw new Error('expected a sanitized log');
+    expect(versionSanitized.log.secretVersion).toBeNull();
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, secretVersion: unsafeVersion })}\n`)
+    ).toThrow();
+    expect(INFISICAL_AUDIT_LOG_FIELDS).toEqual([
+      'id',
+      'createdAt',
+      'eventType',
+      'eventClass',
+      'actorType',
+      'actorId',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    expect(INFISICAL_AUDIT_ATTRIBUTE_FIELDS).toEqual([
+      'eventType',
+      'eventClass',
+      'actorType',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    const full = sanitizeInfisicalAuditLog(rawLog(LOG_B, '2026-12-08T09:10:00.000Z'));
+    if (!full.ok) throw new Error('expected a fully populated sanitized log');
+    expect(Object.keys(infisicalAuditEvent(full.log, 'production').data.attributes)).toEqual(
+      INFISICAL_AUDIT_ATTRIBUTE_FIELDS
+    );
+    expect(
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, ipAddress: '203.0.113.9' })}\n`)
+    ).toEqual([sanitized.log]);
   });
 
   it('writes one JSONL line per distinct id', () => {
@@ -1754,7 +1839,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await resetCursor();
     const getToken = vi.fn(async () => 'workers-oidc-jwt');
     const mock = oidcSink(
-      () => Response.json({ accessToken: 'short-lived-access' }),
+      () => Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 }),
       [rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]
     );
 
@@ -1774,7 +1859,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     for (const identityId of [undefined, '  ']) {
       await resetCursor();
       const getToken = vi.fn(async () => 'workers-oidc-jwt');
-      const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+      const mock = oidcSink(() =>
+        Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+      );
       const result = await runInfisicalAuditExport(
         oidcEnv(getToken, identityId, TOKEN),
         NOW,
@@ -1789,7 +1876,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   it('fails closed when identity id is set without the OIDC binding', async () => {
     await resetCursor();
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       { ...testEnv(TOKEN), INFISICAL_AUDIT_IDENTITY_ID: IDENTITY_ID },
       NOW,
@@ -1802,7 +1891,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   it('fails closed in production without OIDC configuration, never reading a stored token', async () => {
     await resetCursor();
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'production' },
       NOW,
@@ -1813,9 +1904,24 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await cursorUntouched();
   });
 
-  it('fails closed when the OIDC token is unavailable', async () => {
+  it('fails closed in an unrecognized environment without OIDC configuration', async () => {
     await resetCursor();
     const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'staging' as unknown as Env['AUDIT_ENVIRONMENT'] },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it('fails closed when the OIDC token is unavailable', async () => {
+    await resetCursor();
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       oidcEnv(
         async () => {
@@ -1837,6 +1943,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     ['oidc_login_http_401', () => new Response('denied', { status: 401 })],
     ['oidc_login_http_500', () => new Response('down', { status: 500 })],
     ['oidc_login_invalid_response', () => Response.json({ expiresIn: 3600 })],
+    ['oidc_login_invalid_response', () => Response.json({ accessToken: 'short-lived-access' })],
     ['oidc_login_invalid_response', () => new Response('not json', { status: 200 })],
   ])('fails closed with %s when the login is refused or malformed', async (detail, login) => {
     await resetCursor();

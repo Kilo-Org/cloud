@@ -31,13 +31,7 @@ export function hasCloudAgentAuthorityClaim(token: string): boolean {
   }
 }
 
-/**
- * Organization header name. Mirrors ORGANIZATION_ID_HEADER in
- * packages/web-shared/src/lib/constants.ts:19 — apps/web reads it to scope identity to an
- * org (packages/web-shared/src/lib/user/server.ts). Keep in sync if the web constant ever
- * changes.
- */
-export const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
+export { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 
 /**
  * Build the credentials to forward to apps/web from the props the OAuth

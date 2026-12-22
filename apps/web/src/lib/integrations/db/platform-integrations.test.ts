@@ -1116,7 +1116,7 @@ describe('upsertPlatformIntegrationForOwner', () => {
           prAuthor: 'octocat',
           baseRef: 'main',
           headRef: 'feature/delete-installation-review-cleanup',
-          headSha: `${repoFullName}-head-sha`,
+          headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           platform: 'github',
           triggerSource: 'manual',
         });

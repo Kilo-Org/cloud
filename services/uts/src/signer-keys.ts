@@ -3,6 +3,8 @@ import {
   feedOfFeedKid,
   signerOfTokenKid,
   UTS_FEED_COUNT,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
   SignerKeysRequestSchema,
@@ -43,7 +45,7 @@ import type { FeedPublicKeysResult } from './feed/UtsFeedDO';
  * started. Each of the 8 shards therefore reads the 16 signer objects and the 2 feed objects at
  * most once per 5 seconds, whatever the number of feed isolates (design 3).
  */
-export const SIGNER_KEYS_COPY_MS = 5 * 1000;
+export const SIGNER_KEYS_COPY_MS = UTS_KEY_SET_COPY_MS;
 
 /**
  * How many of the 8 key-set shards a fresh isolate draws its initial shard from. Isolates
@@ -71,7 +73,7 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  * the feed Worker's 10-second read guard, so a failed shard call reaches the feed Worker as a
  * failed call, not as its own timeout.
  */
-export const KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
+export const KEY_SET_SHARD_DEADLINE_MS = UTS_KEY_SET_SHARD_DEADLINE_MS;
 
 const WAIT_INITIAL_MS = 5;
 const WAIT_MAX_MS = 250;

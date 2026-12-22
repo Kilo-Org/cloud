@@ -2,6 +2,8 @@
  * CLI live transport - consumes a shared user web connection and translates
  * one remote CLI session into normalized transport events and commands.
  */
+import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
+
 import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
 import {
   replaySnapshotPage,
@@ -309,7 +311,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
      * (which resets both discovery slots) and report the failure as handled.
      */
     function handleOwnerChanged(error: unknown): boolean {
-      if (error instanceof UserWebCommandError && error.code === 'SESSION_OWNER_CHANGED') {
+      if (
+        error instanceof UserWebCommandError &&
+        error.code === RELAY_ERROR_CODES.SESSION_OWNER_CHANGED
+      ) {
         setOwnerConnectionId(null);
         return true;
       }
@@ -701,7 +706,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           ...(mutationId !== undefined ? [mutationId] : [])
         );
       } catch (error) {
-        if (error instanceof UserWebCommandError && error.code === 'SESSION_OWNER_CHANGED') {
+        if (
+          error instanceof UserWebCommandError &&
+          error.code === RELAY_ERROR_CODES.SESSION_OWNER_CHANGED
+        ) {
           setOwnerConnectionId(null);
         }
         throw error;

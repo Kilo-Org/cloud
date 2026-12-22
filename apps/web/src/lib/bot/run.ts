@@ -156,10 +156,12 @@ async function processMessage({
       // is still awaited before returning, so the user is not held behind
       // storage work and the invocation does not leave it behind.
       const discarded = discardUploadedAttachments(user.id, uploadedAttachments);
-      await botPlatform.withAuthContext({
-        platformIntegration,
-        fn: () => thread.post({ markdown: result.finalText }),
-      });
+      if (!result.replyAlreadyPosted) {
+        await botPlatform.withAuthContext({
+          platformIntegration,
+          fn: () => thread.post({ markdown: result.finalText }),
+        });
+      }
       await discarded;
     }
 

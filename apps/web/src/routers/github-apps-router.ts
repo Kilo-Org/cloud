@@ -121,13 +121,15 @@ function signingKeyTRPCError(error: unknown): never {
   if (error instanceof GitHubSigningKeyError) {
     throw new TRPCError({
       code:
-        error.reason === 'connection_conflict'
+        error.reason === 'connection_conflict' || error.reason === 'generation_in_progress'
           ? 'CONFLICT'
           : error.reason === 'feature_disabled'
             ? 'FORBIDDEN'
             : error.reason === 'key_service_unavailable'
               ? 'INTERNAL_SERVER_ERROR'
-              : 'BAD_REQUEST',
+              : error.reason === 'rate_limited'
+                ? 'TOO_MANY_REQUESTS'
+                : 'BAD_REQUEST',
       message: error.reason,
     });
   }

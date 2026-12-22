@@ -46,6 +46,7 @@ import {
   kiloSdkMessageHistorySchema,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
+  SessionSnapshotSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
@@ -53,45 +54,11 @@ import {
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
+  type SessionSnapshot,
+  type SessionMessage,
 } from '@kilocode/session-ingest-contracts';
 
-// Mirrors SharedSessionSnapshotSchema from cloudflare-session-ingest/src/util/share-output.ts.
-// Kept in sync manually (same pattern as cloud-agent-client.ts).
-const SessionInfoSchema = z.looseObject({
-  id: z.string().optional(),
-  parentID: z.string().optional(),
-  model: z
-    .object({
-      providerID: z.string(),
-      id: z.string(),
-      variant: z.string().optional(),
-    })
-    .optional(),
-});
-
-const SessionSnapshotSchema = z.object({
-  info: SessionInfoSchema,
-  messages: z.array(
-    z.looseObject({
-      info: z.looseObject({
-        id: z.string(),
-      }),
-      parts: z.array(
-        z.looseObject({
-          id: z.string(),
-        })
-      ),
-    })
-  ),
-});
-
-/**
- * Snapshot returned by the session-ingest export endpoint.
- * Contains the final compacted state of all messages — NOT streaming deltas.
- */
-export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
-
-export type SessionMessage = SessionSnapshot['messages'][number];
+export type { SessionMessage, SessionSnapshot };
 
 /**
  * The credential of web's service-only calls to Session Ingest. The invalidate

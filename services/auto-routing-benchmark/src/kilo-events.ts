@@ -1,16 +1,20 @@
+import * as z from 'zod';
+
 /**
  * What the measured turn did with tools. Only events of the run itself count: a continuation
  * case's imported steps are not replayed on stdout.
  */
-export type ToolEvidence = {
+export const ToolEvidenceSchema = z.object({
   /** Tool calls that finished, completed or failed. */
-  calls: number;
+  calls: z.number().int().nonnegative(),
   /** Distinct tool names in first-use order. */
-  names: string[];
-  steps: number;
+  names: z.array(z.string()),
+  steps: z.number().int().nonnegative(),
   /** `reason` of the last step_finish: `stop` ends the turn, `tool-calls` expects another step. */
-  finalFinishReason: string | null;
-};
+  finalFinishReason: z.string().nullable(),
+});
+
+export type ToolEvidence = z.infer<typeof ToolEvidenceSchema>;
 
 export type ParsedKiloRun = {
   text: string;

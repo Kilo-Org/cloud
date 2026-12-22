@@ -9,6 +9,15 @@ import {
 import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
 import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import { OwnerSchema, type Owner } from '@/lib/agent-config/core/owner';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
+
+export const HttpUrlSchema = z
+  .string()
+  .refine(value => toSafeHttpUrl(value) !== undefined, { message: 'Invalid HTTP(S) URL' });
+
+export const CommitShaSchema = z
+  .string()
+  .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/, { message: 'Invalid commit SHA' });
 
 export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
 
@@ -38,7 +47,7 @@ const GitHubPullRequestBaseSchema = GitHubRefSchema.extend({
 
 export const GitHubPullRequestSchema = z.object({
   number: z.number().int().positive(),
-  html_url: z.string().url(),
+  html_url: HttpUrlSchema,
   title: z.string(),
   user: GitHubUserSchema,
   base: GitHubPullRequestBaseSchema,
@@ -60,20 +69,21 @@ export const CreateReviewParamsSchema = z.object({
   platformIntegrationId: z.string().uuid().optional(),
   repoFullName: z.string().min(1),
   prNumber: z.number().int().positive(),
-  prUrl: z.string().url(),
+  prUrl: HttpUrlSchema,
   prTitle: z.string().min(1),
   prAuthor: z.string().min(1),
   prAuthorGithubId: z.string().optional(),
   baseRef: z.string().min(1),
   headRef: z.string().min(1),
-  headSha: z.string().min(1),
+  headSha: CommitShaSchema,
   platform: CodeReviewPlatformSchema.default('github'),
   platformProjectId: z.number().int().positive().optional(),
-  gitLabInstanceUrl: z.string().url().optional(),
+  gitLabInstanceUrl: HttpUrlSchema.optional(),
   /**
    * Immutable provider repository identity captured from the trusted ingress
-   * response: GitHub's numeric repository ID, GitLab's numeric target project
-   * ID, or Bitbucket's repository UUID. Never derived from a mutable name.
+   * response: GitHub's numeric repository ID, GitLab's instance-qualified
+   * `<instanceUrl>/-/projects/<projectId>` identity, or Bitbucket's repository
+   * UUID. Never derived from a mutable name.
    */
   providerRepositoryId: z.string().min(1).optional(),
   manualConfig: ManualCodeReviewConfigSchema.nullable().optional(),

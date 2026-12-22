@@ -3,17 +3,55 @@
  *
  * Values must stay in sync with the moderation schema and router in
  * `apps/web` (see the moderation slice of the plan). Keep these as `as const`
- * arrays so both apps and Zod schemas can consume one source of truth.
+ * values and arrays so both apps and Zod schemas can consume one source of
+ * truth.
  */
 
+export const MODERATION_SURFACE = {
+  ai_output: 'ai_output',
+  pr_discussion_content: 'pr_discussion_content',
+  pr_discussion_user: 'pr_discussion_user',
+} as const;
 export const MODERATION_SURFACES = [
-  'ai_output',
-  'pr_discussion_content',
-  'pr_discussion_user',
+  MODERATION_SURFACE.ai_output,
+  MODERATION_SURFACE.pr_discussion_content,
+  MODERATION_SURFACE.pr_discussion_user,
 ] as const;
 export type ModerationSurface = (typeof MODERATION_SURFACES)[number];
 
-export const MODERATION_REASONS = ['harmful', 'illegal', 'harassment', 'spam', 'other'] as const;
+export const MODERATION_TARGET_KIND = {
+  message: 'message',
+  comment: 'comment',
+  user: 'user',
+} as const;
+export const MODERATION_TARGET_KINDS = [
+  MODERATION_TARGET_KIND.message,
+  MODERATION_TARGET_KIND.comment,
+  MODERATION_TARGET_KIND.user,
+] as const;
+export type ModerationTargetKind = (typeof MODERATION_TARGET_KINDS)[number];
+
+/** Target kinds accepted by `reportContent`; `user` is only used by `reportUser`. */
+export const MODERATION_CONTENT_TARGET_KINDS = [
+  MODERATION_TARGET_KIND.message,
+  MODERATION_TARGET_KIND.comment,
+] as const;
+export type ModerationContentTargetKind = (typeof MODERATION_CONTENT_TARGET_KINDS)[number];
+
+export const MODERATION_REASON = {
+  harmful: 'harmful',
+  illegal: 'illegal',
+  harassment: 'harassment',
+  spam: 'spam',
+  other: 'other',
+} as const;
+export const MODERATION_REASONS = [
+  MODERATION_REASON.harmful,
+  MODERATION_REASON.illegal,
+  MODERATION_REASON.harassment,
+  MODERATION_REASON.spam,
+  MODERATION_REASON.other,
+] as const;
 export type ModerationReason = (typeof MODERATION_REASONS)[number];
 
 export const MODERATION_TRIAGE_STATUS = {

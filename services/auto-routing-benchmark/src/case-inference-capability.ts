@@ -1,6 +1,12 @@
 import * as z from 'zod';
 import {
   BENCHMARK_CASE_CAPABILITY_SCOPE,
+  BENCHMARK_CASE_CLOCK_SKEW_MS,
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_MAX_ENCODED_LENGTH,
+  BENCHMARK_CASE_RESULT_HEADER,
+  BENCHMARK_CASE_RESULT_SCOPE,
+  BENCHMARK_CASE_TTL_MS,
   BenchmarkCaseInvocationSchema,
   benchmarkCaseCapabilityParts,
   type BenchmarkCaseInvocation,
@@ -8,10 +14,8 @@ import {
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 
-export const BENCHMARK_CASE_HEADER = 'x-kilo-benchmark-case';
-export const BENCHMARK_CASE_CAPABILITY_TTL_MS = 15 * 60_000;
-const MAX_ENCODED_INVOCATION_LENGTH = 4096;
-const WORKER_CLOCK_SKEW_MS = 5_000;
+export { BENCHMARK_CASE_HEADER, BENCHMARK_CASE_RESULT_HEADER, BENCHMARK_CASE_RESULT_SCOPE };
+export const BENCHMARK_CASE_CAPABILITY_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export async function issueCaseInferenceCapability(
@@ -44,7 +48,7 @@ export async function verifyCaseInferenceCapability(
   const authorization = headers.get('authorization');
   if (
     !encoded ||
-    encoded.length > MAX_ENCODED_INVOCATION_LENGTH ||
+    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
     !/^[A-Za-z0-9_-]+$/.test(encoded) ||
     !authorization?.startsWith('Bearer ')
   )
@@ -59,8 +63,8 @@ export async function verifyCaseInferenceCapability(
   const invocation = BenchmarkCaseInvocationSchema.safeParse(decoded);
   if (!invocation.success) return null;
   if (
-    invocation.data.startedAt > now + WORKER_CLOCK_SKEW_MS ||
-    now - invocation.data.startedAt >= BENCHMARK_CASE_CAPABILITY_TTL_MS
+    invocation.data.startedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
+    now - invocation.data.startedAt >= BENCHMARK_CASE_TTL_MS
   )
     return null;
 
@@ -80,9 +84,6 @@ export async function verifyCaseInferenceCapability(
   }
   return null;
 }
-
-export const BENCHMARK_CASE_RESULT_HEADER = 'x-kilo-benchmark-case-result';
-export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
 
 export const BenchmarkCaseResultClaimSchema = z.object({
   runId: z.string().min(1).max(256),
@@ -112,7 +113,7 @@ export async function issueCaseResultCapability(
   claim: BenchmarkCaseResultClaim
 ): Promise<{ authorization: string; claimHeader: string }> {
   const claimHeader = bytesToBase64url(new TextEncoder().encode(JSON.stringify(claim)));
-  if (claimHeader.length > MAX_ENCODED_INVOCATION_LENGTH) {
+  if (claimHeader.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH) {
     throw new Error('Case result claim exceeds the maximum encoded header length');
   }
   const token = await deriveCallbackToken({
@@ -135,7 +136,7 @@ export async function verifyCaseResultCapability(
   const authorization = headers.get('authorization');
   if (
     !encoded ||
-    encoded.length > MAX_ENCODED_INVOCATION_LENGTH ||
+    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
     !/^[A-Za-z0-9_-]+$/.test(encoded) ||
     !authorization?.startsWith('Bearer ')
   )
@@ -150,8 +151,8 @@ export async function verifyCaseResultCapability(
   const claim = BenchmarkCaseResultClaimSchema.safeParse(decoded);
   if (!claim.success) return null;
   if (
-    claim.data.attemptStartedAt > now + WORKER_CLOCK_SKEW_MS ||
-    now - claim.data.attemptStartedAt >= BENCHMARK_CASE_CAPABILITY_TTL_MS
+    claim.data.attemptStartedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
+    now - claim.data.attemptStartedAt >= BENCHMARK_CASE_TTL_MS
   )
     return null;
 

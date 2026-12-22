@@ -247,6 +247,105 @@ describe('Claude billing grants', () => {
     expect(bobSharing.shareableLinks).toEqual([]);
   });
 
+  it('forbids a former connector with a personal grant from sharing a payer reconnected by another admin', async () => {
+    const alice = await insertTestUser();
+    const bob = await insertTestUser();
+    const organization = await createTestOrganization('Claude reconnected payer', alice.id, 0);
+    const targetPersonal = await createTestOrganization(
+      'Claude reconnected target one',
+      alice.id,
+      0
+    );
+    const targetOrganization = await createTestOrganization(
+      'Claude reconnected target two',
+      alice.id,
+      0
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: bob.id,
+      role: 'admin',
+    });
+    const payer = await connectedPayer(null, organization.id);
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: alice.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    await db.insert(claude_billing_connection_grants).values([
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: organization.id,
+        created_by: alice.id,
+      },
+      {
+        payer_connection_id: payer.id,
+        kilo_user_id: alice.id,
+        organization_id: null,
+        created_by: alice.id,
+      },
+    ]);
+    // Another organization admin reconnects the shared payer; Alice keeps her
+    // personal grant but is no longer the connector.
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: bob.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: alice.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+    const targetPersonalOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: targetPersonal.id,
+    };
+    const targetOrganizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: targetOrganization.id,
+    };
+
+    await expect(
+      shareClaudeBillingConnection(personal, targetPersonalOwner, alice.id)
+    ).rejects.toMatchObject({
+      reason: 'source_forbidden',
+    } satisfies Partial<ClaudeBillingShareError>);
+    await expect(
+      shareClaudeBillingConnection(organizationOwner, targetOrganizationOwner, alice.id)
+    ).rejects.toMatchObject({
+      reason: 'source_forbidden',
+    } satisfies Partial<ClaudeBillingShareError>);
+    await expect(getGrantedClaudeBillingConnection(targetPersonalOwner)).resolves.toBeNull();
+    await expect(getGrantedClaudeBillingConnection(targetOrganizationOwner)).resolves.toBeNull();
+
+    const alicePersonalSharing = await describeClaudeBillingSharing(alice.id, personal, true, null);
+    expect(alicePersonalSharing.shareableLinks).toEqual([]);
+    const aliceOrganizationSharing = await describeClaudeBillingSharing(
+      alice.id,
+      organizationOwner,
+      true,
+      null
+    );
+    expect(aliceOrganizationSharing.shareableLinks).toEqual([]);
+
+    const bobPersonal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: bob.id };
+    const bobSharing = await describeClaudeBillingSharing(bob.id, bobPersonal, true, null);
+    expect(bobSharing.shareableLinks).toEqual([
+      expect.objectContaining({
+        payerId: payer.id,
+        source: { organizationId: organization.id },
+      }),
+    ]);
+
+    await expect(
+      shareClaudeBillingConnection(organizationOwner, targetPersonalOwner, bob.id)
+    ).resolves.toMatchObject({ id: payer.id });
+    await expect(getGrantedClaudeBillingConnection(targetPersonalOwner)).resolves.toMatchObject({
+      connection: { id: payer.id },
+    });
+  });
+
   it('refuses a share authorized only by a grant that names both a person and an organization', async () => {
     const alice = await insertTestUser();
     const bob = await insertTestUser();
@@ -715,7 +814,7 @@ describe('Claude billing grants', () => {
     });
   });
 
-  it('projects the organization grant connector from the grant creator', async () => {
+  it('projects the organization grant connector from the payer row creator, not the grant writer', async () => {
     const payerCreator = await insertTestUser();
     const grantCreator = await insertTestUser();
     const organization = await createTestOrganization('Claude grant connector', payerCreator.id, 0);
@@ -744,25 +843,29 @@ describe('Claude billing grants', () => {
       connector: { kind: 'present' },
     });
 
-    // The payer row's own creator does not determine the grant's connector.
+    // The grant writer does not determine the connector while the payer's own connector is live.
+    await grantConnector(`missing-${crypto.randomUUID()}`);
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'present' },
+    });
     await db
       .update(kilocode_users)
       .set({ blocked_reason: createSoftDeletedBlockedReason() })
-      .where(eq(kilocode_users.id, payerCreator.id));
+      .where(eq(kilocode_users.id, grantCreator.id));
     await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
       connector: { kind: 'present' },
     });
 
-    await grantConnector(`missing-${crypto.randomUUID()}`);
-    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
-      connector: { kind: 'gone' },
-    });
-
+    // Erasing the payer's own connector turns it gone even with an active grant writer.
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: null })
+      .where(eq(kilocode_users.id, grantCreator.id));
     await grantConnector(grantCreator.id);
     await db
       .update(kilocode_users)
       .set({ google_user_email: '   ' })
-      .where(eq(kilocode_users.id, grantCreator.id));
+      .where(eq(kilocode_users.id, payerCreator.id));
     await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
       connector: { kind: 'gone' },
     });
@@ -770,10 +873,10 @@ describe('Claude billing grants', () => {
     await db
       .update(kilocode_users)
       .set({
-        google_user_email: grantCreator.google_user_email,
+        google_user_email: payerCreator.google_user_email,
         blocked_reason: createSoftDeletedBlockedReason(),
       })
-      .where(eq(kilocode_users.id, grantCreator.id));
+      .where(eq(kilocode_users.id, payerCreator.id));
     await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
       connector: { kind: 'gone' },
     });
@@ -808,10 +911,10 @@ describe('Claude billing grants', () => {
       const organizationSql = dialect.sqlToQuery(execute.mock.calls[1][0] as SQL).sql;
       expect(personalSql).not.toContain('kilocode_users AS connector_user');
       expect(organizationSql).toContain(
-        'ON connector_user.id = claude_billing_connection_grants.created_by'
-      );
-      expect(organizationSql).toContain(
         'ON connector_user.id = claude_billing_connections.created_by'
+      );
+      expect(organizationSql).not.toContain(
+        'ON connector_user.id = claude_billing_connection_grants.created_by'
       );
     } finally {
       execute.mockRestore();

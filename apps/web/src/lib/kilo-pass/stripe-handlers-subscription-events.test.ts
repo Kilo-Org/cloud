@@ -4,15 +4,25 @@ import { db, pool, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilo_pass_audit_log,
   kilo_pass_pause_events,
+  kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
-import { KiloPassAuditLogResult } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KiloPassAuditLogResult,
+  KiloPassScheduledChangeStatus,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassAuditLogAction } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, sql } from 'drizzle-orm';
+import crypto from 'crypto';
 import type Stripe from 'stripe';
+import {
+  ensureKiloPassStripePriceIdEnv,
+  kiloPassMetadata,
+  makeStripeSubscription,
+} from '@/lib/kilo-pass/stripe-test-helpers';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockStripeSubscriptionsRetrieve = jest.fn<any>();
@@ -24,55 +34,6 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   };
   return { getStripeClient: async () => client };
 });
-
-function ensureKiloPassStripePriceIdEnv(): void {
-  // These env vars are required at module-load time by [`getKnownStripePriceIdsForKiloPass()`](src/lib/kilo-pass/stripe-price-ids.server.ts:24).
-  // If the host env already provides them, don't overwrite.
-  const env = process.env;
-
-  env.STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_19_monthly';
-  env.STRIPE_KILO_PASS_TIER_19_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_19_yearly';
-  env.STRIPE_KILO_PASS_TIER_49_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_49_monthly';
-  env.STRIPE_KILO_PASS_TIER_49_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_49_yearly';
-  env.STRIPE_KILO_PASS_TIER_199_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_199_monthly';
-  env.STRIPE_KILO_PASS_TIER_199_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_199_yearly';
-}
-
-function kiloPassMetadata(params: {
-  kiloUserId: string;
-  tier: KiloPassTier;
-  cadence: KiloPassCadence;
-}): Stripe.Metadata {
-  return {
-    type: 'kilo-pass',
-    kiloUserId: params.kiloUserId,
-    tier: params.tier,
-    cadence: params.cadence,
-  };
-}
-
-function makeStripeSubscription(params: {
-  id: string;
-  start_date_seconds: number;
-  metadata: Stripe.Metadata;
-  status: Stripe.Subscription.Status;
-  cancel_at_period_end?: boolean;
-  ended_at_seconds?: number | null;
-  canceled_at_seconds?: number | null;
-}): Stripe.Subscription {
-  return {
-    id: params.id,
-    object: 'subscription',
-    start_date: params.start_date_seconds,
-    metadata: params.metadata,
-    status: params.status,
-    cancel_at_period_end: params.cancel_at_period_end ?? false,
-    ended_at: params.ended_at_seconds ?? null,
-    canceled_at: params.canceled_at_seconds ?? null,
-    items: { object: 'list', data: [], has_more: false, url: '/v1/subscription_items' },
-    // Everything else is irrelevant for our handler.
-  } as unknown as Stripe.Subscription;
-}
 
 function toIso(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -268,6 +229,83 @@ describe('handleKiloPassSubscriptionEvent', () => {
     expect(updated?.status).toBe('canceled');
     expect(toIso(updated?.ended_at)).toBe(new Date(endedAtSeconds * 1000).toISOString());
     expect(updated?.current_streak_months).toBe(0);
+  });
+
+  test('ended subscription soft-deletes any active scheduled change', async () => {
+    const { handleKiloPassSubscriptionEvent } =
+      await import('@/lib/kilo-pass/stripe-handlers-subscription-events');
+
+    const user = await insertTestUser();
+    const stripeSubId = `sub_ended_schedule_${Math.random()}`;
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      provider_subscription_id: stripeSubId,
+      stripe_subscription_id: stripeSubId,
+      tier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+      cancel_at_period_end: false,
+      started_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+      ended_at: null,
+      current_streak_months: 7,
+    });
+    const scheduledChangeId = crypto.randomUUID();
+    await db.insert(kilo_pass_scheduled_changes).values({
+      id: scheduledChangeId,
+      kilo_user_id: user.id,
+      stripe_subscription_id: stripeSubId,
+      from_tier: KiloPassTier.Tier49,
+      from_cadence: KiloPassCadence.Monthly,
+      to_tier: KiloPassTier.Tier199,
+      to_cadence: KiloPassCadence.Yearly,
+      stripe_schedule_id: `sched_ended_${Math.random()}`,
+      effective_at: '2099-02-01T00:00:00.000Z',
+      status: KiloPassScheduledChangeStatus.Active,
+    });
+
+    const activeSubscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: 1_767_225_600,
+      status: 'active',
+      metadata: kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      }),
+    });
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_active_schedule_${Math.random()}`,
+      eventType: 'customer.subscription.updated',
+      subscription: activeSubscription,
+    });
+
+    const beforeEnd = await db.query.kilo_pass_scheduled_changes.findFirst({
+      where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+    });
+    expect(beforeEnd?.status).toBe(KiloPassScheduledChangeStatus.Active);
+    expect(beforeEnd?.deleted_at).toBeNull();
+
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_schedule_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription: makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: 1_767_225_600,
+        status: 'canceled',
+        ended_at_seconds: 1_767_311_000,
+        metadata: kiloPassMetadata({
+          kiloUserId: user.id,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Monthly,
+        }),
+      }),
+    });
+
+    const afterEnd = await db.query.kilo_pass_scheduled_changes.findFirst({
+      where: eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+    });
+    expect(afterEnd?.status).toBe(KiloPassScheduledChangeStatus.Canceled);
+    expect(afterEnd?.deleted_at).not.toBeNull();
   });
 
   test('ended subscription: falls back to canceled_at and, when missing, uses current time', async () => {

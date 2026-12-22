@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { eq, sql } from 'drizzle-orm';
+import { mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import { kilocode_users, microdollar_usage } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -27,17 +28,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         .where(eq(kilocode_users.id, user.id))
         .returning({ id: kilocode_users.id });
       if (!updatedUser) throw new Error('Development fixture user no longer exists');
-      await tx.insert(microdollar_usage).values({
-        kilo_user_id: user.id,
-        cost,
-        provider: 'dev-tools',
-        model: 'manual-consumption',
-        requested_model: 'manual-consumption',
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_write_tokens: 0,
-        cache_hit_tokens: 0,
-      });
+      const [usage] = await tx
+        .insert(microdollar_usage)
+        .values({
+          kilo_user_id: user.id,
+          cost,
+          provider: 'dev-tools',
+          model: 'manual-consumption',
+          requested_model: 'manual-consumption',
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+        })
+        .returning({ id: microdollar_usage.id });
+      await mirrorInsertedUsage(tx, [usage.id]);
     });
     return NextResponse.json({ success: true });
   } catch (error) {

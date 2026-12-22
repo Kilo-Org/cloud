@@ -1,8 +1,15 @@
+import {
+  dedupeCustomModeOptions as dedupeCustomModeOptionsShared,
+  ensureSelectedCustomModeOption,
+  isBuiltinAgentMode,
+  normalizeLegacyAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { SessionConfig, ResumeConfig, AgentMode } from './types';
 
 // Re-export AgentMode for backwards compatibility
 export type { AgentMode };
+export { isBuiltinAgentMode };
 
 type ResumeConfigInput = {
   mode: string;
@@ -111,9 +118,7 @@ export function isValidSessionConfig(config: SessionConfig | null): config is Se
  * non-empty slug passes through unchanged.
  */
 export function normalizeAlias(mode: string | null | undefined): string {
-  if (mode === 'build') return 'code';
-  if (mode === 'architect') return 'plan';
-  return mode ?? '';
+  return normalizeLegacyAgentMode(mode);
 }
 
 /**
@@ -123,20 +128,6 @@ export function normalizeAlias(mode: string | null | undefined): string {
  */
 export function modeControlValue(mode: string | null | undefined): string | undefined {
   return normalizeAlias(mode) || undefined;
-}
-
-/** The five built-in agent mode slugs. */
-const BUILTIN_MODE_SET: ReadonlySet<string> = new Set([
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-]);
-
-/** True when `value` is one of the five built-in slugs. */
-export function isBuiltinAgentMode(value: string): boolean {
-  return BUILTIN_MODE_SET.has(value);
 }
 
 /** One custom-mode row in the mode picker. */
@@ -151,16 +142,7 @@ export type CustomModeOption = {
  * value (first occurrence wins).
  */
 export function dedupeCustomModeOptions(options: CustomModeOption[]): CustomModeOption[] {
-  const seen = new Set<string>();
-  const result: CustomModeOption[] = [];
-  for (const option of options) {
-    if (option.value === '' || isBuiltinAgentMode(option.value) || seen.has(option.value)) {
-      continue;
-    }
-    seen.add(option.value);
-    result.push(option);
-  }
-  return result;
+  return dedupeCustomModeOptionsShared(options);
 }
 
 /**
@@ -171,10 +153,11 @@ export function ensureSelectedCustomOption(
   custom: CustomModeOption[],
   selected: string
 ): CustomModeOption[] {
-  if (!selected || isBuiltinAgentMode(selected) || custom.some(o => o.value === selected)) {
-    return custom;
-  }
-  return [...custom, { value: selected, label: selected, description: '' }];
+  return ensureSelectedCustomModeOption(custom, selected, value => ({
+    value,
+    label: value,
+    description: '',
+  }));
 }
 
 export type SendSelection = {

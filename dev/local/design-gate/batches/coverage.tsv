@@ -319,6 +319,34 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (app)/share-gate.tsx	(app)/share-gate	route	ios	none	n/a	none	none	T2-G18 kiloapp:///(app)/share-gate?shareId=not-a-seeded-share	none	none	n/a
 (app)/shared/[token].tsx	(app)/shared/[token]	route	android	none	n/a	S:app:mobile-shared-transcript	none	L:kiloapp:///shared/dead-token	n/a	none	S:app:mobile-shared-transcript
 (app)/shared/[token].tsx	(app)/shared/[token]	route	ios	none	n/a	S:app:mobile-shared-transcript	none	L:kiloapp:///shared/dead-token	n/a	none	S:app:mobile-shared-transcript
+(app)/ssh/backup/export.tsx	(app)/ssh/backup/export	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/backup/export.tsx	(app)/ssh/backup/export	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/backup/import.tsx	(app)/ssh/backup/import	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/backup/import.tsx	(app)/ssh/backup/import	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/host/[host-id].tsx	(app)/ssh/host/[host-id]	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/host/[host-id].tsx	(app)/ssh/host/[host-id]	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/host/new.tsx	(app)/ssh/host/new	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/host/new.tsx	(app)/ssh/host/new	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/import.tsx	(app)/ssh/import	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/import.tsx	(app)/ssh/import	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/index.tsx	(app)/ssh	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/index.tsx	(app)/ssh	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/key/import.tsx	(app)/ssh/key/import	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/key/import.tsx	(app)/ssh/key/import	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/key/new.tsx	(app)/ssh/key/new	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/key/new.tsx	(app)/ssh/key/new	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/known-hosts.tsx	(app)/ssh/known-hosts	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/known-hosts.tsx	(app)/ssh/known-hosts	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/prompt/[session-id].tsx	(app)/ssh/prompt/[session-id]	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/prompt/[session-id].tsx	(app)/ssh/prompt/[session-id]	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/sandbox/[session-id].tsx	(app)/ssh/sandbox/[session-id]	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/sandbox/[session-id].tsx	(app)/ssh/sandbox/[session-id]	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/session/[session-id]/files.tsx	(app)/ssh/session/[session-id]/files	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/session/[session-id]/files.tsx	(app)/ssh/session/[session-id]/files	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/session/[session-id]/index.tsx	(app)/ssh/session/[session-id]	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/session/[session-id]/index.tsx	(app)/ssh/session/[session-id]	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/snippets.tsx	(app)/ssh/snippets	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/snippets.tsx	(app)/ssh/snippets	route	ios	none	none	none	none	none	none	none	none
 (app)/system-search-unresolved-fixture.tsx	(app)/system-search-unresolved-fixture	dev-fixture	android	n/a	n/a	T2-G10b kiloapp:///dev/system-search-unresolved-fixture	n/a	n/a	n/a	n/a	none
 (app)/system-search-unresolved-fixture.tsx	(app)/system-search-unresolved-fixture	dev-fixture	ios	n/a	n/a	T2-G10b kiloapp:///dev/system-search-unresolved-fixture	n/a	n/a	n/a	n/a	none
 (app)/todos/[list-id].tsx	(app)/todos/[list-id]	route	android	none	none	none	none	T2-G02 kiloapp:///(app)/todos/not-a-seeded-list	n/a	none	none
@@ -377,6 +405,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/settings-confirm-fixture.tsx	(auth)/settings-confirm-fixture	dev-fixture	ios	n/a	n/a	F:dev/settings-confirm-fixture	n/a	n/a	n/a	n/a	n/a
 (auth)/transcript-style-fixture.tsx	(auth)/transcript-style-fixture	dev-fixture	android	n/a	n/a	T2-auth01a kiloapp:///(auth)/transcript-style-fixture	n/a	n/a	n/a	n/a	B:T2-auth01a
 (auth)/transcript-style-fixture.tsx	(auth)/transcript-style-fixture	dev-fixture	ios	n/a	n/a	T2-auth01a kiloapp:///(auth)/transcript-style-fixture	n/a	n/a	n/a	n/a	B:T2-auth01a
+(auth)/usage-filters-fixture.tsx	(auth)/usage-filters-fixture	dev-fixture	android	F:dev/usage-filters-fixture/sheet-loading	F:dev/usage-filters-fixture/sheet-empty	F:dev/usage-filters-fixture/filtered ; F:dev/usage-filters-fixture/sheet-happy	F:dev/usage-filters-fixture/sheet-error	n/a: no terminal branch	n/a: no permission read	n/a	none
+(auth)/usage-filters-fixture.tsx	(auth)/usage-filters-fixture	dev-fixture	ios	F:dev/usage-filters-fixture/sheet-loading	F:dev/usage-filters-fixture/sheet-empty	F:dev/usage-filters-fixture/filtered ; F:dev/usage-filters-fixture/sheet-happy	F:dev/usage-filters-fixture/sheet-error	n/a: no terminal branch	n/a: no permission read	n/a	none
 button-label-fixture.tsx	button-label-fixture	dev-fixture	android	n/a	n/a	T2-G01 kiloapp:///button-label-fixture	n/a	n/a	n/a	n/a	none
 button-label-fixture.tsx	button-label-fixture	dev-fixture	ios	n/a	n/a	T2-G01 kiloapp:///button-label-fixture	n/a	n/a	n/a	n/a	none
 force-update.tsx	force-update	route	android	n/a: static gate screen	n/a	none	n/a	n/a: it *is* the terminal state	n/a	n/a	n/a

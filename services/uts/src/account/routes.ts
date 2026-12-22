@@ -37,6 +37,7 @@ import {
   credentialInvalid,
   credentialMissing,
   dependencyUnavailable,
+  dpopCredentialInvalid,
   insufficientScope,
   methodNotAllowed,
 } from './responses';
@@ -394,7 +395,7 @@ function createRateLimited(description: string): Response {
 const UNPUBLISHED_RETRY_SECONDS = 2;
 
 /**
- * The answer to a PAT or bot key revoke. A revoke publishes the feed entry its statement wrote, as
+ * The answer to a credential revoke. A revoke publishes the feed entry its statement wrote, as
  * `/revoke` does (design 5.6): it answers 204 once one feed object confirms, and 503 when neither
  * does; the revocation stands, the backfill adds the entry, and the retry finds it revoked.
  */
@@ -564,6 +565,11 @@ async function botKeyRoute(
         }
         if (result.outcome === 'org_sso_required') return orgSsoRequired();
         if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        if (result.outcome === 'rate_limited') {
+          return createRateLimited(
+            `the organization got ${UTS_CREDENTIAL_CREATES_PER_HOUR} OIDC trust policies in the last hour`
+          );
+        }
         return notOrgAdmin();
       }
       notify(deps, {
@@ -592,35 +598,14 @@ async function botKeyRoute(
     }
     case 'oidc_policy': {
       if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-      const outcome = await deps.account(store =>
+      const result = await deps.account(store =>
         store.revokeOidcPolicy({
           ...session,
           environment: deps.config.environment,
           policyId: route.policyId,
         })
       );
-      if (outcome === 'revoked') {
-        // Best-effort immediate publish of the `grant` sid revocation entry; the row is already
-        // committed in `uts.revocations`, so backfill covers any transient publish failure.
-        const nowMs = Date.now();
-        await deps
-          .publish([
-            {
-              kind: 'grant',
-              id: route.policyId,
-              revokedAt: nowMs,
-              expiresAt: nowMs + 20 * 60 * 1000,
-              revokedBefore: null,
-            },
-          ])
-          .catch(() => undefined);
-        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
-      }
-      if (outcome === 'invalid_session') return invalidSession(deps.config);
-      if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
-      if (outcome === 'org_sso_required') return orgSsoRequired();
-      if (outcome === 'unavailable') return dependencyUnavailable(2);
-      return notOrgAdmin();
+      return await revokeResponse(result, deps);
     }
   }
 }
@@ -642,13 +627,20 @@ export async function handleAccountRequest(
     scope,
     deps.config,
     deps.keys,
-    deps.nowSeconds()
+    deps.nowSeconds(),
+    {
+      proof: request.headers.get('DPoP'),
+      method: request.method,
+      url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
+    }
   );
   switch (bearer.status) {
     case 'missing':
       return credentialMissing(deps.config);
     case 'invalid':
       return credentialInvalid(deps.config, 'the access token is not valid for this route');
+    case 'invalid_dpop':
+      return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
     case 'client_not_allowed':
       return accountError('access_denied', 403, 'this client may not use this route');
     case 'insufficient_scope':

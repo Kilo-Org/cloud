@@ -2,8 +2,8 @@ import type { DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import { count, sql } from 'drizzle-orm';
 
-// Reports return only the domains with matching users, ordered by count, so the
-// payload stays small for a large configured list.
+// Reports emit one row for every configured domain, including entries with zero
+// blocked users, sorted by count and then capped to this many rows.
 export const BLACKLIST_STATS_ROW_LIMIT = 200;
 
 export type EmailHostCount = {

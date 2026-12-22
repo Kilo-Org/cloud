@@ -8,6 +8,7 @@ import {
   SecretKeySchema,
   type SecretChangeRequestView,
 } from '@kilocode/sts-contracts';
+import { ADMIN_SECRETS_PATH, ADMIN_SECRETS_PRODUCTION_PATH } from '@kilocode/uts-contracts';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -17,6 +18,10 @@ import { Input } from '@/components/ui/input';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 import {
   hasEdgeWhitespace,
   isWhitespaceOnlySecret,
@@ -52,10 +57,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
 }
 
-const STEP_UP_REQUIRED = 'uts_step_up_required';
-
 function isStepUpRequired(error: unknown): boolean {
-  return errorMessage(error) === STEP_UP_REQUIRED;
+  return errorMessage(error) === STEP_UP_REQUIRED_ERROR;
 }
 
 /**
@@ -91,8 +94,8 @@ const LIST_REQUESTS_INFINITE_QUERY_KEY = ['admin', 'secrets', 'listRequests', 'i
  * STS sees the nonce, so the nonce can still redeem this tab's genuine confirmation.
  */
 const NONCE_KEEPING_ERRORS: ReadonlySet<string> = new Set([
-  'approval_confirmation_expired',
-  STEP_UP_REQUIRED,
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
 ]);
 
 /** The tab named by `?tab=production`; every other value (or its absence) means DEV. */
@@ -133,7 +136,7 @@ export default function AdminSecretsPage() {
       },
       onError: error => {
         const message = errorMessage(error);
-        if (message === 'approval_confirmation_expired') {
+        if (message === APPROVAL_CONFIRMATION_EXPIRED_ERROR) {
           toast.error('Approval confirmation expired or already used. Start the approval again.');
           return;
         }
@@ -150,7 +153,7 @@ export default function AdminSecretsPage() {
       },
       onError: error => {
         const message = errorMessage(error);
-        if (message === 'approval_confirmation_expired') {
+        if (message === APPROVAL_CONFIRMATION_EXPIRED_ERROR) {
           toast.error('Rejection confirmation expired or already used. Start the rejection again.');
           return;
         }
@@ -297,7 +300,7 @@ export default function AdminSecretsPage() {
               forceSignInAgain={reauthFromReturn}
               verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
-                tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
+                tab === 'production' ? ADMIN_SECRETS_PRODUCTION_PATH : ADMIN_SECRETS_PATH
               }
             />
           </div>
@@ -963,7 +966,7 @@ function ProdTab({
         const message = errorMessage(error);
         if (isStepUpRequired(error)) onReauthRequired();
         const keepsActive =
-          message === 'uts_step_up_required' ||
+          message === STEP_UP_REQUIRED_ERROR ||
           message === 'not_requester' ||
           message === 'identity_rejected' ||
           message === 'invalid_request' ||
@@ -999,7 +1002,7 @@ function ProdTab({
         const keepsForm =
           message === 'reference_not_allowed' ||
           message === 'slot_invalid' ||
-          message === 'uts_step_up_required' ||
+          message === STEP_UP_REQUIRED_ERROR ||
           message === 'not_requester' ||
           message === 'identity_rejected' ||
           message === 'invalid_request' ||
@@ -1177,7 +1180,7 @@ function ProdTab({
           validate.isLoading || validate.isFetching ? (
             <p>Checking production policy…</p>
           ) : validate.isError ? (
-            errorMessage(validate.error) === 'uts_step_up_required' ? (
+            errorMessage(validate.error) === STEP_UP_REQUIRED_ERROR ? (
               <p role="alert" className="text-amber-900">
                 Policy check needs a fresh Kilo sign-in — use the sign-in prompt at the top of this
                 page, then retry the check.

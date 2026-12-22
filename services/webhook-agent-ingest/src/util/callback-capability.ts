@@ -1,14 +1,16 @@
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { CALLBACK_CAPABILITY_PATTERN } from '@kilocode/worker-utils';
 
-/** A random per-request proof for binding delivery. Only its hash lives in the receiver row. */
-export const CALLBACK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
+export {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from '@kilocode/worker-utils';
 
 /** Binding capabilities expire after seven days. Expiry is not a drain signal. */
 export const CALLBACK_CAPABILITY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const CAPABILITY_BYTES = 32;
-/** base64url of 32 bytes, unpadded. */
-const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 function base64url(bytes: Uint8Array): string {
   let binary = '';
@@ -37,6 +39,6 @@ export async function issueCallbackCapability(
 
 /** The hash of a well-formed presented value, or null for a missing or malformed one. */
 export async function presentedCapabilityHash(value: string | undefined): Promise<string | null> {
-  if (value === undefined || !CAPABILITY_PATTERN.test(value)) return null;
+  if (value === undefined || !CALLBACK_CAPABILITY_PATTERN.test(value)) return null;
   return hashCallbackCapability(value);
 }

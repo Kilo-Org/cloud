@@ -2,6 +2,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
+import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedExpiry } from '../revocation/entries';
 import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
 
@@ -28,6 +29,23 @@ export async function recordThirdPartyFamilyRevocations(
     FROM ${family}
     WHERE ${family.id} = ANY(${sql.param(ids)}::uuid[]) AND ${thirdPartyFamilyFeedEligible(tx)}
     ON CONFLICT (kind, subject_id) DO NOTHING`);
+}
+
+/**
+ * Inserts previously deferred `third_party_family` feed-eligible ids collected via `feedOut` into
+ * `uts.revocations` after all table row locks (including `browser_sessions`) have been acquired.
+ */
+export async function flushThirdPartyFamilyFeedEntries(
+  tx: UtsDb,
+  ids: readonly string[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'third_party_family'::uts.revocation_kind, id, ${grantFeedExpiry}
+    FROM unnest(${sql.param(ids)}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING
+  `);
 }
 
 type RevokeReason = NonNullable<typeof refreshGrants.$inferSelect.revokeReason>;
@@ -211,6 +229,11 @@ export async function revokeThirdPartyFamilies(
   if (feedMode === 'credential') {
     // Update first so an in-flight redemption that held a family lock is visible to this read.
     await recordThirdPartyFamilyRevocations(tx, ids, feedOut);
+    // Atomically enqueue durable OP Back-Channel Logout notifications for every revoked OIDC
+    // family whose client publishes a valid `backchannel_logout_uri`.
+    if (ids.length > 0) {
+      await enqueueBackchannelLogoutsForFamilies(tx, ids);
+    }
   } else if (feedOut) {
     feedOut.push(...ids);
   } else if (ids.length > 0) {

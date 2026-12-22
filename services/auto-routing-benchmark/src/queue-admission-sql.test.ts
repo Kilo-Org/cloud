@@ -14,7 +14,11 @@ import {
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { saveBenchmarkConfig } from './config';
 import { DECIDER_CASES } from './datasets/decider-cases';
-import { insertRun as insertRunRow, MAX_RUNNING_RUNS_PER_QUEUE } from './db';
+import {
+  insertRun as insertRunRow,
+  MAX_RUNNING_RUNS_PER_QUEUE,
+  queueRunAdmissionBlocked,
+} from './db';
 import { ACTIVE_MEASUREMENT_REVISION, MEASUREMENT_REVISION } from './measurement-revision';
 import {
   QueueRunNotAdmittedError,
@@ -59,6 +63,19 @@ function holdingRunInsert(
     exec: (query: string) => db.exec(query),
   } as D1Database;
 }
+
+describe('shared queue admission rule', () => {
+  it('blocks on a starting run or at the active-run limit, and admits below it', () => {
+    expect(queueRunAdmissionBlocked({ activeRuns: 0, startingRunId: null })).toBe(false);
+    expect(
+      queueRunAdmissionBlocked({ activeRuns: MAX_RUNNING_RUNS_PER_QUEUE - 1, startingRunId: null })
+    ).toBe(false);
+    expect(
+      queueRunAdmissionBlocked({ activeRuns: MAX_RUNNING_RUNS_PER_QUEUE, startingRunId: null })
+    ).toBe(true);
+    expect(queueRunAdmissionBlocked({ activeRuns: 1, startingRunId: 'starting-run' })).toBe(true);
+  });
+});
 
 describe('decider queue admission (production migrations and real SQLite)', () => {
   let sqlite: DatabaseSync;

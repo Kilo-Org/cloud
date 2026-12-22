@@ -20,6 +20,13 @@ export async function GET(request: Request) {
       drainWebAuthorityHold(undefined, softDeleteUser),
     ]);
     const publish = process.env.UTS_WEB_AUTHORITY_HEARTBEAT === 'on';
+    // A committed recovery-required hold settles global readiness (the readiness
+    // query treats it as settled); only its own subject stays quarantined.
+    const holdsSettled =
+      holds === 'idle' ||
+      holds === 'committed' ||
+      holds === 'aborted' ||
+      holds === 'recovery_required';
     const ready =
       publish &&
       webAuthorityHoldEnabled() &&
@@ -27,7 +34,7 @@ export async function GET(request: Request) {
       counts.dead === 0 &&
       counts.retry === 0 &&
       counts.expired === 0 &&
-      (holds === 'idle' || holds === 'committed' || holds === 'aborted') &&
+      holdsSettled &&
       (await renewWebAuthorityReadiness(request.signal));
     const result = {
       ...counts,

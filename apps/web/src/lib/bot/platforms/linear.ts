@@ -197,6 +197,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
     // `identity.userId` as the Linear user to link) cannot be used safely.
     // We bounce through a Linear OAuth identity-proof round-trip instead.
     usesGenericLinkAccountRoute: false,
+    postsLinkPromptToThread: true,
 
     async getIdentity({ message }) {
       const raw = getLinearRaw(message);

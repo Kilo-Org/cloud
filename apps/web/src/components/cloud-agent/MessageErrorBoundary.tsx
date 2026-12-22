@@ -1,6 +1,7 @@
 'use client';
 
 import { Component, type ReactNode } from 'react';
+import { captureBrowserException } from '@/lib/observability/sentry-browser';
 
 interface Props {
   children: ReactNode;
@@ -23,6 +24,7 @@ export class MessageErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, errorInfo: unknown) {
+    captureBrowserException(error);
     console.error('[MessageErrorBoundary] Error rendering message:', error, errorInfo);
   }
 

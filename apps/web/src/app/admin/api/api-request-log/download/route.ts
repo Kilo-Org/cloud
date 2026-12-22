@@ -65,6 +65,9 @@ async function loadBlob(row: Row): Promise<LoadedBlob> {
       files: [
         { kind: 'request', value: JSON.stringify(blob.request) },
         { kind: 'response', value: blob.response },
+        ...(blob.response_truncated
+          ? [{ kind: 'capture', value: JSON.stringify({ response_truncated: true }) }]
+          : []),
         ...(blob.enkrypt?.length ? [{ kind: 'enkrypt', value: JSON.stringify(blob.enkrypt) }] : []),
         ...(blob.error ? [{ kind: 'error', value: JSON.stringify(blob.error) }] : []),
       ],

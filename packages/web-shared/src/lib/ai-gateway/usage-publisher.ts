@@ -38,9 +38,8 @@ export const USAGE_ENQUEUE_RETRY_TIMEOUT_MS = 5_000;
  */
 export const USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS = 20_000;
 /**
- * Four full windows plus maximum backoff take under 38.5 s, so a lost first send still gets
- * three full 5 s retries. The budget only shortens or skips an attempt when runtime scheduling
- * delays the loop.
+ * The total budget includes STS reads, backoff and scheduling delays. An attempt
+ * can be shortened or skipped even if its HTTP timeout would fit in isolation.
  */
 export const USAGE_ENQUEUE_RETRY_BUDGET_MS = 40_000;
 const RETRY_BASE_DELAY_MS = 500;
@@ -77,7 +76,10 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `publisher_not_configured` means nothing was attempted: no publisher URL or secret is set, or
  * its STS destination is invalid. It is an operator error rather than a
  * transport failure.
- *
+ */
+export const PUBLISHER_NOT_CONFIGURED_REASON = 'publisher_not_configured';
+
+/**
  * `not_sent` (production STS only) means STS denied the token or gave none within
  * the first-token window (see `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS`), and no request was launched: the
  * event cannot be queued, so a direct write cannot duplicate it. Once any request was launched, a
@@ -141,7 +143,7 @@ type AttemptDiagnostic = {
   reason: string | null;
   durationMs: number;
   timeoutMs: number;
-  /** Null for single-attempt calls, which have no overall budget. */
+  /** Reported only in retry mode. */
   remainingBudgetMs: number | null;
   startOffsetMs: number;
   priorBackoff: { plannedMs: number; elapsedMs: number } | null;
@@ -311,8 +313,7 @@ type UsagePublishTokenReader = typeof usagePublishToken;
 /**
  * Loads the STS token reader, and with it the token client, the Vercel OIDC exchange and the STS
  * contracts, only for an STS publication, within `budgetMs` of the token window: null when it fails
- * or is not loaded in time. No promise outlives the publication; the module itself is cached by the
- * runtime once loaded.
+ * or is not loaded in time. The timeout bounds the wait, not the import itself.
  */
 async function loadUsagePublishToken(budgetMs: number): Promise<UsagePublishTokenReader | null> {
   const loaded = import('@kilocode/web-shared/lib/ai-gateway/usage-publish-token').then(
@@ -374,9 +375,9 @@ async function publishToUsageIngest(
     credential = await publisherCredential(path);
   } catch {
     // No request was launched, so the caller may take its existing local accounting path.
-    return reportUnavailable(identity, 'publisher_not_configured');
+    return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
   }
-  if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
+  if (!credential) return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
 
   let body: string;
   try {

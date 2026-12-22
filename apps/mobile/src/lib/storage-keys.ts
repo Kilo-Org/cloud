@@ -7,16 +7,20 @@
  */
 
 export const AUTH_TOKEN_KEY = 'auth-token';
+/**
+ * The one canonical organization-selection key. Holds a plain organization id,
+ * the reserved Personal sentinel (`organization-selection-value.ts`), or is
+ * absent for "not chosen yet". Account-scoped selection state: deleted with the
+ * rest of the account metadata on sign-out and on a direct account switch, so
+ * the next account on the device resolves its own default instead of inheriting
+ * this choice.
+ */
 export const ORGANIZATION_STORAGE_KEY = 'selected-organization';
 /**
- * Settled "Personal was chosen" marker, beside `ORGANIZATION_STORAGE_KEY`.
- * That key keeps deleting on a Personal choice because every other reader
- * treats a stored value as an organization id; this marker tells an explicit
- * Personal choice apart from an absent key ("not chosen yet"), which the
- * organization-context default rule resolves from the organization list.
- * Account-scoped selection state: deleted with the rest of the account
- * metadata on sign-out and on a direct account switch, so the next account on
- * the device resolves its own default instead of inheriting this choice.
+ * Legacy "Personal was chosen" marker from before the tri-state moved into
+ * `ORGANIZATION_STORAGE_KEY`. Read only when the canonical key is absent, and
+ * removed by the next selection write or clear; kept so existing installations
+ * keep their chosen Personal selection across the upgrade.
  */
 export const ORGANIZATION_PERSONAL_STORAGE_KEY = 'selected-organization-personal';
 /** Filter record for the session history page. */
@@ -80,6 +84,8 @@ export const TRUSTED_IMAGE_HOSTS_KEY = 'trusted-image-hosts';
 export const PR_REVIEW_FOOTER_KEY = 'pr-review-footer-enabled';
 /** Group consecutive tool calls on the session page into one condensed row. */
 export const CONDENSE_TOOL_CALLS_KEY = 'condense-tool-calls';
+/** Point size the SSH terminal renders at, last set by a pinch. */
+export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */

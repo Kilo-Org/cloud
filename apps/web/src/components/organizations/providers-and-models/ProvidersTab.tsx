@@ -7,10 +7,11 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
 import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
 import { ProviderCountry } from './ProviderCountry';
+import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
-  ByokOnlyTag,
+  RouteRequirements,
   ProviderPolicyTags,
   ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
@@ -92,12 +93,12 @@ export function ProvidersTab({
             : 'Grant models offered by enabled providers through this policy.'}
         </p>
         <p>
-          Badges and filters show provider defaults for no training and zero data retention (ZDR).
-          Policies can differ by model. ZDR can include retention for abuse monitoring or legal
-          obligations.
+          Badges and filters show protections shared by all models a provider offers, including
+          disabled models. Zero data retention (ZDR) allows exceptions for abuse monitoring and
+          legal obligations.
         </p>
         {filteredProviderRows.some(row => row.byokOnly) ? (
-          <p>BYOK only: {BYOK_ONLY_DESCRIPTION}</p>
+          <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
         ) : null}
       </div>
 
@@ -222,22 +223,15 @@ export function ProvidersTab({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-2">
-                            <div className="mt-0.5 h-5 w-5 shrink-0">
-                              {row.providerIconUrl ? (
-                                <img
-                                  src={row.providerIconUrl}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-5 w-5 object-contain"
-                                />
-                              ) : null}
+                            <div className="mt-0.5 size-5 shrink-0">
+                              <ProviderLogo provider={row} className="size-5" />
                             </div>
                             <div className="min-w-0">
                               <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 <div className="min-w-0 truncate text-sm font-medium">
                                   {row.providerDisplayName}
                                 </div>
-                                <ByokOnlyTag value={row.byokOnly} />
+                                <RouteRequirements byok={row.byokOnly} />
                                 <ProviderPolicyTags provider={row} />
                               </div>
                               <div className="text-muted-foreground mt-0.5 truncate text-xs">

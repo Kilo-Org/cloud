@@ -221,16 +221,47 @@ describe('UTS MCP route authority', () => {
       webBaseUrl,
       fetchImpl,
     };
-    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow('cannot call');
+    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow(
+      'scoped to your personal account; omit organization selectors'
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${otherOrganizationId}"; pass organizationId: "${otherOrganizationId}"`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, input: {} })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationId: "${organizationId}"`
+    );
+    await expect(
+      fetchCatalogCall({
+        row: {
+          ...row('usageAnalytics.resolveOrgUsers'),
+          inputSchema: { properties: { organizationIds: { type: 'array' } } },
+        },
+        auth: { ...auth, organizationId },
+        input: {},
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationIds: ["${organizationId}"]`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      'personal-account endpoint, but this connection is scoped to an organization'
+    );
+    await expect(
+      fetchCatalogCall({
+        row: row('activeSessions.list'),
+        auth: caller(exchange, false),
+        input: undefined,
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow('only holds catalog.read scope');
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
 
@@ -504,6 +535,42 @@ describe('authorization server switch', () => {
     expect(mcpAuthorizationRoute(request('/token'), env)).toBeNull();
   });
 
+  it('serves GET/HEAD/OPTIONS and rejects POST on UTS PRM with RFC 9728 resource_name and resource_documentation', async () => {
+    const env = { ...fixture };
+    const prmUrl = `http://localhost:8815${metadataPath}`;
+
+    const getRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'GET' }), env);
+    expect(getRes?.status).toBe(200);
+    expect(getRes?.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await getRes?.json()).toMatchObject({
+      resource: resource,
+      resource_name: 'Kilo MCP',
+      resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
+      bearer_methods_supported: ['header'],
+    });
+
+    const headRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'HEAD' }), env);
+    expect(headRes?.status).toBe(200);
+    expect(await headRes?.text()).toBe('');
+
+    const optRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'OPTIONS' }), env);
+    expect(optRes?.status).toBe(204);
+    expect(optRes?.headers.get('access-control-allow-methods')).toContain('GET');
+
+    const postRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'POST' }), env);
+    expect(postRes?.status).toBe(405);
+    expect(postRes?.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+    // End-to-end through worker.fetch (serve) to verify MCP POST-only CORS does not overwrite PRM CORS.
+    const livePreflight = await worker.fetch(
+      new Request(prmUrl, { method: 'OPTIONS' }),
+      env as unknown as Env,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
+    );
+    expect(livePreflight.status).toBe(204);
+    expect(livePreflight.headers.get('access-control-allow-methods')).toBe('GET, HEAD, OPTIONS');
+  });
+
   describe('worker dispatch', () => {
     const ctx = {
       waitUntil: () => {},
@@ -558,6 +625,8 @@ describe('authorization server switch', () => {
     if (metadata === null) throw new Error('Expected protected resource metadata');
     expect(await metadata.json()).toEqual({
       resource,
+      resource_name: 'Kilo MCP',
+      resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
       authorization_servers: ['http://localhost:8800'],
       scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
       bearer_methods_supported: ['header'],

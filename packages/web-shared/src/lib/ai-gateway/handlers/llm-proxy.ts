@@ -421,6 +421,7 @@ export async function handleLlmProxyRequest(
         client_request_id: headers.clientRequestId,
         session_id: headers.sessionId,
         vercel_request_id: headers.vercelRequestId,
+        ...(headers.traceContext && { traceId: headers.traceContext.traceId }),
       }
     );
   };
@@ -657,7 +658,7 @@ export async function handleLlmProxyRequest(
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
     promptInfo,
-    reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
+    reasoning_setting: extractReasoningSetting(requestBodyParsed.body, requestBodyParsed.kind),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
@@ -724,11 +725,14 @@ export async function handleLlmProxyRequest(
   const requestCostBalance = requestCostLimit !== null ? await balanceAndSettingsPromise : null;
   const anthropicUserProfile = await anthropicUserProfilePromise;
   if (
-    anthropicUserProfile?.create &&
-    !anthropicUserProfile.userProfileId &&
-    isAnthropicUserProfileRoute(route)
+    anthropicUserProfile &&
+    isAnthropicUserProfileRoute(route) &&
+    (anthropicUserProfile.userProfileId === null
+      ? anthropicUserProfile.create
+      : anthropicUserProfile.needsRepair)
   ) {
-    // This request goes out unattributed; later ones carry the stored profile.
+    // This request goes out unattributed or with the canonical root profile;
+    // later ones carry the stored and repaired profile.
     const { subject } = anthropicUserProfile;
     after(() =>
       ensureAnthropicUserProfile(subject, countryCode).then(
@@ -785,6 +789,7 @@ export async function handleLlmProxyRequest(
       method: request.method,
       signal: request.signal,
       vercelRequestId: headers.vercelRequestId,
+      ...(headers.traceContext ? { traceContext: headers.traceContext } : {}),
       dataRegion,
       anthropicUserProfileId: anthropicUserProfile?.userProfileId ?? null,
       costLimit:

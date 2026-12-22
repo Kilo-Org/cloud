@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const WEBSOCKET_PROTOCOL = 'kilo.events.v1';
+
 // ── Client → Server ────────────────────────────────────────────────
 
 export const MAX_CONTEXTS = 200;

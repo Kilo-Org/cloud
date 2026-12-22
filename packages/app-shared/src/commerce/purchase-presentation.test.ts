@@ -1,7 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
+import { STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import {
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  KILO_PASS_SUBSCRIPTION_STATUSES,
+  KILO_PASS_TIERS,
+  KiloPassTier,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
   isKiloPassSubscriptionEndedStatus,
@@ -9,6 +13,10 @@ import {
   resolvePurchasePresentation,
   type PurchasePresentationCta,
 } from './purchase-presentation';
+import {
+  KILO_PASS_TIER_CONFIG,
+  STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES,
+} from './index';
 
 describe('resolvePurchasePresentation', () => {
   it('marks iOS credits unavailable with no CTA', () => {
@@ -172,6 +180,11 @@ describe('mapKiloPassStatusToClass', () => {
 });
 
 describe('canonical commerce literals', () => {
+  it('derives Kilo Pass statuses from the canonical Stripe catalog', () => {
+    expect(KILO_PASS_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
+    expect(COMMERCE_STRIPE_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
+  });
+
   it('keeps the ended statuses exactly canceled, unpaid, and incomplete_expired', () => {
     expect(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES).toEqual([
       'canceled',
@@ -186,6 +199,25 @@ describe('canonical commerce literals', () => {
     expect(isKiloPassSubscriptionEndedStatus('paused')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('unknown-status')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('constructor')).toBe(false);
+  });
+
+  it('keeps the shared Kilo Pass tier catalog aligned with the canonical enum', () => {
+    expect(Object.keys(KILO_PASS_TIER_CONFIG)).toEqual(Object.values(KiloPassTier));
+    expect(KILO_PASS_TIER_CONFIG).toMatchObject({
+      tier_19: { monthlyPriceUsd: 19 },
+      tier_49: { monthlyPriceUsd: 49 },
+      tier_199: { monthlyPriceUsd: 199 },
+    });
+  });
+
+  it('keeps the Kilo Pass tier tuple derived from the canonical enum', () => {
+    expect(KILO_PASS_TIERS).toEqual(Object.values(KiloPassTier));
+    expect(KiloPassTier).toMatchObject({
+      Tier19: 'tier_19',
+      Tier49: 'tier_49',
+      Tier199: 'tier_199',
+    });
+    expect(KILO_PASS_TIERS).toEqual(['tier_19', 'tier_49', 'tier_199']);
   });
 
   it('exports the presentation reason and CTA action literals downstream schemas use', () => {

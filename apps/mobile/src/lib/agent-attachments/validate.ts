@@ -2,6 +2,7 @@ import {
   AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   AGENT_ATTACHMENT_EXTENSION_REGEX,
   AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  AGENT_ATTACHMENT_FALLBACK_MIME,
   AGENT_ATTACHMENT_MAX_BYTES,
   AGENT_ATTACHMENT_MAX_FILES,
   AGENT_ATTACHMENT_MIME_BY_EXTENSION,
@@ -60,7 +61,7 @@ export function mimeForExtension(extension: string): AgentAttachmentMime {
   // level (the const table alone would make `??` look unnecessary).
   const mimeByExtension: Readonly<Record<string, AgentAttachmentMime | undefined>> =
     AGENT_ATTACHMENT_MIME_BY_EXTENSION;
-  return mimeByExtension[extension] ?? 'application/octet-stream';
+  return mimeByExtension[extension] ?? AGENT_ATTACHMENT_FALLBACK_MIME;
 }
 
 /**

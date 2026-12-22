@@ -1,5 +1,9 @@
 import * as z from 'zod';
-import { getPrObservationSummary, prObservationSummarySchema } from './pr-observations';
+import {
+  getPrObservationSummary,
+  prObservationSummarySchema,
+  type PrObservationSummary,
+} from './pr-observations';
 
 /** GitHub owner (user or organization) names: alphanumerics and hyphens. */
 export const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9-]+$/;
@@ -16,18 +20,119 @@ export function isGitHubRepositoryName(value: string): boolean {
 }
 
 /**
+ * Canonical pull request states stored by the cache and shown by the web UI.
+ * `unknown` is the sentinel for a pending link or a missing stored state;
+ * unrecognized legacy values normalize to `closed` so they never masquerade as
+ * a pending open link.
+ */
+export const PULL_REQUEST_STATES = ['open', 'draft', 'merged', 'closed'] as const;
+export type PullRequestState = (typeof PULL_REQUEST_STATES)[number];
+export const PULL_REQUEST_SUMMARY_STATES = [...PULL_REQUEST_STATES, 'unknown'] as const;
+export type PullRequestSummaryState = (typeof PULL_REQUEST_SUMMARY_STATES)[number];
+
+export const REVIEW_DECISIONS = ['approved', 'changes_requested', 'review_required'] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+
+export const pullRequestSummaryStateSchema = z.enum(PULL_REQUEST_SUMMARY_STATES);
+export const reviewDecisionSchema = z.enum(REVIEW_DECISIONS);
+export const WORKSPACE_REVIEW_DECISIONS = ['none', ...REVIEW_DECISIONS] as const;
+export const workspaceReviewDecisionSchema = z.enum(WORKSPACE_REVIEW_DECISIONS);
+
+const PULL_REQUEST_SUMMARY_STATE_SET: ReadonlySet<string> = new Set(PULL_REQUEST_SUMMARY_STATES);
+const REVIEW_DECISION_SET: ReadonlySet<string> = new Set(REVIEW_DECISIONS);
+
+/**
+ * Normalize a stored PR state to one of the canonical states or `unknown`.
+ * Missing values stay `unknown`; unrecognized stored strings collapse to
+ * `closed`, matching how the badge and glanceable card treated legacy values.
+ */
+export function normalizePullRequestState(
+  value: string | null | undefined
+): PullRequestSummaryState {
+  if (value === null || value === undefined) return 'unknown';
+  return PULL_REQUEST_SUMMARY_STATE_SET.has(value) ? (value as PullRequestSummaryState) : 'closed';
+}
+
+/** Normalize a stored review decision, rejecting null and unrecognized values. */
+export function normalizeReviewDecision(value: string | null | undefined): ReviewDecision | null {
+  return value !== null && value !== undefined && REVIEW_DECISION_SET.has(value)
+    ? (value as ReviewDecision)
+    : null;
+}
+
+/** Map GitHub GraphQL's upper-case review decision to the canonical enum. */
+export function normalizeGitHubReviewDecision(
+  value: string | null | undefined
+): ReviewDecision | null {
+  switch (value) {
+    case 'APPROVED':
+      return 'approved';
+    case 'CHANGES_REQUESTED':
+      return 'changes_requested';
+    case 'REVIEW_REQUIRED':
+      return 'review_required';
+    default:
+      return null;
+  }
+}
+
+const PR_HEAD_SHA_PATTERN = /^[a-f\d]{40}$/i;
+
+/**
+ * Validate a stored PR head SHA. Malformed values are treated as absent so
+ * observations and summaries never claim a head they cannot identify.
+ */
+export function normalizePrHeadSha(value: string | null | undefined): string | null {
+  return typeof value === 'string' && PR_HEAD_SHA_PATTERN.test(value) ? value : null;
+}
+
+/** Parse a stored PR timestamp to UTC ISO, or null when it cannot be parsed. */
+function parsePrCacheTimestamp(value: string): string | null {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * Normalize a stored PR timestamp to UTC ISO. Unparseable values fall back to
+ * the Unix epoch so strict ISO consumers never receive the raw invalid string,
+ * while refresh logic still treats the value as stale.
+ */
+export function normalizePrCacheTimestamp(value: string): string {
+  return parsePrCacheTimestamp(value) ?? new Date(0).toISOString();
+}
+
+/** Normalize the stored review decision and its pending flag together. */
+export function normalizePrCacheReview(row: {
+  pr_review_decision: string | null | undefined;
+  review_decision_pending: boolean | null | undefined;
+}): { decision: ReviewDecision | null; pending: boolean } {
+  return {
+    decision: normalizeReviewDecision(row.pr_review_decision),
+    pending: row.review_decision_pending === true,
+  };
+}
+
+/** Summarize stored observations against the validated current head SHA. */
+export function summarizePrCacheObservations(
+  observations: unknown,
+  headSha: string | null | undefined
+): PrObservationSummary | null {
+  return getPrObservationSummary(observations, normalizePrHeadSha(headSha));
+}
+
+/**
  * Shared wire schema and formatters for a session's associated PR, used by
  * the web session router, the Cloud Agent Worker and the client SDK.
  */
 export const associatedPrSchema = z.object({
   url: z.string(),
   number: z.number(),
-  state: z.string(),
+  state: z.string().transform(normalizePullRequestState),
   title: z.string().nullable(),
   headSha: z.string().nullable(),
   observations: prObservationSummarySchema.nullable(),
   lastSyncedAt: z.string(),
-  reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
+  reviewDecision: z.string().nullable().transform(normalizeReviewDecision),
   // True when this PR's review decision has not landed yet: either the webhook
   // flagged the cache row for an async fetch, or the row is a pending partial
   // built without a cache row (true by default). Clients can poll the list
@@ -182,21 +287,23 @@ function formatCacheRow(
   ) {
     return null;
   }
-  const rd = cache.pr_review_decision;
-  const reviewDecision =
-    rd === 'approved' || rd === 'changes_requested' || rd === 'review_required' ? rd : null;
+  const lastSyncedAt = normalizeCacheTimestamp
+    ? parsePrCacheTimestamp(cache.pr_last_synced_at)
+    : cache.pr_last_synced_at;
+  if (lastSyncedAt === null) {
+    return null;
+  }
+  const review = normalizePrCacheReview(cache);
   return {
     url: cache.pr_url,
     number: cache.pr_number,
-    state: cache.pr_state,
+    state: normalizePullRequestState(cache.pr_state),
     title: cache.pr_title,
     headSha: cache.pr_head_sha,
-    observations: getPrObservationSummary(cache.pr_observations, cache.pr_head_sha),
-    lastSyncedAt: normalizeCacheTimestamp
-      ? new Date(cache.pr_last_synced_at).toISOString()
-      : cache.pr_last_synced_at,
-    reviewDecision,
-    reviewDecisionPending: cache.review_decision_pending === true,
+    observations: summarizePrCacheObservations(cache.pr_observations, cache.pr_head_sha),
+    lastSyncedAt,
+    reviewDecision: review.decision,
+    reviewDecisionPending: review.pending,
     platform,
     baseRef: cache.pr_base_ref ?? null,
     stackNumber: cache.stack_number ?? null,
@@ -226,9 +333,9 @@ function pendingPartialFromSession(
     title: null,
     headSha: null,
     observations: null,
-    lastSyncedAt: session.updated_at
-      ? new Date(session.updated_at).toISOString()
-      : new Date().toISOString(),
+    lastSyncedAt:
+      (session.updated_at ? parsePrCacheTimestamp(session.updated_at) : null) ??
+      new Date().toISOString(),
     reviewDecision: null,
     reviewDecisionPending,
     platform: session.platform ?? 'github',

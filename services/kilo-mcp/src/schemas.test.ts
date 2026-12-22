@@ -4,7 +4,9 @@ import {
   callArgsSchema,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_PATH_LENGTH,
   MAX_FEEDBACK_TEXT_LENGTH,
+  MAX_FEEDBACK_TOOL_LENGTH,
   searchArgsSchema,
   sendFeedbackArgsSchema,
   submitOtpArgsSchema,
@@ -22,14 +24,33 @@ describe('jsonRpcEnvelopeSchema', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('accepts a numeric id, a null id, and a missing id', () => {
-    expect(jsonRpcEnvelopeSchema.safeParse({ id: 7, method: 'ping' }).success).toBe(true);
-    expect(jsonRpcEnvelopeSchema.safeParse({ id: null, method: 'ping' }).success).toBe(true);
-    expect(jsonRpcEnvelopeSchema.safeParse({ method: 'ping' }).success).toBe(true);
+  it('accepts an integer id and a missing id (notification), and rejects null/float id or non-2.0 jsonrpc', () => {
+    expect(jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: 7, method: 'ping' }).success).toBe(
+      true
+    );
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', method: 'notifications/initialized' })
+        .success
+    ).toBe(true);
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: null, method: 'ping' }).success
+    ).toBe(false);
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: 1.5, method: 'ping' }).success
+    ).toBe(false);
+    expect(jsonRpcEnvelopeSchema.safeParse({ id: 7, method: 'ping' }).success).toBe(false);
+    expect(jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '1.0', id: 7, method: 'ping' }).success).toBe(
+      false
+    );
   });
 
   it('keeps unknown top-level fields', () => {
-    const parsed = jsonRpcEnvelopeSchema.safeParse({ method: 'ping', extra: true });
+    const parsed = jsonRpcEnvelopeSchema.safeParse({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      extra: true,
+    });
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data['extra']).toBe(true);
   });
@@ -252,5 +273,35 @@ describe('sendFeedbackArgsSchema', () => {
       false
     );
     expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', path: '' }).success).toBe(false);
+  });
+
+  it('enforces the shared tool and path length limits at the boundary', () => {
+    expect(MAX_FEEDBACK_TOOL_LENGTH).toBe(128);
+    expect(MAX_FEEDBACK_PATH_LENGTH).toBe(256);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: 'x'.repeat(MAX_FEEDBACK_TOOL_LENGTH),
+        path: 'x'.repeat(MAX_FEEDBACK_PATH_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: '😀'.repeat(MAX_FEEDBACK_TOOL_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        tool: 'x'.repeat(MAX_FEEDBACK_TOOL_LENGTH + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'hi',
+        path: 'x'.repeat(MAX_FEEDBACK_PATH_LENGTH + 1),
+      }).success
+    ).toBe(false);
   });
 });

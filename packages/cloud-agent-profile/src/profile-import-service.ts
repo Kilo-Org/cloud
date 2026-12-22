@@ -6,12 +6,17 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { MAX_PROFILE_AGENTS } from './contracts/agents';
 import { MAX_PROFILE_KILO_COMMANDS } from './contracts/kilo-commands';
 import { MAX_PROFILE_SKILLS } from './contracts/skills';
+import {
+  MAX_IMPORT_DIFF_CHANGES,
+  MAX_IMPORT_DIFF_DEPTH,
+  MAX_IMPORT_DIFF_PATH_LENGTH,
+} from './import/limits';
 import { MAX_IMPORT_INSTRUCTIONS } from './import/instructions';
 import { importItemId } from './import/selection';
 import { listAgentsForProfile } from './profile-agents-service';
@@ -174,35 +179,106 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const aKeys = Object.keys(a);
-    if (aKeys.length !== Object.keys(b).length) return false;
-    return aKeys.every(
-      key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key])
-    );
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const pair = stack.pop();
+    if (pair === undefined) continue;
+    const [left, right] = pair;
+    if (left === right) continue;
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left);
+      if (leftKeys.length !== Object.keys(right).length) return false;
+      for (const key of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        stack.push([left[key], right[key]]);
+      }
+      continue;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return false;
+      for (let index = 0; index < left.length; index += 1) {
+        stack.push([left[index], right[index]]);
+      }
+      continue;
+    }
+    return false;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, index) => valuesEqual(value, b[index]));
-  }
-  return false;
+  return true;
 }
 
-function collectFieldChanges(
+function fieldPathHash(path: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let index = 0; index < path.length; index += 1) {
+    const code = path.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ code, 0x85ebca6b);
+  }
+  return `${(first >>> 0).toString(16).padStart(8, '0')}${(second >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function boundedFieldPath(path: string): string {
+  if (path.length <= MAX_IMPORT_DIFF_PATH_LENGTH) return path;
+  const suffix = `…${fieldPathHash(path)}`;
+  const prefixLength = Math.max(0, MAX_IMPORT_DIFF_PATH_LENGTH - suffix.length);
+  return `${path.slice(0, prefixLength)}${suffix}`;
+}
+
+function collectFieldChangesAtDepth(
+  before: unknown,
+  after: unknown,
+  path: string,
+  depth: number,
+  changes: ImportFieldChange[]
+): void {
+  if (changes.length >= MAX_IMPORT_DIFF_CHANGES) return;
+  if (before === after) return;
+
+  const canDescend =
+    depth < MAX_IMPORT_DIFF_DEPTH &&
+    path.length < MAX_IMPORT_DIFF_PATH_LENGTH &&
+    isPlainObject(before) &&
+    isPlainObject(after);
+
+  if (!canDescend) {
+    if (!valuesEqual(before, after)) {
+      changes.push({ field: boundedFieldPath(path), before: before ?? null, after: after ?? null });
+    }
+    return;
+  }
+
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const key of keys) {
+    if (changes.length >= MAX_IMPORT_DIFF_CHANGES) return;
+    const childPath = path ? `${path}.${key}` : key;
+    if (childPath.length > MAX_IMPORT_DIFF_PATH_LENGTH) {
+      if (!valuesEqual(before[key], after[key])) {
+        changes.push({
+          field: boundedFieldPath(childPath),
+          before: before[key] ?? null,
+          after: after[key] ?? null,
+        });
+        if (changes.length >= MAX_IMPORT_DIFF_CHANGES) return;
+      }
+      continue;
+    }
+    collectFieldChangesAtDepth(before[key], after[key], childPath, depth + 1, changes);
+  }
+}
+
+/**
+ * Collect field-level changes between two normalized profile items. Descends
+ * only into plain-object pairs, compares leaves and depth/path cutoffs with an
+ * iterative equality walk, and caps depth, field path length, and total
+ * emitted changes per item.
+ */
+export function collectFieldChanges(
   before: unknown,
   after: unknown,
   path: string,
   changes: ImportFieldChange[]
 ): void {
-  if (valuesEqual(before, after)) return;
-  if (isPlainObject(before) && isPlainObject(after)) {
-    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    for (const key of keys) {
-      collectFieldChanges(before[key], after[key], path ? `${path}.${key}` : key, changes);
-    }
-    return;
-  }
-  changes.push({ field: path, before: before ?? null, after: after ?? null });
+  collectFieldChangesAtDepth(before, after, path, 0, changes);
 }
 
 function buildCategoryPreview<TCurrent, TImported, TCanonical>(
@@ -238,7 +314,11 @@ function importedAgentToPostImport(agent: ImportedAgent): PostImportAgent {
 }
 
 function storedAgentToPostImport(agent: ProfileAgentResponse): PostImportAgent {
-  return { slug: agent.slug, name: agent.name, config: AgentConfigSchema.parse(agent.config) };
+  return {
+    slug: agent.slug,
+    name: agent.name,
+    config: StoredAgentConfigSchema.parse(agent.config),
+  };
 }
 
 function importedCommandToPostImport(command: ImportedKiloCommand): PostImportKiloCommand {

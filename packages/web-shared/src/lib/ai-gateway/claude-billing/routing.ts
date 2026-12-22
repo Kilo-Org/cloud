@@ -79,12 +79,11 @@ export type ClaudeBillingRoutingInput = {
 
 export type ClaudeBillingRoutingResult =
   | { kind: 'provider'; provider: Provider; userByok: null; skipBalanceCheck: true }
-  /** The owner has a connection that cannot bill. Never serve it another way. */
+  /** The owner has a connection that cannot bill. `selectProvider` decides fallback. */
   | { kind: 'unavailable'; message: string; retryable?: boolean }
   /**
    * The organization's connection was linked by a person who is gone, so it
-   * cannot bill. Never serve it another way, and never retry: only an
-   * organization owner reconnecting it changes the outcome.
+   * cannot bill until an organization owner reconnects it.
    */
   | { kind: 'reconnect'; message: string };
 
@@ -145,9 +144,8 @@ export async function resolveClaudeBillingModel(requestedModel: string): Promise
 }
 
 /**
- * Whether the owner's Claude link takes requests for Claude models, read from the replica: a
- * connected link serves them and a link that cannot bill fails them, so neither lets another payer
- * serve them. Routing reads the full payer state; this suits checks made before routing.
+ * Pre-routing presence check on the replica. Includes billing-unavailable links;
+ * `checkClaudeBilling` checks the actual request and payer state.
  */
 export async function claudeBillingLinkTakesRequests(
   input: Pick<ClaudeBillingRoutingInput, 'userId' | 'organizationId'>
@@ -208,12 +206,8 @@ export function buildClaudeBillingProvider(
 }
 
 /**
- * Resolves a Claude billing connection as a provider, an unavailable result, or
- * null when the request cannot be served by one. A connection is read before
- * anything about Kilo's configuration: once an owner has a connection, a missing
- * or broken operator credential fails the request instead of quietly serving it
- * on Kilo's credits. A connection that cannot bill fails the request instead of
- * trying another payer.
+ * Distinguish an unusable link from no applicable link. Only the former requires
+ * `selectProvider` to consult the fallback setting before changing payers.
  */
 export async function checkClaudeBilling(
   input: ClaudeBillingRoutingInput

@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -28,6 +29,7 @@ import type {
   PendingAuthorization,
 } from '../../src/oauth/authorize';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { computeAtHash } from '../../src/token/mint';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import {
   type UserinfoAccount,
@@ -170,8 +172,14 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
  * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    omitCombinedSigning?: boolean;
+  } = {}
+) {
+  const { amr = ['passkey'], tokenConfig = config, omitCombinedSigning = false } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -211,6 +219,7 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
     oauthDeps(grants.access, {
       config: tokenConfig,
       signIdToken: idTokenSignerAccess(env, config),
+      ...(omitCombinedSigning ? { signWithIdToken: undefined } : {}),
     })
   );
   expect(tokenResponse.status).toBe(200);
@@ -288,20 +297,21 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
+      id_token_signing_alg_values_supported: ['EdDSA', 'ML-DSA-87'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
       prompt_values_supported: ['none', 'login', 'consent', 'create'],
       acr_values_supported: [UTS_ACR_AAL1, UTS_ACR_AAL2],
       end_session_endpoint: `${ISSUER}/logout`,
-      backchannel_logout_supported: false,
-      backchannel_logout_session_supported: false,
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
     });
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
     );
     expect(document.claims_supported).toContain('acr');
+    expect(document.claims_supported).toContain('sid');
     const scopes = document.scopes_supported ?? [];
     expect(scopes).toContain('openid');
     expect(scopes).toContain('email');
@@ -384,16 +394,23 @@ describe('OIDC authorization code flow', () => {
 
     const idToken = body.id_token ?? '';
     expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
     const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'JWT',
       algorithms: ['ML-DSA-87', 'EdDSA'],
     });
-    // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    // NIST FIPS 202 SHAKE256 reference vectors (empty string and "abc") confirm our implementation.
+    expect(Buffer.from(shake256(new Uint8Array(), 32)).toString('hex')).toBe(
+      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
     );
+    expect(Buffer.from(shake256(new TextEncoder().encode('abc'), 32)).toString('hex')).toBe(
+      '483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739'
+    );
+
+    // ML-DSA-87: left 32 octets of SHAKE256(64 bytes) (OpenID Token Hash Algorithms, table 1).
+    const digest = shake256(new TextEncoder().encode(body.access_token), 64);
     expect(payload).toEqual({
       iss: ISSUER,
       sub: ACCOUNT,
@@ -404,12 +421,36 @@ describe('OIDC authorization code flow', () => {
       amr: ['mfa', 'pop', 'user'],
       acr: UTS_ACR_AAL2,
       nonce: 'n1',
+      sid: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       at_hash: Buffer.from(digest.subarray(0, 32)).toString('base64url'),
       email: EMAIL,
       email_verified: true,
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+
+    // Distinct algorithm-matched at_hash outputs for ML-DSA-87 (SHAKE256) vs EdDSA (SHA-512).
+    const mlHash = await computeAtHash(body.access_token, 'ML-DSA-87');
+    const edHash = await computeAtHash(body.access_token, 'EdDSA');
+    expect(mlHash).toBe(payload.at_hash);
+    expect(edHash).not.toBe(mlHash);
+    const sha512 = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
+  });
+
+  it('keeps the OIDC flow working when the combined signer is absent', async () => {
+    const { body } = await oidcSignIn({ omitCombinedSigning: true });
+    const idToken = body.id_token ?? '';
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    expect(payload.at_hash).toBe(await computeAtHash(body.access_token, 'ML-DSA-87'));
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {
@@ -1272,8 +1313,9 @@ describe('OIDC /userinfo', () => {
     expect(document.scopes_supported).toEqual(
       expect.arrayContaining([UTS_PATS_MANAGE_SCOPE, 'uts:bot-keys.manage', ...OIDC_WIRE_SCOPES])
     );
-    expect(document.scopes_supported.filter(scope => scope === 'openid')).toHaveLength(1);
-    expect(document.scopes_supported.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
+    const scopes = document.scopes_supported ?? [];
+    expect(scopes.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(scopes.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
   });
 
   it('refuses a first-party token, a malformed header, and a token whose grant family ended', async () => {

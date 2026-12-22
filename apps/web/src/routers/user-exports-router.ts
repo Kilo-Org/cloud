@@ -1,11 +1,16 @@
 import 'server-only';
 
-import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_UTS_SCOPES,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
+import { DOWNLOAD_CODE_PATTERN } from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -28,7 +33,10 @@ import {
   ORGANIZATION_EXPORT_ROLES,
   organizationExportAccess,
 } from '@kilocode/db/organization-export-access';
-import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import {
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+} from '@kilocode/db/user-data-export-file';
 import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
@@ -52,7 +60,7 @@ const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
 const DownloadInputSchema = z.object({
   exportId: z.string().uuid(),
-  code: z.string().regex(new RegExp(`^\\d{${DOWNLOAD_CODE_LENGTH}}$`)),
+  code: z.string().regex(DOWNLOAD_CODE_PATTERN),
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
@@ -80,13 +88,14 @@ const EXPORT_ROLES_SQL = sql.join(
   EXPORT_ROLES.map(role => sql`${role}`),
   sql`, `
 );
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
 type UserExportRow = {
   id: string;
   subject_type: 'user' | 'organization';
   organization_id: string | null;
   organization_name: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserDataExportStatus;
   requested_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -351,7 +360,7 @@ async function createExportRequest(
         -- Only short-circuit on an in-progress export (return it instead of starting a
         -- duplicate generation). A completed/ready export must not block requesting a
         -- fresh one; that is governed solely by the re-request throttle below.
-        AND exports.status IN ('queued', 'processing', 'finalizing')
+        AND exports.status IN (${activeStatusesSql})
       ORDER BY exports.created_at DESC, exports.id DESC
       LIMIT 1
     `);
@@ -392,7 +401,7 @@ async function createExportRequest(
           expires_at, size_bytes, row_count, last_error_redacted AS failure_message, dispatch_generation
       ), outbox AS (
         INSERT INTO user_data_export_outbox (export_id, generation, operation, available_at)
-        SELECT id, dispatch_generation, 'generate', now() FROM created
+        SELECT id, dispatch_generation, ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}, now() FROM created
         ON CONFLICT (export_id, generation, operation) DO NOTHING
       )
       SELECT created.*, orgs.name AS organization_name

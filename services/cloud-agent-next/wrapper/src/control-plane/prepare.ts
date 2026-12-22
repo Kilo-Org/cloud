@@ -63,8 +63,9 @@ import {
 import {
   checkoutSyntheticReviewRef,
   isSyntheticReviewRef,
+  REVIEW_HISTORY_STEPS,
   type ReviewCheckoutProbe,
-  type ReviewCheckoutTimings,
+  type ReviewCheckoutSnapshot,
 } from '../git-review-ref.js';
 import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
 import {
@@ -100,6 +101,8 @@ import {
   createRepositoryPreparation,
   isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,
+  reviewCloneBase,
+  withGitLfsDisabledEnv,
   type RunSetupCommand,
 } from './repository-preparation.js';
 import { createStepBudget, type StepBudget } from './step-budget.js';
@@ -482,33 +485,49 @@ type InflightCleanup = {
   kiloSessionId: string;
 };
 
+type ReviewPreparation = {
+  cloneStartedAt?: number;
+  cloneMs?: number;
+  cloneScope?: ControlPlaneReviewCheckoutDiagnostics['cloneScope'];
+  timeoutSource?: ControlPlaneReviewCheckoutDiagnostics['reviewTimeoutSource'];
+  checkout?: ReviewCheckoutSnapshot;
+  probe?: ReviewCheckoutProbe;
+};
+
 export function createPreparationManager(deps: PrepareDeps): PreparationManager {
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
-  const reviewCheckoutTimings = new Map<string, ReviewCheckoutTimings>();
-  const reviewCheckoutProbe = new Map<string, ReviewCheckoutProbe>();
+  // Roots belong to one preparation attempt. Late completions from an aborted
+  // Git command or probe must never overwrite a retry's measurements.
+  const reviewPreparations = new WeakMap<PrepareRoot, ReviewPreparation>();
 
   /**
    * Combines the synchronous checkout timings with the probe only if it already
    * settled. Nothing here waits for the probe.
    */
   function takeReviewCheckoutDiagnostics(
-    sessionId: string
+    roots: readonly PrepareRoot[]
   ): ControlPlaneReviewCheckoutDiagnostics | undefined {
-    const timings = reviewCheckoutTimings.get(sessionId);
-    const probe = reviewCheckoutProbe.get(sessionId);
-    reviewCheckoutTimings.delete(sessionId);
-    reviewCheckoutProbe.delete(sessionId);
-    if (timings === undefined) return undefined;
+    const review = reviewPreparations.get(roots[0]);
+    if (!review) return undefined;
+    const snapshot = review.checkout?.();
+    if (!snapshot && !review.timeoutSource) return undefined;
     return {
-      ...(probe?.treeEntryCount === undefined ? {} : { treeEntryCount: probe.treeEntryCount }),
-      rootLfsRule: probe?.rootLfsRule ?? 'unknown',
-      reviewRefFetchMs: timings.reviewRefFetchMs,
-      checkoutMs: timings.checkoutMs,
-      ...(timings.checkoutPhase === undefined ? {} : { checkoutPhase: timings.checkoutPhase }),
-      ...(timings.expectedHeadFallback === undefined
+      rootLfsRule: 'unknown',
+      ...review.probe,
+      ...(review.cloneStartedAt === undefined
         ? {}
-        : { expectedHeadFallback: timings.expectedHeadFallback }),
+        : {
+            cloneMs: review.cloneMs ?? Math.round(performance.now() - review.cloneStartedAt),
+            cloneScope: review.cloneScope,
+          }),
+      ...(snapshot?.timings ?? { reviewRefFetchMs: 0, checkoutMs: 0 }),
+      ...(review.timeoutSource
+        ? {
+            reviewTimeoutPhase: snapshot?.phase ?? 'clone',
+            reviewTimeoutSource: review.timeoutSource,
+          }
+        : {}),
     };
   }
   const workspaceHistory = createWorkspaceHistoryPreloader({
@@ -649,6 +668,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const sessionHome = options.env?.SESSION_HOME;
     const isolated = {
       remoteUrl: credentialFreeGitUrl(repo.url),
+      reviewHistoryStep: args.includes('--no-write-fetch-head')
+        ? REVIEW_HISTORY_STEPS.find(step => args.includes(step))
+        : undefined,
+      expectedHeadSha: root.spec.expectedHeadSha,
       remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
       remoteEnv: {
         ...cloneEnv,
@@ -664,7 +687,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     };
     return args[0] === 'remote'
       ? setIsolatedWorkspaceHead(isolated)
-      : fetchIsolatedWorkspace(isolated, args[3]);
+      : fetchIsolatedWorkspace(isolated, args[args.indexOf('origin') + 1]);
   }
 
   function emitProgress(
@@ -729,9 +752,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
-    // The protocol documents the field on a checkout timeout or expected head verification failure.
     const checkoutDiagnostics =
-      subtype === 'git_checkout_timeout' ||
+      reviewCheckout?.reviewTimeoutPhase !== undefined ||
       reviewCheckout?.expectedHeadFallback === 'verification_failed'
         ? reviewCheckout
         : undefined;
@@ -845,6 +867,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const { spec, directory } = root;
     if (writeRootCredential) await writeRootGitCredential(env.HOME, spec.git);
+    const review = reviewPreparations.get(root);
     const cloned = await repository.cloneRepository({
       git: spec.git,
       sessionId: spec.sessionId,
@@ -852,6 +875,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       branch: spec.branch,
       branchMode: spec.branchMode,
       ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
+      reviewBaseBranch: review ? spec.reviewBaseBranch : undefined,
+      onCloneAttempt: scope => {
+        if (!review) return;
+        review.cloneStartedAt ??= performance.now();
+        review.cloneScope = scope;
+      },
       directory,
       cloneCwd,
       env,
@@ -866,6 +895,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
     if (!spec.git) return;
     onCheckout();
+    if (review?.cloneStartedAt !== undefined)
+      review.cloneMs = Math.round(performance.now() - review.cloneStartedAt);
     await checkoutWorkspace(
       root,
       env,
@@ -893,6 +924,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
+    const gitEnv = withGitLfsDisabledEnv(env);
     emitProgress(
       spec.sessionId,
       'checkout',
@@ -903,7 +935,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       runGit([...managedGitHubPreparationGitArgs(spec, args[0]), ...args], {
         ...options,
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -929,7 +961,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const refreshed = await runWorkspaceNetworkGit(
           root,
           ['remote', 'set-head', 'origin', '--auto'],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal,
           runBoundedFetch,
@@ -956,21 +988,31 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     if (spec.branchMode === 'default') branch = await resolveDefaultBranchName();
     const mayUseSingleBranchClone = singleBranchClone || isSingleBranchCloneEligible(spec);
     if (usesSyntheticReviewCheckout(spec)) {
+      const review = reviewPreparations.get(root);
       await checkoutSyntheticReviewRef({
-        runGit: (args, options) =>
-          args[0] === 'fetch'
+        runGit: async (args, options) => {
+          const result = await (args[0] === 'fetch'
             ? runWorkspaceNetworkGit(
                 root,
                 args,
-                { ...options, cwd: directory, env, inheritEnv: false, signal },
+                { ...options, cwd: directory, env: gitEnv, inheritEnv: false, signal },
                 redact,
                 signal,
                 runBoundedFetch,
                 writeRootCredential
               )
-            : runBranchGit(args, options),
+            : runBranchGit(args, options));
+          // Git may return an abort result before the deadline race rejects.
+          // Keep the shared budget's reason instead of classifying stderr.
+          signal.throwIfAborted();
+          return result;
+        },
         workspacePath: directory,
         branchName: branch,
+        // Reusing an unstamped clone skips onCloneAttempt, but the alias and
+        // comparison history may still need to be prepared on this attempt.
+        reviewBaseBranch:
+          review && review.cloneScope !== 'default_branch' ? reviewCloneBase(spec) : undefined,
         signal,
         redact,
         route: gitRoute,
@@ -979,13 +1021,13 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         // A restored snapshot already has the working tree's blobs. Only a
         // fresh code-review checkout collects the timings and the probe; neither
         // is awaited before a lifecycle frame.
-        ...(!restoring && collectsReviewCheckoutDiagnostics(spec)
+        ...(review
           ? {
-              onReviewCheckout: timings => reviewCheckoutTimings.set(spec.sessionId, timings),
+              onReviewCheckout: snapshot => {
+                review.checkout = snapshot;
+              },
               onReviewCheckoutProbe: probe => {
-                if (preparing.has(spec.sessionId)) {
-                  reviewCheckoutProbe.set(spec.sessionId, probe);
-                }
+                review.probe = probe;
               },
             }
           : {}),
@@ -1007,7 +1049,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const fetched = await runWorkspaceNetworkGit(
           root,
           ['fetch', '--no-tags', 'origin', baseBranch],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal,
           runBoundedFetch,
@@ -1121,7 +1163,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             const fetchedBranch = await runWorkspaceNetworkGit(
               root,
               ['fetch', '--no-tags', 'origin', branch],
-              { cwd: directory, env, inheritEnv: false, signal },
+              { cwd: directory, env: gitEnv, inheritEnv: false, signal },
               redact,
               signal,
               runBoundedFetch,
@@ -1225,7 +1267,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
     await configureGitAuthor(
       directory,
-      (args, options) => runGit(args, { ...options, cwd: directory, env, inheritEnv: false }),
+      (args, options) =>
+        runGit(args, { ...options, cwd: directory, env: gitEnv, inheritEnv: false }),
       spec.git?.author,
       signal
     );
@@ -1511,10 +1554,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
-    const reconcileEnv =
+    const reconcileEnv = withGitLfsDisabledEnv(
       reconcileHome === undefined
         ? env
-        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV };
+        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV }
+    );
     const writeRootCredential = !multiRootCredentials;
     let reconciled: Awaited<ReturnType<typeof reconcileRoots>>;
     // Other roots can finish while one fails; the failing operation's step wins
@@ -1558,6 +1602,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           hasGit,
           clone: async (root, rootSignal) => {
             let checkoutStarted = false;
+            if (roots.length === 1 && collectsReviewCheckoutDiagnostics(root.spec)) {
+              reviewPreparations.set(root, {});
+            }
             try {
               if (
                 sandbox !== undefined &&
@@ -1600,6 +1647,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 )
               );
             } catch (error) {
+              // Capture the deadline before nameRepository prefixes the message.
+              const review = reviewPreparations.get(root);
+              if (review && error instanceof WrapperBootstrapError) {
+                if (isTimeoutMessage('clone', error) || isTimeoutMessage('checkout', error)) {
+                  review.timeoutSource = 'shared_budget';
+                } else if (
+                  error.subtype === 'git_clone_timeout' ||
+                  error.subtype === 'git_checkout_timeout'
+                ) {
+                  review.timeoutSource = 'command';
+                }
+              }
               if (!reconcileFailed) {
                 reconcileFailed = true;
                 setStep(checkoutStarted ? 'checkout' : 'clone');
@@ -1991,8 +2050,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const sessionId = spec.sessionId;
     const signal = owner.controller.signal;
-    reviewCheckoutTimings.delete(sessionId);
-    reviewCheckoutProbe.delete(sessionId);
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -2372,7 +2429,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (signal.aborted) return;
       deps.onPreparedRoute?.(spec);
       emitSessionReadyNative(sessionId);
-      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(roots);
       deps.emit({
         type: 'session.ready',
         sessionId,
@@ -2393,7 +2450,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
         }`
       );
-      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(roots);
       emitFailure(sessionId, currentStep, { error, reviewCheckout });
     }
   }
@@ -2786,8 +2843,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       return running;
     },
     release(sessionId) {
-      reviewCheckoutTimings.delete(sessionId);
-      reviewCheckoutProbe.delete(sessionId);
       const preparation = preparing.get(sessionId);
       preparation?.controller.abort();
       const route = prepared.get(sessionId);

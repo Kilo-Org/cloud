@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 type EligibleModelInfo = {
@@ -23,6 +24,11 @@ export type EligibleCatalog = {
   managedIds: ReadonlySet<string>;
   /** Ids present in the owner-scoped catalog after filtering. */
   ownerCatalogIds: ReadonlySet<string>;
+  /**
+   * Models the organization lists only because its own provider key serves them although it denies
+   * data collection. Auto candidate selection excludes them whatever key it has, so a pool cannot use them.
+   */
+  dataCollectionDeniedIds: ReadonlySet<string>;
   organizationId: string | null;
 };
 
@@ -66,17 +72,19 @@ export async function buildEligibleCatalog(params: {
   const byokOnlyIds = new Set(byokModels.map(model => model.id));
 
   let ownerModels: OpenRouterCatalogModel[];
+  let deniesDataCollection = false;
   if (organizationId) {
     // Pool membership is organization-level configuration, so it resolves against
     // the organization's own policy rather than the configuring owner's group
     // grants. A member subject would also require direct membership, which a
     // parent-organization owner or platform admin may not have.
-    const orgCatalog = await getAvailableModelsForOrganization(
-      organizationId,
-      { type: 'defaultAccess' },
-      'member',
-      { countryCode: null }
-    );
+    const [organization, orgCatalog] = await Promise.all([
+      getOrganizationById(organizationId),
+      getAvailableModelsForOrganization(organizationId, { type: 'defaultAccess' }, 'member', {
+        countryCode: null,
+      }),
+    ]);
+    deniesDataCollection = organization?.settings.data_collection === 'deny';
     ownerModels = orgCatalog.data;
   } else {
     ownerModels = await personalPoolModels(userId, managedModels);
@@ -84,12 +92,17 @@ export async function buildEligibleCatalog(params: {
 
   const ownerCatalogIds = new Set(ownerModels.map(model => model.id));
   const byId = new Map<string, EligibleModelInfo>();
+  const dataCollectionDeniedIds = new Set<string>();
 
   for (const model of ownerModels) {
     const id = model.id;
     if (isVirtualAutoModelId(id)) continue;
     if (byokOnlyIds.has(id)) continue;
     if (model.isCustomLlm) continue;
+    if (deniesDataCollection && model.mayTrainOnYourPrompts === true) {
+      dataCollectionDeniedIds.add(id);
+      continue;
+    }
 
     byId.set(id, { id });
   }
@@ -99,6 +112,7 @@ export async function buildEligibleCatalog(params: {
     byokOnlyIds,
     managedIds,
     ownerCatalogIds,
+    dataCollectionDeniedIds,
     organizationId,
   };
 }

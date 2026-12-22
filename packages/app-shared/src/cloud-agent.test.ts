@@ -9,7 +9,39 @@ import {
   WORKTREE_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
 
-import { cloudAgentFileLabel } from './cloud-agent';
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  cloudAgentAttachmentKey,
+  cloudAgentFileLabel,
+  meetsCloudAgentMinimumBalance,
+} from './cloud-agent';
+
+describe('cloudAgentAttachmentKey', () => {
+  it('interpolates the default cloud-agent service segment without altering inputs', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'oauth/user-1',
+        messageUuid: 'message-1',
+        filename: 'notes.txt',
+      })
+    ).toBe('oauth/user-1/cloud-agent/message-1/notes.txt');
+  });
+
+  it('keeps an explicit service segment for app-builder sessions', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'user-1',
+        messageUuid: '123e4567-e89b-12d3-a456-426614174000',
+        filename: '123e4567-e89b-12d3-a456-426614174001.png',
+        service: 'app-builder',
+      })
+    ).toBe(
+      'user-1/app-builder/123e4567-e89b-12d3-a456-426614174000/123e4567-e89b-12d3-a456-426614174001.png'
+    );
+  });
+});
 
 describe('cloudAgentFileLabel', () => {
   it('strips a personal session workspace root', () => {
@@ -128,5 +160,20 @@ describe('cloudAgentFileLabel', () => {
     expect(
       cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
     ).toBe('src/a.ts');
+  });
+});
+
+describe('Cloud Agent minimum balance contract', () => {
+  it('derives the microdollar floor and refusal message from the dollar threshold', () => {
+    expect(CLOUD_AGENT_MIN_BALANCE_DOLLARS).toBe(1);
+    expect(CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS).toBe(1_000_000);
+    expect(CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE).toBe(
+      'Insufficient credits: $1 minimum required'
+    );
+  });
+
+  it('admits the threshold exactly and refuses below it', () => {
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS)).toBe(true);
+    expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS - 0.01)).toBe(false);
   });
 });

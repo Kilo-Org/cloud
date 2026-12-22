@@ -4,6 +4,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
+import { AUTO_ROUTING_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts';
 import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
@@ -53,7 +54,7 @@ function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCovera
   const tier = autoModelTier(auto_model);
   if (
     tier === null ||
-    model === 'auto-routing/classifier' ||
+    model === AUTO_ROUTING_CLASSIFIER_MODEL ||
     routing_outcome === ROUTING_OUTCOME_CODES.unavailable
   )
     return {};
@@ -452,10 +453,15 @@ export function stackFramesUnderHeader(error: unknown, header: string): string {
 const UNIQUE_VIOLATION = '23505';
 
 /**
- * Tables keyed by the per-delivery usage id. A collision on either means this
- * record is colliding with itself.
+ * Tables keyed by the per-delivery usage id. The v2 key also includes the fixed
+ * timestamp, and PostgreSQL usually reports the leaf that rejected the insert.
  */
-const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_metadata']);
+const USAGE_IDENTITY_TABLES = new Set([
+  'microdollar_usage',
+  'microdollar_usage_metadata',
+  'microdollar_usage_v2',
+]);
+const USAGE_V2_LEAF = /^microdollar_usage_v2_\d{4}_\d{2}$/;
 
 /**
  * `microdollar_usage`'s primary key predates the current naming convention, so it
@@ -466,24 +472,23 @@ const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_m
 const USAGE_PRIMARY_KEY_CONSTRAINTS = new Set([
   'PK_a71b90d910e7882358c3defe8e2',
   'microdollar_usage_metadata_pkey',
+  'microdollar_usage_v2_id_created_at_pk',
 ]);
 
 /**
- * True when the failure is this exact usage row colliding with itself.
- *
- * Retrying is futile: `id` is fixed for the delivery, so every attempt collides
- * again, and each one rebuilds and re-logs the same ~30KB statement. The caller
- * should stop and recover the committed row's identity instead.
- *
- * Deliberately narrower than "any unique violation". A collision on one of the
- * twelve deduplicated lookup tables IS worth retrying — two concurrent writes can
- * both pass the `WHERE NOT EXISTS` guard for a new value, and on the retry the
- * value exists and the insert is skipped. That is the race the retry loop was
- * built for, and it must keep working.
+ * Only an identity conflict warrants recovering an existing usage row. Retrying the
+ * same ID would collide again. A lookup-table conflict does not prove a prior debit.
  */
 export function isUsageRowConflict(error: unknown): boolean {
   const described = describeDatabaseError(error);
   if (described.code !== UNIQUE_VIOLATION) return false;
-  if (described.table !== null) return USAGE_IDENTITY_TABLES.has(described.table);
-  return described.constraint !== null && USAGE_PRIMARY_KEY_CONSTRAINTS.has(described.constraint);
+  if (described.table !== null) {
+    return USAGE_IDENTITY_TABLES.has(described.table) || USAGE_V2_LEAF.test(described.table);
+  }
+  const { constraint } = described;
+  return (
+    constraint !== null &&
+    (USAGE_PRIMARY_KEY_CONSTRAINTS.has(constraint) ||
+      (constraint.endsWith('_pkey') && USAGE_V2_LEAF.test(constraint.slice(0, -5))))
+  );
 }

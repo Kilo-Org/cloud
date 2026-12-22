@@ -121,8 +121,18 @@ export async function POST(request: NextRequest) {
     try {
       payload = await request.json();
     } catch (error) {
-      logExceptInTest('Error parsing GitLab webhook JSON body:', error);
-      captureException(error, {
+      const rawErrorName =
+        typeof error === 'object' && error !== null
+          ? (error as { name?: unknown }).name
+          : undefined;
+      const errorName =
+        typeof rawErrorName === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(rawErrorName)
+          ? rawErrorName
+          : 'Error';
+      const sanitizedError = new Error('Failed to parse GitLab webhook JSON payload');
+      sanitizedError.name = errorName;
+      logExceptInTest('Error parsing GitLab webhook JSON body');
+      captureException(sanitizedError, {
         tags: { source: 'gitlab_webhook_parse_json' },
       });
       return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
@@ -130,10 +140,10 @@ export async function POST(request: NextRequest) {
 
     // 5. Get event type from header
     const eventType = request.headers.get('x-gitlab-event') || '';
-    const eventSignature = request.headers.get('x-gitlab-event-uuid') || `gitlab-${Date.now()}`;
+    const eventSignature = request.headers.get('x-gitlab-event-uuid') || crypto.randomUUID();
     const deliverySignature = binding
       ? `gitlab:${binding.integration.id}:${binding.projectId}:${eventSignature}`
-      : eventSignature;
+      : `gitlab:${integration.id}:legacy:${eventSignature}`;
     const headers = redactSensitiveHeaders(Object.fromEntries(request.headers));
 
     if (!eventType) {

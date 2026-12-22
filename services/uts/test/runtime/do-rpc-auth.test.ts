@@ -10,7 +10,6 @@ import {
   feedRpcIdentity,
   managerAuthRpcIdentity,
   mintDoRpcAuth,
-  mintDoRpcAuthV2,
   signerRpcIdentity,
   verifyDoRpcAuth,
   type DoRpcAuthConfig,
@@ -19,6 +18,7 @@ import {
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getFeedStub, getManagerAuthStub, getSignerStub } from '../../src/dos/stubs';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
+import type { SecretsEnv } from '../../src/secrets';
 import { grantEntry } from './oauth-support';
 import { claims, DO_RPC_FIXTURE_KEY, resetSigner } from './support';
 import { config, env } from './test-env';
@@ -103,17 +103,14 @@ afterEach(() => {
 });
 
 describe('do rpc auth: signer', () => {
-  it('accepts both versions without confusing cached keys or wire formats', async () => {
+  it('accepts v2 HMAC-SHA-384 tokens and refuses legacy v1 tokens', async () => {
     const nowMs = 7 * 30_000;
     const target = signerTarget('sign');
     const direct = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
-    const args = [direct, config, undefined, target, { nowMs }] as const;
-    const minted = await mintDoRpcAuth(...args);
-    const next = await mintDoRpcAuthV2(...args);
-    if (minted.status !== 'token' || next.status !== 'token') throw new Error('Missing RPC token');
+    const minted = await mintDoRpcAuth(direct, config, undefined, target, { nowMs });
+    if (minted.status !== 'token') throw new Error('Missing RPC token');
     const v1 = tokenV1(PRIMARY, target, 0, nowMs);
     const v2 = minted.token;
-    expect(v2).toBe(next.token);
     const tag = createHmac('sha384', PRIMARY)
       .update(`v2\n${target.class}\n${target.method}\n${target.object}\n7`)
       .digest('base64url');
@@ -122,12 +119,11 @@ describe('do rpc auth: signer', () => {
       const keys = { ...direct, UTS_DO_RPC_HMAC_KEY: key };
       return (await verifyDoRpcAuth(keys, config, undefined, scope, proof, nowMs)).mode;
     };
-    for (const proof of [v1, v2]) {
-      expect(await verify(proof)).toBe('verified');
-      expect(await verify(proof, WRONG)).toBe('refused');
-      expect(await verify(proof, PRIMARY, signerTarget('other'))).toBe('refused');
-    }
+    expect(await verify(v2)).toBe('verified');
+    expect(await verify(v2, WRONG)).toBe('refused');
+    expect(await verify(v2, PRIMARY, signerTarget('other'))).toBe('refused');
     for (const proof of [
+      v1,
       v1.slice(1),
       `v2.${v1}`,
       v2.slice(3),
@@ -333,6 +329,30 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     method: 'sign',
     object: signerRpcIdentity(authConfig, SIGNER),
   };
+  const ROTATED = 'do-rpc-hmac-rotated-fixture-key-0003';
+
+  /**
+   * A direct-key env whose key pair changes between reads. Each readRpcKeys call reads the primary
+   * then the previous property, so the previous getter advances the snapshot and counts one read.
+   */
+  function rotatingDirectEnv(readings: readonly { primary?: string; previous?: string }[]) {
+    let readCount = 0;
+    const current = () => readings[Math.min(readCount, readings.length - 1)]!;
+    const rotating = { ...brokerEnv } as SecretsEnv;
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY', {
+      enumerable: true,
+      get: () => current().primary,
+    });
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY_PREVIOUS', {
+      enumerable: true,
+      get: () => {
+        const previous = current().previous;
+        readCount++;
+        return previous;
+      },
+    });
+    return { env: rotating, reads: () => readCount };
+  }
 
   it('verifies a valid token and refuses a forged one when the bundle holds the key', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -475,6 +495,73 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
       )
     ).resolves.toEqual({ mode: 'verified' });
     expect(binding.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('re-reads rotated keys and verifies v2 tokens on the fresh attempt while refusing v1', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const v2 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v2.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(v2.reads()).toBe(2);
+
+    const v1 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v1.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        tokenV1(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(v1.reads()).toBe(1);
+  });
+
+  it('refuses a v2 token when the fresh re-read returns the same key set', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([{ primary: PRIMARY }, { primary: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
+  });
+
+  it('refuses a v2 token signed with an unrelated key after a key rotation', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([
+      { primary: PRIMARY },
+      { primary: ROTATED, previous: PRIMARY },
+    ]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(WRONG, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
   });
 
   it('fails closed on a malformed direct Worker secret even when the bundle holds a valid key', async () => {

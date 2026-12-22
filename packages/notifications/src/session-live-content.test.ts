@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { sessionLiveActivityContentStateSchema } from './session-live-content';
+import { SESSION_LIVE_ACTIVITY_NAME as SHARED_SESSION_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
+
+import {
+  SESSION_LIVE_ACTIVITY_NAME,
+  sessionLiveActivityContentStateSchema,
+} from './session-live-content';
+
+describe('session card shared constants', () => {
+  it('re-exports the shared Live Activity name', () => {
+    expect(SESSION_LIVE_ACTIVITY_NAME).toBe(SHARED_SESSION_LIVE_ACTIVITY_NAME);
+    expect(SESSION_LIVE_ACTIVITY_NAME).toBe('SessionLiveActivity');
+  });
+});
 
 const validState = (overrides: Record<string, unknown> = {}) => ({
   sessionId: 'session-1',

@@ -1,17 +1,25 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as ZodModule from 'zod';
 import {
+  SessionMetricsParamsSchema,
+  type SessionMetricsParams,
+  type TerminationReasons,
+} from '@kilocode/worker-utils';
+import {
   adjustRunningAssistantCostUsd,
   assistantMessageCostUsd,
   clampAssistantCostUsd,
   computeSessionMetrics,
   decideLivePersist,
+  missingActivityReason,
   MAX_ASSISTANT_COST_USD,
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
   terminationReasonForClose,
   type DecideLivePersistArgs,
+  type SessionMetrics,
+  type TerminationReason,
 } from '../dos/session-metrics';
 
 const zodSafeParseCalls = vi.hoisted(() => ({ count: 0 }));
@@ -289,10 +297,46 @@ describe('computeSessionMetrics', () => {
         cost: 0,
         error: { name: 'MessageOutputLengthError', data: {} },
       }),
+      makeItem('message', { role: 'assistant', error: { name: 'UnknownError' } }),
     ];
     const result = computeSessionMetrics(items, 'completed');
-    expect(result.totalErrors).toBe(2);
-    expect(result.errorsByType).toEqual({ APIError: 1, MessageOutputLengthError: 1 });
+    expect(result.totalErrors).toBe(3);
+    expect(result.errorsByType).toEqual({
+      APIError: 1,
+      MessageOutputLengthError: 1,
+      UnknownError: 1,
+    });
+  });
+
+  it('reads independently present assistant message fields', () => {
+    const items = [
+      makeItem('message', { role: 'assistant', cost: 0.25 }),
+      makeItem('message', { role: 'assistant', tokens: { input: 5 } }),
+      makeItem('message', { role: 'assistant', time: { created: 2000 } }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalCost).toBeCloseTo(0.25);
+    expect(result.totalTokens.input).toBe(5);
+    expect(result.timeToFirstResponseMs).toBeUndefined();
+  });
+
+  it('counts tool parts with omitted input', () => {
+    const items = [
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'completed' },
+      }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'error' },
+      }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.toolCallsByType).toEqual({ bash: 2 });
+    expect(result.toolErrorsByType).toEqual({ bash: 1 });
+    expect(result.totalErrors).toBe(1);
   });
 
   describe('termination reason', () => {
@@ -706,6 +750,97 @@ function baseDecideArgs(overrides: Partial<DecideLivePersistArgs> = {}): DecideL
   };
 }
 
+describe('missingActivityReason', () => {
+  const base = {
+    decision: { persistActivity: false, persistCost: false },
+    currentCostMicrodollars: null,
+    lastActivityPersistedValueMs: null,
+    activityPersistInFlight: false,
+    isClonedSession: false,
+    hasStoredActivityItem: true,
+    idleTransition: false,
+    hadPriorStatus: false,
+  };
+
+  it('reports cost recorded with no activity ever written', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+      })
+    ).toBe('cost_without_activity');
+  });
+
+  it('reports a completed turn with stored messages and no activity ever written', () => {
+    expect(missingActivityReason({ ...base, idleTransition: true, hadPriorStatus: true })).toBe(
+      'turn_without_activity'
+    );
+  });
+
+  it('stays silent when activity is written now, already persisted, or in flight', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: true, persistCost: true },
+        currentCostMicrodollars: 500,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        lastActivityPersistedValueMs: 90_000,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        activityPersistInFlight: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+  });
+
+  it('stays silent for empty busy->idle turns, cloned sessions, fresh sessions, and zero cost', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        idleTransition: true,
+        hadPriorStatus: true,
+        hasStoredActivityItem: false,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        isClonedSession: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(missingActivityReason({ ...base, idleTransition: true })).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 0,
+      })
+    ).toBeNull();
+    expect(missingActivityReason(base)).toBeNull();
+  });
+});
+
 describe('decideLivePersist', () => {
   it('no-ops when nothing was written and cost was not computed', () => {
     expect(decideLivePersist(baseDecideArgs())).toEqual({
@@ -899,5 +1034,42 @@ describe('terminationReasonForClose', () => {
 
   it('counts a superseded handoff as a completed turn', () => {
     expect(terminationReasonForClose('superseded')).toBe('completed');
+  });
+});
+
+type AssertEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : never;
+
+describe('session metrics schema contract', () => {
+  it('derives TerminationReason from the shared schema enum', () => {
+    const canonical: AssertEqual<TerminationReason, (typeof TerminationReasons)[number]> = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('types every emitted field from SessionMetricsParams', () => {
+    const canonical: AssertEqual<
+      SessionMetrics,
+      Omit<
+        SessionMetricsParams,
+        'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
+      > & { organizationId: string | undefined }
+    > = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('emits payloads accepted by SessionMetricsParamsSchema', () => {
+    const parsed = SessionMetricsParamsSchema.safeParse({
+      kiloUserId: 'user_123',
+      sessionId: 'session_123',
+      model: 'test-model',
+      ingestVersion: 0,
+      ...computeSessionMetrics([], 'completed'),
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.organizationId).toBe('');
+      expect(parsed.data.metricsBounded).toBe(false);
+      expect(parsed.data.terminationReason).toBe('completed');
+    }
   });
 });

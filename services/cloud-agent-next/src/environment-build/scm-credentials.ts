@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  ENVIRONMENT_LIMITS,
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
@@ -24,6 +25,7 @@ import {
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
+import { MANAGED_REPOSITORY_PROVIDERS } from '../shared/sandbox-provider.js';
 import type { Env } from '../types.js';
 import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
@@ -36,7 +38,7 @@ const buildScmShape = z
     sandboxId: z.string().min(1),
     userId: z.string().min(1),
     orgId: z.string().min(1).optional(),
-    provider: z.enum(['aws-ec2', 'cloudflare-containers']),
+    provider: z.enum(MANAGED_REPOSITORY_PROVIDERS),
     ...containedScmGrantFields,
     additionalRepositories: z.array(containedScmAdditionalRepositorySchema).optional(),
   })
@@ -78,6 +80,36 @@ export const buildScmGrantSchema = buildScmShape.superRefine((grant, ctx) => {
 });
 export type BuildScmGrant = z.infer<typeof buildScmGrantSchema>;
 
+/** The trusted build allocation and actor a persisted grant must belong to. */
+export type BuildScmGrantIdentity = Pick<
+  BuildScmGrant,
+  | 'provider'
+  | 'environmentId'
+  | 'buildId'
+  | 'allocationId'
+  | 'sandboxId'
+  | 'userId'
+  | 'orgId'
+  | 'outboundContainerId'
+>;
+
+/** Whether a persisted grant is bound to this build's allocation, actor, owner and outbound id. */
+export function buildScmGrantMatchesIdentity(
+  grant: BuildScmGrant,
+  identity: BuildScmGrantIdentity
+): boolean {
+  return (
+    grant.provider === identity.provider &&
+    grant.environmentId === identity.environmentId &&
+    grant.buildId === identity.buildId &&
+    grant.allocationId === identity.allocationId &&
+    grant.sandboxId === identity.sandboxId &&
+    grant.userId === identity.userId &&
+    grant.orgId === identity.orgId &&
+    grant.outboundContainerId === identity.outboundContainerId
+  );
+}
+
 /** The broker returns the canonical clone URL; an unusable one can never be issued. */
 function managedGitLabUrl(cloneUrl: string): string {
   try {
@@ -115,8 +147,6 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
 
-/** The most repositories an environment holds; the environment API enforces the same limit. */
-const MAX_BUILD_REPOSITORIES = 100;
 /** Broker issuance calls one build makes at the same time. */
 const BROKER_ISSUE_CONCURRENCY = 8;
 /**
@@ -188,9 +218,9 @@ export async function issueBuildScmGrant(input: {
   assertActive?: () => void;
 }): Promise<BuildScmGrant> {
   if (!input.members.length) throw new Error('Invalid build repositories');
-  if (input.members.length > MAX_BUILD_REPOSITORIES)
+  if (input.members.length > ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
     throw new BuildRepositoryUnsupportedError(
-      `The environment has more than ${MAX_BUILD_REPOSITORIES} repositories`
+      `The environment has more than ${ENVIRONMENT_LIMITS.MAX_REPOSITORIES} repositories`
     );
   const repositories = input.members.map(repositoryFor);
   // The AWS stack proxy certificate covers the standard SCM hosts only.

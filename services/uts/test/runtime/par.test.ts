@@ -2,6 +2,7 @@ import {
   AuthorizationServerMetadataSchema,
   OpenIdProviderMetadataSchema,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_PAR_REQUEST_URI_PREFIX,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -60,15 +61,47 @@ const approve: AuthorizationHandoff = async () => ({
   },
 });
 
-/** A grant store whose `consumeJti` keeps a real single-use ledger and that issues codes. */
+/**
+ * A grant store whose `consumeJti` and `pushed_authorization_requests` keep real single-use
+ * ledgers and that issues codes.
+ */
 function ledgerGrants(implementation: Partial<GrantStore> = {}) {
   const used = new Set<string>();
+  const pushed = new Map<
+    string,
+    { clientId: string; params: string; expiresAt: Date; consumed: boolean }
+  >();
   return fakeGrants({
     consumeJti: async ({ jkt, jti }) => {
       const id = `${Buffer.from(jkt).toString('hex')}:${jti}`;
       if (used.has(id)) return false;
       used.add(id);
       return true;
+    },
+    storePushedRequest: async ({ requestHash, clientId, params, expiresAt, dpopProof }) => {
+      if (dpopProof !== undefined) {
+        const jtiKey = `${Buffer.from(dpopProof.jkt).toString('hex')}:${dpopProof.jti}`;
+        if (used.has(jtiKey)) return 'dpop_replayed';
+        used.add(jtiKey);
+      }
+      const key = Buffer.from(requestHash).toString('hex');
+      if (pushed.has(key)) return 'collision';
+      pushed.set(key, { clientId, params, expiresAt, consumed: false });
+      return 'stored';
+    },
+    consumePushedRequest: async ({ requestHash, clientId }) => {
+      const key = Buffer.from(requestHash).toString('hex');
+      const row = pushed.get(key);
+      if (
+        row === undefined ||
+        row.consumed ||
+        row.clientId !== clientId ||
+        row.expiresAt.getTime() <= Date.now()
+      ) {
+        return null;
+      }
+      row.consumed = true;
+      return row.params;
     },
     issueCode: async () => ({ outcome: 'issued', orgRole: null }),
     ...implementation,
@@ -170,8 +203,10 @@ describe('POST /par', () => {
     const pushedAt = Date.now();
     const requestUri = await push(deps);
     expect(requestUri.startsWith(UTS_PAR_REQUEST_URI_PREFIX)).toBe(true);
-    // A public client authenticates by client_id alone, so pushing writes nothing.
-    expect(grants.calls).toEqual([]);
+    // Short opaque RFC 9126 request_uri: URN prefix + 43-char random id (75 chars total).
+    expect(requestUri.slice(UTS_PAR_REQUEST_URI_PREFIX.length)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(requestUri.length).toBeLessThanOrEqual(80);
+    expect(grants.calls.map(({ method }) => method)).toEqual(['storePushedRequest']);
 
     // Parameters beside the request_uri are ignored: the pushed request is the request.
     const response = await call(
@@ -192,12 +227,18 @@ describe('POST /par', () => {
     // The sign-in pages return to the pushed parameters, never to the spent request_uri.
     expect(handedUrl?.searchParams.get('request_uri')).toBeNull();
     expect(handedUrl?.searchParams.get('code_challenge')).toBe(cliPush.code_challenge);
-    expect(grants.calls.map(({ method }) => method)).toEqual(['consumeJti', 'issueCode']);
-    expect(grants.calls[1].input).toMatchObject({ codeChallenge: cliPush.code_challenge });
-    // The spent id stays in the ledger 60 seconds past the URI's 90, for clock skew.
-    const kept = z.object({ expiresAt: z.date() }).parse(grants.calls[0].input).expiresAt.getTime();
-    expect(kept).toBeGreaterThan(pushedAt + 148_000);
-    expect(kept).toBeLessThanOrEqual(pushedAt + 151_000);
+    expect(grants.calls.map(({ method }) => method)).toEqual([
+      'storePushedRequest',
+      'consumePushedRequest',
+      'issueCode',
+    ]);
+    expect(grants.calls[2].input).toMatchObject({ codeChallenge: cliPush.code_challenge });
+    const storedExp = z
+      .object({ expiresAt: z.date() })
+      .parse(grants.calls[0].input)
+      .expiresAt.getTime();
+    expect(storedExp).toBeGreaterThanOrEqual(pushedAt + 89_000);
+    expect(storedExp).toBeLessThanOrEqual(pushedAt + 91_000);
   });
 
   it('refuses a replayed request_uri', async () => {
@@ -212,13 +253,14 @@ describe('POST /par', () => {
     expect(replay.headers.get('Location')).toBeNull();
     expect(await errorOf(replay)).toBe('invalid_request');
     expect(grants.calls.map(({ method }) => method)).toEqual([
-      'consumeJti',
+      'storePushedRequest',
+      'consumePushedRequest',
       'issueCode',
-      'consumeJti',
+      'consumePushedRequest',
     ]);
   });
 
-  it('refuses a request_uri past its 90 seconds without spending it', async () => {
+  it('refuses a request_uri past its 90 seconds without issuing a code', async () => {
     const grants = ledgerGrants();
     const deps = parDeps(grants.access);
     const requestUri = await push(deps);
@@ -230,7 +272,10 @@ describe('POST /par', () => {
     );
     expect(expired.status).toBe(400);
     expect(await errorOf(expired)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
+    expect(grants.calls.map(({ method }) => method)).toEqual([
+      'storePushedRequest',
+      'consumePushedRequest',
+    ]);
   });
 
   it('refuses a request_uri named with another client_id, and leaves it usable by its own', async () => {
@@ -243,7 +288,6 @@ describe('POST /par', () => {
     );
     expect(other.status).toBe(400);
     expect(await errorOf(other)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
     const own = await call(authorizeWith({ client_id: 'kilo-cli', request_uri: requestUri }), deps);
     expect(own.status).toBe(302);
   });
@@ -263,19 +307,18 @@ describe('POST /par', () => {
       expect(response.status).toBe(400);
       expect(await errorOf(response)).toBe('invalid_request');
     }
-    // A request_uri pushed under another seal key is unknown here.
+    // A request_uri stored in another isolate/store is unknown here.
     const elsewhere = await push(parDeps(ledgerGrants().access, {}, new Uint8Array(32)));
     const foreign = await call(
       authorizeWith({ client_id: 'kilo-cli', request_uri: elsewhere }),
       deps
     );
     expect(await errorOf(foreign)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
   });
 
-  it('answers 503 while the ledger is unreachable, so the client can retry', async () => {
+  it('answers 503 while the store is unreachable, so the client can retry', async () => {
     const grants = ledgerGrants({
-      consumeJti: async () => {
+      consumePushedRequest: async () => {
         throw storeFailure('retryable');
       },
     });
@@ -337,29 +380,45 @@ describe('POST /par', () => {
     const large = await call(formRequest('/par', { ...cliPush, pad: 'a'.repeat(3072) }), deps);
     expect(large.status).toBe(400);
     expect(await errorOf(large)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
+    expect(grants.calls.map(({ method }) => method)).toEqual(['storePushedRequest']);
   });
 
   it('spends at most 60 pushed requests a minute per network, and nothing past the cap', async () => {
     const grants = ledgerGrants();
     const deps = parDeps(grants.access);
     const network = { 'CF-Connecting-IP': '198.51.100.23' };
+    const pushFrom = async (ip: string) => {
+      const response = await call(formRequest('/par', cliPush, { 'CF-Connecting-IP': ip }), deps);
+      expect(response.status).toBe(201);
+      const body = (await response.json()) as { request_uri: string };
+      return body.request_uri;
+    };
     const resolve = async () =>
       await call(
-        authorizeWith({ client_id: 'kilo-cli', request_uri: await push(deps) }, network),
+        authorizeWith(
+          { client_id: 'kilo-cli', request_uri: await pushFrom('198.51.100.90') },
+          network
+        ),
         deps
       );
     for (let index = 0; index < 60; index += 1) expect((await resolve()).status).toBe(302);
-    const limited = await resolve();
+    // Push one more from a fresh IP so we hit the resolution cap cleanly.
+    const limited = await call(
+      authorizeWith(
+        { client_id: 'kilo-cli', request_uri: await pushFrom('198.51.100.91') },
+        network
+      ),
+      deps
+    );
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
     expect(await errorOf(limited)).toBe('temporarily_unavailable');
-    expect(grants.calls.filter(({ method }) => method === 'consumeJti')).toHaveLength(60);
+    expect(grants.calls.filter(({ method }) => method === 'consumePushedRequest')).toHaveLength(60);
 
     // Another network keeps its own allowance.
     const other = await call(
       authorizeWith(
-        { client_id: 'kilo-cli', request_uri: await push(deps) },
+        { client_id: 'kilo-cli', request_uri: await pushFrom('198.51.100.91') },
         { 'CF-Connecting-IP': '198.51.100.24' }
       ),
       deps
@@ -393,39 +452,127 @@ describe('POST /par', () => {
     expect(await errorOf(json)).toBe('invalid_request');
   });
 
-  it('answers a retryable 503 while STS holds back the seal key, at /par and at /authorize', async () => {
-    const pushedUri = await push(parDeps(ledgerGrants().access));
+  it('serves opaque /par without a seal key and refuses legacy longer request_uris', async () => {
     const grants = ledgerGrants();
-    const outage = parDeps(grants.access, {}, 'unavailable');
+    // Opaque POST /par works even with no seal key configured.
+    const noSealDeps = parDeps(grants.access, {}, null);
+    const opaqueUri = await push(noSealDeps);
+    expect(
+      (await call(authorizeWith({ client_id: 'kilo-cli', request_uri: opaqueUri }), noSealDeps))
+        .status
+    ).toBe(302);
 
-    const pushed = await call(formRequest('/par', cliPush), outage);
-    expect(pushed.status).toBe(503);
-    expect(pushed.headers.get('Retry-After')).toBe('2');
-    expect(await errorOf(pushed)).toBe('temporarily_unavailable');
-
-    const resolved = await call(
-      authorizeWith({ client_id: 'kilo-cli', request_uri: pushedUri }),
-      outage
-    );
-    expect(resolved.status).toBe(503);
-    expect(resolved.headers.get('Retry-After')).toBe('2');
-    expect(await errorOf(resolved)).toBe('temporarily_unavailable');
-    // Nothing was spent: the client retries the same request_uri once the bundle is back.
-    expect(grants.calls).toEqual([]);
-    const restored = await call(
-      authorizeWith({ client_id: 'kilo-cli', request_uri: pushedUri }),
+    const legacyLikeUri = `${UTS_PAR_REQUEST_URI_PREFIX}${'A'.repeat(120)}`;
+    const refused = await call(
+      authorizeWith({ client_id: 'kilo-cli', request_uri: legacyLikeUri }),
       parDeps(grants.access)
     );
-    expect(restored.status).toBe(302);
+    expect(refused.status).toBe(400);
   });
 
-  it('is not served without the seal key', async () => {
-    const response = await handleOAuthRequest(
-      formRequest('/par', cliPush),
-      '/par',
-      parDeps(ledgerGrants().access, {}, null)
+  it('supports attest_jwt_client_auth and RFC 9449 §10.1 DPoP header binding on POST /par', async () => {
+    const grants = ledgerGrants();
+    const attesterPair = await generateKeyPair('ES256', { extractable: true });
+    const instancePair = await generateKeyPair('ES256', { extractable: true });
+    const instancePub = await exportJWK(instancePair.publicKey);
+    const attesterIssuer = 'https://attester.example.com';
+    const attJwt = await new SignJWT({ cnf: { jwk: instancePub } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt', kid: 'att-1' })
+      .setIssuer(attesterIssuer)
+      .setSubject('kilo-cli')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(attesterPair.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setIssuer('kilo-cli')
+      .setAudience(ISSUER)
+      .setIssuedAt()
+      .sign(instancePair.privateKey);
+
+    const dpopPair = await generateKeyPair('ES256', { extractable: true });
+    const dpopPub = await exportJWK(dpopPair.publicKey);
+    const dpopJkt = await calculateJwkThumbprint(dpopPub);
+    const dpopProof = await new SignJWT({
+      jti: `par-dpop-${crypto.randomUUID()}`,
+      htm: 'POST',
+      htu: `${ISSUER}/par`,
+      iat: Math.floor(Date.now() / 1000),
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopPub })
+      .sign(dpopPair.privateKey);
+
+    const deps = parDeps(grants.access, {
+      clientAttesters: () => ({
+        status: 'ready',
+        keyOf: iss => (iss === attesterIssuer ? () => attesterPair.publicKey : null),
+      }),
+    });
+
+    // Omit dpop_jkt from body; DPoP header binds dpop_jkt automatically, and attestation+PoP authenticates.
+    const { dpop_jkt: _omitted, ...withoutJkt } = cliPush;
+    const okRes = await call(
+      formRequest('/par', withoutJkt, {
+        'CF-Connecting-IP': '198.51.100.77',
+        DPoP: dpopProof,
+        [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+        [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+      }),
+      deps
     );
-    expect(response).toBeNull();
+    expect(okRes.status).toBe(201);
+    const okBody = (await okRes.json()) as { request_uri: string };
+
+    // Authorize resolves with the DPoP-header-injected dpop_jkt.
+    let seenUrl: URL | undefined;
+    const authRes = await call(
+      authorizeWith(
+        { client_id: 'kilo-cli', request_uri: okBody.request_uri },
+        { 'CF-Connecting-IP': '198.51.100.77' }
+      ),
+      {
+        ...deps,
+        secretDeps: async () => ({
+          ...(await deps.secretDeps()),
+          handoff: async (req, next) => {
+            seenUrl = new URL(req.url);
+            return await approve(req, next);
+          },
+        }),
+      }
+    );
+    expect(authRes.status).toBe(302);
+    expect(seenUrl?.searchParams.get('dpop_jkt')).toBe(dpopJkt);
+
+    // Mismatched dpop_jkt in body vs DPoP header is refused with invalid_dpop_proof.
+    const freshDpop = await new SignJWT({
+      jti: `par-dpop-${crypto.randomUUID()}`,
+      htm: 'POST',
+      htu: `${ISSUER}/par`,
+      iat: Math.floor(Date.now() / 1000),
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopPub })
+      .sign(dpopPair.privateKey);
+    const mismatchRes = await call(
+      formRequest('/par', cliPush, {
+        'CF-Connecting-IP': '198.51.100.77',
+        DPoP: freshDpop,
+      }),
+      deps
+    );
+    expect(mismatchRes.status).toBe(400);
+    expect(await errorOf(mismatchRes)).toBe('invalid_dpop_proof');
+
+    // Invalid attestation header on /par fails closed with 401 invalid_client.
+    const badAttest = await call(
+      formRequest('/par', cliPush, {
+        'CF-Connecting-IP': '198.51.100.77',
+        [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt',
+        [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+      }),
+      deps
+    );
+    expect(badAttest.status).toBe(401);
   });
 });
 
@@ -457,7 +604,10 @@ describe('POST /par for kilo-web', () => {
       client_assertion: await clientAssertion(jti),
     };
     const requestUri = await push(deps, fields);
-    expect(grants.calls).toMatchObject([{ method: 'consumeJti', input: { jti } }]);
+    expect(grants.calls).toMatchObject([
+      { method: 'consumeJti', input: { jti } },
+      { method: 'storePushedRequest', input: { clientId: 'kilo-web' } },
+    ]);
 
     let handedUrl: URL | undefined;
     const response = await call(authorizeWith({ client_id: 'kilo-web', request_uri: requestUri }), {

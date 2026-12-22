@@ -25,6 +25,22 @@ import {
  * working: expand (write new), verify (dual-read), contract (drop the RSA key).
  */
 
+/**
+ * The canonical Cloud KMS key ring and CryptoKey catalog for `kilocode`.
+ * Every service derives its key resource names from this one definition.
+ */
+export const KILO_KMS_KEY_RING = 'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes';
+
+export const KILO_KMS_KEY_NAMES = {
+  'scm-oauth': `${KILO_KMS_KEY_RING}/cryptoKeys/scm-oauth`,
+  'slack-oauth': `${KILO_KMS_KEY_RING}/cryptoKeys/slack-oauth`,
+  'byoc-credentials': `${KILO_KMS_KEY_RING}/cryptoKeys/byoc-credentials`,
+  'cloud-agent-env': `${KILO_KMS_KEY_RING}/cryptoKeys/cloud-agent-env`,
+  'kiloclaw-env': `${KILO_KMS_KEY_RING}/cryptoKeys/kiloclaw-env`,
+} as const;
+
+export type KiloKmsKeyName = keyof typeof KILO_KMS_KEY_NAMES;
+
 export const GCP_KMS_ENVELOPE_SCHEME = 'gcp-kms-aes-256-gcm';
 export const GCP_KMS_ENVELOPE_VERSION = 1;
 export const GCP_KMS_IV_BYTES = 12;

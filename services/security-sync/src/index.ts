@@ -7,6 +7,7 @@ import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { SECURITY_DISMISSAL_REASONS } from '@kilocode/worker-utils/security-finding-audit';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -37,6 +38,11 @@ import { processSecurityFindingDismissal } from './dismiss';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { gitTokenServiceWithAuth } from './git-token-rpc-auth';
 import { runSecurityNotificationSweep } from './notifications/sweep';
+import {
+  organizationNotificationOwnerKey,
+  userNotificationOwnerKey,
+  type SecurityNotificationOwnerKey,
+} from './notifications/recipients';
 import { redactedRepoRef } from './log-redaction.js';
 
 const SecuritySyncOwnerSchema = z
@@ -84,13 +90,7 @@ const ManualSecuritySyncCommandSchema = z.object({
   operationKey: z.string().min(1).max(128).optional(),
 });
 
-const DependabotDismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
+const DependabotDismissReasonSchema = z.enum(SECURITY_DISMISSAL_REASONS);
 
 const ManualFindingDismissalCommandSchema = z.object({
   schemaVersion: z.literal(1),
@@ -146,7 +146,7 @@ export function collectScheduledSyncOwners(rows: ScheduledSyncOwnerRow[]): Owner
     if (!isScheduledSyncEnabled(row.config)) continue;
 
     if (row.owned_by_organization_id) {
-      const key = `org:${row.owned_by_organization_id}`;
+      const key = organizationNotificationOwnerKey(row.owned_by_organization_id);
       if (!deduplicated.has(key)) {
         deduplicated.set(key, {
           owner: { organizationId: row.owned_by_organization_id },
@@ -154,7 +154,7 @@ export function collectScheduledSyncOwners(rows: ScheduledSyncOwnerRow[]): Owner
         });
       }
     } else if (row.owned_by_user_id) {
-      const key = `user:${row.owned_by_user_id}`;
+      const key = userNotificationOwnerKey(row.owned_by_user_id);
       if (!deduplicated.has(key)) {
         deduplicated.set(key, {
           owner: { userId: row.owned_by_user_id },
@@ -192,9 +192,9 @@ const SECURITY_SYNC_RESULT_MESSAGES: Record<string, string> = {
   SYNC_NO_PROGRESS: 'Sync stopped because two consecutive passes made no progress. Retry.',
 };
 
-function createOwnerKey(owner: SecuritySyncMessage['owner']): string {
-  if (owner.organizationId) return `org:${owner.organizationId}`;
-  if (owner.userId) return `user:${owner.userId}`;
+function createOwnerKey(owner: SecuritySyncMessage['owner']): SecurityNotificationOwnerKey {
+  if (owner.organizationId) return organizationNotificationOwnerKey(owner.organizationId);
+  if (owner.userId) return userNotificationOwnerKey(owner.userId);
   throw new Error('owner.organizationId or owner.userId is required');
 }
 

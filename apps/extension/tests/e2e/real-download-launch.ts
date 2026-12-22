@@ -307,7 +307,9 @@ export const launchRealDownloadBrowser = async (
     downloadsPath = options.downloadsPath ?? (await mkdtemp(join(tmpdir(), 'kilo-downloads-')));
     const extensionDir =
       options.extensionPath ??
-      (await copyExtensionWithGrantedPermissions(options.grantPermissions ?? ['downloads']));
+      (await copyExtensionWithGrantedPermissions(
+        options.grantPermissions ?? ['downloads', 'webNavigation']
+      ));
 
     await writePreferences(userDataDir, downloadsPath, options.automaticDownloads === true);
 

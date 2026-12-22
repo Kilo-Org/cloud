@@ -5,15 +5,21 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { fileURLToPath } from 'node:url';
 import { assertGenerator, checkWatchdog, credentialFreeEnvironment } from './perf-identity.mjs';
-import { finalizeClusterResult, populationMatches } from './perf-common.mjs';
+import {
+  finalizeClusterResult,
+  maxShardIndex,
+  maxShardsPerNode,
+  populationMatches,
+  workloadDefaults,
+} from './perf-common.mjs';
 
 const safePath = z.string().regex(/^\/[a-zA-Z0-9_./-]+$/);
 const nodeSchema = z.strictObject({
   host: z.string(),
   root: safePath,
   repository: safePath,
-  configs: z.array(safePath).min(1).max(16),
-  shards: z.array(z.number().int().min(0).max(63)).min(1).max(16),
+  configs: z.array(safePath).min(1).max(maxShardsPerNode),
+  shards: z.array(z.number().int().min(0).max(maxShardIndex)).min(1).max(maxShardsPerNode),
 });
 const schema = z.strictObject({
   version: z.literal(1),
@@ -24,14 +30,14 @@ const schema = z.strictObject({
   stopAt: z.number(),
   sessions: z.number().int().positive().max(100000),
   streamingSources: z.number().int().positive().max(100000),
-  sourceTrafficMode: z.literal('all-streaming-sources'),
+  sourceTrafficMode: z.literal(workloadDefaults.sourceTrafficMode),
   eventHz: z.number().int().positive().max(20),
   sdkViewers: z.number().int().nonnegative().max(10000),
   watched: z.number().int().positive().max(10000),
   viewerConnections: z.number().int().positive().max(10000),
-  warmSeconds: z.literal(10),
-  measuredSeconds: z.literal(45),
-  drainSeconds: z.literal(10),
+  warmSeconds: z.literal(workloadDefaults.warmSeconds),
+  measuredSeconds: z.literal(workloadDefaults.measuredSeconds),
+  drainSeconds: z.literal(workloadDefaults.drainSeconds),
   rampDeadlineSeconds: z.number().positive().max(30),
   clockErrorBoundMs: z.number().nonnegative().max(10),
   clockEvidenceFile: z.string(),
@@ -218,9 +224,9 @@ try {
   window = {
     runID: plan.runID,
     startAt,
-    warmUntil: startAt + 10000,
-    sendUntil: startAt + 55000,
-    drainAt: startAt + 65000,
+    warmUntil: startAt + plan.warmSeconds * 1000,
+    sendUntil: startAt + (plan.warmSeconds + plan.measuredSeconds) * 1000,
+    drainAt: startAt + (plan.warmSeconds + plan.measuredSeconds + plan.drainSeconds) * 1000,
   };
   assert(window.drainAt < plan.stopAt);
   await Promise.all(plan.nodes.map(node => writeRemote(node, 'window.json', window)));

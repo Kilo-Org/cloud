@@ -1246,7 +1246,7 @@ export const filterAgentNetworkRequests = <Request extends Pick<BrowserNetworkRe
   const withheldIds = new Set(withheld.map(frame => frame.frameId));
 
   return requests.filter(
-    request => request.frameId === undefined || !withheldIds.has(request.frameId)
+    request => request.frameId !== undefined && !withheldIds.has(request.frameId)
   );
 };
 

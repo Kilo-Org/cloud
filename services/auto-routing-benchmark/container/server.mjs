@@ -19,14 +19,225 @@ const PORT = 3000;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
-// The untrusted CLI runs as this unprivileged user, never as root (PID 1). The image
-// creates the same uid/gid and locks /app/server.mjs so the child cannot read or modify it.
-const BENCH_UID = 10001;
-const BENCH_GID = 10001;
+// The untrusted CLI runs as the image-configured unprivileged user, never as root (PID 1).
+// The Dockerfile defines the uid/gid once and exports them as environment variables; the
+// values are parsed once, removed from process.env, and missing/invalid configuration fails
+// closed instead of falling back to a duplicated literal.
+const { uid: BENCH_UID, gid: BENCH_GID } = parseBenchIdentity();
+
+function parseBenchIdentity() {
+  const uidRaw = process.env.KILO_BENCHMARK_CHILD_UID;
+  const gidRaw = process.env.KILO_BENCHMARK_CHILD_GID;
+  delete process.env.KILO_BENCHMARK_CHILD_UID;
+  delete process.env.KILO_BENCHMARK_CHILD_GID;
+  const parse = (raw, name) => {
+    if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value > 0xffffffff) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    return value;
+  };
+  return {
+    uid: parse(uidRaw, 'KILO_BENCHMARK_CHILD_UID'),
+    gid: parse(gidRaw, 'KILO_BENCHMARK_CHILD_GID'),
+  };
+}
 // Shared writable directories where an untrusted child could leave state between cases.
 const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm', '/run/lock', '/dev/mqueue'];
-const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+// The Worker derives this protocol snapshot from @kilocode/auto-routing-contracts and injects
+// it. A missing snapshot is accepted only for rolling container compatibility and falls back
+// to the last canonical values; a malformed injected snapshot fails closed.
+const LEGACY_CASE_HEADERS = {
+  admission: 'x-kilo-benchmark-admission',
+  usageId: 'x-kilo-benchmark-usage-id',
+  modelRequestId: 'x-kilo-benchmark-model-request-id',
+  case: 'x-kilo-benchmark-case',
+  caseResult: 'x-kilo-benchmark-case-result',
+  controlToken: 'x-kilo-benchmark-control-token',
+  deliveryState: 'x-kilo-benchmark-delivery-state',
+  stop: 'x-kilo-benchmark-stop',
+};
+const LEGACY_STOP_REASONS = [
+  'paused',
+  'no_payer',
+  'cancelled',
+  'not_live',
+  'case_limit_exceeded',
+  'infra_unavailable',
+  'server_misconfigured',
+  'model_permanently_failed',
+];
+// Transport, credential and identity headers the proxy controls. A protocol role mapped to
+// one of these could collide with the capability or break the hop, so the snapshot is refused.
+const RESERVED_PROTOCOL_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'x-internal-api-key',
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'content-type',
+  'accept',
+  'accept-encoding',
+  'expect',
+  'forwarded',
+]);
+const PROTOCOL_RESULT = parseCaseProtocol();
+const PROTOCOL = PROTOCOL_RESULT.config;
+const PROXY_HEADERS = PROTOCOL?.headers ?? LEGACY_CASE_HEADERS;
+const STOP_REASONS = new Set(PROTOCOL?.stopReasons ?? LEGACY_STOP_REASONS);
+const CASE_CAPABILITY_WINDOW_MS = PROTOCOL_RESULT.invalid ? null : parseCaseCapabilityWindowMs();
+const CONTROL_TOKEN_HEADER = PROXY_HEADERS.controlToken;
 const CONTROL_TOKEN_ENV = 'KILO_BENCHMARK_CONTROL_TOKEN';
+
+function parsePositiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function isHeaderName(value) {
+  return typeof value === 'string' && /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(value);
+}
+
+function isSafeInferencePath(value) {
+  if (typeof value !== 'string' || value.length < 2) return false;
+  if (!value.startsWith('/') || value.startsWith('//') || value.endsWith('/')) return false;
+  if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('..')) {
+    return false;
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
+  // Refuse percent-encoded dot segments or any spelling URL parsing would rewrite.
+  try {
+    const resolved = new URL(value, 'https://example.test');
+    return resolved.origin === 'https://example.test' && resolved.pathname === value;
+  } catch {
+    return false;
+  }
+}
+
+function parseCaseProtocol() {
+  const raw = process.env.KILO_BENCHMARK_CASE_PROTOCOL;
+  delete process.env.KILO_BENCHMARK_CASE_PROTOCOL;
+  if (raw === undefined) {
+    return {
+      invalid: false,
+      config: {
+        version: 1,
+        caseCapabilityTtlMs: parseLegacyCaseTtlMs() ?? 0,
+        inferencePath: '/case-inference',
+        bodyMaxBytes: 8 * 1024 * 1024,
+        probeBodyMaxBytes: 8 * 1024 * 1024,
+        probeResponseMaxBytes: 8 * 1024 * 1024,
+        headers: LEGACY_CASE_HEADERS,
+        stopReasons: LEGACY_STOP_REASONS,
+      },
+    };
+  }
+  if (typeof raw !== 'string' || raw.length === 0) return { invalid: true, config: null };
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { invalid: true, config: null };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { invalid: true, config: null };
+  }
+  if (value.version !== 1) return { invalid: true, config: null };
+  if (parsePositiveInteger(value.caseCapabilityTtlMs) === null) {
+    return { invalid: true, config: null };
+  }
+  const {
+    caseCapabilityTtlMs,
+    inferencePath,
+    bodyMaxBytes,
+    probeBodyMaxBytes,
+    probeResponseMaxBytes,
+  } = value;
+  if (!isSafeInferencePath(inferencePath)) {
+    return { invalid: true, config: null };
+  }
+  if (
+    parsePositiveInteger(bodyMaxBytes) === null ||
+    parsePositiveInteger(probeBodyMaxBytes) === null ||
+    parsePositiveInteger(probeResponseMaxBytes) === null
+  ) {
+    return { invalid: true, config: null };
+  }
+  const { headers, stopReasons } = value;
+  if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) {
+    return { invalid: true, config: null };
+  }
+  const headerNames = [
+    'admission',
+    'usageId',
+    'modelRequestId',
+    'case',
+    'caseResult',
+    'controlToken',
+    'deliveryState',
+    'stop',
+  ];
+  const normalizedHeaders = {};
+  const seenHeaders = new Set();
+  for (const name of headerNames) {
+    const header = headers[name];
+    if (
+      !isHeaderName(header) ||
+      RESERVED_PROTOCOL_HEADERS.has(header) ||
+      header.startsWith('x-forwarded-') ||
+      seenHeaders.has(header)
+    ) {
+      return { invalid: true, config: null };
+    }
+    seenHeaders.add(header);
+    normalizedHeaders[name] = header;
+  }
+  if (!Array.isArray(stopReasons) || stopReasons.length === 0) {
+    return { invalid: true, config: null };
+  }
+  if (stopReasons.some(reason => typeof reason !== 'string' || reason.length === 0)) {
+    return { invalid: true, config: null };
+  }
+  if (new Set(stopReasons).size !== stopReasons.length) {
+    return { invalid: true, config: null };
+  }
+  return {
+    invalid: false,
+    config: {
+      version: 1,
+      caseCapabilityTtlMs,
+      inferencePath,
+      bodyMaxBytes,
+      probeBodyMaxBytes,
+      probeResponseMaxBytes,
+      headers: normalizedHeaders,
+      stopReasons: [...stopReasons],
+    },
+  };
+}
+
+function parseLegacyCaseTtlMs() {
+  const raw = process.env.KILO_BENCHMARK_CASE_TTL_MS;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseCaseCapabilityWindowMs() {
+  if (PROTOCOL === null) return null;
+  return parsePositiveInteger(PROTOCOL.caseCapabilityTtlMs);
+}
 // A per-boot token authenticates the worker's control-plane requests. It is read once and
 // removed from process.env so neither the inherited environment nor a spawned child can
 // observe it; every non-health route fails closed until it matches in constant time.
@@ -106,41 +317,22 @@ function refusalReason({ hasFragment, method, rawPathname, allowedCatalogQuery }
   return 'route_not_allowed';
 }
 
-// A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
-// authority, this only keeps a stale local grant from being used at all.
-const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
-// The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
-// packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
-// literal is repeated here with the exact same spelling; the worker rejects anything that
-// is not a UUID.
-const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
-// The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
-// upstream reply), never taken from provider text, and it is never forwarded to the CLI.
-const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
-// The case-result capability headers. The bearer token is signed over the execution claim in
-// the second header; both are sent on the callback, never logged, and verified by the Worker
-// before it reads the callback body or queries D1.
-const CASE_RESULT_CLAIM_HEADER = 'x-kilo-benchmark-case-result';
+// The Worker-origin-only stop marker is trusted only on a refusal (never on an admitted
+// upstream reply), never taken from provider text, and never forwarded to the CLI.
+const MODEL_REQUEST_ID_HEADER = PROXY_HEADERS.modelRequestId;
+const CASE_STOP_HEADER = PROXY_HEADERS.stop;
+// The case-result capability header carries the claim signed by the Worker; it is sent on the
+// callback, never logged, and verified by the Worker before it reads the callback body.
+const CASE_RESULT_CLAIM_HEADER = PROXY_HEADERS.caseResult;
 const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // Distinguishes a synchronous `/run` response whose callback delivery already settled (or
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
-const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
-const ADMISSION_HEADER = 'x-kilo-benchmark-admission';
-const CASE_STOP_REASONS = new Set([
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // case_limit_exceeded: a per-case inference limit ended this generation.
-  'case_limit_exceeded',
-  // infra_unavailable: Worker could not verify billing/gateway before any provider call.
-  // model_permanently_failed: the pair is terminally failed. Both are the shared names.
-  'infra_unavailable',
-  'server_misconfigured',
-  'model_permanently_failed',
-]);
+const RUN_DELIVERY_STATE_HEADER = PROXY_HEADERS.deliveryState;
+const ADMISSION_HEADER = PROXY_HEADERS.admission;
 const PROXY_DROPPED_HEADERS = new Set([
+  // Proxy-owned protocol headers, including any contract rename outside the x-kilo- prefix.
+  ...Object.values(PROXY_HEADERS),
   'authorization',
   'x-api-key',
   'cookie',
@@ -158,17 +350,11 @@ const PROXY_DROPPED_HEADERS = new Set([
   'content-length',
   'accept-encoding',
   'expect',
-  'x-kilo-benchmark-case',
-  // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
-  // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
 ]);
 // Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
 // credentials; no legitimate CLI protocol header uses them.
 const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
-const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
+const PROXY_BODY_CAP_BYTES = PROTOCOL?.bodyMaxBytes ?? 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
 // Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
 const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
@@ -237,7 +423,7 @@ function forwardResponseHeaders(upstream) {
 }
 
 function proxyTargetPath(requestUrl, api) {
-  return `/case-inference/${api}`;
+  return `${PROTOCOL?.inferencePath ?? '/case-inference'}/${api}`;
 }
 
 function revokeCaseProxy(proxy, reason) {
@@ -254,7 +440,7 @@ function trustedStop(response) {
   const admission = response.headers.get(ADMISSION_HEADER);
   if (admission !== null && admission !== 'refused') return null;
   const reason = response.headers.get(CASE_STOP_HEADER);
-  return CASE_STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
+  return STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
 }
 
 function recordTrustedStop(proxy, response) {
@@ -317,6 +503,12 @@ async function proxyRequest(req, res, proxy) {
     sendJson(res, 404, { error: 'benchmark proxy route not allowed' });
     return;
   }
+  if (api !== undefined) {
+    // A recognized inference route is only reached after catalog loading has succeeded.
+    // Record it on the trusted case proxy so the worker never classifies a later failure
+    // from untrusted provider text as a catalog load failure.
+    proxy.inferenceAttempted = true;
+  }
   if (api !== undefined && proxy.revoked === true) {
     sendJson(res, 503, { error: 'benchmark case grant revoked' });
     return;
@@ -354,6 +546,13 @@ async function proxyRequest(req, res, proxy) {
       api !== undefined
         ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
         : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
+    if (api !== undefined && target.origin !== new URL(proxy.url).origin) {
+      // Protocol validation refuses such a path; keep the origin check as a fail-closed
+      // backstop so the capability can never reach another host.
+      revokeCaseProxy(proxy, 'invalid_inference_target');
+      sendJson(res, 503, { error: 'benchmark case grant invalid' });
+      return;
+    }
     // One id per outbound model request, minted here and sent once: a CLI-supplied value is
     // stripped above, and the Worker requires a UUID for its one-time admission. Each route
     // class sends exactly its own credential: the capability for inference, the organization
@@ -529,7 +728,8 @@ async function startDebugProxy(debug) {
 function proxyGrantExpired(proxy) {
   const invocation = decodeCaseInvocation(proxy.invocation);
   if (invocation === null) return true;
-  return Date.now() > invocation.startedAt + CASE_CAPABILITY_WINDOW_MS;
+  if (CASE_CAPABILITY_WINDOW_MS === null) return true;
+  return Date.now() - invocation.startedAt >= CASE_CAPABILITY_WINDOW_MS;
 }
 
 // Started once per container process, before the first case, and reused by every case.
@@ -1656,7 +1856,11 @@ const server = createServer(
             );
             // A trusted stop belongs to the result on both the live and callback deliveries.
             stop = proxy?.stop ?? null;
-            const caseResponse = stop === null ? response : { ...response, stop };
+            const caseResponse = {
+              ...response,
+              ...(proxy?.inferenceAttempted === true ? { inferenceAttempted: true } : {}),
+              ...(stop === null ? {} : { stop }),
+            };
             if (response.cancelled) {
               cancelled = true;
               category = 'cancelled';

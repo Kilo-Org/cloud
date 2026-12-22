@@ -1,5 +1,5 @@
 import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
-import { gitTokenReadAuth as sharedGitTokenReadAuth } from '@kilocode/worker-utils/git-token-rpc-auth';
+import { createGitTokenReadAuth } from '@kilocode/worker-utils/git-token-rpc-auth';
 import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 
 /** The bindings a `GIT_TOKEN_SERVICE` sender reads to mint its trailing RPC `auth` token. */
@@ -11,12 +11,7 @@ export type GitTokenRpcAuthEnv = StsBrokerEnv & { STS?: Partial<MintBinding> };
  * or no broker key, as in unit tests and local development) or the mint fails. The receiver
  * decides whether an absent token is admitted, so a sender never fails here.
  */
-export function gitTokenReadAuth(
-  env: GitTokenRpcAuthEnv,
-  ctx?: ServiceTokensExecutionContext
-): Promise<string | undefined> {
-  return sharedGitTokenReadAuth(env, ctx, () => stsBrokerProof(env));
-}
+export const gitTokenReadAuth = createGitTokenReadAuth<GitTokenRpcAuthEnv>(stsBrokerProof);
 
 /** Strictly below git-token-service's 5-minute `EXPIRY_BUFFER_MS`. */
 export const GIT_TOKEN_CACHE_TTL_MS = 4 * 60 * 1000;

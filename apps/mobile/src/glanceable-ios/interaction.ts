@@ -10,6 +10,7 @@ import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glance
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
@@ -205,7 +206,9 @@ async function answerSessionCard(
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const organizationId = await readStoredValue(ORGANIZATION_STORAGE_KEY);
+    const organizationId = organizationIdFromStoredSelection(
+      await readStoredValue(ORGANIZATION_STORAGE_KEY)
+    );
     return await runGlanceableApprove({
       now: () => Date.now(),
       target: { kiloSessionId, organizationId, approvalKey },

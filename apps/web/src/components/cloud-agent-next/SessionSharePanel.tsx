@@ -2,6 +2,8 @@
 
 import { useId, useState } from 'react';
 import {
+  DEFAULT_SESSION_SHARE_DURATION,
+  SESSION_SHARE_DURATIONS,
   sessionShareDurationSchema,
   type SessionShareDuration,
   type SessionShareOptions,
@@ -19,15 +21,21 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { useSessionSharing } from './hooks/useSessionSharing';
 
-const durations = [
-  { value: '1h', label: '1 hour' },
-  { value: '1d', label: '1 day' },
-  { value: '7d', label: '7 days' },
-  { value: '30d', label: '30 days' },
-  { value: 'forever', label: 'Never expires' },
-] satisfies { value: SessionShareDuration; label: string }[];
+const durationLabels = {
+  '1h': '1 hour',
+  '1d': '1 day',
+  '7d': '7 days',
+  '30d': '30 days',
+  forever: 'Never expires',
+} as const satisfies Record<SessionShareDuration, string>;
+
+const durations = SESSION_SHARE_DURATIONS.map(value => ({
+  value,
+  label: durationLabels[value],
+}));
 
 export function SessionSharePanel({
   kiloSessionId,
@@ -45,7 +53,7 @@ export function SessionSharePanel({
   onSharingChange: (isSharing: boolean) => void;
 }) {
   const id = useId();
-  const [duration, setDuration] = useState<SessionShareDuration>('7d');
+  const [duration, setDuration] = useState<SessionShareDuration>(DEFAULT_SESSION_SHARE_DURATION);
   const [includeNewMessages, setIncludeNewMessages] = useState(false);
   const [share, setShare] = useState<({ url: string } & SessionShareOptions) | null>(null);
   const [isCopied, setIsCopied] = useState(false);
@@ -71,7 +79,14 @@ export function SessionSharePanel({
         ...options,
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to share session');
+      showErrorToast(
+        'save_failed',
+        error instanceof Error ? error.message : 'Failed to share session',
+        {
+          flow: 'session_share',
+          step: 'create',
+        }
+      );
     } finally {
       onSharingChange(false);
     }

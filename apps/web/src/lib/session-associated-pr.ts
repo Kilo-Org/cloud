@@ -14,11 +14,17 @@ export {
   formatAssociatedPr,
   isGitHubOwnerName,
   isGitHubRepositoryName,
+  normalizeGitHubReviewDecision,
+  normalizePullRequestState,
+  normalizeReviewDecision,
   parseGitHubPrUrl,
   samePullRequest,
   type AssociatedPr,
   type AssociatedPrBackwardCompat,
   type AssociatedPrRow,
+  type PullRequestState,
+  type PullRequestSummaryState,
+  type ReviewDecision,
   type SessionPrFields,
 } from '@kilocode/app-shared/cloud-agent';
 export { sessionAssociatedPr };

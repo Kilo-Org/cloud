@@ -1,6 +1,7 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE,
+  REVIEW_SUMMARY_MARKER,
   buildGitLabProjectAccessTokenDisabledMessage,
   buildGitLabProjectAccessTokenGroupPlanMessage,
   buildGitLabProjectAccessTokenMaintainerRoleMessage,
@@ -1474,6 +1475,17 @@ export async function findKiloWebhook(
   return kiloWebhook || null;
 }
 
+const GITLAB_COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Validates and URL-encodes a commit SHA for interpolation into a GitLab API path.
+ * Returns null when the value is not a 7-64 character hexadecimal commit SHA.
+ */
+function encodeGitLabCommitSha(sha: string): string | null {
+  if (!GITLAB_COMMIT_SHA_PATTERN.test(sha)) return null;
+  return encodeURIComponent(sha);
+}
+
 /**
  * Checks whether a commit is a merge commit (has 2+ parent IDs).
  * Used to skip code reviews triggered by "merge base into feature" pushes.
@@ -1486,13 +1498,16 @@ export async function isMergeCommit(
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<boolean> {
   try {
+    const encodedSha = encodeGitLabCommitSha(commitSha);
+    if (!encodedSha) return false;
+
     const encodedProjectId =
       typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
 
     const response = await fetchGitLab(
       buildGitLabUrl(
         instanceUrl,
-        `/api/v4/projects/${encodedProjectId}/repository/commits/${commitSha}`
+        `/api/v4/projects/${encodedProjectId}/repository/commits/${encodedSha}`
       ),
       {
         headers: {
@@ -1717,11 +1732,8 @@ export async function fetchGitLabMergeRequestPipelines(params: {
   return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
 }
 
-/** Canonical marker that identifies a Kilo review summary note. */
-const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
-
 /**
- * Looks for the <!-- kilo-review --> marker in MR notes.
+ * Looks for the canonical Kilo review summary marker in MR notes.
  *
  * Only notes authored by the GitLab account that owns the access token are
  * candidates, so the note Kilo reuses is always one it can attribute to its
@@ -1878,7 +1890,7 @@ async function scanKiloReviewNotes(
       let trustedOnPage = false;
       for (const note of data) {
         if (note.system) continue;
-        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (!note.body?.includes(REVIEW_SUMMARY_MARKER)) continue;
         if (note.author.id !== tokenUser.id) {
           otherAuthorMarker = true;
           continue;
@@ -3706,9 +3718,14 @@ export async function setCommitStatus(
   } = {},
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<SetCommitStatusResult> {
+  const encodedSha = encodeGitLabCommitSha(sha);
+  if (!encodedSha) {
+    throw new Error('Invalid GitLab commit SHA');
+  }
+
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
-  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
+  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${encodedSha}`;
   const ref = options.ref?.trim();
 
   const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {

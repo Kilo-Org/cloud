@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
-import { identityStoreTickets } from '../../src/tickets/store';
+import { identityStoreTickets, type IssueTicketInput } from '../../src/tickets/store';
 import { insertAccount, insertDeviceSession, proofOf, randomHash, TestDatabase } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -296,4 +296,235 @@ it('refuses a ticket that expires while its redemption waits on the row lock', a
     [hash]
   );
   expect(rows).toEqual([{ status: 'issued' }]);
+});
+
+async function backendPid(client: pg.Client): Promise<number> {
+  const {
+    rows: [row],
+  } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  return row.pid;
+}
+
+async function waitForBlocked(observer: pg.Client, pid: number) {
+  const deadline = performance.now() + 2000;
+  for (;;) {
+    const {
+      rows: [row],
+    } = await observer.query<{ waiting: boolean }>(
+      'SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting',
+      [pid]
+    );
+    if (row.waiting) return;
+    if (performance.now() > deadline)
+      throw new Error('issuance did not wait on the grant row lock');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+async function insertTicketGrant(
+  accountId: string,
+  options: { scopes?: string[]; orgId?: string | null } = {}
+) {
+  const device = await insertDeviceSession(owner, accountId);
+  const tokenHash = randomHash();
+  const jkt = randomBytes(32);
+  const {
+    rows: [grant],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+       token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+     VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, $5, $6, now() + interval '30 days',
+       now() + interval '180 days')
+     RETURNING id`,
+    [
+      accountId,
+      device,
+      tokenHash,
+      jkt,
+      options.scopes ?? ['gateway:models.read'],
+      options.orgId ?? null,
+    ]
+  );
+  return { grantId: grant.id, tokenHash, jkt };
+}
+
+function ticketIssueInput(
+  grant: { grantId: string; tokenHash: Buffer; jkt: Uint8Array },
+  overrides: Partial<IssueTicketInput> = {}
+): IssueTicketInput {
+  return {
+    environment: 'development',
+    tokenHash: grant.tokenHash,
+    grantId: grant.grantId,
+    clientId: 'kilo-cli',
+    proof: proofOf(grant.jkt),
+    ticketHash: randomHash(),
+    purpose: 'stream',
+    audience: 'gateway',
+    resource: null,
+    ...overrides,
+  };
+}
+
+function orgPortsAt(version: number): AuthorityPorts {
+  return {
+    orgs: async input => {
+      const answer = await authorityFixture.orgs(input);
+      return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+    },
+    sso: authorityFixture.sso,
+  };
+}
+
+it('serializes ticket issuance behind a concurrent grant revocation lock', async () => {
+  const user = await insertAccount(owner);
+  const grant = await insertTicketGrant(user);
+  const input = ticketIssueInput(grant);
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  const pid = await backendPid(racers[0]);
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      grant.grantId,
+    ]);
+    const issuance = tickets.issue(input);
+    await waitForBlocked(owner, pid);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [grant.grantId]
+    );
+    await owner.query('COMMIT');
+    await expect(issuance).resolves.toEqual({ outcome: 'invalid_grant' });
+  } catch (error) {
+    await owner.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+  const { rows: ticketsAfter } = await owner.query(
+    'SELECT 1 FROM uts.tickets WHERE ticket_hash = $1',
+    [input.ticketHash]
+  );
+  expect(ticketsAfter).toEqual([]);
+  const { rows: proofsAfter } = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [
+    input.proof.jti,
+  ]);
+  expect(proofsAfter).toEqual([]);
+});
+
+it('fails retryable 55P03 when a concurrent grant revocation lock stalls past the bound', async () => {
+  const user = await insertAccount(owner);
+  const grant = await insertTicketGrant(user);
+  const input = ticketIssueInput(grant);
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      grant.grantId,
+    ]);
+    await expect(tickets.issue(input)).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '55P03',
+    });
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const { rows: ticketsAfter } = await owner.query(
+    'SELECT 1 FROM uts.tickets WHERE ticket_hash = $1',
+    [input.ticketHash]
+  );
+  expect(ticketsAfter).toEqual([]);
+  const { rows: proofsAfter } = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [
+    input.proof.jti,
+  ]);
+  expect(proofsAfter).toEqual([]);
+});
+
+it('answers temporarily_unavailable during a prepared hold masking an active account and resumes with the same proof after the hold clears', async () => {
+  const user = await insertAccount(owner);
+  const grant = await insertTicketGrant(user);
+  const input = ticketIssueInput(grant);
+  const intentId = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+       batch_digest, state, saved_status)
+     VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+    [intentId, user]
+  );
+  await owner.query(
+    `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+    [user]
+  );
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  await expect(tickets.issue(input)).resolves.toEqual({ outcome: 'temporarily_unavailable' });
+
+  const { rows: withheld } = await owner.query<{ tickets: number; proofs: number }>(
+    `SELECT
+       (SELECT count(*)::int FROM uts.tickets WHERE ticket_hash = $1) AS tickets,
+       (SELECT count(*)::int FROM uts.dpop_proofs WHERE jti = $2) AS proofs`,
+    [input.ticketHash, input.proof.jti]
+  );
+  expect(withheld).toEqual([{ tickets: 0, proofs: 0 }]);
+
+  await owner.query(
+    `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE intent_id = $1`,
+    [intentId]
+  );
+  await owner.query(`UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1`, [
+    user,
+  ]);
+  await expect(tickets.issue(input)).resolves.toMatchObject({ outcome: 'issued' });
+});
+
+it('keeps a prepared hold that began blocked terminal for ticket issuance', async () => {
+  const user = await insertAccount(owner);
+  const grant = await insertTicketGrant(user);
+  const input = ticketIssueInput(grant);
+  const intentId = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+       batch_digest, state, saved_status)
+     VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'blocked')`,
+    [intentId, user]
+  );
+  await owner.query(
+    `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+    [user]
+  );
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports);
+  await expect(tickets.issue(input)).resolves.toEqual({ outcome: 'invalid_grant' });
+  const { rows: withheld } = await owner.query<{ tickets: number; proofs: number }>(
+    `SELECT
+       (SELECT count(*)::int FROM uts.tickets WHERE ticket_hash = $1) AS tickets,
+       (SELECT count(*)::int FROM uts.dpop_proofs WHERE jti = $2) AS proofs`,
+    [input.ticketHash, input.proof.jti]
+  );
+  expect(withheld).toEqual([{ tickets: 0, proofs: 0 }]);
+});
+
+it('fences ticket issuance on a newer subject operation before consuming proof or writing a ticket', async () => {
+  const user = await insertAccount(owner);
+  const orgId = randomUUID();
+  authorityFixture.member(user, orgId, 'member');
+  const grant = await insertTicketGrant(user, { orgId });
+  const input = ticketIssueInput(grant);
+  await owner.query(
+    `INSERT INTO uts.subject_operations
+       (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+     VALUES ($1, 'membership_sync', $2, 8, '[]'::jsonb, now(), now() + interval '7 days')`,
+    [randomUUID(), user]
+  );
+  const tickets = identityStoreTickets(new IdentityStore(racers[0]), orgPortsAt(7));
+  await expect(tickets.issue(input)).rejects.toMatchObject({
+    name: 'IdentityStoreError',
+    failure: 'retryable',
+    sqlState: '40001',
+  });
+  const { rows: withheld } = await owner.query<{ tickets: number; proofs: number }>(
+    `SELECT
+       (SELECT count(*)::int FROM uts.tickets WHERE ticket_hash = $1) AS tickets,
+       (SELECT count(*)::int FROM uts.dpop_proofs WHERE jti = $2) AS proofs`,
+    [input.ticketHash, input.proof.jti]
+  );
+  expect(withheld).toEqual([{ tickets: 0, proofs: 0 }]);
 });

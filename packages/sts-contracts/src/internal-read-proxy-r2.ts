@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 import { InternalReadProxyR2BucketSchema } from './internal-read-proxy-r2-buckets';
 
 export * from './internal-read-proxy-r2-buckets';
 
-export const INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH = 65_536;
-export const INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH = 1_048_576;
+export const INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH =
+  internalReadProxyCliContract.bounds.r2.defaultGetLength;
+export const INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH =
+  internalReadProxyCliContract.bounds.r2.maxGetLength;
 
 // In Unicode mode the surrogate range matches only lone surrogates, which cannot encode a key.
 // eslint-disable-next-line no-control-regex -- reject control characters in R2 paths
@@ -29,7 +32,12 @@ export const InternalReadProxyR2ListRequestSchema = z.strictObject({
   prefix: SafePathTextSchema.optional(),
   delimiter: z.literal('/').optional(),
   cursor: z.string().max(1024).optional(),
-  limit: z.number().int().min(1).max(1000).optional(),
+  limit: z
+    .number()
+    .int()
+    .min(internalReadProxyCliContract.bounds.r2.minListLimit)
+    .max(internalReadProxyCliContract.bounds.r2.maxListLimit)
+    .optional(),
 });
 export type InternalReadProxyR2ListRequest = z.infer<typeof InternalReadProxyR2ListRequestSchema>;
 
@@ -62,8 +70,10 @@ const ObjectMetadataShape = {
 export const InternalReadProxyR2ListResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     ...ResultShape,
-    objects: z.array(z.strictObject(ObjectMetadataShape)).max(1000),
-    prefixes: z.array(z.string()).max(1000),
+    objects: z
+      .array(z.strictObject(ObjectMetadataShape))
+      .max(internalReadProxyCliContract.bounds.r2.maxListLimit),
+    prefixes: z.array(z.string()).max(internalReadProxyCliContract.bounds.r2.maxListLimit),
     nextCursor: z.string().max(1024).nullable(),
     truncated: z.boolean(),
   }),

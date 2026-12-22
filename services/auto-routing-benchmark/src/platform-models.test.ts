@@ -4,9 +4,12 @@ import {
   BenchmarkModelCatalogSchema,
   benchmarkPairUnavailability,
   CATALOG_CONTEXT_TOO_SMALL_REASON,
+  CATALOG_NO_TEXT_OUTPUT_REASON,
+  CATALOG_NO_TOOL_SUPPORT_REASON,
   CATALOG_PAIR_UNAVAILABLE_REASON,
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogCandidatePrices,
+  catalogModelVariants,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
   invalidateBenchmarkModelCatalogCache,
@@ -208,6 +211,37 @@ describe('platform catalog expansion', () => {
     expect(entriesForTarget('vendor/new')).toEqual([{ model: 'vendor/new', variant: null }]);
   });
 
+  it('drops malformed alias targets without rejecting or resolving the alias to them', () => {
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/object', alias_target: { name: 'Current', slug: 'vendor/current' } },
+        { id: '~vendor/null', alias_target: null },
+        { id: '~vendor/number', alias_target: 42 },
+        { id: '~vendor/blank', alias_target: '   ' },
+        { id: '~vendor/valid', alias_target: 'vendor/current' },
+        { id: 'vendor/current' },
+      ],
+    });
+    expect(parsed.data.map(model => model.alias_target)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'vendor/current',
+      undefined,
+    ]);
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/object' }] }, parsed)).toEqual(
+      []
+    );
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/valid' }] }, parsed)).toEqual([
+      { model: 'vendor/current', variant: null },
+    ]);
+    expect(catalogModelVariants(parsed, '~vendor/valid')).toEqual({
+      model: 'vendor/current',
+      variants: [null],
+    });
+  });
+
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {
     expect(
       platformRegistryEntries(
@@ -293,6 +327,61 @@ describe('platform catalog expansion', () => {
         executable
       )
     ).toEqual([{ model: 'tools/model', variant: null }]);
+  });
+
+  it('centralizes catalog tool and text-output eligibility with legacy defaults', () => {
+    const executable = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: 'legacy/model' },
+        { id: 'missing-tools/model', supported_parameters: ['temperature'] },
+        { id: 'empty-tools/model', supported_parameters: [] },
+        { id: 'text/image-model', architecture: { output_modalities: ['text'] } },
+        {
+          id: 'text/image-and-image-model',
+          architecture: { output_modalities: ['text', 'image'] },
+        },
+        { id: 'image/model', architecture: { output_modalities: ['image'] } },
+        { id: 'audio/model', architecture: { output_modalities: ['audio'] } },
+        { id: 'empty-output/model', architecture: { output_modalities: [] } },
+      ],
+    });
+    for (const id of ['legacy/model', 'text/image-model', 'text/image-and-image-model']) {
+      expect(catalogSupportsBenchmarkPair(executable, { model: id, variant: null })).toBe(true);
+    }
+    for (const id of [
+      'missing-tools/model',
+      'empty-tools/model',
+      'image/model',
+      'audio/model',
+      'empty-output/model',
+    ]) {
+      expect(catalogSupportsBenchmarkPair(executable, { model: id, variant: null })).toBe(false);
+    }
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'image/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON });
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'audio/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON });
+    expect(
+      benchmarkPairUnavailability(executable, { model: 'empty-tools/model', variant: null })
+    ).toEqual({ failureClass: 'catalog_absent', reason: CATALOG_NO_TOOL_SUPPORT_REASON });
+    expect(
+      platformRegistryEntries(
+        {
+          deciderModels: [
+            { id: 'legacy/model' },
+            { id: 'text/image-and-image-model' },
+            { id: 'image/model' },
+            { id: 'audio/model' },
+          ],
+        },
+        executable
+      )
+    ).toEqual([
+      { model: 'legacy/model', variant: null },
+      { model: 'text/image-and-image-model', variant: null },
+    ]);
   });
 
   it('rejects a window whose input room after the CLI completion reservation is too small', () => {

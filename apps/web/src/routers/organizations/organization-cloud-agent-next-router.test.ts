@@ -259,6 +259,20 @@ const mockOrderRepositoriesByUsage =
       gitlabInstanceUrl?: string;
     }) => Promise<T[]>
   >();
+const mockFetchRepositoryUsageByKey = jest.fn<
+  (params: {
+    userId: string;
+    organizationId: string | null;
+  }) => Promise<Map<string, { count: number; latestUsedAt: string }> | null>
+>(async () => null);
+const mockSortRepositoriesByUsage = jest.fn(
+  <T extends { fullName: string }>(params: {
+    platform: 'github' | 'gitlab' | 'bitbucket';
+    repositories: T[];
+    usageByKey: Map<string, { count: number; latestUsedAt: string }> | null;
+    gitlabInstanceUrl?: string;
+  }): T[] => params.repositories
+);
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationUtilsModule.ensureOrganizationAccess>();
 const mockEnsureMemberOrganizationAccess =
@@ -340,7 +354,9 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
+  fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
   orderRepositoriesByUsage: mockOrderRepositoriesByUsage,
+  sortRepositoriesByUsage: mockSortRepositoriesByUsage,
 }));
 
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
@@ -565,6 +581,7 @@ let createCaller: (ctx: {
   createTerminal: (input: {
     organizationId: string;
     cloudAgentSessionId: string;
+    mintTicket?: boolean;
   }) => Promise<unknown>;
   createPreview: (
     input:
@@ -2552,7 +2569,6 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnsureOrganizationAccess.mockResolvedValue('member');
-    mockOrderRepositoriesByUsage.mockImplementation(async ({ repositories }) => repositories);
   });
 
   it.each([
@@ -2631,11 +2647,14 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
           'agent'
         );
       }
-      expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
         userId: 'member-user',
         organizationId: ORGANIZATION_ID,
+      });
+      expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
         platform: platformKey,
         repositories: [],
+        usageByKey: null,
       });
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     }
@@ -2706,7 +2725,8 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
       caller.listGitHubRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false })
     ).rejects.toThrow('You do not have access to this organization');
     expect(mockFetchGitHubRepositoriesForOrganization).not.toHaveBeenCalled();
-    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
   it('passes the organization GitLab instance URL to repository ranking', async () => {
@@ -2721,11 +2741,10 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
 
     await caller.listGitLabRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false });
 
-    expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
-      userId: 'member-user',
-      organizationId: ORGANIZATION_ID,
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
       platform: 'gitlab',
       repositories,
+      usageByKey: null,
       gitlabInstanceUrl: 'https://gitlab.example.com',
     });
   });
@@ -2755,7 +2774,7 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
     await expect(
       caller.listGitHubRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false })
     ).rejects.toThrow('provider down');
-    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
   it('does not strip platformIntegrationId/githubAppType from organization GitHub repositories in the response', async () => {
@@ -2909,6 +2928,47 @@ describe('organizationCloudAgentNextRouter.createTerminal ticket failure', () =>
       cloudAgentSessionId,
     });
     expect(mockCloseTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { mintTicket: true }])(
+    'returns the browser ticket and its socket path when the input is %o',
+    async extra => {
+      await expect(
+        createCaller({ user }).createTerminal({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId,
+          ...extra,
+        })
+      ).resolves.toMatchObject({
+        ptyId: 'pty_org_new',
+        ticket: 'uts_ticket_fixture',
+        wsUrl: `/terminal?cloudAgentSessionId=${cloudAgentSessionId}&ptyId=pty_org_new&ticket=uts_ticket_fixture`,
+      });
+      expect(mockMintTerminalTicket).toHaveBeenCalledTimes(1);
+      expect(mockMintTerminalTicket).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: ORGANIZATION_ID, ptyId: 'pty_org_new' })
+      );
+    }
+  );
+
+  it('creates the PTY without a ticket for a caller that mints its own at UTS', async () => {
+    const result = await createCaller({ user }).createTerminal({
+      organizationId: ORGANIZATION_ID,
+      cloudAgentSessionId,
+      mintTicket: false,
+    });
+
+    expect(result).toStrictEqual({
+      pty: expect.objectContaining({ id: 'pty_org_new' }),
+      ptyId: 'pty_org_new',
+    });
+    expect(mockMintTerminalTicket).not.toHaveBeenCalled();
+    expect(mockCloseTerminal).not.toHaveBeenCalled();
+    expect(mockCreateTerminal).toHaveBeenCalledWith({
+      cloudAgentSessionId,
+      cols: undefined,
+      rows: undefined,
+    });
   });
 });
 

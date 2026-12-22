@@ -18,6 +18,13 @@ import type {
  */
 export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolveResponse>;
 
+/**
+ * How long one live authority port call may run: a cold STS token mint bounded by its attempt
+ * timeout (10 s) plus `postWeb`'s 8 s HTTP timeout. Callers that budget for an authority phase
+ * count this whole bound, not only the Web request's timeout.
+ */
+export const AUTHORITY_CALL_DEADLINE_MS = 18_000;
+
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
 
@@ -58,6 +65,18 @@ export type OrgAuthority =
   | { kind: 'absent' }
   | { kind: 'misconfigured'; reason: UtsSsoMisconfiguredReason }
   | { kind: 'unavailable' };
+
+/**
+ * Whether an organization authority requires SSO: an `ok` answer whose policy requires it, or a
+ * `misconfigured` one, which only a required policy the authority cannot apply produces. A
+ * misconfigured authority fails closed; unavailable, absent and non-required policies do not.
+ */
+export function requiresSsoAuthority(
+  authority: OrgAuthority
+): authority is Extract<OrgAuthority, { kind: 'ok' } | { kind: 'misconfigured' }> {
+  if (authority.kind === 'misconfigured') return true;
+  return authority.kind === 'ok' && authority.enforcement === 'required';
+}
 
 /** One organization the account acts in, as the consent picker offers it. */
 export type OrgsList =

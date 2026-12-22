@@ -212,7 +212,11 @@ export function customRouterCandidateModel(entry: CustomRouterEntryRef): string 
  * because the gateway decision schema still accepts a decision without one.
  */
 export function refineEntryModelMatch(
-  decision: { model: string; entry?: CustomRouterEntryRef; servingPin?: CustomRouterServingPin },
+  decision: {
+    model: string;
+    entry?: CustomRouterEntryRef | undefined;
+    servingPin?: CustomRouterServingPin | undefined;
+  },
   ctx: z.RefinementCtx
 ): void {
   if (decision.entry == null) return;
@@ -672,6 +676,9 @@ export async function verifyAutoDecision(
     return { ok: false, reason: 'malformed' };
   }
   const [version, encodedPayload, encodedSignature] = parts;
+  if (version === undefined || encodedPayload === undefined || encodedSignature === undefined) {
+    return { ok: false, reason: 'malformed' };
+  }
   const payloadBytes = base64UrlDecode(encodedPayload);
   const signature = base64UrlDecode(encodedSignature);
   if (payloadBytes === null || signature === null) return { ok: false, reason: 'malformed' };
@@ -1274,6 +1281,26 @@ export const CustomRouterPoolPinsSkippedReasonSchema = z.enum([
 export type CustomRouterPoolPinsSkippedReason = z.infer<
   typeof CustomRouterPoolPinsSkippedReasonSchema
 >;
+
+const CUSTOM_ROUTER_POOL_PINS_SKIPPED_REASON_IS_ADOPTION = {
+  pool_changed: false,
+  entry_missing: false,
+  not_a_gateway_entry: false,
+  link_applies: false,
+  unchanged: true,
+  superseded: true,
+} as const satisfies Record<CustomRouterPoolPinsSkippedReason, boolean>;
+
+/**
+ * Whether a skipped alias still counts as adopting the confirmed pin: `unchanged` was already
+ * pinned by this request, and `superseded` lost to a newer confirmation. Every other reason means
+ * the alias will never pin. Exhaustive over the shared enum so a new reason needs a classification.
+ */
+export function isCustomRouterPoolPinsSkippedReasonAdoption(
+  reason: CustomRouterPoolPinsSkippedReason
+): boolean {
+  return CUSTOM_ROUTER_POOL_PINS_SKIPPED_REASON_IS_ADOPTION[reason];
+}
 
 export const CustomRouterPoolPinsResponseSchema = z.object({
   routerId: z.uuid(),

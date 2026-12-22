@@ -1,13 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { getWorkerDb } from '@kilocode/db/client';
-import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
-import { KILO_CLI_CLIENT_ID, isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { extractBearerToken } from '@kilocode/worker-utils';
+import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
 import { getTenantConnection, ROSTER_GRANT_HEADER } from '../dos/TenantConnectionDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
+import { admitVerifiedUtsUser } from '../services/uts-user-admission';
+import { rosterGrantSchema } from '../types/tenant-roster';
 import { developmentUserGate, userBearerEnv, userGate } from '../uts-user-gate';
 
 const tenantSchema = z.union([z.literal('personal'), z.uuid()]);
@@ -43,46 +42,33 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
     if (caller.clientId !== KILO_CLI_CLIENT_ID || caller.org !== organizationId) {
       return c.json({ error: 'Unauthorized' }, 403);
     }
-    const connectionString = c.env.HYPERDRIVE.connectionString;
-    try {
-      const account = await findKiloUserPepper(connectionString, caller.userId);
-      if (!account || account.blocked) return c.json({ error: 'Unauthorized' }, 403);
-      if (organizationId !== null && isInteractiveUserUtsGrant(claims)) {
-        const access = await readInteractiveOrganizationAccess(getWorkerDb(connectionString), {
-          kiloUserId: caller.userId,
-          organizationId,
-          amr: claims.amr,
-          ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
-          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
-        });
-        if (access === 'not_member') return c.json({ error: 'Unauthorized' }, 403);
-        if (access === 'sso_required') return c.json({ error: 'sso_required' }, 403);
-      } else if (
-        organizationId !== null &&
-        !(await hasEffectiveOrganizationAccess(getWorkerDb(connectionString), {
-          kiloUserId: caller.userId,
-          organizationId,
-        }))
-      ) {
-        return c.json({ error: 'Unauthorized' }, 403);
-      }
-    } catch {
+    const grant = rosterGrantSchema.safeParse({
+      sub: caller.userId,
+      sid: caller.sessionId,
+      issuedAt: claims.iat,
+      expiresAt: claims.exp,
+      ...(decision.kid !== undefined && { kid: decision.kid }),
+      organizationId,
+    });
+    if (!grant.success) return c.json({ error: 'Unauthorized' }, 401);
+    const admission = await admitVerifiedUtsUser({
+      connectionString: c.env.HYPERDRIVE.connectionString,
+      userId: caller.userId,
+      organizationId,
+      claims,
+    });
+    if (admission.kind === 'unavailable') {
       return c.json({ error: 'Roster unavailable' }, 503, { 'retry-after': '5' });
     }
-    if (claims.exp * 1000 <= Date.now()) return c.json({ error: 'Unauthorized' }, 401);
-    return getTenantConnection(c.env, caller.userId, caller.org).fetch(
+    if (admission.kind === 'expired') return c.json({ error: 'Unauthorized' }, 401);
+    if (admission.kind === 'sso_required') return c.json({ error: 'sso_required' }, 403);
+    if (admission.kind !== 'admitted') return c.json({ error: 'Unauthorized' }, 403);
+    return getTenantConnection(c.env, caller.userId, organizationId).fetch(
       'https://tenant-roster.internal/connect',
       {
         headers: {
           Upgrade: 'websocket',
-          [ROSTER_GRANT_HEADER]: JSON.stringify({
-            sub: caller.userId,
-            sid: caller.sessionId,
-            issuedAt: claims.iat,
-            expiresAt: claims.exp,
-            ...(decision.kid !== undefined && { kid: decision.kid }),
-            organizationId: caller.org,
-          }),
+          [ROSTER_GRANT_HEADER]: JSON.stringify(grant.data),
         },
       }
     );

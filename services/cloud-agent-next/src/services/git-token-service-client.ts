@@ -5,21 +5,21 @@ import { logger } from '../logger.js';
 import { gitTokenRpcAuth, type GitTokenRpcAuthEnv } from './git-token-rpc-auth.js';
 import {
   githubBrokerRejectionProvenanceSchema,
+  type BitbucketTokenFailureReason,
   type GITHUB_INSTALLATION_TOKEN_REJECTED,
   type GITHUB_IP_ALLOW_LIST,
+  type GetGitLabTokenFailureReason,
+  type GitAuthorConfig,
   type GitHubBrokerRejectionProvenance,
   githubRepositoryAuthorizationResultSchema,
   type GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  type GitHubCommitSigningGrant,
   type GitHubRepositoryAuthorizationFailureReason,
+  type GitHubTaskResourceFailure,
+  type GitHubUserAuthorizationFailure,
+  type GitTokenService,
+  type ManagedGitHubFallbackReason,
 } from '@kilocode/worker-utils/github-authorization';
-import type {
-  BitbucketTokenFailureReason,
-  GetGitLabTokenFailureReason,
-  GitAuthorConfig,
-  GitHubCommitSigningGrant,
-  GitTokenService,
-  ManagedGitHubFallbackReason,
-} from '../types.js';
 
 type GitTokenServiceEnv = GitTokenRpcAuthEnv & {
   GIT_TOKEN_SERVICE?: GitTokenService;
@@ -128,6 +128,8 @@ export type ResolveGitHubTokenError = {
     | 'invalid_targets'
     | 'invalid_capability'
     | 'expired_capability'
+    | GitHubUserAuthorizationFailure
+    | GitHubTaskResourceFailure
     | typeof GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE
     | 'service_not_configured'
     | 'rpc_error';

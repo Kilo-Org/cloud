@@ -104,6 +104,7 @@ esac
 		printf 'test -n "$enabled_units"\n'
 		printf 'for unit in $enabled_units; do systemctl is-enabled "$unit"; done\n'
 		printf 'test -f /etc/sysctl.d/90-kilo-proxy.conf\n'
+		printf "grep -qxF 'net.ipv4.ip_unprivileged_port_start = 1024' /etc/sysctl.d/90-kilo-proxy.conf\n"
 		printf 'test -f /etc/cloud/cloud-init.disabled\n'
 		printf 'test ! -e /etc/netplan/50-cloud-init.yaml\n'
 		printf 'test -f /etc/netplan/90-kilo.yaml\n'

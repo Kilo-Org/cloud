@@ -18,6 +18,7 @@ import {
   LAST_POLL_KEY,
   PAGE_LIMIT,
   PARKED_EVENT_RETENTION_MS,
+  SCIM_SYNC_WORKLOAD,
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
@@ -125,7 +126,7 @@ describe('cursor', () => {
     configured.STS = {
       async getBundle() {
         return {
-          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          ...testBundle(SCIM_SYNC_WORKLOAD, { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
           etag: `"${apiKey}"`,
         };
       },
@@ -396,6 +397,69 @@ describe('response classes', () => {
     expect((await target.getStatus()).parkedCount).toBe(1);
   });
 
+  it('parks user_provisioning_refused immediately without stalling another tenant’s revocation', async () => {
+    const target = stub('terminal-409-user-provisioning-refused');
+    harness({
+      pages: [
+        [
+          userEvent('evt_1', 'dsync.user.created', { state: 'active' }),
+          userEvent('evt_2', 'dsync.user.deleted', { directoryId: 'directory_02' }),
+        ],
+      ],
+      routes: [
+        {
+          method: 'PUT',
+          path: '/users/dir_usr_01',
+          replies: [
+            { status: 409, code: 'user_provisioning_refused', error: 'Provisioning refused' },
+            { status: 200, body: { id: 'user_1', created: false } },
+          ],
+        },
+      ],
+    });
+
+    const result = await runInDurableObject(target, instance => instance.poll());
+
+    expect(result.eventsParked).toBe(1);
+    expect(result.eventsApplied).toBe(1);
+    expect(result.heldFailure).toBeNull();
+    expect(result.cursor).toBe('evt_2');
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_1']);
+    expect(state.parkedClasses['evt_1']).toBe('terminal');
+    expect(state.failures).toBe(0);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('holds user_provisioning_failed so provisioning failures from an older app release stay retryable', async () => {
+    const target = stub('retryable-409-user-provisioning-failed');
+    harness({
+      pages: [[userEvent('evt_1', 'dsync.user.created', { state: 'active' })]],
+      routes: [
+        {
+          method: 'PUT',
+          path: '/users/dir_usr_01',
+          replies: [
+            {
+              status: 409,
+              code: 'user_provisioning_failed',
+              error: 'Could not provision directory user: SIGNUP-UNAVAILABLE',
+            },
+          ],
+        },
+      ],
+    });
+
+    const held = await runInDurableObject(target, instance => instance.poll());
+
+    expect(held.eventsParked).toBe(0);
+    expect(held.eventsApplied).toBe(0);
+    expect(held.heldFailure).toMatchObject({ eventId: 'evt_1', attempts: 1, lastStatus: 409 });
+    const state = await readState(target);
+    expect(state.parked).toEqual([]);
+    expect(state.rows[CURSOR_KEY]).toBeUndefined();
+  });
+
   it('holds the cursor on a 400 and never parks it, so an app-first deploy recovers', async () => {
     const target = stub('retryable-400');
     // Deploy skew: this Worker sends a field the app's `z.strictObject` does
@@ -592,7 +656,7 @@ describe('response classes', () => {
     function stsFixture() {
       const minted: unknown[] = [];
       const fakeSts = {
-        getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
+        getBundle: async () => testBundle(SCIM_SYNC_WORKLOAD, scimTestSecrets),
         async mintTokens(request: unknown) {
           minted.push(request);
           return {

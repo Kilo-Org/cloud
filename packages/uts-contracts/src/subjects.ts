@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -13,7 +14,7 @@ import {
   ImportContinuityAttestationSchema,
   importContinuityProvider,
 } from './account-import-continuity';
-import { UTS_OAUTH_PROVIDERS } from './signin-methods';
+import { UTS_SIGN_IN_PROVIDERS } from './signin-methods';
 
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
@@ -56,14 +57,24 @@ export const SubjectSchema = z.string().min(1).max(255);
 export const UTS_CREATED_ACCOUNT_ID = /^uts_[a-z2-7]{26}$/;
 
 /** The path segment of each subject operation: `POST /internal/subjects/<operation>`. */
-export const SubjectOperationSchema = z.enum([
+export const UTS_SUBJECT_OPERATION_KINDS = [
   'revoke',
   'unblock',
   'end-browser-sessions',
   'end-device-sessions',
   'revoke-api-credentials',
-]);
+] as const;
+export const SubjectOperationSchema = z.enum(UTS_SUBJECT_OPERATION_KINDS);
 export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
+
+/** The refusal errors shared by subject operations, authority syncs, and their hold effects. */
+export const UTS_REFUSAL_ACCOUNT_DELETED = 'account_deleted' as const;
+export const UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED = 'credential_recovery_required' as const;
+export const UTS_SUBJECT_OPERATION_REFUSAL_ERRORS = [
+  UTS_REFUSAL_ACCOUNT_DELETED,
+  'reason_not_allowed',
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+] as const;
 
 /** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
@@ -105,6 +116,36 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
   return reasons.includes(reason);
 }
 
+/** The reasons `end-browser-sessions` accepts, derived from the contract's canonical list. */
+export type EndBrowserSessionsReason =
+  (typeof UTS_SUBJECT_OPERATIONS)['end-browser-sessions']['reasons'][number];
+
+/**
+ * The Web workload's actor-shape policy for each `end-browser-sessions` reason. The mapped type
+ * requires an entry for every contract reason, so a new reason cannot compile until it is given
+ * a policy here. `actor` narrows the shape only: the trust boundary is the Web workload itself,
+ * not a proof from the end user.
+ */
+const WEB_END_BROWSER_SESSIONS_ACTOR_POLICY: Record<
+  EndBrowserSessionsReason,
+  (subject: string, actor: string) => boolean
+> = {
+  sign_out: (subject, actor) => actor === `user:${subject}`,
+  staff_signout: (_subject, actor) => actor.startsWith('admin:') && actor.length > 'admin:'.length,
+  workos_relink: () => true,
+  scim_mailbox_move: (_subject, actor) => actor === 'system:scim-mailbox-move',
+  apple_consent_revoked: () => true,
+};
+
+/** Whether the Web workload may use `reason` with this subject and actor shape. */
+export function webEndBrowserSessionsActorAllowed(
+  reason: EndBrowserSessionsReason,
+  subject: string,
+  actor: string
+): boolean {
+  return WEB_END_BROWSER_SESSIONS_ACTOR_POLICY[reason](subject, actor);
+}
+
 /**
  * The body of every subject operation over HTTPS. `reason` is checked against the operation after
  * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
@@ -134,7 +175,7 @@ export type SubjectOperationResult =
     }
   | {
       outcome: 'refused';
-      error: 'account_deleted' | 'reason_not_allowed' | 'credential_recovery_required';
+      error: (typeof UTS_SUBJECT_OPERATION_REFUSAL_ERRORS)[number];
     }
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
@@ -151,12 +192,12 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
   }),
   z.strictObject({
     outcome: z.literal('refused'),
-    error: z.enum(['account_deleted', 'reason_not_allowed', 'credential_recovery_required']),
+    error: z.enum(UTS_SUBJECT_OPERATION_REFUSAL_ERRORS),
   }),
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
-const IMPORTABLE_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
+const IMPORTABLE_PROVIDERS = UTS_SIGN_IN_PROVIDERS;
 const ProviderSchema = z.enum(IMPORTABLE_PROVIDERS);
 
 /**
@@ -205,9 +246,12 @@ const EmailSchema = z
   .regex(/^[^@\s]+@[^@\s]+$/)
   .refine(value => value === value.toLowerCase(), 'a lower-case address');
 const WorkosIdSchema = z.string().min(1).max(255);
-/** The roles of an organization membership (`uts.org_role`), shared with the scope registry. */
-export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+/**
+ * The roles of an organization membership (`uts.org_role`), derived from the canonical
+ * `@kilocode/app-shared/organizations` list and shared with the scope registry.
+ */
+export const UTS_ORG_ROLES = ORGANIZATION_ROLES;
+export type UtsOrgRole = OrganizationRole;
 export const OrgRoleSchema = z.enum(UTS_ORG_ROLES);
 
 /**
@@ -386,7 +430,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'deleted',
       'stale',
       'mirror_conflict',
-      'credential_recovery_required',
+      UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
       'identity_taken',
       'email_taken',
       'passkey_taken',
@@ -591,15 +635,30 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
   return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
 }
 
+export const UTS_AUTHORITY_KIND_EMAIL = 'email' as const;
+export const UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL = 'credential-removal' as const;
+export const UTS_AUTHORITY_KIND_CREDENTIAL_RESET = 'credential-reset' as const;
+export const UTS_AUTHORITY_KIND_WORKOS_RELINK = 'workos-relink' as const;
+export const UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED = 'membership-removed' as const;
+
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum([
-  'email',
-  'credential-removal',
-  'credential-reset',
-  'workos-relink',
-  'membership-removed',
-]);
+export const UTS_AUTHORITY_KINDS = [
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_RESET,
+  UTS_AUTHORITY_KIND_WORKOS_RELINK,
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+] as const;
+export const AuthorityKindSchema = z.enum(UTS_AUTHORITY_KINDS);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
+
+/** The authority kinds whose effects may leave an account needing credential recovery. */
+export const UTS_CREDENTIAL_AUTHORITY_KINDS = [
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_RESET,
+  UTS_AUTHORITY_KIND_WORKOS_RELINK,
+] as const;
 
 /**
  * `applied`, `already_applied` (the same `operation_id`, an effect that already holds, or a
@@ -622,7 +681,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   }),
   z.strictObject({
     outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
+    error: z.literal(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
     operation_id: z.uuid(),
     mailbox_action: z.literal('assisted_recovery').optional(),
     mailbox_move: z.literal('unconfirmed').optional(),

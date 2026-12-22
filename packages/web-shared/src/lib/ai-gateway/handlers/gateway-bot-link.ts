@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
+import type { BotRuntimeLink } from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
@@ -14,13 +15,7 @@ import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-toke
 const scope = STS_WEB_BOT_LINK_VALIDATE;
 const answer = z.strictObject({ valid: z.boolean() });
 
-export type GatewayBotLink = {
-  subject: string;
-  purpose: 'slack-bot' | 'github-bot';
-  target: string;
-  organizationId: string | null;
-  grantId: string;
-};
+export type GatewayBotLink = BotRuntimeLink;
 
 /**
  * The Web origin whose bot-link decision Gateway trusts, pinned per deployment so

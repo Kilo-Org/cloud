@@ -141,6 +141,21 @@ describe('environment input contracts', () => {
     }
     expect(environmentRepositorySelectionListSchema.safeParse([]).success).toBe(false);
     expect(environmentRepositorySelectionListSchema.safeParse([github]).success).toBe(true);
+    const repositories = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        platform: 'github' as const,
+        fullName: `acme/repo-${index}`,
+      }));
+    expect(
+      environmentRepositorySelectionListSchema.safeParse(
+        repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
+      ).success
+    ).toBe(true);
+    expect(
+      environmentRepositorySelectionListSchema.safeParse(
+        repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1)
+      ).success
+    ).toBe(false);
   });
 
   test('keep environment request egress policy strict for auditing', () => {

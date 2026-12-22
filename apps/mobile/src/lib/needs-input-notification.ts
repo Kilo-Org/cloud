@@ -35,12 +35,17 @@ import { type AppState } from 'react-native';
 
 import {
   androidChannelIdForPushData,
+  type NeedsInputAttentionKind,
+  needsInputAttentionKindForStatus,
   needsInputCategoryId,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
+  type NotificationPreviews,
   type PushData,
 } from '@kilocode/notifications';
 import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
-import { type CachedActiveSession, isAttentionStatus } from '@/lib/active-sessions-live';
+import { type CachedActiveSession } from '@/lib/active-sessions-live';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { postedRaiseChanged } from '@/lib/notification-raise';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
@@ -54,17 +59,6 @@ import {
   notificationIdentifierForSession,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
-
-/** The two raise kinds a cached row can be in. */
-type NeedsInputAttentionKind = 'question' | 'permission';
-
-/**
- * The user's message-preview choice, mirroring the server's
- * `notification_previews` column: `full` shows the session title, and `generic`
- * — the server's default, and the fallback here — shows the shared generic
- * copy.
- */
-export type NotificationPreviews = 'generic' | 'full';
 
 /** One published notification, as the next plan remembers it. */
 export type NeedsInputNotificationRow = {
@@ -152,10 +146,7 @@ export type NeedsInputPlanInput = {
 
 /** The raise kind, or null when the row is not waiting for input. */
 function attentionKindFor(status: string | null | undefined): NeedsInputAttentionKind | null {
-  if (!isAttentionStatus(status)) {
-    return null;
-  }
-  return status === 'permission' ? 'permission' : 'question';
+  return needsInputAttentionKindForStatus(status);
 }
 
 /** Path segments, so group segments like `(app)` and a query string are ignored. */
@@ -272,7 +263,8 @@ export function planNeedsInputNotifications({
     // posts the server's own default, `generic`: the fallback then matches what
     // the server push would show, and unlike the attention gate it never
     // withholds a post the user still wants.
-    const copyPreviews: NotificationPreviews = previews ?? 'generic';
+    const copyPreviews: NotificationPreviews =
+      previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     for (const [sessionId, { row, kind }] of attention) {
       const notifiedRow = alreadyNotified.has(sessionId)
         ? previous.find(previousRow => previousRow.sessionId === sessionId)
@@ -317,7 +309,7 @@ function needsRepublish(
     postedRaiseChanged(notifiedRow, next) ||
     notifiedRow.prUrl !== next.prUrl ||
     notifiedRow.previews !== next.previews ||
-    (next.previews === 'full' && notifiedRow.title !== next.title)
+    (next.previews === NOTIFICATION_PREVIEW_MODES[1] && notifiedRow.title !== next.title)
   );
 }
 
@@ -337,7 +329,7 @@ function pushDataForRow(
 }
 
 function notificationContentForRow(row: NeedsInputNotificationRow) {
-  if (row.previews === 'full') {
+  if (row.previews === NOTIFICATION_PREVIEW_MODES[1]) {
     return { title: row.title, body: i18n.t('agentChat.questionCard.title') };
   }
   return genericPushContentForPushData(pushDataForRow(row), getLanguageSnapshot());

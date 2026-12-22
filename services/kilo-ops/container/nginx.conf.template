@@ -1,7 +1,7 @@
 # The only listener exposed to the Worker. Each proxied request must carry the
 # shared header whose value is derived from GF_SECURITY_SECRET_KEY; Grafana
-# itself listens on 127.0.0.1:3001 and trusts auth.proxy only from the source
-# address this proxy binds to (127.0.0.2).
+# itself listens on the loopback upstream configured by the Worker and trusts
+# auth.proxy only from the source address this proxy binds to.
 worker_processes 1;
 pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
@@ -25,15 +25,15 @@ http {
   }
 
   server {
-    listen 3000;
+    listen __LISTEN_PORT__;
 
     location / {
       if ($http_x_kilo_ops_proxy_secret != "__PROXY_SECRET__") {
         return 403;
       }
 
-      proxy_pass http://127.0.0.1:3001;
-      proxy_bind 127.0.0.2;
+      proxy_pass http://__GRAFANA_HTTP_ADDR__:__GRAFANA_HTTP_PORT__;
+      proxy_bind __PROXY_BIND_ADDRESS__;
       proxy_http_version 1.1;
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection $connection_upgrade;

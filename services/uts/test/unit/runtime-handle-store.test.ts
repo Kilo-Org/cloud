@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { verifyRuntimeHandle } from '../../src/local-credentials/runtime-handle-store';
+import {
+  issueRuntimeHandle,
+  verifyRuntimeHandle,
+} from '../../src/local-credentials/runtime-handle-store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { AuthorityFixture } from '../db/sso-stub';
 import { fakeDatabase as database } from '../fake-database-support';
@@ -41,6 +44,55 @@ function openMemberPorts(authorityVersion: number): AuthorityPorts {
     sso: async () => ({ outcome: 'not_found' }),
   };
 }
+
+describe('issueRuntimeHandle sandbox session key validation', () => {
+  it('refuses a key that does not parse or names another session before querying', async () => {
+    for (const sandboxSessionKey of [
+      binding.sessionId,
+      `${binding.sessionId}:01`,
+      'other-session:0',
+    ]) {
+      const { db, queries } = database(() => undefined);
+      const result = await issueRuntimeHandle(
+        db,
+        'development',
+        HASH,
+        null,
+        { ...binding, sandboxSessionKey },
+        null
+      );
+      expect(result).toBeNull();
+      expect(queries).toHaveLength(0);
+    }
+  });
+
+  it('refuses unsafe generations, newline-bearing keys, and overlength keys before querying', async () => {
+    const newlineSessionId = `${binding.sessionId}\n`;
+    const overlengthSessionId = 's'.repeat(255);
+    const cases = [
+      { sandboxSessionKey: `${binding.sessionId}:9007199254740992` },
+      { sandboxSessionKey: `${binding.sessionId}:999999999999999999999999` },
+      { sessionId: newlineSessionId, sandboxSessionKey: `${newlineSessionId}:0` },
+      { sandboxSessionKey: `${binding.sessionId}\n:0` },
+      { sandboxSessionKey: `${binding.sessionId}:\n0` },
+      { sessionId: overlengthSessionId, sandboxSessionKey: `${overlengthSessionId}:0` },
+    ];
+    expect(cases.some(({ sandboxSessionKey }) => sandboxSessionKey.length > 256)).toBe(true);
+    for (const override of cases) {
+      const { db, queries } = database(() => undefined);
+      const result = await issueRuntimeHandle(
+        db,
+        'development',
+        HASH,
+        null,
+        { ...binding, ...override },
+        null
+      );
+      expect(result).toBeNull();
+      expect(queries).toHaveLength(0);
+    }
+  });
+});
 
 describe('verifyRuntimeHandle organization authority handling', () => {
   it('short-circuits a definitive not_member refusal before any post-authority query', async () => {

@@ -9,6 +9,7 @@ const mockReactionCreateForIssue = jest.fn();
 const mockChecksCreate = jest.fn();
 const mockChecksUpdate = jest.fn();
 const mockGetComment = jest.fn();
+const mockPullsGet = jest.fn();
 
 jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn(() => mockAuth) }));
 jest.mock('@octokit/rest', () => ({
@@ -22,6 +23,7 @@ jest.mock('@octokit/rest', () => ({
     },
     reactions: { createForIssue: mockReactionCreateForIssue },
     checks: { create: mockChecksCreate, update: mockChecksUpdate },
+    pulls: { get: mockPullsGet },
     rest: { issues: { getComment: mockGetComment } },
   })),
 }));
@@ -37,8 +39,10 @@ import {
   createCheckRun,
   createGitHubInstallationClientScope,
   createPRComment,
+  fetchPullRequestByNumber,
   findKiloReviewComment,
   generateGitHubInstallationToken,
+  generateGitHubRepositoryInstallationToken,
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
@@ -68,6 +72,22 @@ describe('GitHub installation authorization', () => {
     mockReactionCreateForIssue.mockResolvedValue({ data: {} });
     mockChecksCreate.mockResolvedValue({ data: { id: 777 } });
     mockChecksUpdate.mockResolvedValue({ data: {} });
+    mockPullsGet.mockResolvedValue({
+      data: {
+        number: 7,
+        html_url: 'https://github.com/acme/widgets/pull/7',
+        state: 'open',
+        draft: false,
+        merged_at: null,
+        title: 'Test PR',
+        head: { sha: 'sha-1', ref: 'feature', repo: { full_name: 'acme/widgets' } },
+        base: { sha: 'sha-0', ref: 'main', repo: { full_name: 'acme/widgets' } },
+        updated_at: '2026-01-01T00:00:00Z',
+        created_at: '2026-01-01T00:00:00Z',
+        mergeable: true,
+        mergeable_state: 'clean',
+      },
+    });
     mockGetComment.mockResolvedValue({
       data: {
         id: 42,
@@ -81,14 +101,63 @@ describe('GitHub installation authorization', () => {
   it('mints one installation client per request scope across mixed GitHub operations', async () => {
     const scope = createGitHubInstallationClientScope();
 
-    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
-    await createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope);
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      undefined,
+      'workflow',
+      scope
+    );
+    await createPRComment(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'comment',
+      'standard',
+      undefined,
+      'workflow',
+      scope
+    );
     await expect(
-      hasPRCommentWithMarker('installation-1', 'acme', 'widgets', 7, 'marker', 'standard', scope)
+      hasPRCommentWithMarker(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'marker',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).resolves.toBe(false);
-    await findKiloReviewComment('installation-1', 'acme', 'widgets', 7, 'standard', scope);
+    await findKiloReviewComment(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'standard',
+      undefined,
+      'workflow',
+      scope
+    );
     await expect(
-      readKiloReviewCommentIfFresh('installation-1', 'acme', 'widgets', 7, 42, 'standard', scope)
+      readKiloReviewCommentIfFresh(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        42,
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).resolves.toEqual({ commentId: 42, body: '<!-- kilo-review -->\nSummary' });
     await updateKiloReviewComment(
       'installation-1',
@@ -97,6 +166,8 @@ describe('GitHub installation authorization', () => {
       7,
       'updated',
       'standard',
+      undefined,
+      'workflow',
       scope
     );
     await updateCheckRun(
@@ -106,6 +177,8 @@ describe('GitHub installation authorization', () => {
       7,
       { status: 'completed', conclusion: 'success' },
       'standard',
+      undefined,
+      'workflow',
       scope
     );
 
@@ -119,12 +192,232 @@ describe('GitHub installation authorization', () => {
     expect(mockChecksUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates cached installation clients by expectedIntegrationId and purpose within one scope', async () => {
+    const scope = createGitHubInstallationClientScope();
+
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      'pi_1',
+      'code_review',
+      scope
+    );
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      'pi_2',
+      'code_review',
+      scope
+    );
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      'pi_1',
+      'workflow',
+      scope
+    );
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(3);
+    expect(mockAuthorize).toHaveBeenNthCalledWith(
+      1,
+      'installation-1',
+      'standard',
+      'pi_1',
+      'code_review',
+      undefined
+    );
+    expect(mockAuthorize).toHaveBeenNthCalledWith(
+      2,
+      'installation-1',
+      'standard',
+      'pi_2',
+      'code_review',
+      undefined
+    );
+    expect(mockAuthorize).toHaveBeenNthCalledWith(
+      3,
+      'installation-1',
+      'standard',
+      'pi_1',
+      'workflow',
+      undefined
+    );
+  });
+
+  it('forwards expectedIntegrationId and purpose from every review operation', async () => {
+    const operations: Array<() => Promise<unknown>> = [
+      () =>
+        addReactionToPR(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          'eyes',
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        createPRComment(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          'comment',
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        hasPRCommentWithMarker(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          'marker',
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        findKiloReviewComment(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        readKiloReviewCommentIfFresh(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          42,
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        updateKiloReviewComment(
+          'installation-1',
+          'acme',
+          'widgets',
+          42,
+          'updated',
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        createCheckRun(
+          'installation-1',
+          'acme',
+          'widgets',
+          'sha-1',
+          {},
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+      () =>
+        updateCheckRun(
+          'installation-1',
+          'acme',
+          'widgets',
+          7,
+          { status: 'completed', conclusion: 'success' },
+          'standard',
+          'pi_1',
+          'code_review',
+          createGitHubInstallationClientScope()
+        ),
+    ];
+
+    for (const operation of operations) {
+      mockAuthorize.mockClear();
+      mockAuth.mockClear();
+      await operation();
+      expect(mockAuthorize).toHaveBeenCalledWith(
+        'installation-1',
+        'standard',
+        'pi_1',
+        'code_review',
+        undefined
+      );
+    }
+
+    mockAuthorize.mockClear();
+    mockAuth.mockClear();
+    await fetchPullRequestByNumber({
+      installationId: 1,
+      owner: 'acme',
+      repo: 'widgets',
+      number: 7,
+      appType: 'standard',
+      expectedIntegrationId: 'pi_1',
+      purpose: 'code_review',
+    });
+    expect(mockAuthorize).toHaveBeenCalledWith('1', 'standard', 'pi_1', 'code_review', undefined);
+  });
+
   it('isolates cached installation clients by installationId and appType within one scope', async () => {
     const scope = createGitHubInstallationClientScope();
 
-    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
-    await addReactionToPR('installation-2', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
-    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'lite', scope);
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      undefined,
+      'workflow',
+      scope
+    );
+    await addReactionToPR(
+      'installation-2',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      undefined,
+      'workflow',
+      scope
+    );
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'lite',
+      undefined,
+      'workflow',
+      scope
+    );
 
     expect(mockAuthorize).toHaveBeenCalledTimes(3);
     expect(mockAuth).toHaveBeenCalledTimes(3);
@@ -144,9 +437,21 @@ describe('GitHub installation authorization', () => {
           output: { title: 'Kilo Code Review queued', summary: 'Waiting for a review slot...' },
         },
         'standard',
+        undefined,
+        'workflow',
         scope
       ),
-      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope),
+      addReactionToPR(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'eyes',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      ),
     ]);
 
     expect(checkRunId).toBe(777);
@@ -174,8 +479,28 @@ describe('GitHub installation authorization', () => {
     const scope = createGitHubInstallationClientScope();
 
     const results = await Promise.allSettled([
-      createCheckRun('installation-1', 'acme', 'widgets', 'sha-1', {}, 'standard', scope),
-      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope),
+      createCheckRun(
+        'installation-1',
+        'acme',
+        'widgets',
+        'sha-1',
+        {},
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      ),
+      addReactionToPR(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'eyes',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      ),
     ]);
 
     expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
@@ -189,8 +514,28 @@ describe('GitHub installation authorization', () => {
     const firstScope = createGitHubInstallationClientScope();
     const secondScope = createGitHubInstallationClientScope();
 
-    await createPRComment('installation-1', 'acme', 'widgets', 7, 'first', 'standard', firstScope);
-    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', secondScope);
+    await createPRComment(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'first',
+      'standard',
+      undefined,
+      'workflow',
+      firstScope
+    );
+    await addReactionToPR(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'eyes',
+      'standard',
+      undefined,
+      'workflow',
+      secondScope
+    );
 
     expect(mockAuthorize).toHaveBeenCalledTimes(2);
     expect(mockAuth).toHaveBeenCalledTimes(2);
@@ -201,10 +546,30 @@ describe('GitHub installation authorization', () => {
     const scope = createGitHubInstallationClientScope();
 
     await expect(
-      createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope)
+      createPRComment(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'comment',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).rejects.toThrow(GitHubRuntimeAuthorizationError);
     await expect(
-      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope)
+      addReactionToPR(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'eyes',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).rejects.toThrow(GitHubRuntimeAuthorizationError);
 
     expect(mockAuthorize).toHaveBeenCalledTimes(1);
@@ -218,10 +583,30 @@ describe('GitHub installation authorization', () => {
     const scope = createGitHubInstallationClientScope();
 
     await expect(
-      createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope)
+      createPRComment(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'comment',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).rejects.toThrow('GitHub 502 Bad Gateway');
     await expect(
-      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope)
+      addReactionToPR(
+        'installation-1',
+        'acme',
+        'widgets',
+        7,
+        'eyes',
+        'standard',
+        undefined,
+        'workflow',
+        scope
+      )
     ).resolves.toBeUndefined();
 
     expect(mockAuthorize).toHaveBeenCalledTimes(2);
@@ -251,6 +636,28 @@ describe('GitHub installation authorization', () => {
       'pi_1',
       'agent',
       undefined
+    );
+  });
+
+  it('forwards integration, purpose and repository id for repository-scoped tokens', async () => {
+    await expect(
+      generateGitHubRepositoryInstallationToken(
+        'installation-1',
+        456,
+        'standard',
+        'pi_1',
+        'code_review'
+      )
+    ).resolves.toEqual({
+      token: 'installation-token',
+      expires_at: '2099-01-01T00:00:00.000Z',
+    });
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      'pi_1',
+      'code_review',
+      456
     );
   });
 

@@ -33,6 +33,11 @@ const HOT_NON_BROWSER_API_PATHS = [
   '/api/kilo-chat/event-token',
   '/api/upload-cli-session-blob-v2',
   '/api/models/stats',
+  '/api/users/notifications',
+  '/api/cloud-agent-next/balance',
+  '/api/trpc/kiloPass.getState',
+  '/api/trpc/activeSessions.list',
+  '/api/trpc/cliSessionsV2.getSessionMessagesPage',
 ] as const;
 
 const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -77,6 +82,18 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/organizations/org-1/models/', false],
   ['/api/organizations/org-1/models/validate', false],
   ['/api/organizations/org-1/models/validate/', false],
+  ['/api/organizations/12345678-1234-4234-8234-123456789abc/policy/permission', false],
+  ['/api/organizations/12345678-1234-4234-8234-123456789abc/policy/permission/', false],
+  ['/api/organizations/org-1/policy/permission?os=macos', false],
+  ['/api/organizations/org-1/policy/permission?source=vscode', false],
+  ['/api/organizations/org-1/policy', true],
+  ['/api/organizations/org-1/policy/permission/extra', true],
+  ['/api/organizations/org-1/policy/permission-other', true],
+  ['/api/organizations/org-1/policy/permissions', true],
+  ['/api/organizations/org-1/policy/%70ermission', true],
+  ['/api/organizations/org%2F..%2Fadmin/policy/permission', true],
+  ['/api/organizations//policy/permission', true],
+  ['/api/organizations/org-1/modes', true],
   // Machine-to-machine API routes.
   ['/api/internal', false],
   ['/api/internal/health', false],
@@ -159,7 +176,6 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/code-reviews/up-other', true],
   ['/api/profile/usage', true],
   ['/api/profile/redeem-promocode', true],
-  ['/api/users/notifications', true],
   ['/api/marketplace/unknown', true],
   ['/api/marketplace/agents/extra', true],
   ['/api/kilo-chat/token/extra', true],
@@ -181,6 +197,41 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/organizations/org-1/user-tokens', true],
   ['/api/organizations/org-1/models-other', true],
   ['/api/organizations/org-1/models/extra', true],
+  // Exact kiloPass.getState tRPC exclusion: a comma batch, an encoded
+  // spelling, or a suffix-adjacent route must never take the bypass, so an
+  // admin procedure batched with it still runs the proxy edge guards.
+  ['/api/trpc/kiloPass.getState,admin.users.list', true],
+  ['/api/trpc/admin.users.list,kiloPass.getState', true],
+  ['/api/trpc/kiloPass%2EgetState', true],
+  ['/api/trpc/kiloPass.getStateX', true],
+  ['/api/trpc/kiloPass.getState/extra', true],
+  // Exact activeSessions.list tRPC exclusion: same invariants as above.
+  ['/api/trpc/activeSessions.list,admin.users.list', true],
+  ['/api/trpc/admin.users.list,activeSessions.list', true],
+  ['/api/trpc/activeSessions%2Elist', true],
+  ['/api/trpc/activeSessions.listInstances', true],
+  ['/api/trpc/activeSessions.listX', true],
+  ['/api/trpc/activeSessions.list/extra', true],
+  // Exact cliSessionsV2.getSessionMessagesPage tRPC exclusion: same
+  // invariants as above.
+  ['/api/trpc/cliSessionsV2.getSessionMessagesPage,admin.users.list', true],
+  ['/api/trpc/admin.users.list,cliSessionsV2.getSessionMessagesPage', true],
+  ['/api/trpc/cliSessionsV2%2EgetSessionMessagesPage', true],
+  ['/api/trpc/cliSessionsV2.getSessionMessagesPageX', true],
+  ['/api/trpc/cliSessionsV2.getSessionMessagesPage/extra', true],
+  ['/api/trpc/cliSessionsV2.get', true],
+  ['/api/trpc/cliSessionsV2.getSessionMessagesPage?source=vscode', true],
+  // Exact users/notifications exclusion: boundary and encoded routes still run.
+  ['/api/users/notifications/extra', true],
+  ['/api/users/notifications-other', true],
+  ['/api/users/%6Eotifications', true],
+  ['/api/users', true],
+  ['/api/users/notifications?source=vscode', true],
+  // Exact cloud-agent-next/balance exclusion: boundary and sibling routes still run.
+  ['/api/cloud-agent-next/balance-other', true],
+  ['/api/cloud-agent-next/balance/extra', true],
+  ['/api/cloud-agent-next/write-admission', true],
+  ['/api/cloud-agent-next/balance?source=vscode', true],
 ];
 
 describe('proxy matcher', () => {
@@ -226,7 +277,7 @@ describe('proxy matcher', () => {
       'avatars(?:/[^%]*)?$',
       'gateway(?:/[^%]*)?$',
       'openrouter(?:/[^%]*)?$',
-      'organizations/[^/%]+/models(?:/validate)?/?$',
+      'organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$',
       'internal(?:/[^%]*)?$',
       'cron(?:/[^%]*)?$',
       'webhooks(?:/[^%]*)?$',
@@ -246,6 +297,11 @@ describe('proxy matcher', () => {
       'kilo-chat/(?:event-)?token/?$',
       'upload-cli-session-blob-v2/?$',
       'models/stats/?$',
+      'users/notifications/?$',
+      'cloud-agent-next/balance/?$',
+      'trpc/kiloPass\\.getState/?$',
+      'trpc/activeSessions\\.list/?$',
+      'trpc/cliSessionsV2\\.getSessionMessagesPage/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -256,7 +312,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats)/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage)/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

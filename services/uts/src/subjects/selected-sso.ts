@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { browserSessions, subjectOperations } from '../db/schema';
 import {
@@ -106,38 +106,32 @@ export function authorityAnswerVersion(answer: OrgAuthorityAnswer | null): numbe
 export function authorityVersionFenceSql(
   subject: string | SQL,
   authorityVersion: number | undefined
-): SQL {
+): SQL<boolean> {
   if (authorityVersion === undefined) return sql<boolean>`false`;
-  return sql`EXISTS (
+  return sql<boolean>`EXISTS (
     SELECT 1 FROM uts.subject_operations
     WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
   )`;
 }
 
-/**
- * Whether a prepared hold masks a blocked account while a credential removal is in flight. A
- * hold that began on an active account masks temporarily; one that began blocked stays terminal.
- */
-export function preparedHoldAccountMaskSql(
-  status: SQLWrapper,
-  accountId: SQLWrapper
-): SQL<boolean> {
-  return sql<boolean>`(${status} = 'blocked' AND EXISTS (
-    SELECT 1 FROM uts.authority_holds AS h
-    WHERE h.subject = ${accountId}
-      AND h.state = 'prepared'
-      AND h.saved_status = 'active'
-  ))`;
-}
+export { preparedHoldAccountMaskSql } from './predicates';
 
-/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
-export function authorityFenceSql(subject: string, authorityVersion: number | undefined): SQL {
-  const preparedHold = sql`EXISTS (
+/** The prepared-hold predicate for an already locked subject. */
+export function preparedHoldSql(subject: string | SQL): SQL<boolean> {
+  return sql<boolean>`EXISTS (
     SELECT 1 FROM uts.authority_holds
     WHERE subject = ${subject} AND state = 'prepared'
   )`;
+}
+
+/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
+export function authorityFenceSql(
+  subject: string | SQL,
+  authorityVersion: number | undefined
+): SQL<boolean> {
+  const preparedHold = preparedHoldSql(subject);
   if (authorityVersion === undefined) return preparedHold;
-  return sql`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
+  return sql<boolean>`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
 }
 
 /**
@@ -159,6 +153,42 @@ async function authorityFenced(
     SELECT (${authorityFenceSql(subject, authorityVersion)}) AS fenced
   `);
   return rows[0]?.fenced === true;
+}
+
+/**
+ * How the subject's own hold fences a statement right now: `temporary` while a hold transaction
+ * holds the subject's shared lock, or a prepared hold masked an otherwise active account; `held`
+ * for any other prepared hold, which still makes the subject's grants not current; `fenced` when
+ * the caller's `authorityVersion` has been superseded by a newer subject operation; `null` when
+ * clear. The lock is a separate statement so the hold and version probes take a fresh
+ * `READ COMMITTED` snapshot strictly after it, and both probes run in the one query. A `temporary`
+ * hold clears without the account being blocked, so a caller answers a retryable 503 instead of
+ * the terminal refusal that would make a client delete its credentials.
+ */
+export async function subjectHoldState(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion?: number
+): Promise<'temporary' | 'held' | 'fenced' | null> {
+  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
+  const versionFenced = authorityVersionFenceSql(subject, authorityVersion);
+  const { rows } = await tx.execute<{
+    savedStatus: string | null;
+    hasHold: boolean;
+    versionFenced: boolean;
+  }>(sql`
+    SELECT
+      h.saved_status AS "savedStatus",
+      (h.intent_id IS NOT NULL) AS "hasHold",
+      ${versionFenced} AS "versionFenced"
+    FROM (SELECT 1) AS probe
+    LEFT JOIN uts.authority_holds AS h
+      ON h.subject = ${subject} AND h.state = 'prepared'
+  `);
+  const row = rows[0];
+  if (row === undefined) return null;
+  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
+  return row.versionFenced ? 'fenced' : null;
 }
 
 /**
@@ -337,7 +367,8 @@ function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+  if (answer.sso.kind !== 'not_checked') return answer.sso;
+  return answer.organization.ssoEnforcement === 'required' ? { kind: 'absent' } : null;
 }
 
 /**
@@ -478,9 +509,10 @@ export function browserSessionSatisfiesOrgSsoLocked(
   answer: OrgAuthorityAnswer | null,
   session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
 ): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
-  return browserSessionProofMatches(sso, session);
+  return sso !== null && browserSessionProofMatches(sso, session);
 }
 
 /**
@@ -493,8 +525,10 @@ export async function browserSessionSatisfiesOrgSsoById(
   browserSessionId: string,
   accountId: string
 ): Promise<boolean> {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  if (sso === null) return false;
   const [session] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,

@@ -17,6 +17,17 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 
+export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
+
+/** Limit only the diagnostic text sample. Keep parsing subsequent events for usage. */
+export function appendResponseContent(current: string, addition: string): string {
+  if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
+  if (addition.length <= remaining) return current + addition;
+  // A substring can keep the entire original delta alive in V8. Copy the prefix.
+  return current + Buffer.from(addition.slice(0, remaining), 'utf16le').toString('utf16le');
+}
+
 export const vercelProviderMetadataSchema = z.looseObject({
   gateway: z
     .looseObject({
@@ -358,12 +369,8 @@ function findVercelServingProviderAttempt(
 }
 
 /**
- * Extracts whether the Vercel AI Gateway served the request with BYOK credentials.
- *
- * The gateway reports per-attempt `credentialType` ("byok" | "system") in
- * `provider_metadata.gateway.routing.modelAttempts[].providerAttempts[]`. We look
- * at the successful provider attempt within the successful model attempt. Returns
- * `null` when credentialType is absent or no successful attempt is found.
+ * Read Vercel's credential type, not the key owner. At both model and provider level,
+ * use the last attempt if none succeeded. An unknown credential type yields null.
  */
 export function extractVercelIsByok(
   vercelGateway: NonNullable<VercelProviderMetaData['gateway']> | undefined | null
@@ -793,6 +800,7 @@ export async function processSseUsageStream(
     generation_time: timing.generation_time,
     streamed: true,
     cancelled: null,
+    wasAborted,
     status_code: statusCode,
   } satisfies NotYetCostedUsageStats;
 }

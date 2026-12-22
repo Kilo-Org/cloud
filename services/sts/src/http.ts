@@ -2,6 +2,7 @@ import {
   BundleRequestSchema,
   JWKS_PATH,
   SECRET_CRUD_MAX_BODY_BYTES,
+  STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
@@ -9,6 +10,8 @@ import {
   STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
+  STS_OAUTH_TOKEN_HTTP_PATH,
+  STS_PROTECTED_RESOURCE_METADATA_PATH,
   STS_STALE_HEADER,
   STS_TOKEN_HTTP_PATH,
   bundleResultHttpStatus,
@@ -44,6 +47,7 @@ import {
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
+import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';
 import {
   recordDbMigrationLeaseDenial,
   serveDbMigrationLease,
@@ -62,6 +66,8 @@ import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
 import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
+import { stsAuthorizationServerMetadata, stsProtectedResourceMetadata } from './metadata';
+import { handleOAuthTokenExchange } from './oauth-token-exchange';
 import {
   IdentityVerifier,
   attestationExpired,
@@ -143,7 +149,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policiesForIssuer: issuer => policies.byIssuer(issuer),
+    policyIndex: policies,
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
@@ -152,11 +158,13 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   return instance;
 }
 
+/** RFC 6750 section 2.1: `Bearer` (case-insensitive, RFC 9110 §11.1), 1*SP, and a b64token. */
+const BEARER_HEADER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
 function bearerToken(request: Request): string {
   const authorization = request.headers.get('authorization');
   if (authorization === null) return '';
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-  return match?.[1]?.trim() ?? '';
+  return BEARER_HEADER.exec(authorization)?.[1] ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
@@ -569,6 +577,9 @@ function bundleRouteResponse(result: BundleResult | RouteRefusal): Response {
  * verifier's own reason; its name never reaches the policy check. The body is read only after the
  * token verified.
  */
+/** Per-isolate bounded DPoP `jti` replay cache for `POST /v1/token` (RFC 9449 §11.1). */
+const stsDpopReplay = createDpopReplayCache();
+
 async function tokenRequest(
   request: Request,
   env: Env,
@@ -587,8 +598,52 @@ async function tokenRequest(
         actor: subject.workload,
         claims: subject.claims,
       }),
-    serve: (caller, body, waitUntil) =>
-      serveMint(env, config, {
+    serve: async (caller, body, waitUntil) => {
+      const dpopHeader = request.headers.get('dpop');
+      let mintBody = body;
+      if (dpopHeader !== null) {
+        const checked = await verifyDpopProof({
+          proof: dpopHeader,
+          method: request.method,
+          url: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
+          consumeJti: stsDpopReplay,
+        });
+        if (!checked.ok) {
+          console.warn(
+            JSON.stringify({
+              event: 'sts.token.dpop_refused',
+              reason: checked.reason,
+              workload: caller.workload,
+            })
+          );
+          recordDenial(env, config, waitUntil, {
+            kind: 'token',
+            channel: 'http',
+            reason: 'identity_rejected',
+            actor: caller.workload,
+            claims: caller.claims,
+          });
+          return { status: 'invalid_request' };
+        }
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+          return { status: 'invalid_request' };
+        }
+        const record = body as Record<string, unknown>;
+        if (record['dpopJkt'] !== undefined && record['dpopJkt'] !== checked.jkt) {
+          return { status: 'invalid_request' };
+        }
+        mintBody = { ...record, dpopJkt: checked.jkt };
+      } else if (
+        typeof body === 'object' &&
+        body !== null &&
+        !Array.isArray(body) &&
+        'dpopJkt' in body
+      ) {
+        // HTTP callers must prove possession of the DPoP key via a `DPoP` header; bare `dpopJkt`
+        // in JSON is permitted only on trusted Worker service bindings.
+        return { status: 'invalid_request' };
+      }
+      return await serveMint(env, config, {
         caller: {
           channel: 'http',
           workload: caller.workload,
@@ -596,10 +651,11 @@ async function tokenRequest(
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
-        request: body,
+        request: mintBody,
         waitUntil,
         authority,
-      }),
+      });
+    },
     respond: mintRouteResponse,
   });
 }
@@ -680,6 +736,7 @@ type VerifiedHttpCaller = {
   identity: IdentityProvider;
   run: GithubRun | null;
   attestationExp: number;
+  attestationJti?: string;
   claims: Record<string, string>;
 };
 
@@ -698,6 +755,8 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
+    /** Fail closed when a verified GitHub OIDC token lacks a `jti` on single-use CI mint routes. */
+    requireGithubJti?: boolean;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -752,11 +811,24 @@ async function oidcRoute<Body, Result>(
     }
     return respond({ status: 'denied', reason: outcome.reason });
   }
+  if (
+    route.requireGithubJti === true &&
+    outcome.provider === 'github' &&
+    outcome.attestationJti === undefined
+  ) {
+    route.denyIdentity(
+      { workload: outcome.workload, claims: { provider: outcome.provider } },
+      'identity_rejected',
+      waitUntil
+    );
+    return respond({ status: 'denied', reason: 'identity_rejected' });
+  }
   const caller: VerifiedHttpCaller = {
     workload: outcome.workload,
     identity: outcome.provider,
     run: outcome.run,
     attestationExp: outcome.attestationExp,
+    ...(outcome.attestationJti === undefined ? {} : { attestationJti: outcome.attestationJti }),
     claims: { provider: outcome.provider },
   };
 
@@ -872,14 +944,50 @@ export async function handleRequest(
   const favicon = serveStsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
 
-  if (request.method === 'GET' && pathname === MANAGER_JWKS_PATH) {
-    return await keySet(env, config);
+  const isMetadataMethod = request.method === 'GET' || request.method === 'HEAD';
+  if (isMetadataMethod && pathname === MANAGER_JWKS_PATH) {
+    return headlessResponse(request, await keySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_PATH) {
-    return await tokenKeySet(env, config);
+  if (isMetadataMethod && pathname === JWKS_PATH) {
+    return headlessResponse(request, await tokenKeySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
-    return await jwksSnapshot(env, config);
+  if (isMetadataMethod && pathname === JWKS_SNAPSHOT_PATH) {
+    return headlessResponse(request, await jwksSnapshot(env, config));
+  }
+  if (pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+      });
+    }
+    const response = jsonResponse(stsAuthorizationServerMetadata(config), 200, JWKS_CACHE_CONTROL);
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
+  }
+  if (pathname === STS_PROTECTED_RESOURCE_METADATA_PATH) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+      });
+    }
+    const response = jsonResponse(stsProtectedResourceMetadata(config), 200, JWKS_CACHE_CONTROL);
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
+  }
+  if (pathname === STS_OAUTH_TOKEN_HTTP_PATH) {
+    return await handleOAuthTokenExchange({
+      request,
+      env,
+      ctx,
+      config,
+      authority,
+      verifier: identityVerifier(config, authority.policies),
+      readBody: (req, limit) => readCappedText(req, limit),
+    });
   }
   if (request.method === 'POST' && pathname === STS_TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);
@@ -891,6 +999,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
+      requireGithubJti: true,
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -928,6 +1037,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
+      requireGithubJti: true,
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -947,6 +1057,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
+      requireGithubJti: true,
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -994,5 +1105,31 @@ export async function handleRequest(
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);
   }
+  if (pathname === MANAGER_JWKS_PATH || pathname === JWKS_PATH || pathname === JWKS_SNAPSHOT_PATH) {
+    return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
+  if (
+    pathname === STS_TOKEN_HTTP_PATH ||
+    pathname === STS_BUNDLE_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH ||
+    pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH ||
+    pathname === MANAGER_WEBHOOK_PATH ||
+    isSecretCrudPath(pathname)
+  ) {
+    return new Response(null, { status: 405, headers: { allow: 'POST' } });
+  }
   return new Response('not found', { status: 404 });
+}
+
+/** HEAD mirrors a GET response's status and headers without a body. */
+function headlessResponse(request: Request, response: Response): Response {
+  if (request.method !== 'HEAD') return response;
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }

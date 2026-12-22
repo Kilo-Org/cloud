@@ -16,10 +16,15 @@ const mockCreateSessionManager = vi.fn((config: CreateSessionManagerConfig): Ses
 });
 
 // eslint-disable-next-line typescript-eslint/consistent-type-imports -- vi.mock type parameter requires dynamic import() type
-vi.mock<typeof import('@kilocode/cloud-agent-sdk')>(import('@kilocode/cloud-agent-sdk'), () => ({
-  createBrowserLifecycleHooks: vi.fn(() => ({})),
-  createSessionManager: mockCreateSessionManager,
-}));
+vi.mock<typeof import('@kilocode/cloud-agent-sdk')>(
+  import('@kilocode/cloud-agent-sdk'),
+  async importOriginal => ({
+    // eslint-disable-next-line typescript-eslint/consistent-type-imports -- importOriginal preserves the real SDK contract for non-mocked exports
+    ...(await importOriginal<typeof import('@kilocode/cloud-agent-sdk')>()),
+    createBrowserLifecycleHooks: vi.fn(() => ({})),
+    createSessionManager: mockCreateSessionManager,
+  })
+);
 
 const {
   createExtensionAgentSessionManager,

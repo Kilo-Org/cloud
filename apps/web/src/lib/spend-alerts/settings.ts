@@ -11,6 +11,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_RULE_KINDS,
   type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
@@ -30,7 +31,7 @@ export const MICRODOLLARS_PER_USD = 1_000_000;
  * would then fire on any spend and its 95% hysteresis band would be zero, so it
  * could never clear. The web and mobile validators enforce the same floor.
  */
-export const MIN_THRESHOLD_USD = 0.000_001;
+export const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
 
 export {
   personalScopeKey,
@@ -145,6 +146,12 @@ async function inTransaction<T>(
   return isDatabase(database) ? database.transaction(work) : work(database);
 }
 
+function canonicalSpendAlertScope(scope: SpendAlertScope): SpendAlertScope {
+  return scope.type === 'organization'
+    ? { ...scope, organizationId: canonicalOrganizationId(scope.organizationId) }
+    : scope;
+}
+
 /**
  * Reads everything the settings surfaces need for one scope in a single
  * transaction: the settings row, both rules and their state, and the rolling
@@ -155,7 +162,8 @@ export async function readSpendAlertSettings(
   database: DbOrTx,
   scope: SpendAlertScope
 ): Promise<SpendAlertSettings> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const canonicalScope = canonicalSpendAlertScope(scope);
+  const scopeKey = spendAlertScopeKey(canonicalScope);
 
   return inTransaction(database, async tx => {
     // Bound the on-demand history read without changing a caller-owned transaction.
@@ -245,15 +253,17 @@ export async function writeSpendAlertSettings(
   scope: SpendAlertScope,
   input: SaveSpendAlertSettingsInput
 ): Promise<void> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const canonicalScope = canonicalSpendAlertScope(scope);
+  const scopeKey = spendAlertScopeKey(canonicalScope);
 
   await inTransaction(database, async tx => {
     const [settingsRow] = await tx
       .insert(spend_alert_settings)
       .values({
         scope_key: scopeKey,
-        kilo_user_id: scope.type === 'personal' ? scope.userId : null,
-        organization_id: scope.type === 'organization' ? scope.organizationId : null,
+        kilo_user_id: canonicalScope.type === 'personal' ? canonicalScope.userId : null,
+        organization_id:
+          canonicalScope.type === 'organization' ? canonicalScope.organizationId : null,
         enabled: input.enabled,
       })
       .onConflictDoUpdate({

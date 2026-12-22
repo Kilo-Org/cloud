@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+import * as limits from './limits';
+export * from './limits';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -23,13 +25,12 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  *   `no-cache` and `max-age=0` clamp to the 5-minute floor.
  */
 
-/** The longest document body UTS reads. The identity store keeps at most 16 KiB of its JSON text. */
-export const CLIENT_METADATA_MAX_BYTES = 8 * 1024;
 /** The whole fetch, headers and body, ends by then. */
 export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
-export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
-export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
+export const CLIENT_METADATA_MIN_CACHE_SECONDS = limits.CACHE_MIN;
+export const CLIENT_METADATA_MAX_CACHE_SECONDS = limits.CACHE_MAX;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
+export const THIRD_PARTY_REDIRECT_URI_MAX_LENGTH = 2048;
 
 /**
  * The most CIMD fetches one isolate starts in one window, across every client id and source
@@ -92,18 +93,6 @@ export function clientMetadataFetchBudget(
   };
 }
 
-/**
- * The bounds `uts.third_party_clients` enforces independently in its checks: the client-id URL
- * shape and length, the display-name length, and each redirect URI's length. The early
- * classifier here and the full document parser below share only these limits and the id
- * pattern; their checks stay separate, and the database checks stay their own copy.
- */
-export const THIRD_PARTY_CLIENT_ID_MAX_LENGTH = 2048;
-export const THIRD_PARTY_CLIENT_ID_PATTERN = /^https:\/\/[^/?#]+\/[^?#]+$/;
-export const THIRD_PARTY_CLIENT_NAME_MAX_LENGTH = 200;
-export const THIRD_PARTY_REDIRECT_URI_MAX_LENGTH = 2048;
-const MAX_ETAG_LENGTH = 256;
-
 /** Host names of private name spaces, which never name a public client. */
 const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
 const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai'];
@@ -117,8 +106,8 @@ const DOMAIN_NAME =
  * can. The identity store's own check (`uts.third_party_clients.client_id`) is the shape
  * `https://<host>/<path>` with no query or fragment; this adds the guards above.
  */
-export function clientIdUrlProblem(clientId: string): string | null {
-  if (clientId.length > THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
+export function clientIdUrlProblem(clientId: string): limits.ClientIdProblem | null {
+  if (clientId.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
   let url: URL;
   try {
     url = new URL(clientId);
@@ -140,7 +129,7 @@ export function clientIdUrlProblem(clientId: string): string | null {
  * when it is: never an IP literal, a single label, `localhost`, a name of a private name space, or
  * a Kilo-owned zone.
  */
-export function publicHostProblem(host: string): string | null {
+export function publicHostProblem(host: string): limits.ClientIdProblem | null {
   if (host.startsWith('[') || IPV4_LITERAL.test(host)) return 'names an IP address';
   if (!DOMAIN_NAME.test(host)) return 'does not name a domain';
   if (host === 'localhost' || PRIVATE_NAME_SUFFIXES.some(suffix => host.endsWith(suffix))) {
@@ -282,7 +271,7 @@ export const ClientNameSchema = z
   .string()
   .trim()
   .min(1)
-  .max(THIRD_PARTY_CLIENT_NAME_MAX_LENGTH)
+  .max(limits.THIRD_PARTY_CLIENT_NAME_MAX_LENGTH)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
 
 /** The grant types UTS serves a third-party client; a document's other grant types are dropped. */
@@ -339,7 +328,7 @@ export const ClientMetadataSchema = z
           .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
           .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
       )
-      .max(32)
+      .max(limits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT)
       .default([]),
     token_endpoint_auth_method: z.string().optional(),
     token_endpoint_auth_methods_supported: z
@@ -362,6 +351,13 @@ export const ClientMetadataSchema = z
         ),
       })
       .optional(),
+    /**
+     * OIDC Back-Channel Logout 1.0 §2.2: optional RP logout endpoint and session requirement.
+     * Parsed leniently so an unexpected value never fails client registration; outbound dispatch
+     * validates strictly through `backchannelLogoutUrlProblem`.
+     */
+    backchannel_logout_uri: z.string().optional().catch(undefined),
+    backchannel_logout_session_required: z.boolean().optional().catch(undefined),
     grant_types: z
       .array(z.string())
       .transform(types => types.filter(isSupportedGrantType))
@@ -405,6 +401,42 @@ export const ClientMetadataSchema = z
   );
 export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
 
+/**
+ * OIDC Back-Channel Logout 1.0 §2.2 URL guard: public HTTPS URL without userinfo or fragment,
+ * passing `publicHostProblem` (anti-SSRF: rejects IP literals, localhost, private namespaces, and
+ * Kilo-owned zones). Unlike `clientIdUrlProblem`, allows root paths, ports, and query parameters
+ * explicitly permitted by Back-Channel Logout 1.0 §2.2.
+ */
+export function backchannelLogoutUrlProblem(uri: string): limits.ClientIdProblem | null {
+  if (uri.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return 'not a URL';
+  }
+  if (url.protocol !== 'https:') return 'not HTTPS';
+  if (url.username !== '' || url.password !== '') return 'carries credentials';
+  if (uri.includes('#')) return 'has a query or fragment';
+  return publicHostProblem(url.hostname);
+}
+
+/**
+ * Extracts and re-validates `backchannel_logout_uri` from a stored third-party client metadata
+ * document, failing closed (`null`) if absent or unsafe.
+ */
+export function backchannelLogoutUriOfDocument(document: unknown): string | null {
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    !('backchannel_logout_uri' in document)
+  ) {
+    return null;
+  }
+  const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
+  return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
+}
+
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */
 export type MetadataFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -421,21 +453,9 @@ export type MetadataFetchOutcome =
    */
   | { kind: 'not_modified'; cacheSeconds: number; omitEtag: boolean }
   /** The document is missing or not acceptable; no retry soon will change that. */
-  | { kind: 'refused'; reason: string }
+  | { kind: 'refused'; reason: limits.ClientRefusalReason | `status ${number}` }
   /** The host did not answer in time or failed; a retry can succeed. */
   | { kind: 'unavailable'; reason: string };
-
-/**
- * The refusal of a document whose `client_id` is not the URL it was fetched from (CIMD section
- * 6.1). Once a stored client answers it, the identity behind its grants is gone.
- */
-export const CLIENT_ID_MISMATCH_REASON = 'document names another client id';
-
-/**
- * The refusal of a document whose Cache-Control forbids shared-cache storage (RFC 9111
- * section 3 and the no-store and unqualified private directives of section 5.2).
- */
-export const CLIENT_METADATA_NOT_CACHEABLE_REASON = 'not cacheable';
 
 type CacheDirective = { name: string; value: string | undefined };
 
@@ -504,7 +524,7 @@ function cachePolicyOf(cacheControl: string | null): CachePolicy {
   if (
     directives.some(directive => directive.name === 'no-cache' && directive.value === undefined)
   ) {
-    return { seconds: CLIENT_METADATA_MIN_CACHE_SECONDS, omitEtag };
+    return { seconds: limits.CACHE_MIN, omitEtag };
   }
   let maxAge: string | undefined;
   let sharedMaxAge: string | undefined;
@@ -519,10 +539,7 @@ function cachePolicyOf(cacheControl: string | null): CachePolicy {
   const age = sharedMaxAge ?? maxAge;
   const seconds = age === undefined ? CLIENT_METADATA_DEFAULT_CACHE_SECONDS : Number(age);
   return {
-    seconds: Math.min(
-      CLIENT_METADATA_MAX_CACHE_SECONDS,
-      Math.max(CLIENT_METADATA_MIN_CACHE_SECONDS, seconds)
-    ),
+    seconds: Math.min(limits.CACHE_MAX, Math.max(limits.CACHE_MIN, seconds)),
     omitEtag,
   };
 }
@@ -616,7 +633,7 @@ async function fetchClientMetadataWithSignal(
     const cachePolicy = cachePolicyOf(cacheControl);
     const cacheSeconds = cachePolicy.seconds;
     return cacheSeconds === null
-      ? { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON }
+      ? { kind: 'refused', reason: limits.CLIENT_METADATA_NOT_CACHEABLE_REASON }
       : { kind: 'not_modified', cacheSeconds, omitEtag: cachePolicy.omitEtag };
   }
 
@@ -633,7 +650,7 @@ async function fetchClientMetadataWithSignal(
   const cacheSeconds = cachePolicy.seconds;
   if (cacheSeconds === null) {
     void response.body?.cancel().catch(() => undefined);
-    return { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON };
+    return { kind: 'refused', reason: limits.CLIENT_METADATA_NOT_CACHEABLE_REASON };
   }
   if (!isJsonContentType(response.headers.get('Content-Type'))) {
     void response.body?.cancel().catch(() => undefined);
@@ -641,7 +658,7 @@ async function fetchClientMetadataWithSignal(
   }
   let bytes: Uint8Array | null;
   try {
-    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES, signal);
+    bytes = await boundedBytes(response, limits.CLIENT_METADATA_MAX_BYTES, signal);
   } catch {
     // A body read that fails before the timeout is a transport failure like a connect failure: a
     // retry can succeed, so it is never cached as a refused document.
@@ -663,14 +680,14 @@ async function fetchClientMetadataWithSignal(
   const parsed = ClientMetadataSchema.safeParse(value);
   if (!parsed.success) return { kind: 'refused', reason: 'document does not validate' };
   if (parsed.data.client_id !== clientId) {
-    return { kind: 'refused', reason: CLIENT_ID_MISMATCH_REASON };
+    return { kind: 'refused', reason: limits.CLIENT_ID_MISMATCH_REASON };
   }
   const responseEtag = response.headers.get('ETag');
   return {
     kind: 'document',
     metadata: parsed.data,
     etag:
-      !cachePolicy.omitEtag && responseEtag !== null && responseEtag.length <= MAX_ETAG_LENGTH
+      !cachePolicy.omitEtag && responseEtag !== null && responseEtag.length <= limits.ETAG_MAX
         ? responseEtag
         : null,
     cacheSeconds,

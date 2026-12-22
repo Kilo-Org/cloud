@@ -361,15 +361,146 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(badResource.status).toBe(400);
     expect(await errorOf(badResource)).toBe('invalid_target');
 
+    const capturedInputs: Array<{
+      resources?: readonly string[] | null;
+      authorizationDetails?: unknown;
+    }> = [];
+    const capturingDeviceDeps = {
+      ...deviceDeps,
+      signIn: async <T>(
+        fn: (s: {
+          createDeviceCode: (input: {
+            resources?: readonly string[] | null;
+            authorizationDetails?: unknown;
+          }) => Promise<{ outcome: 'created'; expiresAt: Date; interval: number }>;
+        }) => Promise<T>
+      ) =>
+        fn({
+          createDeviceCode: async input => {
+            capturedInputs.push({
+              resources: input.resources,
+              authorizationDetails: input.authorizationDetails,
+            });
+            return { outcome: 'created', expiresAt: new Date(Date.now() + 600_000), interval: 5 };
+          },
+        }),
+    };
+
     const goodResource = await handleDeviceAuthorization(
       formRequest('/device_authorization', {
         client_id: 'kilo-cli',
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
         resource: 'http://localhost:3010',
       }),
-      deviceDeps
+      capturingDeviceDeps as never
     );
     expect(goodResource.status).toBe(200);
+    expect(capturedInputs.at(-1)).toEqual({
+      resources: ['http://localhost:3010'],
+      authorizationDetails: undefined,
+    });
+
+    // RFC 9396: first-party clients cannot send authorization_details on /device_authorization.
+    const firstPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: 'kilo-cli',
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        authorization_details: JSON.stringify([{ type: 'kilo_mcp_tool', server: 'github' }]),
+      }),
+      capturingDeviceDeps as never
+    );
+    expect(firstPartyRar.status).toBe(400);
+    expect(await errorOf(firstPartyRar)).toBe('invalid_authorization_details');
+
+    // RFC 9396 + RFC 8707: third-party device clients persist both resources and authorization_details.
+    const thirdPartyClientId = 'https://app.example.com/client.json';
+    const thirdPartyDeviceDeps = {
+      ...capturingDeviceDeps,
+      thirdParty: {
+        clients: async () => ({
+          kind: 'client' as const,
+          client: {
+            clientId: thirdPartyClientId,
+            name: 'Example App',
+            deviceGrant: true,
+            redirectUris: [],
+            refreshable: true,
+          },
+        }),
+        store: unexpectedStore,
+      },
+    };
+    const badThirdPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: thirdPartyClientId,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        authorization_details: JSON.stringify([{ type: 'unsupported_type' }]),
+      }),
+      thirdPartyDeviceDeps as never
+    );
+    expect(badThirdPartyRar.status).toBe(400);
+    expect(await errorOf(badThirdPartyRar)).toBe('invalid_authorization_details');
+
+    const goodThirdPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: thirdPartyClientId,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        resource: 'http://localhost:3010',
+        authorization_details: JSON.stringify([
+          { type: 'kilo_mcp_tool', server: 'github', actions: ['issues.read'] },
+        ]),
+      }),
+      thirdPartyDeviceDeps as never
+    );
+    expect(goodThirdPartyRar.status).toBe(200);
+    expect(capturedInputs.at(-1)).toEqual({
+      resources: ['http://localhost:3010'],
+      authorizationDetails: [{ type: 'kilo_mcp_tool', server: 'github', actions: ['issues.read'] }],
+    });
+  });
+
+  it('rejects repeated authorization_details parameters on POST /device_authorization', async () => {
+    const store = fakeSignIn();
+    const thirdPartyClientId = 'https://app.example.com/client.json';
+    const deviceDeps = {
+      config,
+      signIn: store.deps.signIn,
+      methods: noSignInMethods,
+      userCodeSecret: 'A'.repeat(43),
+      scopes: testScopes,
+      thirdParty: {
+        clients: async () => ({
+          kind: 'client' as const,
+          client: {
+            clientId: thirdPartyClientId,
+            name: 'Example App',
+            deviceGrant: true,
+            redirectUris: [],
+            refreshable: true,
+          },
+        }),
+        store: unexpectedStore,
+      },
+    };
+    const repeated = [
+      JSON.stringify([{ type: 'kilo_mcp_tool', server: 'github' }]),
+      JSON.stringify([{ type: 'kilo_mcp_tool', server: 'linear' }]),
+    ];
+
+    for (const clientId of ['kilo-cli', thirdPartyClientId]) {
+      const response = await handleDeviceAuthorization(
+        formRequest('/device_authorization', {
+          client_id: clientId,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          authorization_details: repeated,
+        }),
+        deviceDeps as never
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+    }
+
+    expect(store.calls.filter(call => call.method === 'createDeviceCode')).toEqual([]);
   });
 
   it('validates requested_token_type, resource, and audience on Workload OIDC token exchange', async () => {
@@ -761,7 +892,7 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
   });
 
-  it('refuses revoking a token issued to another client with invalid_client, and answers 200 for an unknown one', async () => {
+  it('answers 200 without revoking for another client token (no oracle) and for an unknown token', async () => {
     const mismatch = fakeGrants({
       revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
     });
@@ -769,8 +900,8 @@ describe('OAuth 2.1 standards compliance', () => {
       formRequest('/revoke', { token: randomCredential(), client_id: 'kilo-cli' }),
       oauthDeps(mismatch.access)
     );
-    expect(crossClient.status).toBe(400);
-    expect(await errorOf(crossClient)).toBe('invalid_client');
+    expect(crossClient.status).toBe(200);
+    expect(await crossClient.text()).toBe('');
     expect(mismatch.calls.map(item => item.method)).toEqual(['revoke']);
 
     const unknown = await call(

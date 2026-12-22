@@ -3,6 +3,7 @@
 // max-lines limit. Receives the full set of state needed to switch on item
 // kind and dispatch to the right row component.
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { useCallback, useEffect, useRef } from 'react';
 
 import { DiffLine } from '@/components/pr-review/diff/diff-line';
@@ -22,7 +23,7 @@ import {
 import { collapseOnMarkViewed } from '@/lib/pr-review/diff/collapse-on-mark-viewed';
 import { type ExpandSeparatorItem, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
-import { sideForDiffLineType } from '@/lib/pr-review/diff-selection';
+import { type SelectionState, sideForDiffLineType } from '@/lib/pr-review/diff-selection';
 
 /**
  * A PR review list renders viewed toggles, expand separators, pagination rows,
@@ -46,27 +47,17 @@ type UseDiffRenderItemArgs =
        *  the diff-selection reducer. S7a wires this from `PrDiffFileList`. */
       onLineTap: (args: LineTapArgs) => void;
       /** `null` when no selection; otherwise the current selection range. */
-      selection: SelectionView;
+      selection: SelectionState | null;
     }
   | {
       source: 'session';
       setExpanded: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
     };
 
-/** Lightweight view of the current selection — what the rows need to
- *  decide whether to paint the focus ring. The full `DiffSelection`
- *  (incl. `selectedText`) is in the bridge, not here. */
-type SelectionView = {
-  filePath: string;
-  side: 'LEFT' | 'RIGHT';
-  startLine: number;
-  line: number;
-} | null;
-
 export type LineTapArgs = {
   filePath: string;
   hunkKey: string;
-  side: 'LEFT' | 'RIGHT';
+  side: ReviewSide;
   line: number;
   text: string;
   /** The full hunk — the reducer needs the line-number → text map. */
@@ -257,7 +248,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
               }
               isSelected={
                 selection !== null &&
-                selection.filePath === item.filePath &&
+                selection.path === item.filePath &&
                 selection.side === side &&
                 lineNumber !== undefined &&
                 lineNumber >= selection.startLine &&

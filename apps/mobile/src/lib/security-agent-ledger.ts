@@ -18,6 +18,7 @@ import {
   SECURITY_CONFIG_CONFLICT_CODE,
   SECURITY_REMEDIATION_REJECTED_MESSAGE,
   SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+  SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
   SECURITY_SYNC_PRECONDITION_CODES,
   type SecuritySyncPrecondition,
   securitySyncPreconditionForCode,
@@ -51,8 +52,9 @@ export const SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE =
 // imports keep resolving.
 export { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE };
 // The server provably never reached the security Worker: nothing was enqueued,
-// so the intent is over even though a later attempt can succeed.
-export const SECURITY_SERVICE_UNAVAILABLE_MESSAGE = 'Security service is unavailable';
+// so the intent is over even though a later attempt can succeed. Shared with the
+// server (stable-error-messages); re-exported so existing imports keep resolving.
+export { SECURITY_SERVICE_UNAVAILABLE_MESSAGE };
 
 /** Which security surface renders a mapped error; the in-progress copy differs. */
 type SecurityErrorSurface = 'sync' | 'dismiss';

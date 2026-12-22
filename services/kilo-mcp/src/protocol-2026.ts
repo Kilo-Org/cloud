@@ -8,9 +8,12 @@
  * - Protocol-defined error codes (`-32020` HeaderMismatch, `-32022` UnsupportedProtocolVersion).
  */
 
+import { JSON_RPC_ERROR_CODES } from './types';
+
 export const MODERN_PROTOCOL_VERSION = '2026-07-28';
-export const HEADER_MISMATCH_ERROR_CODE = -32020;
-export const UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE = -32022;
+export const HEADER_MISMATCH_ERROR_CODE = JSON_RPC_ERROR_CODES.HEADER_MISMATCH;
+export const UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE =
+  JSON_RPC_ERROR_CODES.UNSUPPORTED_PROTOCOL_VERSION;
 
 /** Default cache TTL (ms) for private, per-principal discovery & list responses (SEP-2549). */
 export const PRIVATE_DISCOVERY_TTL_MS = 300_000;
@@ -180,7 +183,7 @@ function validateMcpNameHeader(options: {
 }): ModernValidationFailure | null {
   const { request, method, params, required } = options;
   const rawNameHeader = request.headers.get('Mcp-Name');
-  const expectedName = expectedMcpName(method, params);
+  const expectedName = expectedMcpName(method, params, required);
 
   if (rawNameHeader === null) {
     if (required && expectedName !== undefined) {
@@ -216,7 +219,7 @@ function validateMcpParamPathHeader(options: {
 }): ModernValidationFailure | null {
   const { request, method, params, toolsWithPathHeader, required } = options;
   const rawParamHeader = request.headers.get('Mcp-Param-Path');
-  const expectedName = expectedMcpName(method, params);
+  const expectedName = expectedMcpName(method, params, required);
   const annotated =
     method === 'tools/call' &&
     expectedName !== undefined &&
@@ -256,7 +259,7 @@ function validateMcpParamPathHeader(options: {
   return null;
 }
 
-function expectedMcpName(method: string, params: unknown): string | undefined {
+function expectedMcpName(method: string, params: unknown, isModern: boolean): string | undefined {
   if (!isPlainObject(params)) return undefined;
   if (method === 'tools/call' || method === 'prompts/get') {
     return typeof params['name'] === 'string' ? params['name'] : undefined;
@@ -264,7 +267,126 @@ function expectedMcpName(method: string, params: unknown): string | undefined {
   if (method === 'resources/read') {
     return typeof params['uri'] === 'string' ? params['uri'] : undefined;
   }
+  if (
+    method === 'tasks/get' ||
+    (!isModern && method === 'tasks/result') ||
+    method === 'tasks/update' ||
+    method === 'tasks/cancel'
+  ) {
+    return typeof params['taskId'] === 'string' ? params['taskId'] : undefined;
+  }
   return undefined;
+}
+
+function isLocalhostHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized === '::1'
+  );
+}
+
+function extractHostHeaderHostname(hostHeader: string): string | null {
+  const trimmed = hostHeader.trim();
+  // RFC 9110 §7.2: Host is `uri-host [ ":" port ]` only — reject userinfo,
+  // path, query, fragment, backslash, or whitespace.
+  if (!trimmed || /[\s@/?#\\]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    if (
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return null;
+    }
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate `Host` and `Origin` headers to prevent DNS rebinding attacks per
+ * MCP Streamable HTTP Transport § Security & Endpoint.
+ *
+ * `expectedHostname` (from deployment config, e.g. `'mcp.kiloapps.io'` in prod
+ * or `'localhost'` in dev) avoids trusting a `request.url` synthesized from the
+ * attacker's `Host` header. When omitted, any cleartext `http:` request is also
+ * treated as a localhost server so a rebound `http://attacker.example:8815/mcp`
+ * request with `Host: attacker.example` is rejected with HTTP 403.
+ */
+export function validateOriginAndHost(request: Request, expectedHostname?: string): string | null {
+  const url = new URL(request.url);
+  const normalizedExpected = expectedHostname?.trim().toLowerCase();
+  const servingLocalhost =
+    normalizedExpected !== undefined
+      ? isLocalhostHostname(normalizedExpected)
+      : url.protocol === 'http:' || isLocalhostHostname(url.hostname);
+
+  const effectiveHost =
+    request.headers.get('Host') !== null
+      ? extractHostHeaderHostname(request.headers.get('Host') ?? '')
+      : url.hostname.toLowerCase();
+  if (effectiveHost === null) {
+    return 'Invalid Host header.';
+  }
+  const rawOrigin = request.headers.get('Origin');
+  if (servingLocalhost) {
+    // Browsers always attach Origin on POST requests, so DNS rebinding is
+    // enforced whenever Origin is present (both Host and Origin must be
+    // localhost). Non-browser dev callers (Docker host.docker.internal, LAN
+    // mobile devices, cloudflared tunnels) omit Origin and pass when Host
+    // matches the request URL.
+    const allowedDevHost =
+      isLocalhostHostname(effectiveHost) ||
+      (rawOrigin === null && effectiveHost === url.hostname.toLowerCase());
+    if (!allowedDevHost) {
+      return 'Forbidden Host header for localhost MCP server.';
+    }
+  } else {
+    const allowedHostname = normalizedExpected ?? url.hostname.toLowerCase();
+    if (effectiveHost !== allowedHostname) {
+      return 'Host header does not match target MCP server.';
+    }
+  }
+
+  if (rawOrigin !== null) {
+    const trimmedOrigin = rawOrigin.trim();
+    if (!trimmedOrigin || trimmedOrigin.toLowerCase() === 'null') {
+      return 'Forbidden Origin header.';
+    }
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(trimmedOrigin);
+    } catch {
+      return 'Invalid Origin header.';
+    }
+    const originIsLocalhost = isLocalhostHostname(parsedOrigin.hostname);
+    if (servingLocalhost) {
+      if (
+        (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+        !originIsLocalhost
+      ) {
+        return 'Forbidden cross-origin request to localhost MCP server.';
+      }
+    } else if (
+      url.protocol === 'https:' &&
+      parsedOrigin.protocol === 'http:' &&
+      !originIsLocalhost
+    ) {
+      // Reject remote cleartext HTTP origins while permitting HTTPS, localhost dev
+      // tools, and browser-extension/desktop-webview schemes (e.g. chrome-extension:,
+      // vscode-webview:, tauri:) on bearer-authenticated HTTPS Workers.
+      return 'Forbidden insecure Origin for HTTPS MCP server.';
+    }
+  }
+
+  return null;
 }
 
 /**

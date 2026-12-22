@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import type * as GrantsEndModule from '../../src/grants/end';
+import { grantFeedCutoff, grantFeedExpiry } from '../../src/revocation/entries';
 import { syncMembershipRemoval } from '../../src/subjects/membership-removal';
 import type { MembershipRemovalInput } from '../../src/subjects/store';
 
@@ -669,5 +670,83 @@ describe('syncMembershipRemoval', () => {
     expect(workflowUpdate).toBeDefined();
     expect(workflowUpdate?.params).toContain('wf-0');
     expect(workflowUpdate?.params).not.toContain('wf-1');
+  });
+});
+
+describe('OIDC trust policies of an offboarded admin', () => {
+  const policyRows = (count: number) =>
+    range(count).map(i => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      org: ORG,
+      name: `ci-${i}`,
+      issuer: 'https://idp.example.com',
+      botUserId: 'bot-sa-1',
+    }));
+
+  /** The JSON part of the notice that names the policies. */
+  function noticePolicies() {
+    type Details = { oidcPolicies: number; oidcPolicyIds: string[] };
+    return hoisted.queries
+      .filter(query => /insert\s+into\s+"uts"\."notices"/i.test(query.text))
+      .flatMap(query => query.params)
+      .filter(param => typeof param === 'string' && param.startsWith('{"oidcPolicies"'))
+      .map(param => JSON.parse(String(param)) as Details);
+  }
+
+  it.each([
+    ['removed', 'member_removed'],
+    ['demoted', 'member_demoted'],
+  ] as const)('audits and notifies without revoking them when %s', async (change, reason) => {
+    hoisted.selectResponses.set('oidc_trust_policies', policyRows(2));
+    await syncMembershipRemoval(tx, input(change));
+
+    const events = auditEvents();
+    expect(
+      events
+        .filter(event => event.type === 'ai.kilo.uts.oidc_policy.creator_offboarded')
+        .map(event => event.attributes)
+    ).toEqual(
+      policyRows(2).map(({ id, ...policy }) => ({
+        policyId: id,
+        ...policy,
+        createdBy: SUBJECT,
+        reason,
+      }))
+    );
+    expect(noticePolicies()).toEqual([
+      { oidcPolicies: 2, oidcPolicyIds: policyRows(2).map(row => row.id) },
+    ]);
+    expect(events.at(-1)?.attributes).toMatchObject({ activeOidcPolicies: 2, notified: 1 });
+    expect(hoisted.queries.some(query => query.table === 'oidc_trust_policies')).toBe(true);
+    expect(
+      hoisted.queries.some(
+        query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+      )
+    ).toBe(false);
+  });
+
+  it('counts every policy but bounds the ids in the notice', async () => {
+    hoisted.selectResponses.set('oidc_trust_policies', policyRows(45));
+    await syncMembershipRemoval(tx, input('removed'));
+    const [details] = noticePolicies();
+    expect(details?.oidcPolicies).toBe(45);
+    expect(details?.oidcPolicyIds).toHaveLength(20);
+    expect(JSON.stringify(details).length).toBeLessThan(1_500);
+  });
+
+  it('writes no notice when the member leaves nothing to review', async () => {
+    await syncMembershipRemoval(tx, input('removed'));
+    expect(
+      hoisted.queries.some(query => /insert\s+into\s+"uts"\."notices"/i.test(query.text))
+    ).toBe(false);
+  });
+});
+
+describe('revocation feed grace', () => {
+  it('derives feed expiry and cutoff from one 20-minute grace', () => {
+    const expiry = dialect.sqlToQuery(grantFeedExpiry).sql;
+    const cutoff = dialect.sqlToQuery(grantFeedCutoff).sql;
+    expect(expiry).toBe("now() + interval '20 minutes'");
+    expect(cutoff).toBe("now() - interval '20 minutes'");
   });
 });

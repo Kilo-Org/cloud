@@ -222,6 +222,13 @@ describe('environment build status contracts', () => {
 
   it('reuses the canonical sandbox-sdk schemas instead of copying them', () => {
     expect(shared.ENVIRONMENT_BUILD_PUBLIC_STATES).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES);
+    expect(shared.ENVIRONMENT_BUILD_OUTCOMES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
+    expect(shared.ENVIRONMENT_BUILD_ACTIVE_STATES).toBe(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES);
+    expect(shared.ENVIRONMENT_BUILD_TERMINAL_STATES).toBe(
+      canonical.ENVIRONMENT_BUILD_TERMINAL_STATES
+    );
+    expect(shared.isEnvironmentBuildActive).toBe(canonical.isEnvironmentBuildActive);
+    expect(shared.isEnvironmentBuildTerminal).toBe(canonical.isEnvironmentBuildTerminal);
     expect(shared.environmentBuildSummarySchema).toBe(canonical.environmentBuildSummarySchema);
     expect(shared.environmentSnapshotSummarySchema).toBe(
       canonical.environmentSnapshotSummarySchema
@@ -232,6 +239,50 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
     );
+  });
+
+  it('defines one canonical lifecycle partition and predicate behaviour', () => {
+    expect(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES).toEqual([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ]);
+    expect(canonical.ENVIRONMENT_BUILD_OUTCOMES).toEqual([
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ]);
+    expect(canonical.ENVIRONMENT_BUILD_TERMINAL_STATES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
+    expect(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES).toEqual(
+      canonical.ENVIRONMENT_BUILD_PUBLIC_STATES.filter(
+        state => !(canonical.ENVIRONMENT_BUILD_OUTCOMES as readonly string[]).includes(state)
+      )
+    );
+    expect(
+      new Set([
+        ...canonical.ENVIRONMENT_BUILD_ACTIVE_STATES,
+        ...canonical.ENVIRONMENT_BUILD_TERMINAL_STATES,
+      ])
+    ).toEqual(new Set(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES));
+    expect(
+      canonical.ENVIRONMENT_BUILD_ACTIVE_STATES.filter(state =>
+        (canonical.ENVIRONMENT_BUILD_TERMINAL_STATES as readonly string[]).includes(state)
+      )
+    ).toEqual([]);
+    for (const state of canonical.ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      const terminal = (canonical.ENVIRONMENT_BUILD_OUTCOMES as readonly string[]).includes(state);
+      expect(canonical.isEnvironmentBuildTerminal(state)).toBe(terminal);
+      expect(canonical.isEnvironmentBuildActive(state)).toBe(!terminal);
+      expect(shared.isEnvironmentBuildActive(state)).toBe(!terminal);
+      expect(shared.isEnvironmentBuildTerminal(state)).toBe(terminal);
+    }
   });
 
   it('rejects unexpected fields on the shared strict schemas', () => {

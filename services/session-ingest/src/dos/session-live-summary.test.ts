@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from 'vitest';
-import { sdkAssistantErrorSchema } from '@kilocode/session-ingest-contracts';
 import {
   applySessionLiveSummaryStatus,
   decideLiveSummaryPersist,
@@ -9,6 +8,7 @@ import {
   sessionLiveSummaryChanged,
   type SessionLiveBatchItem,
 } from './session-live-summary';
+import { storedAssistantErrorSchema } from './stored-session-items';
 
 const part = (
   tool: string,
@@ -368,7 +368,7 @@ describe('foldSessionLiveSummary', () => {
     for (const data of [null, 'message', [], {}]) {
       expect(run([{ type: 'message', data }], null).failure).toBeNull();
     }
-    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    const parse = vi.spyOn(storedAssistantErrorSchema, 'safeParse');
     try {
       expect(
         run(
@@ -418,11 +418,11 @@ describe('foldSessionLiveSummary', () => {
     expect(touches).toEqual([]);
   });
 
-  it('ignores an invalid assistant error payload', () => {
+  it('accepts an assistant error with only a name and rejects a non-object error', () => {
     expect(
       run([{ type: 'message', data: { role: 'assistant', error: { name: 'APIError' } } }], null)
         .failure
-    ).toBeNull();
+    ).toEqual({ kind: 'provider' });
     expect(
       run([{ type: 'message', data: { role: 'assistant', error: 'boom' } }], null).failure
     ).toBeNull();
@@ -657,6 +657,19 @@ describe('foldSessionLiveSummary', () => {
     expect(sessionLiveSummaryChanged(previous, next)).toBe(false);
   });
 
+  it('accepts a tool part with an omitted input', () => {
+    const state = run([
+      {
+        type: 'part',
+        data: { type: 'tool', tool: 'bash', state: { status: 'running' } },
+      },
+    ]);
+    expect(state.step).toEqual({ verb: 'running', target: null });
+    expect(failureKindForToolPart({ type: 'tool', tool: 'bash', state: { status: 'error' } })).toBe(
+      'tool'
+    );
+  });
+
   it('ignores malformed tool parts and rejects malformed diff entries', () => {
     const malformed: unknown[] = [
       null,
@@ -705,7 +718,7 @@ describe('foldSessionLiveSummary', () => {
   });
 
   it('validates assistant errors only when a message carries one', () => {
-    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    const parse = vi.spyOn(storedAssistantErrorSchema, 'safeParse');
     try {
       run([{ type: 'message', data: { role: 'assistant' } }], null);
       run([{ type: 'message', data: { role: 'assistant', error: undefined } }], null);
@@ -785,7 +798,7 @@ describe('foldSessionLiveSummary', () => {
   it('skips assistant error parsing when the turn is busy or superseded by a later failure', () => {
     const apiError = { name: 'APIError', data: { message: 'x', isRetryable: true } };
     const abortedError = { name: 'MessageAbortedError', data: { message: 'stop' } };
-    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    const parse = vi.spyOn(storedAssistantErrorSchema, 'safeParse');
     try {
       expect(
         run([{ type: 'message', data: { role: 'assistant', error: apiError } }], 'busy').failure
@@ -844,7 +857,7 @@ describe('foldSessionLiveSummary', () => {
         run(
           [
             part('bash', 'error', { command: 'false' }),
-            { type: 'message', data: { role: 'assistant', error: { name: 'APIError' } } },
+            { type: 'message', data: { role: 'assistant', error: 'boom' } },
           ],
           null
         ).failure

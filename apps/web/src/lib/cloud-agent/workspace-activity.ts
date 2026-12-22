@@ -1,3 +1,7 @@
+import {
+  isLatestRunFailureStatus,
+  type LatestRunFailureKind,
+} from '@kilocode/session-ingest-contracts';
 import type { SmartFolderPreset } from './workspace-folders';
 
 export const WORKSPACE_STALE_STATUS_MS = 3 * 60 * 60_000;
@@ -8,7 +12,7 @@ export type WorkspaceSessionActivity = {
   sessionId: string;
   sessionStatus: string | null;
   sessionStatusUpdatedAt: string | null;
-  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind: LatestRunFailureKind | null;
   latestRunTerminalAt: string | null;
   createdAt: string;
   lastActivityAt: string | null;
@@ -36,7 +40,7 @@ export function workspaceSessionStatus(
 export function workspaceStatusPriority(status: string | null): number {
   if (status === 'question' || status === 'permission') return 3;
   if (status === 'busy' || status === 'retry') return 2;
-  if (status === 'failed' || status === 'system_interrupted') return 1;
+  if (isLatestRunFailureStatus(status)) return 1;
   return 0;
 }
 

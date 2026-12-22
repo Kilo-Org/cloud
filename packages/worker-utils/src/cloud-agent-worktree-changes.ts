@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { utf8ByteLength } from './utf8-bytes';
+
+export { utf8ByteLength };
 
 export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
 export const MAX_WORKTREE_CHANGES_FILES = 1_000;
@@ -17,32 +20,6 @@ function hasAtMostLines(text: string, limit: number): boolean {
     if (lines > limit) return false;
   }
   return lines <= limit;
-}
-
-/** UTF-8 byte length of a string, matching `new TextEncoder().encode(text).byteLength`. */
-export function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 3;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      bytes += 3;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
 }
 
 /** UTF-8 byte length of `JSON.stringify(text)`, without serializing or encoding. */

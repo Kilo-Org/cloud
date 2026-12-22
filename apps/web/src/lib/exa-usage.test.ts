@@ -117,23 +117,38 @@ describe('Exa Usage Tracking', () => {
       expect(result).toEqual({ usage: 0, freeAllowance: null });
     });
 
-    test('returns usage and stored freeAllowance for the current month', async () => {
+    test('derives usage from the ledger even when the monthly counter drifted', async () => {
       const user = await insertTestUser();
 
       await db.insert(exa_monthly_usage).values({
         kilo_user_id: user.id,
         month: sql`date_trunc('month', now())::date`.mapWith(String),
-        total_cost_microdollars: 5_000_000,
+        total_cost_microdollars: 1_000_000,
         total_charged_microdollars: 0,
         request_count: 10,
         free_allowance_microdollars: 10_000_000,
       });
+      await db.insert(exa_usage_log).values([
+        {
+          ...usageIdentity(),
+          kilo_user_id: user.id,
+          path: '/search',
+          cost_microdollars: 2_000_000,
+        },
+        {
+          ...usageIdentity(),
+          kilo_user_id: user.id,
+          organization_id: crypto.randomUUID(),
+          path: '/contents',
+          cost_microdollars: 3_000_000,
+        },
+      ]);
 
       const result = await getExaMonthlyUsage(user.id);
       expect(result).toEqual({ usage: 5_000_000, freeAllowance: 10_000_000 });
     });
 
-    test('ignores usage from prior months', async () => {
+    test('excludes ledger rows outside the current UTC month', async () => {
       const user = await insertTestUser();
 
       await db.insert(exa_monthly_usage).values({
@@ -144,9 +159,56 @@ describe('Exa Usage Tracking', () => {
         request_count: 50,
         free_allowance_microdollars: 10_000_000,
       });
+      const now = new Date();
+      const startOfCurrentMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      await db.insert(exa_usage_log).values({
+        ...usageIdentity(),
+        kilo_user_id: user.id,
+        path: '/search',
+        cost_microdollars: 1_000_000,
+        created_at: startOfCurrentMonth.toISOString(),
+      });
 
-      const result = await getExaMonthlyUsage(user.id);
-      expect(result).toEqual({ usage: 0, freeAllowance: null });
+      // The current partition only covers upcoming months, so create isolated
+      // partitions for the earlier-month and far-future rows and drop them afterwards.
+      const pastPartition = 'exa_usage_log_2000_01';
+      const futurePartition = 'exa_usage_log_2099_01';
+      await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${pastPartition}"`));
+      await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${futurePartition}"`));
+      await db.execute(
+        sql.raw(
+          `CREATE TABLE "public"."${pastPartition}" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM ('2000-01-01') TO ('2000-02-01')`
+        )
+      );
+      await db.execute(
+        sql.raw(
+          `CREATE TABLE "public"."${futurePartition}" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')`
+        )
+      );
+      try {
+        await db.insert(exa_usage_log).values([
+          {
+            ...usageIdentity(),
+            kilo_user_id: user.id,
+            path: '/earlier-month',
+            cost_microdollars: 7_000_000,
+            created_at: '2000-01-01T00:00:00.000Z',
+          },
+          {
+            ...usageIdentity(),
+            kilo_user_id: user.id,
+            path: '/contents',
+            cost_microdollars: 9_000_000,
+            created_at: '2099-01-01T00:00:00.000Z',
+          },
+        ]);
+
+        const result = await getExaMonthlyUsage(user.id);
+        expect(result).toEqual({ usage: 1_000_000, freeAllowance: null });
+      } finally {
+        await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${pastPartition}"`));
+        await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${futurePartition}"`));
+      }
     });
   });
 
@@ -829,29 +891,43 @@ describe('Exa Usage Tracking', () => {
       const user = await insertTestUser();
       const orgId = crypto.randomUUID();
 
-      // Personal usage
-      await db.insert(exa_monthly_usage).values({
-        kilo_user_id: user.id,
-        month: sql`date_trunc('month', now())::date`.mapWith(String),
-        total_cost_microdollars: 3_000_000,
-        total_charged_microdollars: 0,
-        request_count: 5,
-        free_allowance_microdollars: 10_000_000,
-      });
-
-      // Org usage for the same user
-      await db.insert(exa_monthly_usage).values({
-        kilo_user_id: user.id,
-        organization_id: orgId,
-        month: sql`date_trunc('month', now())::date`.mapWith(String),
-        total_cost_microdollars: 5_000_000,
-        total_charged_microdollars: 0,
-        request_count: 10,
-        free_allowance_microdollars: 10_000_000,
-      });
+      await db.insert(exa_monthly_usage).values([
+        {
+          kilo_user_id: user.id,
+          month: sql`date_trunc('month', now())::date`.mapWith(String),
+          total_cost_microdollars: 3_000_000,
+          total_charged_microdollars: 0,
+          request_count: 5,
+          free_allowance_microdollars: 10_000_000,
+        },
+        {
+          kilo_user_id: user.id,
+          organization_id: orgId,
+          month: sql`date_trunc('month', now())::date`.mapWith(String),
+          total_cost_microdollars: 5_000_000,
+          total_charged_microdollars: 0,
+          request_count: 10,
+          free_allowance_microdollars: 10_000_000,
+        },
+      ]);
+      await db.insert(exa_usage_log).values([
+        {
+          ...usageIdentity(),
+          kilo_user_id: user.id,
+          path: '/search',
+          cost_microdollars: 3_000_000,
+        },
+        {
+          ...usageIdentity(),
+          kilo_user_id: user.id,
+          organization_id: orgId,
+          path: '/search',
+          cost_microdollars: 5_000_000,
+        },
+      ]);
 
       const result = await getExaMonthlyUsage(user.id);
-      // Should sum both rows: 3M + 5M = 8M
+      // Should sum both ledger rows: 3M + 5M = 8M
       expect(result.usage).toBe(8_000_000);
       expect(result.freeAllowance).toBe(10_000_000);
     });

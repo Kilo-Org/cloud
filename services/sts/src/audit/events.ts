@@ -2,6 +2,7 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  stsSource,
   type AuditEvent,
   type DbMigrationLeaseTarget,
   type SecretName,
@@ -38,9 +39,7 @@ function runAttributes(run: GithubRun | null): Record<string, string> {
   };
 }
 
-export function stsSource(environment: StsEnvironment): string {
-  return `kilo:sts:${environment}`;
-}
+export { stsSource };
 
 /** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
 export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
@@ -923,7 +922,12 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';
+export type DbMigrationLeaseDropCause =
+  | 'caller'
+  | 'expired'
+  | 'late'
+  | 'audit_failed'
+  | 'grant_withdrawn';
 
 /** Outcome of dropping a CI DB migration login. */
 export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';

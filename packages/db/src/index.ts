@@ -2,6 +2,7 @@ export * from './schema';
 export * from './schema-types';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';
+export * from './usage-rollup';
 export {
   findLatestPreCutoffUserCommitSwitchQualification,
   type CommitSwitchQualificationRepository,
@@ -94,10 +95,17 @@ export {
   type WaiveTerminalRenewalFailureInput,
 } from './kiloclaw-terminal-renewal-failure-repository';
 export {
+  compactPrObservationsSql,
   createSessionAssociatedPr,
+  displayablePullRequestCacheRowSql,
+  isOpenOrDraftPullRequestSql,
   sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+  workspacePullRequestTenantSql,
   type SessionAssociatedPrQueryOptions,
 } from './session-associated-pr';
 export {

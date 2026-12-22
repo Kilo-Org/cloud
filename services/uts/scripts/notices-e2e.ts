@@ -22,9 +22,15 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UTS_ENDPOINTS, UTS_SECURITY_PATH, SecurityViewSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_ENDPOINTS,
+  UTS_NOTICE_KINDS,
+  UTS_SECURITY_PATH,
+  SecurityViewSchema,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import { NOTICE_CHANNEL_PLAN, type NoticeKind } from '../src/notices/kinds';
 import { isLoopbackHost } from './connection';
 import { type DpopKey, dpopKey } from './dpop';
 
@@ -230,43 +236,48 @@ async function main() {
   });
   check('credential notice port answered', credential.status === 200);
 
-  const produced: [string, Record<string, unknown>][] = [
-    [
-      'sign_in_method_changed',
-      { method: 'passkey', change: 'added', deviceLabel: 'Safari on macOS 14.1' },
-    ],
-    ['primary_email_changed', {}],
-    ['device_sign_in_approved', { deviceLabel: 'Kilo CLI 1.2.3', country: 'DE', city: 'Berlin' }],
-    ['ci_trust_policy_changed', {}],
-    ['third_party_client_approved', { clientName: 'Visit evil.example/claim now' }],
-    ['sessions_revoked', { actor: 'support' }],
-    ['suspicious_sign_in', { country: 'FR' }],
-    ['sign_in_code_stopped', {}],
-    ['bot_key_flagged', { flaggedKeys: 2 }],
-    ['credential_leaked', { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' }],
-  ];
-  for (const [kind, details] of produced) {
+  type ProducedNoticeKind = Exclude<NoticeKind, 'new_device_network' | 'credential_created'>;
+  const detailsByKind: Record<ProducedNoticeKind, Record<string, unknown>> = {
+    sign_in_method_changed: { method: 'passkey', change: 'added', deviceLabel: 'Safari 14' },
+    primary_email_changed: {},
+    device_sign_in_approved: { deviceLabel: 'Kilo CLI 1.2.3', country: 'DE', city: 'Berlin' },
+    ci_trust_policy_changed: {},
+    third_party_client_approved: { clientName: 'Visit evil.example/claim now' },
+    sessions_revoked: { actor: 'support' },
+    suspicious_sign_in: { country: 'FR' },
+    sign_in_code_stopped: {},
+    bot_key_flagged: { flaggedKeys: 2 },
+    credential_leaked: { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' },
+  };
+  for (const kind of UTS_NOTICE_KINDS) {
+    if (kind === 'new_device_network' || kind === 'credential_created') continue;
     const row = await admin.query<{ id: string }>(
       `INSERT INTO uts.notices (account_id, kind, details, old_email) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [ACCOUNT, kind, details, kind === 'primary_email_changed' ? 'previous@example.com' : null]
+      [
+        ACCOUNT,
+        kind,
+        detailsByKind[kind],
+        kind === 'primary_email_changed' ? 'previous@example.com' : null,
+      ]
     );
     await devPost('/__dev/notices/dispatch', { noticeId: row.rows[0].id });
   }
   const sent = (await outbox()).slice(before);
-  const kinds = await admin.query<{ id: string; kind: string; delivery: string }>(
+  const kinds = await admin.query<{ id: string; kind: NoticeKind; delivery: string }>(
     `SELECT id, kind, delivery FROM uts.notices WHERE account_id = $1 ORDER BY created_at`,
     [ACCOUNT]
   );
   for (const row of kinds.rows) {
     const attempts = await attemptsOf(row.id);
-    const expected =
-      row.kind === 'sign_in_code_stopped' ? ['1:push=sent'] : ['1:push=sent', '1:email=sent'];
+    const expected = NOTICE_CHANNEL_PLAN[row.kind].map(channel => `1:${channel}=sent`);
     check(
       `${row.kind}: ${attempts.join(' ')} -> ${row.delivery}`,
       JSON.stringify(attempts) === JSON.stringify(expected) && row.delivery === 'delivered'
     );
   }
-  check('12 kinds delivered', kinds.rows.length === 12, { kinds: kinds.rows.length });
+  check('every notice kind delivered', kinds.rows.length === UTS_NOTICE_KINDS.length, {
+    kinds: kinds.rows.length,
+  });
   const texts = sent.flatMap(entry =>
     entry.channel === 'push'
       ? [entry.message.title, entry.message.body]
@@ -371,7 +382,8 @@ async function main() {
   );
   check(
     'security view lists the notices with their attempts',
-    view.notices.length === 13 && view.notices.every(notice => notice.attempts.length > 0),
+    view.notices.length === UTS_NOTICE_KINDS.length + 1 &&
+      view.notices.every(notice => notice.attempts.length > 0),
     {
       notices: view.notices.length,
     }

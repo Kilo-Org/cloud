@@ -1,13 +1,16 @@
 import { StatusSpinner } from './StatusSpinner';
 import { TriangleAlert } from 'lucide-react';
+import {
+  LATEST_RUN_FAILURE_KINDS,
+  isLatestRunFailureStatus,
+} from '@kilocode/session-ingest-contracts';
 
 const VISIBLE_STATUSES = new Set([
   'busy',
   'question',
   'permission',
   'retry',
-  'failed',
-  'system_interrupted',
+  ...LATEST_RUN_FAILURE_KINDS,
 ]);
 
 export type SessionActivityIndicatorKind = 'working' | 'attention' | 'failure';
@@ -25,7 +28,7 @@ export function getSessionActivityIndicatorKind(
 
   if (status === 'busy' || status === 'retry') return 'working';
   if (status === 'question' || status === 'permission') return 'attention';
-  if (status === 'failed' || status === 'system_interrupted') return 'failure';
+  if (isLatestRunFailureStatus(status)) return 'failure';
 
   return null;
 }

@@ -40,6 +40,7 @@ import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { useCreateReviewCommentMutation } from '@/lib/pr-review/use-pr-review-mutations';
 import {
   type ProviderPrRef,
@@ -65,7 +66,7 @@ type PrReviewCommentComposerProps = Readonly<{
   prRef?: ProviderPrRef;
   mode: CommentComposerMode;
   path: string;
-  side: 'LEFT' | 'RIGHT';
+  side: ReviewSide;
   line: number;
   startLine?: number;
   /** Seeded body (edit) / empty (create). Also the dirty-check baseline. */

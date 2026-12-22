@@ -26,7 +26,6 @@ import {
   generateBoundedInternalServiceToken,
   generatePurposeLabelledInternalServiceToken,
   generateInternalServiceToken,
-  generateOrganizationApiToken,
   TOKEN_EXPIRY,
 } from './kilo-token-signing';
 
@@ -630,116 +629,6 @@ describe('Token Functions', () => {
 
       expect(result.error).toBeUndefined();
       expect(result.kiloUserId).toBe(mockUser.id);
-    });
-
-    describe('generateOrganizationApiToken', () => {
-      const organizationId = 'org-123-456';
-      const organizationRole = 'member' as const;
-
-      it('should generate a valid JWT token with organization ID and role', async () => {
-        const result = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-
-        expect(typeof result.token).toBe('string');
-        expect(result.token.length).toBeGreaterThan(0);
-        expect(typeof result.expiresAt).toBe('string');
-
-        // Verify expiresAt is a valid ISO date string
-        const expiresAtDate = new Date(result.expiresAt);
-        expect(expiresAtDate.toISOString()).toBe(result.expiresAt);
-
-        // Verify expiresAt is approximately 15 minutes in the future
-        const now = Date.now();
-        const expiresAtMs = expiresAtDate.getTime();
-        const diffMs = expiresAtMs - now;
-        expect(diffMs).toBeGreaterThan(14 * 60 * 1000); // At least 14 minutes
-        expect(diffMs).toBeLessThan(16 * 60 * 1000); // At most 16 minutes
-
-        // Verify token can be decoded
-        const decoded = jwt.decode(result.token) as jwt.JwtPayload & JWTTokenPayload;
-        expect(decoded).toBeTruthy();
-        expect(decoded.kiloUserId).toBe(mockUser.id);
-        expect(decoded.apiTokenPepper).toBe(mockUser.api_token_pepper);
-        expect(decoded.version).toBe(KILO_TOKEN_VERSION);
-        expect(decoded.env).toBe(process.env.NODE_ENV);
-        expect(decoded.organizationId).toBe(organizationId);
-        expect(decoded.organizationRole).toBe(organizationRole);
-      });
-
-      it('should generate tokens with 15 minute expiration', async () => {
-        const result = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-        const decoded = jwt.decode(result.token) as jwt.JwtPayload;
-
-        expect(decoded.exp).toBeTruthy();
-        expect(decoded.iat).toBeTruthy();
-
-        // Token should expire in approximately 15 minutes (900 seconds)
-        const actualDuration = decoded.exp! - decoded.iat!;
-        expect(actualDuration).toBe(900);
-      });
-
-      it('should generate different tokens for different organizations', async () => {
-        const result1 = await generateOrganizationApiToken(mockUser, 'org-1', 'owner');
-        const result2 = await generateOrganizationApiToken(mockUser, 'org-2', 'member');
-
-        expect(result1.token).not.toBe(result2.token);
-
-        const decoded1 = jwt.decode(result1.token) as jwt.JwtPayload & JWTTokenPayload;
-        const decoded2 = jwt.decode(result2.token) as jwt.JwtPayload & JWTTokenPayload;
-
-        expect(decoded1.organizationId).toBe('org-1');
-        expect(decoded1.organizationRole).toBe('owner');
-        expect(decoded2.organizationId).toBe('org-2');
-        expect(decoded2.organizationRole).toBe('member');
-      });
-
-      it('should be validated successfully by validateAuthorizationHeader', async () => {
-        const { token } = await generateOrganizationApiToken(
-          mockUser,
-          organizationId,
-          organizationRole
-        );
-        const headers = new Headers();
-        headers.set('authorization', `Bearer ${token}`);
-
-        const result = await validateAuthorizationHeader(headers);
-
-        expect(result.error).toBeUndefined();
-        expect(result.kiloUserId).toBe(mockUser.id);
-        expect(result.apiTokenPepper).toBe(mockUser.api_token_pepper);
-        expect(result.organizationId).toBe(organizationId);
-        expect(result.organizationRole).toBe(organizationRole);
-      });
-
-      it('should expire after 15 minutes', async () => {
-        // Create a token that expired 1 minute ago
-        const expiredToken = jwt.sign(
-          {
-            env: process.env.NODE_ENV,
-            kiloUserId: mockUser.id,
-            apiTokenPepper: mockUser.api_token_pepper,
-            version: KILO_TOKEN_VERSION,
-            organizationId,
-          },
-          getEnvVariable('NEXTAUTH_SECRET'),
-          { algorithm: 'HS256', expiresIn: '-1m' }
-        );
-
-        const headers = new Headers();
-        headers.set('authorization', `Bearer ${expiredToken}`);
-
-        const result = await validateAuthorizationHeader(headers);
-
-        expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
-        expect(result.kiloUserId).toBeUndefined();
-      });
     });
   });
 

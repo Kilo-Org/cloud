@@ -1,3 +1,5 @@
+import { REVIEW_SIDES } from '@kilocode/app-shared/pr-review';
+
 import {
   buildChecksResult,
   buildFilesPage,
@@ -5,7 +7,7 @@ import {
   buildReviewThreadsResult,
   sliceFileLines,
 } from './mappers';
-import { FILE_LINES_MAX, FILES_MAX_PAGES } from './dtos';
+import { FILE_LINES_MAX, FILES_MAX_PAGES, GitHubPrReviewReviewThreadSchema } from './dtos';
 
 describe('buildOverviewDto', () => {
   const basePr = {
@@ -287,6 +289,32 @@ describe('buildChecksResult', () => {
     ).toBe(result.rollup.total);
   });
 
+  it('buckets every completed conclusion once, including cancelled as failure', () => {
+    const result = buildChecksResult({
+      checkRuns: [
+        { name: 'passed', status: 'completed', conclusion: 'success' },
+        { name: 'cancelled', status: 'completed', conclusion: 'cancelled' },
+        { name: 'stale', status: 'completed', conclusion: 'stale' },
+        { name: 'skipped', status: 'completed', conclusion: 'skipped' },
+        { name: 'neutral', status: 'completed', conclusion: 'neutral' },
+        { name: 'unmapped', status: 'completed', conclusion: 'something-else' },
+        { name: 'no-conclusion', status: 'completed', conclusion: null },
+        { name: 'running', status: 'in_progress', conclusion: null },
+      ],
+      commitStatuses: [],
+    });
+    expect(result.rollup).toEqual({
+      total: 8,
+      success: 1,
+      failure: 2,
+      pending: 3,
+      skipped: 2,
+    });
+    expect(
+      result.rollup.success + result.rollup.failure + result.rollup.pending + result.rollup.skipped
+    ).toBe(result.rollup.total);
+  });
+
   it('carries the partial flag only when the caller read less than the ref has', () => {
     const args = {
       checkRuns: [{ name: 'ci', status: 'completed', conclusion: 'success' }],
@@ -476,6 +504,37 @@ describe('sliceFileLines', () => {
   });
 });
 
+describe('GitHubPrReviewReviewThreadSchema diffSide contract', () => {
+  const baseThread = {
+    threadId: 'thread-1',
+    isResolved: false,
+    isOutdated: false,
+    subjectType: 'LINE',
+    path: 'src/file.ts',
+    line: 1,
+    startLine: null,
+    originalLine: null,
+    originalStartLine: null,
+    diffHunk: null,
+    comments: [],
+  };
+
+  it.each(REVIEW_SIDES)('accepts canonical diff side %s', side => {
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: side }).success
+    ).toBe(true);
+  });
+
+  it('rejects non-canonical diff side values', () => {
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: 'right' }).success
+    ).toBe(false);
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: null }).success
+    ).toBe(true);
+  });
+});
+
 describe('buildReviewThreadsResult', () => {
   it('maps a thread with file-level subject and null line', () => {
     const result = buildReviewThreadsResult({
@@ -507,6 +566,7 @@ describe('buildReviewThreadsResult', () => {
     expect(result.threads[0]?.subjectType).toBe('FILE');
     expect(result.threads[0]?.line).toBeNull();
     expect(result.threads[0]?.path).toBe('src/file.ts');
+    expect(result.threads[0]?.diffSide).toBe('RIGHT');
     expect(result.threads[0]?.comments[0]?.reactions[0]?.count).toBe(2);
     expect(result.conversation).toEqual([]);
     expect(result.nextCursor).toBeNull();

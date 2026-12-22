@@ -9,10 +9,13 @@
 
 import {
   CREDIT_CAMPAIGN_SLUG_FORMAT,
+  createCampaignInputSchema,
   credit_categoryForSlug,
   grantCreditCampaignBonus,
   isCampaignEligible,
+  isCampaignEndDateInFuture,
   isCreditCampaignCallback,
+  updateCampaignInputSchema,
 } from './credit-campaigns';
 
 const mockLimit = jest.fn();
@@ -309,5 +312,97 @@ describe('grantCreditCampaignBonus error reporting', () => {
       tags: { source: 'credit_campaign_grant', slug: campaign.slug },
       extra: { userId: user.id },
     });
+  });
+});
+
+describe('credit campaign validation schemas', () => {
+  const validCreate = {
+    slug: 'summit-2026',
+    amount_usd: 5,
+    credit_expiry_hours: 48,
+    campaign_ends_at: '2099-01-01T00:00:00.000Z',
+    total_redemptions_allowed: 100,
+    active: true,
+    description: 'Signup bonus for the summit',
+  };
+
+  it('isCampaignEndDateInFuture accepts nullish and future dates and rejects past dates', () => {
+    expect(isCampaignEndDateInFuture(null)).toBe(true);
+    expect(isCampaignEndDateInFuture(undefined)).toBe(true);
+    expect(isCampaignEndDateInFuture('2099-01-01T00:00:00.000Z')).toBe(true);
+    expect(isCampaignEndDateInFuture('2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  it('create schema defaults active to true and preserves nullable field omission/null semantics', () => {
+    const parsed = createCampaignInputSchema.parse({
+      slug: 'summit-2026',
+      amount_usd: 5,
+      total_redemptions_allowed: 100,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed).toEqual({
+      slug: 'summit-2026',
+      amount_usd: 5,
+      campaign_ends_at: null,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed.credit_expiry_hours).toBeUndefined();
+    expect(
+      createCampaignInputSchema.parse({ ...validCreate, credit_expiry_hours: null })
+        .credit_expiry_hours
+    ).toBeNull();
+  });
+
+  it('create schema rejects past end dates while update schema accepts them', () => {
+    const pastCreate = { ...validCreate, campaign_ends_at: '2000-01-01T00:00:00.000Z' };
+    expect(createCampaignInputSchema.safeParse(pastCreate).success).toBe(false);
+    expect(updateCampaignInputSchema.safeParse({ id: 1, ...pastCreate }).success).toBe(true);
+  });
+
+  it('update schema omits slug, normalizes campaign end date, and defaults active to true', () => {
+    const parsed = updateCampaignInputSchema.parse({
+      id: 1,
+      slug: 'ignored-slug',
+      amount_usd: 5,
+      total_redemptions_allowed: 100,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed).toEqual({
+      id: 1,
+      amount_usd: 5,
+      campaign_ends_at: null,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed.credit_expiry_hours).toBeUndefined();
+    expect(parsed).not.toHaveProperty('slug');
+  });
+
+  it('enforces canonical field bounds and non-whitespace description', () => {
+    const parse = (overrides: Partial<typeof validCreate>) =>
+      createCampaignInputSchema.safeParse({ ...validCreate, ...overrides }).success;
+
+    expect(parse({ slug: 'abcd' })).toBe(false);
+    expect(parse({ slug: 'abcde' })).toBe(true);
+
+    expect(parse({ amount_usd: 0.01 })).toBe(true);
+    expect(parse({ amount_usd: 0.009 })).toBe(false);
+    expect(parse({ amount_usd: 1000 })).toBe(true);
+    expect(parse({ amount_usd: 1000.01 })).toBe(false);
+
+    expect(parse({ credit_expiry_hours: 87_600 })).toBe(true);
+    expect(parse({ credit_expiry_hours: 87_601 })).toBe(false);
+    expect(parse({ credit_expiry_hours: 0 })).toBe(false);
+
+    expect(parse({ total_redemptions_allowed: 1 })).toBe(true);
+    expect(parse({ total_redemptions_allowed: 1_000_000 })).toBe(true);
+    expect(parse({ total_redemptions_allowed: 1_000_001 })).toBe(false);
+
+    expect(parse({ description: 'x'.repeat(1000) })).toBe(true);
+    expect(parse({ description: 'x'.repeat(1001) })).toBe(false);
+    expect(parse({ description: '   ' })).toBe(false);
   });
 });

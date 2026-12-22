@@ -18,7 +18,10 @@ import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
+import type { CatalogRow } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+
+export type { Catalog, CatalogRow } from '@kilocode/uts-contracts';
 
 /** Repository root: five levels above apps/web/src/scripts/mcp-catalog. */
 const REPO_ROOT = join(__dirname, '..', '..', '..', '..', '..');
@@ -78,26 +81,6 @@ export type CatalogLeaf = {
    * one; the list is empty when the procedure takes no input.
    */
   inputs: unknown[];
-};
-
-export type CatalogRow = {
-  path: string;
-  kind: 'query' | 'mutation';
-  summary: string;
-  inputSchema: Record<string, unknown>;
-  tags: string[];
-  searchBlob: string;
-  /**
-   * Emitted only on rows whose procedure sits behind an admin guard;
-   * absent means every grant may use the row.
-   */
-  admin?: true;
-  /**
-   * Emitted only on rows whose procedure's top-level segment is `debug`;
-   * absent means the row is not a debug endpoint. A debug row behind an admin
-   * guard carries both marks.
-   */
-  debug?: true;
 };
 
 /** Failure while generating summaries. `retryable` failures name the failed batch. */

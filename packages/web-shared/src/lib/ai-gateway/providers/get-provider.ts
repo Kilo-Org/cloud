@@ -17,6 +17,7 @@ import {
   type ByokSourceDb,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { logByokCredentialFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   createRoutingDecisionRecorder,
   type ByokCandidateSkipReason,
@@ -62,6 +63,7 @@ import {
 import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import {
   createDirectByokGatewayProvider,
+  directByokEstimatePricing,
   getDirectByokCatalogModelId,
   getDirectByokKeyLabel,
   getDirectByokModelChatApis,
@@ -121,10 +123,7 @@ import {
   hasRecentPartnerUpstreamError,
   rememberPartnerUpstreamError,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/partner-upstream-error-cache';
-import {
-  removePaidServerFeatures,
-  requestsPaidServerFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
+import { requestsPaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import {
   getLocalFakeLlmProvider,
   getLocalFakeTranscriptionProvider,
@@ -168,12 +167,9 @@ export type ResolveFailoverProviderRoute = () => Promise<ProviderRoute | null>;
 export type GetProviderProviderResult = {
   kind: 'provider';
   /**
-   * The routes that can serve the request, in order. The first takes it; a later route is tried
-   * only when the upstream of every route before it failed. Only the owner's BYOK keys follow a
-   * BYOK key, never another payer's route. When the owner's setting allows falling back to Kilo
-   * credits, the owner's serving keys also follow a ChatGPT or Claude billing route, and Kilo's own
-   * route comes last (`ProviderRoute.kiloCreditsFallback`). Kilo's own route follows a partner
-   * route, which Kilo also pays for.
+   * Resolve later routes lazily on failover. A switch to Kilo credits is marked by
+   * `ProviderRoute.kiloCreditsFallback`; a partner and its fallback are both Kilo-paid.
+   * See packages/web-shared/AGENTS.md, “BYOK fallback to Kilo credits”.
    */
   routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]];
 };
@@ -249,9 +245,14 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
     note(reason: ByokUnservableReason) {
       reasons.push(reason);
     },
+    /** Logs that a configured credential failed when the owner refuses Kilo credits. */
+    logCredentialFailure() {
+      logByokCredentialFailure(reasons);
+    },
     /** Records that the setting refused the fallback, and returns the result that explains it. */
     refuse<T extends GetProviderResult>(result: T): T {
       record('refused');
+      this.logCredentialFailure();
       return result;
     },
     /**
@@ -271,8 +272,7 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
- * over another. BYOK requests are never billed to Kilo, so the request fails with the API mismatch,
- * known without decrypting the key or authenticating with its upstream.
+ * over another. If no Kilo fallback applies, report the mismatch without decrypting the key.
  */
 export type DirectByokUnsupportedApiKindResult = {
   kind: 'direct-byok-unsupported-api-kind';
@@ -296,8 +296,12 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
-    pricing: directByokModel.pricing,
-    userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
+    pricing: directByokEstimatePricing(
+      credential.providerId,
+      directByokModel,
+      credential.managedCodingPlan
+    ),
+    userByok: [credential],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.
     isFree: false,
@@ -493,27 +497,12 @@ async function resolveCustomLlmProvider(
     await resolveCustomLlmAuth(credentials)
   );
   return servedBy({
-    provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
+    provider,
     pricing: definition.pricing,
     userByok: null,
     isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
   });
-}
-
-/**
- * A public custom LLM serves anyone on Kilo's credential, so like free models it
- * drops paid server features before the definition's own `extra_body` applies,
- * even when it sets pricing. Private custom LLMs keep them unless their id is free.
- */
-function withoutPaidServerFeatures(provider: Provider): Provider {
-  return {
-    ...provider,
-    async transformRequest(context) {
-      removePaidServerFeatures(provider, context.model, context.request, context.kilo_user_id);
-      await provider.transformRequest(context);
-    },
-  };
 }
 
 /** Whether the provider settings let the partner's provider serve the request. */
@@ -551,9 +540,8 @@ function providerSettingsAllowPartner(
  * The reasoning effort the upstream receives, following the partner's reasoning transform: an
  * explicit disable is `none`, otherwise the effort the request carries for its API kind. The
  * `reasoning-content` and `reasoning` transforms drop the `reasoning` object and forward only its
- * effort, behind an existing `reasoning_effort`, so `reasoning.enabled: false` does not reach the
- * upstream there and `reasoning_effort` wins over `reasoning.effort`. Null when the request
- * carries no effort, even though `mistral-thinking` then sends `high`, after
+ * effort as `reasoning_effort`, so `reasoning.enabled: false` does not reach the upstream there.
+ * Null when the request carries no effort, even though `mistral-thinking` then sends `high`, after
  * `reasoning_effort_map`: the partner is not skipped for an effort the client did not choose.
  */
 function getUpstreamReasoningEffort(
@@ -608,8 +596,14 @@ async function resolvePartnerRoute(
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
     return 'unsupported-api-kind';
   }
-  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests.
-  if (requestsPaidServerFeatures(input.request)) return 'server-features';
+  // Prefer the gateway for paid features when it supports the API. A partner can serve
+  // native Gemini tools on generate_content, which the gateways don't support.
+  if (
+    KILO_GATEWAY_CHAT_APIS.includes(input.request.kind) &&
+    requestsPaidServerFeatures(input.request)
+  ) {
+    return 'server-features';
+  }
   if (input.boundedSpending) return 'bounded-spending';
   // Implied by an inference region, which admits only Kilo's Vercel AI Gateway route.
   if (input.openRouterDisabled) return 'openrouter-disabled';
@@ -784,11 +778,6 @@ function reasonToPass(step: KeyPlanStep): ByokCandidateSkipReason | null {
 
 type ByokSkippedKey = { providerId: UserByokProviderId; reason: ByokCandidateSkipReason };
 
-/**
- * Serves the request with the first step of its route plan that can take it. The plan is built from
- * key metadata; only the key that takes the request is decrypted, and the ChatGPT connection is
- * read only when routing reaches it.
- */
 /**
  * Kilo's own route for a managed-only call. It keeps the gateway choice the organization's
  * settings imply and never reaches a partner route, so every payer of a case is measured on the
@@ -1089,7 +1078,10 @@ async function selectProvider(
     }
     if (fallback.enabled) return null;
     const [firstFailure] = failures;
-    if (firstFailure.kind === 'error') throw firstFailure.error;
+    if (firstFailure.kind === 'error') {
+      fallback.logCredentialFailure();
+      throw firstFailure.error;
+    }
     decision.step({ step: 'byok-key', outcome: 'rejected', reason: 'unreadable-credential' });
     return fallback.refuse({ kind: 'byok-key-unreadable' });
   };

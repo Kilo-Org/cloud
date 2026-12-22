@@ -1,3 +1,4 @@
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
@@ -63,7 +64,7 @@ export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
-  role: z.enum(['owner', 'admin']),
+  role: z.enum(ORGANIZATION_MANAGE_ROLES),
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
@@ -81,7 +82,7 @@ export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
-export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = 600;
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS;
 /** Design 5.3: a browser session's idle lifetime. */
 export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
 /** Design 5.3: a browser session's absolute lifetime, and its cookie's. */
@@ -221,7 +222,11 @@ export const BrowserSessionGrantSchema = z
     session_handle: SessionHandleSchema,
     ...SessionShape,
   })
-  .refine(ssoOnlyWithSso, SSO_RULE);
+  .refine(ssoOnlyWithSso, SSO_RULE)
+  .refine(
+    grant => grant.issued_tokens.every(token => token.token_type === grant.token_type),
+    'browser session issued tokens must match the Bearer token_type'
+  );
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z

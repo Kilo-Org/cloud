@@ -1,13 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
 import { CheckCircle, XCircle } from 'lucide-react';
+import type { StripeSubscriptionStatus } from '@kilocode/app-shared/commerce';
 
-export type SubscriptionStatus =
-  | 'active'
-  | 'canceled'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'past_due'
-  | 'unpaid';
+export type SubscriptionStatus = StripeSubscriptionStatus | 'ended';
 
 export type StatusConfig = {
   variant: 'secondary-outline' | 'destructive' | 'secondary';
@@ -52,6 +47,24 @@ const subscriptionStatusConfig: Record<SubscriptionStatus, StatusConfig> = {
     icon: XCircle,
     color: 'text-red-600',
     borderColor: 'border-l-red-400',
+  },
+  trialing: {
+    variant: 'secondary-outline' as const,
+    icon: CheckCircle,
+    color: 'text-blue-600',
+    borderColor: 'border-l-blue-600',
+  },
+  paused: {
+    variant: 'secondary' as const,
+    icon: XCircle,
+    color: 'text-purple-600',
+    borderColor: 'border-l-purple-600',
+  },
+  ended: {
+    variant: 'secondary' as const,
+    icon: XCircle,
+    color: 'text-gray-600',
+    borderColor: 'border-l-gray-600',
   },
 };
 

@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import {
   cloudAgentSessionIdSchema,
-  kilo2ConversationSourceSchema,
+  cloudToolPartDetailWireSchema,
   kilo2MessageSchema,
-  sessionIdSchema,
+  toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
 import { projectKilo2Message } from './kilo2-source-messages';
@@ -18,31 +18,16 @@ export {
   type ToolDetailMarker,
   type ToolDisplayMode,
 } from './tool-detail-marker';
-
-const nativeId = z.string().min(1).max(256);
+export {
+  cloudToolPartDetailWireSchema,
+  type CloudToolPartDetailWire,
+} from '@kilocode/session-ingest-contracts';
 
 export const cloudToolPartDetailInputSchema = z.object({
   sessionId: z.string().pipe(cloudAgentSessionIdSchema),
-  kiloSessionId: sessionIdSchema.optional(),
-  messageId: nativeId,
-  partId: nativeId,
-  callId: nativeId.optional(),
+  ...toolPartDetailRequestSchema.shape,
 });
 export type CloudToolPartDetailInput = z.infer<typeof cloudToolPartDetailInputSchema>;
-
-export const cloudToolPartDetailWireSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('found'),
-    source: z.union([z.object({ version: z.literal('v1') }), kilo2ConversationSourceSchema]),
-    revision: z.number().int().nonnegative(),
-    part: z.unknown().optional(),
-    message: z.unknown().optional(),
-    parentID: z.string().optional(),
-  }),
-  z.object({ kind: z.literal('not_found') }),
-  z.object({ kind: z.literal('too_large'), bytes: z.number().int().nonnegative() }),
-]);
-export type CloudToolPartDetailWire = z.infer<typeof cloudToolPartDetailWireSchema>;
 
 /** Detail request for a preview part, or `undefined` when the part is complete. */
 export function toolPartDetailRequest(
@@ -67,7 +52,7 @@ export function readToolPartDetail(wire: unknown, preview: Part): ToolPartDetail
   const detail = cloudToolPartDetailWireSchema.parse(wire);
   if (detail.kind !== 'found') return detail;
   let part: Part | undefined;
-  if (detail.source.version === 'v1') {
+  if ('part' in detail) {
     const parsed = cloudMessagePartSchema.safeParse(detail.part);
     part = parsed.success ? parsed.data : undefined;
   } else {

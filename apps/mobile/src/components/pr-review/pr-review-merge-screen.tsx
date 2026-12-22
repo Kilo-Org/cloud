@@ -11,7 +11,10 @@ import { QueryError } from '@/components/query-error';
 import { PrMergeSheet } from '@/components/pr-review/merge/pr-merge-sheet';
 import { providerPrMergeTitles } from '@/components/pr-review/merge/pr-merge-titles';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { type PrMergeMethod } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import {
+  isAllowedMergeMethod,
+  type PrMergeMethod,
+} from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
@@ -39,8 +42,6 @@ type Params = {
   identity?: string[] | string;
   instance?: string;
 };
-
-const MERGE_METHODS = new Set<PrMergeMethod>(['merge', 'squash', 'rebase']);
 
 /**
  * Merge formSheet route. Reads the PR + mode/method from params, fetches the
@@ -77,9 +78,8 @@ export function PrReviewMergeScreen() {
   const number = Number.parseInt(rawNumber, 10);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
-  const method: PrMergeMethod = MERGE_METHODS.has(params.method as PrMergeMethod)
-    ? (params.method as PrMergeMethod)
-    : 'merge';
+  const requestedMethod = parseParam(params.method) ?? '';
+  const method: PrMergeMethod = isAllowedMergeMethod(requestedMethod) ? requestedMethod : 'merge';
   const sheetTitle =
     mode === 'enable-auto-merge'
       ? t('prReview.merge.enableAutoMerge')

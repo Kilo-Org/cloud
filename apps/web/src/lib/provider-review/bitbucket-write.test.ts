@@ -13,9 +13,18 @@ import {
 } from './bitbucket-write';
 import { BITBUCKET_STALE_HEAD_REASON, BitbucketReviewError } from './bitbucket-authorization';
 import { listDiscussions, resetTaskEvidenceCacheForTest } from './bitbucket-read';
+import type * as BitbucketTestHarness from './bitbucket-test-harness';
+import {
+  ORG_OWNER,
+  WORKSPACE,
+  captureRejection,
+  drainTasks,
+  jsonResponse,
+  mockGetBitbucketWorkspaceAccessTokenStatus,
+  mockReadCachedRepositories,
+  waitUntil,
+} from './bitbucket-test-harness';
 
-const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
-const mockReadCachedRepositories = jest.fn();
 let mockRejectInlineWithNullRemaining = 0;
 
 jest.mock('./bitbucket-read', () => {
@@ -42,66 +51,12 @@ jest.mock('./bitbucket-read', () => {
   };
 });
 
-jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
-  getBitbucketWorkspaceAccessTokenStatus: (...args: unknown[]) =>
-    mockGetBitbucketWorkspaceAccessTokenStatus(...args),
-  readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
-    mockReadCachedRepositories(input),
-  loadBitbucketWorkspaceAuthorizationSnapshot: async (input: {
-    expectedWorkspaceSlug?: string;
-  }) => {
-    const status = await mockGetBitbucketWorkspaceAccessTokenStatus('org_1');
-    const grantRow = {
-      metadata: {
-        displayName: 'Fixture',
-        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
-      },
-      parsedMetadata: {
-        displayName: 'Fixture',
-        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
-      },
-      createdByUserId: 'user_1',
-      member: true,
-      integrationEligible: true,
-    };
-    if (status.status === 'not_connected') {
-      return {
-        status: 'not_connected',
-        integrationId: null,
-        workspace: null,
-        repositories: null,
-        grantRow: null,
-      };
-    }
-    const workspace = status.workspace
-      ? { uuid: status.workspace.uuid, slug: status.workspace.slug }
-      : null;
-    if (status.status !== 'connected' || !workspace) {
-      return {
-        status: 'reconnect_required',
-        integrationId: status.integrationId ?? null,
-        workspace,
-        repositories: null,
-        grantRow,
-      };
-    }
-    const expected = input.expectedWorkspaceSlug?.toLowerCase();
-    const repositories =
-      expected === undefined || expected === workspace.slug.toLowerCase()
-        ? await mockReadCachedRepositories({
-            organizationId: 'org_1',
-            expectedIntegrationId: status.integrationId,
-          })
-        : null;
-    return {
-      status: 'connected',
-      integrationId: status.integrationId,
-      workspace,
-      repositories,
-      grantRow,
-    };
-  },
-}));
+jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => {
+  const { createWorkspaceAccessTokenRepositoryCacheMock } = jest.requireActual(
+    './bitbucket-test-harness'
+  ) as typeof BitbucketTestHarness;
+  return createWorkspaceAccessTokenRepositoryCacheMock();
+});
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
@@ -153,17 +108,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 
-const ORG_OWNER = {
-  type: 'organization' as const,
-  organizationId: 'org_1',
-  userId: 'user_1',
-};
-
-const WORKSPACE = {
-  uuid: '12345678-1234-1234-1234-123456789012',
-  slug: 'acme',
-};
-
 const HEAD_SHA = 'abc123def4567890';
 
 const openPr = {
@@ -173,39 +117,6 @@ const openPr = {
 };
 
 let fetchMock: jest.Mock;
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-/** Await a rejection and return it typed, without a success-branch union. */
-async function captureRejection(promise: Promise<unknown>): Promise<BitbucketReviewError> {
-  try {
-    await promise;
-  } catch (reason) {
-    return reason as BitbucketReviewError;
-  }
-  throw new Error('Expected the call to reject.');
-}
-
-/** Yield the event loop until a concurrent-call predicate holds. */
-async function waitUntil(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (predicate()) return;
-    await new Promise<void>(resolve => setImmediate(resolve));
-  }
-  throw new Error('Condition was not met.');
-}
-
-/** Drain pending microtasks and stream reads. */
-async function drainTasks(): Promise<void> {
-  for (let i = 0; i < 5; i++) {
-    await new Promise<void>(resolve => setImmediate(resolve));
-  }
-}
 
 beforeEach(() => {
   jest.clearAllMocks();

@@ -1,9 +1,10 @@
-import { LinkButton } from '@/components/Button';
+import Link from 'next/link';
+import { Button } from '@/components/ui/button';
 
 export function NewOrganizationButton() {
   return (
-    <LinkButton variant="primary" size="lg" href="/organizations/new">
-      Start Free Trial
-    </LinkButton>
+    <Button asChild size="lg" className="min-h-11 w-full sm:w-auto">
+      <Link href="/organizations/new">Create organization</Link>
+    </Button>
   );
 }

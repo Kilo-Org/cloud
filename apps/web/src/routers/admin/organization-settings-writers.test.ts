@@ -128,10 +128,27 @@ describe('admin organization settings writers', () => {
         suppress_trial_messaging,
       });
 
+    // Queue at most two writers per barrier: after the first writer updates the MVCC
+    // tuple, Postgres wakes any additional followers together so they would race for
+    // the new row lock.
+    await queueOrganizationWrites(organizationId, [denySync, () => setMessaging(true)]);
+
+    const afterSync = await db.query.organizations.findFirst({
+      where: eq(organizations.id, organizationId),
+    });
+    expect(afterSync?.settings).toEqual({
+      data_collection: 'deny',
+      localSessionSync: 'deny',
+      suppress_trial_messaging: true,
+    });
+    const firstAudits = await adminAuditRows();
+    expect(firstAudits.map(row => row.metadata)).toEqual([
+      { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
+    ]);
+
     await queueOrganizationWrites(organizationId, [
-      denySync,
-      () => setMessaging(true),
       () => setMessaging(false),
+      () => setMessaging(true),
     ]);
 
     const saved = await db.query.organizations.findFirst({
@@ -140,14 +157,14 @@ describe('admin organization settings writers', () => {
     expect(saved?.settings).toEqual({
       data_collection: 'deny',
       localSessionSync: 'deny',
-      suppress_trial_messaging: false,
+      suppress_trial_messaging: true,
     });
-    const audits = await adminAuditRows();
-    expect(audits).toHaveLength(2);
-    expect(audits.map(row => row.metadata)).toEqual(
+    const secondAudits = (await adminAuditRows()).filter(row => row.id !== firstAudits[0]?.id);
+    expect(secondAudits).toHaveLength(2);
+    expect(secondAudits.map(row => row.metadata)).toEqual(
       expect.arrayContaining([
-        { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
         { previousSuppressTrialMessaging: true, suppressTrialMessaging: false },
+        { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
       ])
     );
   }, 30_000);
@@ -160,15 +177,30 @@ describe('admin organization settings writers', () => {
         monthlyTopUpDollars: 10,
         addInitialGrant: true,
       });
-    await queueOrganizationWrites(organizationId, [
-      denySync,
-      enroll,
-      () =>
-        expect(enroll()).rejects.toMatchObject({
-          code: 'BAD_REQUEST',
-          message: 'Organization is already in the OSS program',
-        }),
-    ]);
+    // Both concurrent enroll() writers wake together after denySync updates the MVCC tuple,
+    // so Postgres may grant the row lock to either waiter first; verify exactly one succeeds
+    // and the other rejects with BAD_REQUEST.
+    const enrollOutcomes: Array<{ ok: true } | { ok: false; error: unknown }> = [];
+    const attemptEnroll = () =>
+      enroll().then(
+        () => {
+          enrollOutcomes.push({ ok: true });
+        },
+        error => {
+          enrollOutcomes.push({ ok: false, error });
+        }
+      );
+    await queueOrganizationWrites(organizationId, [denySync, attemptEnroll, attemptEnroll]);
+
+    expect(enrollOutcomes.filter(outcome => outcome.ok)).toHaveLength(1);
+    const rejected = enrollOutcomes.filter(
+      (outcome): outcome is { ok: false; error: unknown } => !outcome.ok
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.error).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Organization is already in the OSS program',
+    });
 
     const saved = await db.query.organizations.findFirst({
       where: eq(organizations.id, organizationId),

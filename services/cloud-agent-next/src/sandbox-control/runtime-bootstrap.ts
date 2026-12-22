@@ -1,6 +1,9 @@
 import { shellQuote } from '../kilo/utils.js';
 import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js';
-import { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV } from '../shared/runtime-environment.js';
+import {
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  CONTROL_WORKLOAD_ENV_VARS,
+} from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
   CONTROL_PLANE_SUPERVISOR,
@@ -58,8 +61,7 @@ const inheritedEnv = [
   'CLOUD_AGENT_SENTRY_ENVIRONMENT',
   'SANDBOX_TRANSFER_URL',
   'SANDBOX_TRANSFER_GRANT',
-  'CONTROL_WORKLOAD_CGROUP',
-  'CONTROL_WORKLOAD_LIMIT_MB',
+  ...CONTROL_WORKLOAD_ENV_VARS,
   CONTROL_PLANE_NATIVE_LOGS_ENV,
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   'SANDBOX_INTERCEPT_HTTPS',

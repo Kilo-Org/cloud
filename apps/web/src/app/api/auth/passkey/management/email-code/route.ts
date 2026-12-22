@@ -1,0 +1,91 @@
+import { NextResponse } from 'next/server';
+import * as z from 'zod';
+
+import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  createSignInCode,
+  deleteSignInCode,
+} from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import {
+  checkDomainSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import {
+  persistVerifiedNativeAdmission,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { admitPasskeyManagementCaller } from '@/lib/auth/passkey-management';
+
+const EMAIL_CODE_PATH = '/api/auth/passkey/management/email-code';
+
+const requestSchema = z.object({
+  admission: z.unknown().optional(),
+});
+
+/**
+ * Issue a purpose-bound `passkey_management` 6-digit email verification code
+ * for the authenticated native mobile session's own account.
+ *
+ * Requiring the caller's native bearer and device admission proof keeps
+ * unauthenticated callers from triggering or overwriting passkey-management
+ * codes, and storing the code with purpose `passkey_management` prevents it
+ * from being redeemed at `/api/auth/native/token`, account deletion, or
+ * OAuth account linking.
+ */
+export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => {
+  const caller = await admitPasskeyManagementCaller(request, EMAIL_CODE_PATH);
+  if (!caller.ok) return caller.response;
+  const { user } = caller;
+
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
+  const parsed = requestSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+  }
+
+  if (await isSendBudgetRefused(user.google_user_email, request)) {
+    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+  }
+
+  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, { recovery: true });
+  if (!admission.ok) return admission.response;
+  const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
+  if (!persisted.ok) return persisted.response;
+
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  if (!eligibility.ok) {
+    return NextResponse.json(
+      {
+        error: eligibility.errorCode,
+        ...(eligibility.ssoOrganizationId
+          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
+          : {}),
+      },
+      { status: eligibility.status }
+    );
+  }
+
+  const codeEmail = getDeliveredEmailAddress(user.google_user_email);
+  const { code, challengeId } = await createSignInCode(codeEmail, {
+    purpose: 'passkey_management',
+  });
+  const result = await sendSignInCodeEmail(codeEmail, code);
+  if (!result.sent) {
+    await deleteSignInCode(codeEmail, code, 'passkey_management');
+    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 500 });
+  }
+
+  return NextResponse.json(
+    { success: true, challengeId },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
+  );
+});

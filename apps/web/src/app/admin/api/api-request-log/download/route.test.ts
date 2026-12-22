@@ -409,6 +409,21 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
+  it('exports capture truncation separately from the response and errors', async () => {
+    const id = randomUUID();
+    const response = 'data: {"choices":[';
+    await insertLog(
+      { id, created_at: '2026-08-01T23:59:59.999Z' },
+      JSON.stringify({ version: 2, request: {}, response, response_truncated: true, error: null })
+    );
+    const entries = await downloadEntries();
+    expect(readEntry(entries, `_${id}_response.txt`)).toBe(response);
+    expect(JSON.parse(readEntry(entries, `_${id}_capture.json`))).toEqual({
+      response_truncated: true,
+    });
+    expect(Object.keys(entries).some(name => name.endsWith('_error.json'))).toBe(false);
+  });
+
   it('derives the key from the UTC date of a PostgreSQL timestamp', () => {
     const id = randomUUID();
 

@@ -1,3 +1,9 @@
+import {
+  ATTENTION_STATUS_KINDS,
+  isAttentionStatusKind,
+  type AttentionStatusKind,
+} from '@kilocode/app-shared/cloud-agent';
+
 /**
  * Shared needs-input notification contract.
  *
@@ -20,15 +26,48 @@ export type NeedsInputActionId =
   (typeof NEEDS_INPUT_ACTION_IDS)[keyof typeof NEEDS_INPUT_ACTION_IDS];
 
 /** The kinds a producer may attach to a needs-input raise. */
-export const NEEDS_INPUT_ATTENTION_KINDS = ['question', 'permission'] as const;
+export const NEEDS_INPUT_ATTENTION_KINDS = ATTENTION_STATUS_KINDS;
+export type NeedsInputAttentionKind = AttentionStatusKind;
+
+/** True when `value` is one of the producer-classified attention kinds. */
+export const isNeedsInputAttentionKind = isAttentionStatusKind;
+
+/**
+ * The attention kind a stored session status names, or `fallback` (null by
+ * default) when the status is not a classified attention kind. Reads the
+ * canonical kind list so every surface classifies a status identically.
+ */
+export function needsInputAttentionKindForStatus(
+  status: string | null | undefined
+): NeedsInputAttentionKind | null;
+export function needsInputAttentionKindForStatus(
+  status: string | null | undefined,
+  fallback: NeedsInputAttentionKind
+): NeedsInputAttentionKind;
+export function needsInputAttentionKindForStatus(
+  status: string | null | undefined,
+  fallback: NeedsInputAttentionKind | null | undefined
+): NeedsInputAttentionKind | null;
+export function needsInputAttentionKindForStatus(
+  status: string | null | undefined,
+  fallback: NeedsInputAttentionKind | null = null
+): NeedsInputAttentionKind | null {
+  return isAttentionStatusKind(status) ? status : fallback;
+}
+
+/** The app-side default for a producer that did not classify the raise. */
+export const NEEDS_INPUT_UNKNOWN_KIND = 'unknown' as const;
 
 /**
  * The full kind vocabulary. `unknown` is the app-side default for a producer
  * that did not classify the raise; it offers both answer actions because the
  * app cannot tell which one applies.
  */
-export const NEEDS_INPUT_KINDS = [...NEEDS_INPUT_ATTENTION_KINDS, 'unknown'] as const;
-export type NeedsInputKind = (typeof NEEDS_INPUT_KINDS)[number];
+export const NEEDS_INPUT_KINDS = [
+  ...NEEDS_INPUT_ATTENTION_KINDS,
+  NEEDS_INPUT_UNKNOWN_KIND,
+] as const;
+export type NeedsInputKind = NeedsInputAttentionKind | typeof NEEDS_INPUT_UNKNOWN_KIND;
 
 const NEEDS_INPUT_CATEGORY_PREFIX = 'kilo-needs-input';
 

@@ -91,17 +91,17 @@ describe('upstreamRequest timeout', () => {
     {
       chatApi: 'messages',
       apiUrlOverrides: { messages: 'https://messages.example.test/v3/v1' },
-      expectedUrl: 'https://messages.example.test/v3/v1/messages?beta=true',
+      expectedUrl: 'https://messages.example.test/v3/v1/messages',
     },
     {
       chatApi: 'responses',
       apiUrlOverrides: {},
-      expectedUrl: 'https://gateway.example.test/v3/responses?beta=true',
+      expectedUrl: 'https://gateway.example.test/v3/responses',
     },
     {
       chatApi: 'chat_completions',
       apiUrlOverrides: {},
-      expectedUrl: 'https://gateway.example.test/v3/chat/completions?beta=true',
+      expectedUrl: 'https://gateway.example.test/v3/chat/completions',
     },
   ] as const)(
     'builds the canonical $chatApi URL and uses its override when provided',
@@ -148,14 +148,13 @@ describe('upstreamRequest timeout', () => {
       chatApi: 'chat_completions',
       apiUrlOverrides: {},
       search: '?beta=true&tag=one&tag=two',
-      expectedUrl:
-        'https://gateway.example.test/deployments/model:invoke?api-version=2026-09-01&beta=true&tag=one&tag=two',
+      expectedUrl: 'https://gateway.example.test/deployments/model:invoke?api-version=2026-09-01',
     },
     {
       chatApi: 'messages',
       apiUrlOverrides: { messages: 'https://messages.example.test/invoke/' },
       search: '?beta=true',
-      expectedUrl: 'https://messages.example.test/invoke/?beta=true',
+      expectedUrl: 'https://messages.example.test/invoke/',
     },
     {
       chatApi: 'messages',
@@ -163,11 +162,10 @@ describe('upstreamRequest timeout', () => {
         messages: 'https://messages.example.test/invoke?tag=one%20two&encoded=%2f#section',
       },
       search: '?tag=three+four&beta=true',
-      expectedUrl:
-        'https://messages.example.test/invoke?tag=one%20two&encoded=%2f&tag=three+four&beta=true#section',
+      expectedUrl: 'https://messages.example.test/invoke?tag=one%20two&encoded=%2f#section',
     },
   ] as const)(
-    'uses the configured $chatApi endpoint without a suffix and preserves query parameters',
+    'uses the configured $chatApi endpoint without a suffix and preserves its query parameters',
     async ({ chatApi, apiUrlOverrides, search, expectedUrl }) => {
       const mockFetch = jest.fn().mockResolvedValue(new Response('{}'));
       global.fetch = mockFetch;

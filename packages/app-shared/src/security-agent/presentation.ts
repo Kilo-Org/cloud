@@ -3,6 +3,7 @@
    splitting it would scatter one ported semantic mapping across files. */
 import { firstNonEmpty, parseTimestamp } from '../utils';
 import { isActiveRemediationStatus } from './remediation-status';
+import { parseSupersededFindingId } from './supersession';
 
 export { isActiveRemediationStatus } from './remediation-status';
 
@@ -269,15 +270,9 @@ export function getSecurityAnalysisPresentation(
   }
 }
 
-const SUPERSEDED_PREFIX = 'superseded:';
-
 // Ported from FindingDetailDialog.tsx:272 (getSupersedingFindingId).
 export function getSupersedingFindingId(finding: SecurityFinding): string | null {
-  if (!finding.ignored_reason?.startsWith(SUPERSEDED_PREFIX)) {
-    return null;
-  }
-  const findingId = finding.ignored_reason.slice(SUPERSEDED_PREFIX.length);
-  return findingId || null;
+  return parseSupersededFindingId(finding.ignored_reason);
 }
 
 /**
@@ -475,13 +470,26 @@ export function getFindingLifecycleStatusPresentation(finding: SecurityFinding):
   return { label: finding.status, tone: 'neutral' };
 }
 
+export const SECURITY_DISMISSAL_REASONS = [
+  'fix_started',
+  'no_bandwidth',
+  'tolerable_risk',
+  'inaccurate',
+  'not_used',
+] as const;
+export type SecurityDismissalReason = (typeof SECURITY_DISMISSAL_REASONS)[number];
+
 const DISMISSAL_REASON_LABELS = {
   fix_started: 'a fix has already started',
   no_bandwidth: 'no bandwidth is available',
   tolerable_risk: 'the risk is tolerable',
   inaccurate: 'the finding is inaccurate',
   not_used: 'vulnerable code is not used',
-} as const;
+} as const satisfies Record<SecurityDismissalReason, string>;
+
+const SYSTEM_DISMISSAL_REASON_LABELS: Record<string, string> = {
+  withdrawn: 'the Dependabot advisory was withdrawn',
+};
 
 /** Own-property lookup so inherited names such as 'constructor' cannot leak. */
 function ownLabel<T extends Record<string, string>>(table: T, key: string): string | undefined {
@@ -492,7 +500,11 @@ export function getDismissalReasonLabel(reason: string | null): string {
   if (!reason) {
     return 'after review';
   }
-  return ownLabel(DISMISSAL_REASON_LABELS, reason) ?? reason.replaceAll('_', ' ');
+  return (
+    ownLabel(DISMISSAL_REASON_LABELS, reason) ??
+    ownLabel(SYSTEM_DISMISSAL_REASON_LABELS, reason) ??
+    reason.replaceAll('_', ' ')
+  );
 }
 
 export function getFindingSourceLabel(source: string): string {
@@ -754,14 +766,37 @@ export function formatValidationEvidenceEntry(
   return result ? `${label}: ${result}` : label;
 }
 
-// Ported verbatim from remediation-unavailable-copy.ts:6-33. Mobile doesn't
-// depend on @kilocode/worker-utils, so the reason union is derived locally
-// from this table's own keys rather than importing
-// SecurityRemediationAdmissionRejectionReason — this table is still the only
-// copy in the mobile tree (use-security-findings.ts imports it from here).
-// Exported so the mobile security-agent copy test derives its expected reasons
-// from this table instead of a hand-maintained fixture that cannot notice a
-// reason added here.
+export const SECURITY_REMEDIATION_REJECTION_REASONS = [
+  'finding_not_open',
+  'repo_not_in_scope',
+  'analysis_required',
+  'sandbox_analysis_required',
+  'stale_analysis',
+  'not_exploitable',
+  'exploitability_unknown',
+  'manual_review_required',
+  'monitor_required',
+  'triage_only',
+  'action_not_concrete',
+  'remediation_active',
+  'pr_already_opened',
+  'duplicate_analysis_result',
+  'retry_not_allowed',
+  'security_agent_disabled',
+  'auto_remediation_disabled',
+  'include_existing_disabled',
+  'below_threshold',
+  'before_enablement',
+] as const;
+export type SecurityRemediationRejectionReason =
+  (typeof SECURITY_REMEDIATION_REJECTION_REASONS)[number];
+export const SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS = [
+  ...SECURITY_REMEDIATION_REJECTION_REASONS,
+  'finding_not_found',
+  'approval_required',
+] as const;
+export type SecurityRemediationAdmissionRejectionReason =
+  (typeof SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS)[number];
 export const REMEDIATION_UNAVAILABLE_COPY = {
   finding_not_found: 'Security finding no longer exists.',
   approval_required:
@@ -791,7 +826,7 @@ export const REMEDIATION_UNAVAILABLE_COPY = {
     'Finding is below automatic severity threshold. Manual remediation can still start when safety gates pass.',
   before_enablement:
     'Analysis completed before Auto Remediation was enabled. Manual remediation can still start when safety gates pass.',
-} as const;
+} as const satisfies Record<SecurityRemediationAdmissionRejectionReason, string>;
 
 export function getRemediationUnavailableCopy(reason: string | null | undefined): string | null {
   if (!reason || reason === 'eligible') {

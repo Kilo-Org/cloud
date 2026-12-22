@@ -44,6 +44,7 @@ import { useConfirm } from '@/components/ui/confirm';
 import { useCloudSessionFork } from '@/components/cloud-agent-next/use-cloud-session-fork';
 import { ShareSessionDialog } from '@/components/cloud-agent-next/ShareSessionDialog';
 import { useSessionDeletion } from '@/components/cloud-agent-next/hooks/useSessionDeletion';
+import { expandPlatformFilter } from '@kilocode/app-shared/platforms';
 import type { SessionDeletionEvent } from '@/components/cloud-agent-next/session-deletion';
 
 /** Platform filter options matching the badge logic in SessionsList */
@@ -128,11 +129,7 @@ export function SessionsPageContent() {
   const isSearching = debouncedSearchQuery.trim().length > 0;
   const sharedOnly = sessionFilter === 'shared';
   const createdOnPlatform =
-    platformFilter === 'all'
-      ? undefined
-      : platformFilter === 'cloud-agent'
-        ? ['cloud-agent', 'cloud-agent-web']
-        : platformFilter;
+    platformFilter === 'all' ? undefined : expandPlatformFilter([platformFilter]);
 
   const { data: listData, isLoading: isListLoading } = useQuery(
     trpc.cliSessionsV2.list.queryOptions({

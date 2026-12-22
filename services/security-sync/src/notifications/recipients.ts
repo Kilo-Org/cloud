@@ -8,12 +8,23 @@ export type SecurityNotificationOwner =
 
 export type SecurityNotificationOwnerKey = `org:${string}` | `user:${string}`;
 
+export const SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX = 'org:';
+export const SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX = 'user:';
+
+export function organizationNotificationOwnerKey(organizationId: string): `org:${string}` {
+  return `${SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX}${organizationId}`;
+}
+
+export function userNotificationOwnerKey(userId: string): `user:${string}` {
+  return `${SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX}${userId}`;
+}
+
 export function securityNotificationOwnerKey(
   owner: SecurityNotificationOwner
 ): SecurityNotificationOwnerKey {
   return isOrganizationNotificationOwner(owner)
-    ? `org:${owner.organizationId}`
-    : `user:${owner.userId}`;
+    ? organizationNotificationOwnerKey(owner.organizationId)
+    : userNotificationOwnerKey(owner.userId);
 }
 
 export function isOrganizationNotificationOwner(
@@ -26,36 +37,8 @@ export async function resolveNotificationRecipientUserIds(
   db: WorkerDb,
   owner: SecurityNotificationOwner
 ): Promise<string[]> {
-  if (!isOrganizationNotificationOwner(owner)) {
-    const rows = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(
-        and(
-          eq(kilocode_users.id, owner.userId),
-          isNull(kilocode_users.blocked_at),
-          isNull(kilocode_users.blocked_reason)
-        )
-      );
-    return rows.length > 0 ? [owner.userId] : [];
-  }
-
-  const rows = await db
-    .select({ userId: organization_memberships.kilo_user_id })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.organizationId),
-        eq(organization_memberships.role, 'owner'),
-        isNull(organizations.deleted_at),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    );
-
-  return [...new Set(rows.map(row => row.userId))];
+  const recipients = await resolveNotificationRecipientUserIdsForOwners(db, [owner]);
+  return [...(recipients.get(securityNotificationOwnerKey(owner)) ?? [])];
 }
 
 /**
@@ -94,7 +77,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
       );
 
     for (const row of rows) {
-      recipients.get(`user:${row.id}`)?.add(row.id);
+      recipients.get(userNotificationOwnerKey(row.id))?.add(row.id);
     }
   }
 
@@ -118,7 +101,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
       );
 
     for (const row of rows) {
-      recipients.get(`org:${row.organizationId}`)?.add(row.userId);
+      recipients.get(organizationNotificationOwnerKey(row.organizationId))?.add(row.userId);
     }
   }
 

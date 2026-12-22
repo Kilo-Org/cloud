@@ -13,7 +13,11 @@ import {
   type HostedLeaseDecision,
   type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
-import type { CloudWakeupCommand, CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import type {
+  CloudWakeup,
+  CloudWakeupCommand,
+  CloudWakeupReply,
+} from '../../shared/cloud-wakeup.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   codeReviewPublicationResultSchema,
@@ -32,6 +36,7 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { boundIngestEvent } from '../../shared/ingest-frame.js';
 import type { Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -66,6 +71,8 @@ export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number
 
 /** The Sandbox DO -> Session DO notification surface (spec §10); tests inject a fake peer. */
 export type ControlPlaneSessionPeer = HistoryPageSession & {
+  /** The canonical latest wakeup, or null when this chat has none. */
+  getWakeup?(): Promise<CloudWakeup | null>;
   changeWakeup?(
     command: CloudWakeupCommand,
     scope: {
@@ -347,7 +354,10 @@ export function createSessionPeers(
         logReviewPublicationResult(frame.sessionId, event.properties);
         return false;
       })
-      .map(withoutSummaryWriteTelemetry);
+      .flatMap(event => {
+        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
+        return bounded === null ? [] : [bounded];
+      });
     if (events.length === 0) return;
     notifications.enqueue(frame.sessionId, {
       kind: 'events',

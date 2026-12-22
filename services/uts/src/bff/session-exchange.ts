@@ -7,13 +7,16 @@ import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/sc
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
+import { browserSessionLivenessSql, preparedHoldAccountMaskSql } from '../subjects/predicates';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   originalConnectionLive,
-  preparedHoldAccountMaskSql,
+  preparedHoldSql,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
@@ -22,7 +25,6 @@ import {
   browserSessionColumns,
   browserSessionIdleInterval,
   byteaParameter,
-  subjectNotRevoked,
   type BrowserSessionProjection,
 } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
@@ -209,12 +211,13 @@ export async function exchangeWebCode(
       isNotNull(lockedSession.tokenHash),
       gt(lockedSession.authTime, prepared.freshAfter.toISOString())
     );
-    const recoverySessionLive = and(
-      eq(lockedSession.status, 'active'),
-      gt(lockedSession.idleExpiresAt, sql`now()`),
-      gt(lockedSession.expiresAt, sql`now()`),
-      subjectNotRevoked(tx, lockedSession.accountId, lockedSession.createdAt)
-    );
+    const recoverySessionLive = browserSessionLivenessSql({
+      status: lockedSession.status,
+      idleExpiresAt: lockedSession.idleExpiresAt,
+      expiresAt: lockedSession.expiresAt,
+      accountId: lockedSession.accountId,
+      issuedAt: lockedSession.createdAt,
+    });
     // Recovery locks the joined code and session rows once, before spending the assertion, and
     // projects every fact needed to validate the remaining predicates from that locked snapshot.
     const [row] = await tx
@@ -288,6 +291,11 @@ export async function exchangeWebCode(
   if (code.orgId !== null) {
     authorityForBoundRow(code.orgId, authority);
     await lockSelectedOrgAuthority(tx, code.accountId, authority);
+  } else if (!(await tryLockSubjectShared(tx, code.accountId))) {
+    // A personal exchange is fenced against a concurrent authority hold before reading the
+    // session or account standing and before consuming the code or rotating the handle. The
+    // non-blocking lock refuses retryably rather than queueing behind the hold.
+    orgAuthorityUnavailable();
   }
 
   let session: BrowserSessionProjection;
@@ -310,10 +318,13 @@ export async function exchangeWebCode(
         and(
           eq(lockedSession.id, code.browserSessionId),
           eq(lockedSession.accountId, code.accountId),
-          eq(lockedSession.status, 'active'),
-          gt(lockedSession.idleExpiresAt, sql`now()`),
-          gt(lockedSession.expiresAt, sql`now()`),
-          subjectNotRevoked(tx, lockedSession.accountId, lockedSession.createdAt),
+          browserSessionLivenessSql({
+            status: lockedSession.status,
+            idleExpiresAt: lockedSession.idleExpiresAt,
+            expiresAt: lockedSession.expiresAt,
+            accountId: lockedSession.accountId,
+            issuedAt: lockedSession.createdAt,
+          }),
           retry ? eq(lockedSession.handleHash, handleHash) : undefined
         )
       )
@@ -359,6 +370,7 @@ export async function exchangeWebCode(
     .select({
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       accountHeld: accountHeldSql,
+      preparedHold: preparedHoldSql(code.accountId),
       stepAt: stepAtSql,
     })
     .from(accounts)
@@ -367,6 +379,7 @@ export async function exchangeWebCode(
   const stepAt = account?.stepAt ?? null;
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
+  if (account?.preparedHold === true) orgAuthorityUnavailable();
   let live = session;
   if (!retry) {
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${stepAt}::timestamptz)`;

@@ -32,6 +32,7 @@ import {
   DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR,
   DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+  DB_MIGRATION_LEASE_REVOKE_CHECK_MS,
   DB_MIGRATION_LEASE_ROW_RETENTION_MS,
   MINTING_FOLDER,
 } from '../constants';
@@ -54,11 +55,14 @@ import { policyIndex } from '../policy';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
+  PolicyIdentitySchema,
   dbMigrationLeaseGrant,
   type DbMigrationLeaseGrant,
+  type PolicyIdentity,
 } from '../policy/schema';
 import {
   GithubHttpCallerSchema,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   errorName,
   retryAfterSeconds,
@@ -91,12 +95,107 @@ const PENDING_DROP_KEY_PREFIX = 'db-migration-lease:pending-drop:';
 const PendingDropSchema = z.strictObject({
   result: z.enum(['dropped', 'gone']),
   caller: GithubHttpCallerSchema,
-  cause: z.enum(['caller', 'expired', 'late', 'audit_failed']),
+  cause: z.enum(['caller', 'expired', 'late', 'audit_failed', 'grant_withdrawn']),
   attempts: z.number().int().nonnegative(),
   retryAt: z.number().int(),
 });
 
 type PendingDrop = z.infer<typeof PendingDropSchema>;
+
+/**
+ * DO KV key holding the grant snapshot of a newly active lease, by row slot: the identity, TTL and
+ * (operator only) statement timeout the lease was issued under. The alarm compares the snapshot
+ * against the compiled policy so narrowing a grant revokes live leases early, while a widening
+ * identity edit (adding an allowed ref, event or workflow) leaves them alone. Rows issued before
+ * snapshots existed hold none and are judged on policy, grant and target alone.
+ */
+const GRANT_SNAPSHOT_KEY_PREFIX = 'db-migration-lease:grant:';
+
+/** What an active lease was issued under, checked against the live grant on every alarm. */
+const GrantSnapshotSchema = z.strictObject({
+  identity: PolicyIdentitySchema,
+  ttlSeconds: z.number().int().positive(),
+  statementTimeoutMs: z.number().int().positive().optional(),
+});
+
+type GrantSnapshot = z.infer<typeof GrantSnapshotSchema>;
+
+/** Whether every value the lease was issued under is still allowed by `current`. */
+function listStillAdmits(current: readonly string[], issued: readonly string[]): boolean {
+  const allowed = new Set(current);
+  return issued.every(value => allowed.has(value));
+}
+
+/**
+ * Whether `current` still admits every caller the issuing identity admitted. A widening edit —
+ * supersets of the allowed refs, effective events per issued workflow, job workflows, or (where
+ * the issuing identity already restricted them) caller workflows — still admits them and leaves
+ * the lease alone; removing an allowed value, adding a caller-workflow restriction the issuing
+ * identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
+ * environment, the repo-context caller, whose subject forms are disjoint, or `directWorkflow`,
+ * which admits tokens without `job_workflow_ref` but refuses reusable-workflow callers, so adding
+ * or removing it admits incomparable callers) no longer does.
+ */
+function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIdentity): boolean {
+  switch (issued.kind) {
+    case 'worker-binding':
+      return admitted.kind === 'worker-binding';
+    case 'fly-oidc':
+      return (
+        admitted.kind === 'fly-oidc' &&
+        admitted.org === issued.org &&
+        admitted.orgId === issued.orgId &&
+        admitted.app === issued.app &&
+        admitted.appId === issued.appId
+      );
+    case 'gcp-oidc':
+      return (
+        admitted.kind === 'gcp-oidc' &&
+        admitted.serviceAccountEmail === issued.serviceAccountEmail &&
+        admitted.subject === issued.subject
+      );
+    case 'vercel-oidc':
+      // `projectName` never authorizes (see its schema), so a rename alone is neither widening
+      // nor narrowing and leaves the lease alone.
+      return (
+        admitted.kind === 'vercel-oidc' &&
+        admitted.teamSlug === issued.teamSlug &&
+        admitted.teamId === issued.teamId &&
+        admitted.projectId === issued.projectId &&
+        listStillAdmits(admitted.environments, issued.environments)
+      );
+    case 'github-oidc': {
+      if (admitted.kind !== 'github-oidc') return false;
+      if (
+        admitted.repository !== issued.repository ||
+        admitted.repositoryId !== issued.repositoryId ||
+        admitted.repositoryOwnerId !== issued.repositoryOwnerId ||
+        admitted.environment !== issued.environment ||
+        admitted.repoContextRef?.callerWorkflowRef !== issued.repoContextRef?.callerWorkflowRef ||
+        admitted.directWorkflow !== issued.directWorkflow ||
+        (issued.legacySubject === true && admitted.legacySubject !== true) ||
+        !listStillAdmits(admitted.refs, issued.refs) ||
+        !listStillAdmits(admitted.jobWorkflowRefs, issued.jobWorkflowRefs)
+      ) {
+        return false;
+      }
+      if (issued.callerWorkflowRefs === undefined) {
+        if (admitted.callerWorkflowRefs !== undefined) return false;
+      } else if (
+        admitted.callerWorkflowRefs !== undefined &&
+        !listStillAdmits(admitted.callerWorkflowRefs, issued.callerWorkflowRefs)
+      ) {
+        return false;
+      }
+      return issued.jobWorkflowRefs.every(jobWorkflowRef =>
+        listStillAdmits(
+          admitted.jobWorkflowEvents?.[jobWorkflowRef] ?? admitted.events,
+          issued.jobWorkflowEvents?.[jobWorkflowRef] ?? issued.events
+        )
+      );
+    }
+  }
+}
 
 const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
 
@@ -109,6 +208,10 @@ export type DbMigrationLeaseIssueRequest = {
   ttlSeconds: number;
   /** Operator targets only: the resolved `statement_timeout`, clamped to the grant maximum. */
   statementTimeoutMs?: number;
+  /** Single-use OIDC `jti` from the verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   requestedAt: number;
 };
 
@@ -124,6 +227,8 @@ const DbMigrationLeaseIssueRequestSchema = z
       .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
       .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
     statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
+    attestationJti: z.string().min(1).max(256).optional(),
+    attestationExp: z.number().positive().optional(),
     requestedAt: z.number().int().positive(),
   })
   .refine(req => req.ttlSeconds <= req.grant.ttlSeconds, {
@@ -151,7 +256,7 @@ export type DbMigrationLeaseIssueResult =
       statementTimeoutMs?: number;
     }
   | { status: 'limited'; reason: DbMigrationLeaseLimitedReason; retryAfterSeconds: number }
-  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' }
+  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'identity_rejected' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DbMigrationLeaseRevokeRequest = {
@@ -314,6 +419,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
 
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        callStartedAt
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
+    }
+
     const limited = this.#limitFor(input.caller, grant, callStartedAt);
     if (limited !== null) return limited;
 
@@ -348,7 +465,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         grant,
         input.ttlSeconds,
         input.statementTimeoutMs,
-        deadline
+        deadline,
+        bundledPolicy.identity
       );
     } finally {
       this.#creating.delete(slot);
@@ -426,9 +544,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * Alarm loop:
    * 1. Retries confirmed drops whose audit row could not commit, so the row ends `dropped` with
    *    its audit rather than falling into `unconfirmed`.
-   * 2. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
-   * 3. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
-   * 4. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
+   * 2. Marks active leases whose grant or identity the compiled policy withdrew or narrowed as
+   *    owed `grant_withdrawn` drops, due at once.
+   * 3. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
+   * 4. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
+   * 5. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
    */
   override async alarm(): Promise<void> {
     const now = Date.now();
@@ -461,6 +581,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         )
       )
       .run();
+
+    this.#markWithdrawnGrants(now);
 
     const owed = this.#db
       .select()
@@ -515,6 +637,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
               )
               .run();
             this.#clearRevoker(row.slot);
+            this.#clearGrantSnapshot(row.slot);
             continue;
           }
         } else {
@@ -563,7 +686,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     grant: DbMigrationLeaseGrant,
     ttlSeconds: number,
     statementTimeoutMs: number | undefined,
-    deadline: number
+    deadline: number,
+    issuedIdentity: PolicyIdentity
   ): Promise<DbMigrationLeaseIssueResult> {
     const resolved = await this.#resolveConnection(grant.target);
     if (resolved.status !== 'ok') {
@@ -713,6 +837,17 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
 
+    // The snapshot goes in before the row turns active: a snapshot on a still-pending row is
+    // harmless (the sweep scans active rows only), whereas an active row without one would be
+    // indistinguishable from a pre-snapshot legacy row and skip the narrowing checks. If this
+    // put throws, the row stays pending and the alarm's late path drops the created role.
+    this.ctx.storage.kv.put(this.#grantSnapshotKey(slot), {
+      // A copy: storage must not alias the live compiled policy object this process may
+      // later swap or mutate, or the comparison would judge the lease against itself.
+      identity: structuredClone(issuedIdentity),
+      ttlSeconds,
+      ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+    } satisfies GrantSnapshot);
     this.#db
       .update(schema.dbMigrationLease)
       .set({ state: 'active', expiresAt })
@@ -934,6 +1069,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (committed) {
       this.#clearRevoker(slot);
       this.#clearPendingDrop(slot);
+      this.#clearGrantSnapshot(slot);
       return 'done';
     }
     // The drop is confirmed but could not be recorded with its audit row: the row and the KV
@@ -1102,6 +1238,101 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(this.#pendingDropKey(slot));
   }
 
+  /** The KV key holding the grant snapshot of this slot's lease. */
+  #grantSnapshotKey(slot: number): string {
+    return `${GRANT_SNAPSHOT_KEY_PREFIX}${slot}`;
+  }
+
+  /**
+   * The snapshot this slot was issued under: `null` for a row issued before snapshots existed
+   * (judged on policy, grant and target alone), or `'unreadable'` when a present entry no
+   * longer parses, which fails closed and revokes the lease.
+   */
+  #grantSnapshotFor(slot: number): GrantSnapshot | null | 'unreadable' {
+    const raw: unknown = this.ctx.storage.kv.get(this.#grantSnapshotKey(slot));
+    if (raw === undefined) return null;
+    const parsed = GrantSnapshotSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.error('sts: db migration lease grant snapshot is unreadable; it revokes the lease', {
+        reason: errorName(parsed.error),
+      });
+      return 'unreadable';
+    }
+    return parsed.data;
+  }
+
+  #clearGrantSnapshot(slot: number): void {
+    this.ctx.storage.kv.delete(this.#grantSnapshotKey(slot));
+  }
+
+  /**
+   * Marks every active lease whose workload policy, grant, target, identity, TTL or (operator)
+   * statement-timeout ceiling the compiled policy no longer allows as owed for an immediate
+   * `grant_withdrawn` drop. Withdrawing or narrowing a grant stops new issues in `issue`; this
+   * closes the outstanding-lease window on the next alarm instead of at each lease's expiry. An
+   * identity edit that only widens what the policy admits is not a narrowing and leaves the lease
+   * to its expiry.
+   */
+  #markWithdrawnGrants(now: number): void {
+    const rows = this.#db
+      .select({
+        slot: schema.dbMigrationLease.slot,
+        workload: schema.dbMigrationLease.workload,
+        target: schema.dbMigrationLease.target,
+      })
+      .from(schema.dbMigrationLease)
+      .where(
+        and(eq(schema.dbMigrationLease.state, 'active'), isNull(schema.dbMigrationLease.dropCause))
+      )
+      .all();
+    if (rows.length === 0) return;
+    const index =
+      (this.constructor as typeof DbMigrationLeaseDO).policyIndexOverride ?? policyIndex;
+    const live = new Map<
+      string,
+      { grant: DbMigrationLeaseGrant; identity: PolicyIdentity } | null
+    >();
+    for (const row of rows) {
+      let entry = live.get(row.workload);
+      if (entry === undefined) {
+        const policy = index.get(this.#config.environment, row.workload);
+        const grant = policy === null ? undefined : dbMigrationLeaseGrant(policy);
+        entry =
+          policy === null || grant === undefined ? null : { grant, identity: policy.identity };
+        live.set(row.workload, entry);
+      }
+      const snapshot = this.#grantSnapshotFor(row.slot);
+      const withdrawn =
+        entry === null ||
+        entry.grant.target !== row.target ||
+        snapshot === 'unreadable' ||
+        (snapshot !== null &&
+          (!currentIdentityAdmitsIssued(entry.identity, snapshot.identity) ||
+            snapshot.ttlSeconds > entry.grant.ttlSeconds ||
+            !isValidDbOperatorStatementTimeoutForTarget(
+              entry.grant.target,
+              snapshot.statementTimeoutMs,
+              entry.grant.maxStatementTimeoutMs
+            )));
+      if (!withdrawn) continue;
+      console.warn('sts: db migration lease owed for drop; its grant was withdrawn or narrowed', {
+        workload: row.workload,
+        target: row.target,
+      });
+      this.#db
+        .update(schema.dbMigrationLease)
+        .set({ dropCause: 'grant_withdrawn', dropRetryAt: now })
+        .where(
+          and(
+            eq(schema.dbMigrationLease.slot, row.slot),
+            eq(schema.dbMigrationLease.state, 'active'),
+            isNull(schema.dbMigrationLease.dropCause)
+          )
+        )
+        .run();
+    }
+  }
+
   /**
    * Gives up on a lease that still owes a drop past the cleanup window. The guarded `unconfirmed`
    * transition commits with its audit row; a caller revoke in this window joins the give-up
@@ -1162,6 +1393,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     );
     if (committed) {
       this.#clearRevoker(row.slot);
+      this.#clearGrantSnapshot(row.slot);
       return true;
     }
     const attempts = (this.#rowForSlot(row.slot)?.dropAttempts ?? 0) + 1;
@@ -1446,7 +1678,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .delete(schema.dbMigrationLease)
         .where(inArray(schema.dbMigrationLease.slot, chunk))
         .run();
-      for (const slot of chunk) this.#clearRevoker(slot);
+      for (const slot of chunk) {
+        this.#clearRevoker(slot);
+        this.#clearGrantSnapshot(slot);
+      }
     }
   }
 
@@ -1465,6 +1700,20 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .get();
       if (nextExpiry !== undefined) candidates.push(nextExpiry.expiresAt);
     }
+
+    const hasActiveLease =
+      this.#db
+        .select({ slot: schema.dbMigrationLease.slot })
+        .from(schema.dbMigrationLease)
+        .where(
+          and(
+            eq(schema.dbMigrationLease.state, 'active'),
+            isNull(schema.dbMigrationLease.dropCause)
+          )
+        )
+        .limit(1)
+        .get() !== undefined;
+    if (hasActiveLease) candidates.push(now + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
 
     const nextRetry = this.#db
       .select({ dropRetryAt: schema.dbMigrationLease.dropRetryAt })

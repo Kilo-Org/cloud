@@ -7,10 +7,15 @@ import {
   SignJWT,
 } from 'jose';
 import {
+  ACCESS_TOKEN_TYPE as CanonicalAccessTokenType,
+  ActorSchema as CanonicalActorSchema,
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
+  NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
+  StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
   UTS_JWKS_OLDEST_AGE_HEADER as CanonicalUtsJwksOldestAgeHeader,
@@ -18,6 +23,7 @@ import {
   UTS_SIGNER_COUNT as CanonicalUtsSignerCount,
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
   PatRecordSchema,
@@ -68,10 +74,14 @@ import {
   UtsNativeEmailStartRequestSchema,
 } from './native-signin';
 import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_AUDIENCE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
 } from './scopes';
@@ -94,6 +104,7 @@ import {
 } from './account';
 import {
   UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
   UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
   isUtsOpenAiWebConnectState,
   utsOpenAiWebConnectRedirectUri,
@@ -124,9 +135,15 @@ import {
   UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
+  type EndBrowserSessionsReason,
+  webEndBrowserSessionsActorAllowed,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
-import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
+import {
+  UTS_ACCESS_TOKEN_TYPE,
+  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
+} from './token';
 import {
   decodeBase64Url,
   disposeRpcResult,
@@ -171,6 +188,8 @@ import {
 import {
   SignerKeysAnswerSchema,
   SignerKeysReadSchema,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_SIGNER_KEYS_HOLD_MS,
   type FeedKeysEntry,
@@ -179,7 +198,19 @@ import {
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
 import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  cloudAgentEntryTicketScopeAndAudience,
+  ticketMappingOfAudience,
+  UTS_TICKET_SCOPE_MAPPING,
+} from './signin';
+import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
+  BOUNCER_WATCH_BOT,
+  BOUNCER_WATCH_BOT_GRANT,
   BOT_EMAIL_DOMAIN,
+  CI_BOT_ID_PREFIX,
   DEFAULT_BENCHMARK_BOT_SLUG,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -188,18 +219,27 @@ import {
   INTERNAL_BOT_USER_ID_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
   InternalBotUserIdSchema,
+  PRODUCT_BOTS,
+  PRODUCT_BOT_TYPES,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PATTERN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   ServiceAccountUserIdSchema,
+  StoredServiceAccountUserIdSchema,
   UTS_BOT_ACCOUNT_PATTERN,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
+  WEBHOOK_BOT_EMAIL_SUFFIX,
+  WEBHOOK_BOT_ID_PREFIX,
+  productBotDisplayName,
+  productBotUserEmail,
+  productBotUserId,
   internalBotUserEmail,
   internalBotUserId,
   isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
+  webhookBotUserId,
 } from './index';
 import {
   HomeWidgetGrantResponseSchema,
@@ -225,6 +265,7 @@ import {
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
@@ -316,6 +357,17 @@ describe('BFF attribution resource scopes', () => {
   it('offers attribution only with a registered origin', () => {
     expect(bffAttributionResourceScopes(false)).toEqual([]);
     expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+  });
+});
+
+describe('event-service subscribe scope', () => {
+  it('registers the shared constant with browser-session minting metadata', () => {
+    expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    const entry = UTS_SCOPE_REGISTRY[EVENT_SERVICE_SUBSCRIBE_SCOPE];
+    expect(entry?.audience).toBe('event-service');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
   });
 });
 
@@ -485,6 +537,30 @@ describe('the AI gateway resource', () => {
   });
 });
 
+describe('the AI attribution resource', () => {
+  it('keeps the audience, scopes and origins on one canonical audience value', () => {
+    expect(AI_ATTRIBUTION_AUDIENCE).toBe('ai-attribution');
+    expect(AI_ATTRIBUTION_IDENTITY_READ_SCOPE).toBe('ai-attribution:identity.read');
+    expect(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE).toBe('ai-attribution:attributions.write');
+    expect(resourceOriginOf('production', AI_ATTRIBUTION_AUDIENCE)).toBe(
+      'https://ai-attribution.kiloapps.io'
+    );
+    const developmentOrigin = resourceOriginOf('development', AI_ATTRIBUTION_AUDIENCE);
+    expect(audienceOfResource('https://ai-attribution.kiloapps.io', 'production')).toBe(
+      AI_ATTRIBUTION_AUDIENCE
+    );
+    if (developmentOrigin === null) throw new Error('expected a development origin');
+    expect(audienceOfResource(developmentOrigin, 'development')).toBe(AI_ATTRIBUTION_AUDIENCE);
+    for (const scope of [
+      AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+      AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+    ]) {
+      expect(utsScopeEntry(scope)?.audience).toBe(AI_ATTRIBUTION_AUDIENCE);
+      expect(BFF_RESOURCE_SCOPES.has(scope)).toBe(true);
+    }
+  });
+});
+
 describe('the account-wide instance roster scope', () => {
   it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
     const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
@@ -636,6 +712,8 @@ describe('SignerKeysAnswerSchema', () => {
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
+    expect(UTS_KEY_SET_COPY_MS).toBe(5 * 1000);
+    expect(UTS_KEY_SET_SHARD_DEADLINE_MS).toBe(8 * 1000);
     const answer = { signers: signers(), feeds: feeds() };
     expect(SignerKeysReadSchema.parse({ status: 'answered', answer })).toEqual({
       status: 'answered',
@@ -2092,6 +2170,25 @@ describe('subject operation contracts', () => {
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
   });
 
+  it('give every end-browser-sessions reason a Web actor policy', () => {
+    const samples: Record<EndBrowserSessionsReason, [string, string]> = {
+      sign_out: ['user-1', 'user:user-1'],
+      staff_signout: ['user-1', 'admin:staff-1'],
+      workos_relink: ['user-1', 'admin:staff-1'],
+      scim_mailbox_move: ['user-1', 'system:scim-mailbox-move'],
+      apple_consent_revoked: ['user-1', 'system:apple-notification'],
+    };
+    for (const reason of UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons) {
+      const [subject, actor] = samples[reason];
+      expect(webEndBrowserSessionsActorAllowed(reason, subject, actor)).toBe(true);
+    }
+    expect(webEndBrowserSessionsActorAllowed('sign_out', 'user-1', 'user:user-2')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('staff_signout', 'user-1', 'admin:')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('scim_mailbox_move', 'user-1', 'system:scim')).toBe(
+      false
+    );
+  });
+
   it('refuse an import of a uts_ id, a repeated identity or a repeated passkey', () => {
     const identity = {
       provider: 'google',
@@ -2643,12 +2740,41 @@ describe('the canonical bot identity contract', () => {
     }
   });
 
+  it('tolerates legacy stored bot user ids on read boundaries but keeps them bounded', () => {
+    expect(StoredServiceAccountUserIdSchema.parse('bot-user-1')).toBe('bot-user-1');
+    const canonical = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(StoredServiceAccountUserIdSchema.parse(canonical)).toBe(canonical);
+    expect(StoredServiceAccountUserIdSchema.parse('x'.repeat(128))).toHaveLength(128);
+    expect(StoredServiceAccountUserIdSchema.safeParse('').success).toBe(false);
+    expect(StoredServiceAccountUserIdSchema.safeParse('x'.repeat(129)).success).toBe(false);
+    expect(ServiceAccountUserIdSchema.safeParse('bot-user-1').success).toBe(false);
+  });
+
   it('derives internal bot ids, emails and patterns from one identity contract', () => {
     expect(INTERNAL_BOT_USER_ID_PREFIX).toBe('bot-internal-');
     expect(INTERNAL_BOT_PAYER_ORGANIZATION_ID).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
     expect(DEFAULT_BENCHMARK_ORG_ID).toBe(INTERNAL_BOT_PAYER_ORGANIZATION_ID);
     expect(DEFAULT_BENCHMARK_USER_ID).toBe(internalBotUserId(DEFAULT_BENCHMARK_BOT_SLUG));
     expect(UTS_CI_TOKEN_MAX_LIFETIME_SECONDS).toBe(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
+    expect(BENCHMARK_BOT).toEqual({
+      workload: 'auto-routing-benchmark',
+      userId: DEFAULT_BENCHMARK_USER_ID,
+      organizationId: DEFAULT_BENCHMARK_ORG_ID,
+      maxLifetimeSeconds: 600,
+    });
+    expect(BENCHMARK_BOT_GRANT).toEqual({
+      workload: BENCHMARK_BOT.workload,
+      organizationId: BENCHMARK_BOT.organizationId,
+      subjects: [BENCHMARK_BOT.userId],
+      maxLifetimeSeconds: 600,
+    });
+    expect(BOUNCER_WATCH_BOT.maxLifetimeSeconds).toBe(600);
+    expect(BOUNCER_WATCH_BOT_GRANT).toEqual({
+      workload: BOUNCER_WATCH_BOT.workload,
+      organizationId: BOUNCER_WATCH_BOT.organizationId,
+      subjects: [BOUNCER_WATCH_BOT.userId],
+      maxLifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
+    });
     expect(INTERNAL_BOT_SLUG_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]{0,40}$');
     expect(INTERNAL_BOT_USER_ID_PATTERN.source).toBe('^bot-internal-[a-z0-9][a-z0-9-]{0,40}$');
     expect(UTS_BOT_ACCOUNT_PATTERN.source).toBe(
@@ -2663,6 +2789,36 @@ describe('the canonical bot identity contract', () => {
     expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
     expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
     expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('derives every product bot id, email and display name from the shared registry', () => {
+    expect(PRODUCT_BOT_TYPES).toEqual([
+      'code-review',
+      'security-scan',
+      'slack-bot',
+      'discord-bot',
+      'webhook-bot',
+    ]);
+    const expected = {
+      'code-review': ['bot-code-review', 'code-review-bot', 'Code Review Bot'],
+      'security-scan': ['bot-security-scan', 'security-scan-bot', 'Security Scan Bot'],
+      'slack-bot': ['bot-slack', 'slack-bot', 'Slack Bot'],
+      'discord-bot': ['bot-discord', 'discord-bot', 'Discord Bot'],
+      'webhook-bot': ['bot-webhook', 'webhook-bot', 'Webhook Bot'],
+    } as const;
+    for (const botType of PRODUCT_BOT_TYPES) {
+      const [idPrefix, emailSuffix, displayName] = expected[botType];
+      expect(PRODUCT_BOTS[botType]).toEqual({ idPrefix, emailSuffix, displayName });
+      expect(productBotUserId('org-1', botType)).toBe(`${idPrefix}-org-1`);
+      expect(productBotUserEmail('org-1', botType)).toBe(
+        `${emailSuffix}-org-1@${BOT_EMAIL_DOMAIN}`
+      );
+      expect(productBotDisplayName(botType)).toBe(displayName);
+    }
+    expect(WEBHOOK_BOT_ID_PREFIX).toBe(`${PRODUCT_BOTS['webhook-bot'].idPrefix}`);
+    expect(WEBHOOK_BOT_EMAIL_SUFFIX).toBe(`${PRODUCT_BOTS['webhook-bot'].emailSuffix}`);
+    expect(webhookBotUserId('org-1')).toBe('bot-webhook-org-1');
+    expect(CI_BOT_ID_PREFIX).toBe('bot-ci');
   });
 
   it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {
@@ -3084,6 +3240,45 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
   });
 
+  it('keeps the strict actor chain while STS keeps its loose actor parsing', () => {
+    const delegated = {
+      ...baseClaims,
+      act: { sub: 'service:a', client_id: 'kilo-cli', act: { sub: 'service:b' } },
+    };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(delegated).success).toBe(true);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', client_id: 'kilo-cli', extra: 1 },
+        }).success
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', act: { sub: 'service:b', extra: 1 } },
+        }).success
+      ).toBe(false);
+    }
+    expect(CanonicalActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(true);
+    expect(CanonicalStrictActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(
+      false
+    );
+  });
+
+  it('requires positive integer numeric dates while STS allows zero', () => {
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse({ ...baseClaims, iat: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, grant_exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, auth_time: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: 2_000_000_000.5 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: -1 }).success).toBe(false);
+    }
+    expect(CanonicalNumericDateSchema.safeParse(0).success).toBe(true);
+    expect(CanonicalNumericDateSchema.safeParse(-1).success).toBe(false);
+  });
+
   it('tolerates both legacy single-scope PAT records and expanded multi-scope + ssoOrg PAT records', () => {
     const legacy = {
       patId: '00000000-0000-4000-8000-000000000010',
@@ -3187,6 +3382,30 @@ describe('the canonical org bot-key lookup record', () => {
 });
 
 describe('the canonical UTS verification contract', () => {
+  it('derives the UTS access-token type and environment schema from sts-contracts', () => {
+    expect(UTS_ACCESS_TOKEN_TYPE).toBe(CanonicalAccessTokenType);
+    expect(UtsEnvironmentSchema).toBe(CanonicalStsEnvironmentSchema);
+    for (const environment of ['production', 'development'] as const) {
+      expect(UtsEnvironmentSchema.safeParse(environment).success).toBe(true);
+    }
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('derives the UTS access-token type from the canonical STS contract, not a local literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, ACCESS_TOKEN_TYPE: 'mock-at+jwt' };
+    });
+    try {
+      const tokenModule = await import('./token');
+      expect(tokenModule.UTS_ACCESS_TOKEN_TYPE).toBe('mock-at+jwt');
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('re-exports the sts-contracts constants by identity', () => {
     expect(UTS_SIGNER_COUNT).toBe(CanonicalUtsSignerCount);
     expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
@@ -3229,12 +3448,61 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(isUtsOpenAiWebConnectState(null)).toBe(false);
 
     expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
     expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
       'https://uts.kiloapps.io/signin/oauth/openai/callback'
     );
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('ticket scope mapping grants', () => {
+  it('lets each listed client mint a ticket only under a registered scope it may hold', () => {
+    for (const mapping of Object.values(UTS_TICKET_SCOPE_MAPPING)) {
+      if (mapping.grant === undefined) continue;
+      const entry = utsScopeEntry(mapping.grant.scope);
+      expect(entry, mapping.grant.scope).not.toBeNull();
+      for (const client of mapping.grant.clients) {
+        expect(entry?.allowedClients, `${client} may hold ${mapping.grant.scope}`).toContain(
+          client
+        );
+      }
+    }
+  });
+
+  it('lets the mobile app mint a terminal ticket under the session write scope it creates the terminal with', () => {
+    expect(ticketMappingOfAudience('cloud-agent-terminal')).toEqual({
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+      service: 'cloud-agent-next',
+      grant: { clients: ['kilo-mobile'], scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite },
+    });
+    expect(ticketMappingOfAudience('cloud-agent-preview')?.grant).toBeUndefined();
+  });
+
+  it('derives Cloud Agent entry-ticket audiences from the canonical scope mapping and scopes', () => {
+    expect(CLOUD_AGENT_STREAM_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream']?.audience
+    );
+    expect(CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal']?.audience
+    );
+    expect(cloudAgentEntryTicketScopeAndAudience('stream')).toEqual({
+      scope: 'cloud-agent-next:stream',
+      audience: CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+    });
+    expect(cloudAgentEntryTicketScopeAndAudience('terminal')).toEqual({
+      scope: 'cloud-agent-next:terminal',
+      audience: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+    });
   });
 });
 

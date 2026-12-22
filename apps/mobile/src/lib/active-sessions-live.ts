@@ -24,6 +24,11 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
+  CLOUD_AGENT_CONNECTION_ID,
+  effectiveActiveSessionStatus,
+  isAttentionStatusKind,
+} from '@kilocode/app-shared/cloud-agent';
+import {
   type CliConnectionData,
   cliConnectionDataSchema,
   type HeartbeatData,
@@ -38,13 +43,7 @@ import {
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
-/**
- * Sentinel `connectionId` for cloud-agent rows merged into `activeSessions.list`
- * when `includeCloudAgentSessions` is on. Must match the router contract in
- * `apps/web/src/routers/active-sessions-router.ts`. Real CLI connection ids are
- * generated and never equal this literal.
- */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+export { CLOUD_AGENT_CONNECTION_ID };
 
 /**
  * Tray list input: the org context plus the cloud-merge opt-in. The live-sync
@@ -85,7 +84,7 @@ const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as con
 
 /** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
 export function isAttentionStatus(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
+  return isAttentionStatusKind(status);
 }
 
 /**
@@ -96,10 +95,7 @@ export function effectiveStatus(
   live: string | null | undefined,
   stored: string | null | undefined
 ): string {
-  if (isAttentionStatus(stored) && stored != null) {
-    return stored;
-  }
-  return live ?? '';
+  return effectiveActiveSessionStatus(live, stored);
 }
 
 function isRootWsSession(session: IncomingWsSession): boolean {
@@ -214,6 +210,12 @@ type PreservedFields = {
    * tray `#N` mark and PR search survive a heartbeat and a snapshot.
    */
   associatedPr: ActiveSession['associatedPr'];
+  /**
+   * Sticky: WS payloads never carry the Cloud Agent runtime id, and it is what
+   * a sandbox terminal addresses its session by. Losing it to a heartbeat
+   * would close the only route to a live sandbox.
+   */
+  cloudAgentSessionId: string | undefined;
 };
 
 function readEnrichment(current: CachedActiveSession | undefined): PreservedFields {
@@ -230,6 +232,7 @@ function readEnrichment(current: CachedActiveSession | undefined): PreservedFiel
     organizationId: current?.organizationId,
     totalCostMicrodollars: current?.totalCostMicrodollars,
     associatedPr: current?.associatedPr,
+    cloudAgentSessionId: current?.cloudAgentSessionId,
   };
 }
 

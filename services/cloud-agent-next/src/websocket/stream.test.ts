@@ -761,6 +761,22 @@ describe('stream handler handleStreamRequest', () => {
     expect(serverWs.sentMessages).toEqual([]);
   });
 
+  it('rejects partial UTS headers instead of accepting the socket as legacy', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([makeEvent(1)]), SESSION_ID);
+    const headers = new Headers({ Upgrade: 'websocket', 'x-kilo-uts-sub': 'user-1' });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers })
+    );
+
+    expect(response.status).toBe(401);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
   it('frames bootstrap snapshot and ancillary payloads without parsing their JSON', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);

@@ -301,11 +301,7 @@ export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
-  /**
-   * `noAutoTopUp`: a benchmark case never initiates a purchase for its payer.
-   * `fresh`: read the primary. A benchmark payer was just debited by another case request in
-   * the same run, and a replica lag would admit the next request on a stale balance.
-   */
+  /** Either benchmark flag selects both protections in `gatewayBalanceRead`. */
   options: { noAutoTopUp?: boolean; fresh?: boolean; organizationBot?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({

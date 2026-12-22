@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
+import { isLoopbackHost } from './config';
 
 /** The primary's direct endpoint, read from the primary Hyperdrive config's origin. */
 export type DirectTarget = { host: string; port: number; database: string };
@@ -17,6 +18,88 @@ export type AlterResult =
   | { status: 'refused'; detail: string };
 
 const CONNECT_TIMEOUT_MS = 10_000;
+const QUERY_TIMEOUT_MS = 10_000;
+const STATEMENT_TIMEOUT_MS = 10_000;
+const LOCK_TIMEOUT_MS = 10_000;
+const CLOSE_TIMEOUT_MS = 5_000;
+
+export type AlterLoginPasswordOptions = {
+  connectTimeoutMs?: number;
+  queryTimeoutMs?: number;
+  closeTimeoutMs?: number;
+};
+
+type Deadlines = {
+  connect: number;
+  query: number;
+  close: number;
+};
+
+const DEFAULT_DEADLINES: Deadlines = {
+  connect: CONNECT_TIMEOUT_MS,
+  query: QUERY_TIMEOUT_MS,
+  close: CLOSE_TIMEOUT_MS,
+};
+
+function deadlinesFrom(options: AlterLoginPasswordOptions): Deadlines {
+  return {
+    connect: options.connectTimeoutMs ?? DEFAULT_DEADLINES.connect,
+    query: options.queryTimeoutMs ?? DEFAULT_DEADLINES.query,
+    close: options.closeTimeoutMs ?? DEFAULT_DEADLINES.close,
+  };
+}
+
+/** A client-side operation deadline fired before the server or `pg` answered. */
+class DeadlineError extends Error {
+  override readonly name = 'DeadlineError';
+}
+
+function positiveTimeout(ms: number): number {
+  return Number.isFinite(ms) ? Math.max(1, Math.floor(ms)) : 1;
+}
+
+async function withDeadline<T>(
+  operation: string,
+  ms: number,
+  task: () => Promise<T>,
+  onTimeout?: () => void
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      reject(new DeadlineError(`${operation} timed out`));
+    }, positiveTimeout(ms));
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(task), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function destroyClientStream(client: pg.Client): void {
+  const connection = (client as unknown as { connection?: { stream?: { destroy?: () => void } } })
+    .connection;
+  try {
+    connection?.stream?.destroy?.();
+  } catch {
+    // The stream may already be gone; destroying it is best-effort cleanup.
+  }
+}
+
+async function closeClient(client: pg.Client, timeoutMs: number): Promise<void> {
+  try {
+    await withDeadline(
+      'close',
+      timeoutMs,
+      () => client.end(),
+      () => destroyClientStream(client)
+    );
+  } catch {
+    destroyClientStream(client);
+  }
+}
 
 /** `invalid_password` and `invalid_authorization_specification` (a login that may not connect). */
 const AUTH_SQLSTATE = /^(28P01|28000)$/;
@@ -34,14 +117,16 @@ type Session = { status: 'open'; client: pg.Client } | { status: 'auth_failed' }
  * verification, and no setting here turns that off.
  */
 export function directClientConfig(target: DirectTarget, login: string): pg.ClientConfig {
-  const loopback = target.host === '127.0.0.1' || target.host === 'localhost';
   return {
     host: target.host,
     port: target.port,
     database: target.database,
     user: login,
-    ssl: loopback ? false : { rejectUnauthorized: true },
+    ssl: isLoopbackHost(target.host) ? false : { rejectUnauthorized: true },
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    query_timeout: QUERY_TIMEOUT_MS,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    lock_timeout: LOCK_TIMEOUT_MS,
     application_name: 'uts-login-rotation',
   };
 }
@@ -59,7 +144,8 @@ class NotScramError extends Error {
 async function openSession(
   target: DirectTarget,
   login: string,
-  password: string
+  password: string,
+  deadlines: Deadlines
 ): Promise<Session> {
   let notScram = false;
   const client = new pg.Client({
@@ -69,6 +155,8 @@ async function openSession(
       return password;
     },
   });
+  // Asynchronous socket errors or backend resets must never become unhandled EventEmitter errors.
+  client.on('error', () => undefined);
   // These listeners run before the client's own, which then asks the function above.
   const refuse = () => {
     notScram = true;
@@ -76,10 +164,16 @@ async function openSession(
   client.connection.once('authenticationCleartextPassword', refuse);
   client.connection.once('authenticationMD5Password', refuse);
   try {
-    await client.connect();
+    await withDeadline(
+      'connect',
+      deadlines.connect,
+      () => client.connect(),
+      () => destroyClientStream(client)
+    );
     return { status: 'open', client };
   } catch (error) {
-    await client.end().catch(() => undefined);
+    destroyClientStream(client);
+    await closeClient(client, deadlines.close);
     if (notScram)
       throw new DirectConnectionError('server did not ask for SCRAM-SHA-256', 'refused');
     const state = sqlState(error);
@@ -113,15 +207,17 @@ export async function alterLoginPassword(
   target: DirectTarget,
   login: string,
   current: string,
-  pending: string
+  pending: string,
+  options: AlterLoginPasswordOptions = {}
 ): Promise<AlterResult> {
+  const deadlines = deadlinesFrom(options);
   try {
-    const withPending = await openSession(target, login, pending);
+    const withPending = await openSession(target, login, pending, deadlines);
     if (withPending.status === 'open') {
-      await withPending.client.end().catch(() => undefined);
+      await closeClient(withPending.client, deadlines.close);
       return { status: 'already_applied' };
     }
-    const withCurrent = await openSession(target, login, current);
+    const withCurrent = await openSession(target, login, current, deadlines);
     if (withCurrent.status === 'auth_failed') return { status: 'auth_failed' };
     try {
       const verifier = await scramVerifier(pending);
@@ -133,14 +229,24 @@ export async function alterLoginPassword(
         // The reader logins default to read-only transactions (0000_roles.sql), which refuse
         // ALTER ROLE; an explicit READ WRITE transaction overrides that default for this one
         // statement only.
-        await withCurrent.client.query(
-          `BEGIN READ WRITE; ALTER ROLE CURRENT_USER PASSWORD '${verifier}'; COMMIT`
+        const alterStatement = [
+          'BEGIN READ WRITE',
+          `SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`,
+          `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS}`,
+          `ALTER ROLE CURRENT_USER PASSWORD '${verifier}'`,
+          'COMMIT',
+        ].join('; ');
+        await withDeadline(
+          'query',
+          deadlines.query,
+          () => withCurrent.client.query(alterStatement),
+          () => destroyClientStream(withCurrent.client)
         );
         return { status: 'altered' };
       } catch (error) {
         const state = sqlState(error);
-        // Class 08 and 57 are connection and operator failures; anything else refused the statement.
-        if (state === null || /^(08|57)/.test(state)) {
+        // Class 08/57 and lock/query cancellation are transient; other SQLSTATEs refuse.
+        if (state === null || /^(08|57)/.test(state) || state === '55P03' || state === '57014') {
           return {
             status: 'unreachable',
             detail: state === null ? 'alter failed' : `SQLSTATE ${state}`,
@@ -149,7 +255,7 @@ export async function alterLoginPassword(
         return { status: 'refused', detail: `SQLSTATE ${state}` };
       }
     } finally {
-      await withCurrent.client.end().catch(() => undefined);
+      await closeClient(withCurrent.client, deadlines.close);
     }
   } catch (error) {
     if (error instanceof DirectConnectionError) {

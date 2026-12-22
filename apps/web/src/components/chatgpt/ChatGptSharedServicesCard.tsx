@@ -5,7 +5,10 @@ import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  ByokConnectionRow,
+  connectionActionClass,
+} from '@/components/organizations/byok/ByokConnections';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -31,9 +34,8 @@ import {
  * spending a member's plan.
  */
 
-const CARD_TITLE = 'OpenAI (ChatGPT) for shared services';
-const DESCRIPTION =
-  'Connect an OpenAI account for this organization. Kilo shared services use it instead of a member’s own ChatGPT plan.';
+const CARD_TITLE = 'ChatGPT for shared services';
+const DESCRIPTION = 'Use a separate ChatGPT account for code review and other shared services.';
 const CONNECT_LABEL = 'Connect an OpenAI account';
 const RECONNECT_LABEL = 'Reconnect';
 const TRY_AGAIN_LABEL = 'Try again';
@@ -57,9 +59,7 @@ const TURNED_OFF_NOTE =
   'Turned off. Shared services do not use this account until it is turned back on.';
 const SET_ENABLED_ERROR_MESSAGE = "We couldn't update the shared services connection. Try again.";
 
-const CARD_BODY_CLASS = 'flex min-h-[7rem] flex-col justify-center gap-3';
-const CARD_STATUS_SLOT_CLASS = 'flex min-w-[7.625rem] justify-end';
-const CARD_ACTION_CLASS = 'w-fit';
+const CARD_ACTION_CLASS = 'pointer-coarse:min-h-11';
 
 /**
  * The connection is an organization setting, so only a person who manages the
@@ -117,13 +117,19 @@ function ConnectAction({
   isConnecting,
 }: Pick<ChatGptSharedServicesCardViewProps, 'onConnect' | 'isConnecting'> & { label: string }) {
   return (
-    <Button size="sm" className={CARD_ACTION_CLASS} onClick={onConnect} disabled={isConnecting}>
+    <Button
+      variant="outline"
+      size="sm"
+      className={connectionActionClass}
+      onClick={onConnect}
+      disabled={isConnecting}
+    >
       {isConnecting ? CONNECTING_LABEL : label}
     </Button>
   );
 }
 
-function CardBody({
+function connectionContent({
   status,
   hasLoadError,
   hasDisconnectError,
@@ -137,58 +143,55 @@ function CardBody({
   isUpdatingEnabled,
 }: ChatGptSharedServicesCardViewProps) {
   if (hasLoadError) {
-    return (
-      <>
-        <p className="type-body text-muted-foreground">{LOAD_ERROR_MESSAGE}</p>
-        <Button size="sm" className={CARD_ACTION_CLASS} onClick={onRetry}>
+    return {
+      message: <p className="type-body text-muted-foreground">{LOAD_ERROR_MESSAGE}</p>,
+      actions: (
+        <Button variant="outline" size="sm" className={CARD_ACTION_CLASS} onClick={onRetry}>
           {TRY_AGAIN_LABEL}
         </Button>
-      </>
-    );
+      ),
+    };
   }
 
   if (authErrorCode) {
-    return (
-      <>
+    return {
+      message: (
         <p className="type-body text-muted-foreground">
           {SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[authErrorCode] ?? CONNECT_ERROR_MESSAGE}
         </p>
+      ),
+      actions: (
         <ConnectAction label={TRY_AGAIN_LABEL} onConnect={onConnect} isConnecting={isConnecting} />
-      </>
-    );
+      ),
+    };
   }
 
   if (hasDisconnectError) {
-    return (
-      <>
-        <p className="type-body text-muted-foreground">{DISCONNECT_ERROR_MESSAGE}</p>
-        <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />
-      </>
-    );
+    return {
+      message: <p className="type-body text-muted-foreground">{DISCONNECT_ERROR_MESSAGE}</p>,
+      actions: <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />,
+    };
   }
 
   if (!status) {
-    return (
-      <>
-        <div className="space-y-1">
-          <Skeleton className="h-5 w-64" />
-          <Skeleton className="h-5 w-40" />
-        </div>
-        <Skeleton className="h-8 w-36" />
-      </>
-    );
+    return {
+      message: <Skeleton className="h-5 w-full max-w-80" />,
+      actions: <Skeleton className="h-8 w-40" />,
+    };
   }
 
   if (status.state === 'connected') {
     const enabled = status.enabled !== false;
-    return (
-      <>
-        <div className="space-y-1">
-          <p className="type-body">Connected as {connectionIdentity(status)}</p>
-          <p className="type-body text-muted-foreground">{SCOPE_NOTE}</p>
-          {enabled ? null : <p className="type-body text-muted-foreground">{TURNED_OFF_NOTE}</p>}
+    return {
+      message: (
+        <div className="type-body text-muted-foreground space-y-1">
+          <p>Connected as {connectionIdentity(status)}</p>
+          <p>{SCOPE_NOTE}</p>
+          {enabled ? null : <p>{TURNED_OFF_NOTE}</p>}
         </div>
-        <ChatGptUsageLinkView />
+      ),
+      links: <ChatGptUsageLinkView compact />,
+      actions: (
         <div className="flex flex-wrap items-center gap-4">
           <ChatGptEnabledSwitch
             enabled={enabled}
@@ -197,8 +200,8 @@ function CardBody({
           />
           <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />
         </div>
-      </>
-    );
+      ),
+    };
   }
 
   if (status.state === 'error' || status.state === 'reconnect_required') {
@@ -208,9 +211,11 @@ function CardBody({
       status.state === 'reconnect_required'
         ? FALLBACK_RECONNECT_REQUIRED_MESSAGE
         : FALLBACK_ERROR_MESSAGE;
-    return (
-      <>
+    return {
+      message: (
         <p className="type-body text-muted-foreground">{status.errorMessage ?? fallbackMessage}</p>
+      ),
+      actions: (
         <div className="flex flex-wrap items-center gap-2">
           <ConnectAction
             label={RECONNECT_LABEL}
@@ -219,27 +224,31 @@ function CardBody({
           />
           <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />
         </div>
-      </>
-    );
+      ),
+    };
   }
 
-  return (
-    <>
-      <p className="type-body text-muted-foreground">{DESCRIPTION}</p>
+  return {
+    message: <p className="type-body text-muted-foreground">{DESCRIPTION}</p>,
+    actions: (
       <ConnectAction label={CONNECT_LABEL} onConnect={onConnect} isConnecting={isConnecting} />
-    </>
-  );
+    ),
+  };
 }
 
 /** The card in every state; the container below wires it to tRPC and OAuth. */
 export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardViewProps) {
   const status = props.status;
+  const content = connectionContent(props);
   return (
     <>
-      <Card>
-        <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
-          <CardTitle>{CARD_TITLE}</CardTitle>
-          <div className={CARD_STATUS_SLOT_CLASS}>
+      <ByokConnectionRow
+        connection="chatgpt"
+        title={CARD_TITLE}
+        actions={content.actions}
+        links={content.links}
+        badge={
+          <>
             {status?.state === 'connected' ? (
               status.enabled === false ? (
                 <Badge variant="beta">{CHATGPT_TURNED_OFF_BADGE_LABEL}</Badge>
@@ -250,14 +259,11 @@ export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardVi
             {status?.state === 'error' || status?.state === 'reconnect_required' ? (
               <Badge variant="destructive">{RECONNECT_BADGE_LABEL}</Badge>
             ) : null}
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className={CARD_BODY_CLASS}>
-            <CardBody {...props} />
-          </div>
-        </CardContent>
-      </Card>
+          </>
+        }
+      >
+        {content.message}
+      </ByokConnectionRow>
       {props.status?.usageLimit && !props.isUsageLimitDismissed ? (
         <ChatGptUsageLimitDialog
           open

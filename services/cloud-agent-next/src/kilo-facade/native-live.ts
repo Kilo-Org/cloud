@@ -108,7 +108,7 @@ function withoutPrivatePaths(value: unknown): unknown {
 }
 
 function bounded(publicValue: unknown): NativeReadOutcome {
-  const encodedBody = textEncoder.encode(JSON.stringify(publicValue)) as Uint8Array<ArrayBuffer>;
+  const encodedBody = textEncoder.encode(JSON.stringify(publicValue));
   if (encodedBody.byteLength > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
   return { kind: 'ok', body: publicValue, encodedBody };
 }

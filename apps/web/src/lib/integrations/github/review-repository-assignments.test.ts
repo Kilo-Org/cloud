@@ -5,10 +5,12 @@ import {
   github_review_repository_assignments,
   organizations,
   platform_integrations,
+  type PlatformIntegration,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
+  findGitHubRepositoryIdForReview,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
@@ -346,6 +348,92 @@ describe('GitHub review repository assignments', () => {
     expect(counts.select).toBe(1);
   });
 
+  test('rejects delegated assignments, family admission, and review lookup for unhealthy workflow integrations', async () => {
+    const root = await seedOrganization('Health root');
+    const holder = await seedOrganization('Health holder', root.id);
+    const child = await seedOrganization('Health child', root.id);
+    const installation = await seedInstallation();
+    const workflow = await seedLink({
+      organizationId: holder.id,
+      installation,
+      role: 'workflow',
+    });
+    await seedLink({ organizationId: child.id, installation, role: 'agent_only' });
+    await seedAssignment(installation.canonicalId, child.id, 9);
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [{ id: 42, name: 'health', full_name: 'acme/health', private: false }],
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+
+    const reviewIntegration = {
+      ...workflow,
+      repositories: [],
+    };
+
+    const expectHealthy = async (healthy: boolean) => {
+      await expect(
+        hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+          [installation.canonicalId],
+          child.id,
+          9
+        )
+      ).resolves.toBe(healthy);
+      await expect(
+        isOrganizationInGitHubReviewFamily(installation.canonicalId, child.id)
+      ).resolves.toBe(healthy);
+      await expect(
+        isOrganizationInGitHubReviewFamily(installation.canonicalId, holder.id)
+      ).resolves.toBe(healthy);
+      await expect(findGitHubRepositoryIdForReview(reviewIntegration, 'acme/health')).resolves.toBe(
+        healthy ? 42 : null
+      );
+      if (healthy) {
+        await expect(
+          assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, db, 'code_review')
+        ).resolves.toBeUndefined();
+      } else {
+        await expect(
+          assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, db, 'code_review')
+        ).rejects.toThrow('Agent access connections support Slack and Cloud Agent only');
+      }
+    };
+
+    await expectHealthy(true);
+
+    const unhealthyStates: Record<string, string>[] = [
+      { github_disconnected_at: '2026-01-01T00:00:00Z' },
+      { suspended_at: '2026-01-01T00:00:00Z' },
+      { auth_invalid_at: '2026-01-01T00:00:00Z' },
+      { integration_status: 'inactive' },
+    ];
+    for (const state of unhealthyStates) {
+      await db
+        .update(platform_integrations)
+        .set({
+          integration_status: 'active',
+          suspended_at: null,
+          auth_invalid_at: null,
+          github_disconnected_at: null,
+          ...state,
+        })
+        .where(eq(platform_integrations.id, workflow.id));
+      await expectHealthy(false);
+    }
+
+    await db
+      .update(platform_integrations)
+      .set({
+        integration_status: 'active',
+        suspended_at: null,
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+    await expectHealthy(true);
+  });
+
   test('batches delegated automation enablement checks across installations', async () => {
     const root = await seedOrganization('Enablement root');
     const holder = await seedOrganization('Enablement holder', root.id);
@@ -380,5 +468,63 @@ describe('GitHub review repository assignments', () => {
     ).resolves.toBeUndefined();
     expect(counts.execute).toBe(1);
     expect(counts.select).toBe(2);
+  });
+
+  test('matches review repository full_name case-insensitively in cached and workflow lists', async () => {
+    const organization = await seedOrganization('Case review org');
+    const installation = await seedInstallation();
+    const workflow = await seedLink({
+      organizationId: organization.id,
+      installation,
+      role: 'workflow',
+    });
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [
+          { id: '77', name: 'String id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 0, name: 'Zero id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: -5, name: 'Negative id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 42.5, name: 'Fractional id', full_name: 'Acme/OwnerRepo', private: false },
+          { id: 77, name: 'Repo', full_name: 'Acme/OwnerRepo', private: false },
+        ],
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+
+    const cachedIntegration = {
+      ...workflow,
+      repositories: [{ id: 55, name: 'Cached', full_name: 'Acme/CachedRepo', private: false }],
+    };
+    await expect(
+      findGitHubRepositoryIdForReview(cachedIntegration, 'acme/cachedrepo')
+    ).resolves.toBe(55);
+    const malformedIntegration = {
+      ...workflow,
+      repositories: [
+        { id: '55', name: 'String id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 0, name: 'Zero id', full_name: 'Acme/CachedRepo', private: false },
+        { id: -5, name: 'Negative id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 42.5, name: 'Fractional id', full_name: 'Acme/CachedRepo', private: false },
+        { id: 56, name: 'Missing name', full_name: undefined, private: false },
+        { id: 57, name: 'Numeric name', full_name: 58, private: false },
+        ...cachedIntegration.repositories,
+      ],
+    } as unknown as PlatformIntegration;
+    await expect(
+      findGitHubRepositoryIdForReview(malformedIntegration, 'acme/cachedrepo')
+    ).resolves.toBe(55);
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
+    ).resolves.toBe(77);
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: null }, 'acme/ownerRepo')
+    ).resolves.toBe(77);
+    await db
+      .update(platform_integrations)
+      .set({ repositories: null })
+      .where(eq(platform_integrations.id, workflow.id));
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
+    ).resolves.toBeNull();
   });
 });

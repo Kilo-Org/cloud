@@ -89,6 +89,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   botRequests: platform,
   bulkBlock: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   chatGptReservations: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  claudeBilling: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   bulkUserCredits: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   cloudAgentNext: support,
   cloudBillingSkus: platform,
@@ -120,7 +121,6 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   kiloPass: sensitiveWrite,
   modelEvalIngest: platform,
   modelStats: platform,
-  modelTraffic: platform,
   ossSponsorship: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   preferredProviderOrder: platform,
   byokOnlyProviders: platform,
@@ -133,6 +133,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,
   syncProviders: platform,
+  usageBackfill: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   userDataExports: { read: 'support_read', write: 'support_write', target: 'user' },
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
@@ -193,6 +194,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     id: 'trpc.admin.chatGptReservations.lookup',
     surface: 'trpc',
     route: 'admin.chatGptReservations.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
+  {
+    id: 'trpc.admin.claudeBilling.lookup',
+    surface: 'trpc',
+    route: 'admin.claudeBilling.lookup',
     write: 'platform_read',
     target: 'none',
   },
@@ -824,13 +832,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
   },
   {
-    id: 'internal.app.organizations.customModes',
-    file: 'apps/web/src/app/(app)/organizations/[id]/custom-modes/page.tsx',
-    actionClass: 'support_read',
-    surface: 'server-component',
-    reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
-  },
-  {
     id: 'internal.app.organizations.welcome',
     file: 'apps/web/src/app/(app)/organizations/[id]/welcome/layout.tsx',
     actionClass: 'support_read',
@@ -881,6 +882,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/lib/abuse/block-blacklisted-domains.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
+    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+  },
+  {
+    id: 'internal.abuse.bulkBlock',
+    file: 'apps/web/src/lib/abuse/bulkBlock.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
@@ -1543,6 +1551,8 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.utsRecovery.clear': 'userId',
   'admin.signingKeys.revoke': 'kid',
   'admin.chatGptReservations.release': 'reservationId',
+  'admin.claudeBilling.unlink': 'userProfileId',
+
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
@@ -1850,6 +1860,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   bot: 'none',
   kid: 'none',
   reservationId: 'none',
+  userProfileId: 'none',
 };
 
 /**

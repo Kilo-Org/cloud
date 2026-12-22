@@ -1,5 +1,7 @@
 import {
   MODERATION_APPEAL_STATUS,
+  MODERATION_REASON,
+  MODERATION_TARGET_KIND,
   MODERATION_TRIAGE_STATUS,
   type ModerationAppealStatus,
   type ModerationTriageStatus,
@@ -29,18 +31,18 @@ export const APPEAL_KEYS = {
 
 /** What the report was filed against, as the server names it. */
 export const TARGET_KEYS = {
-  message: 'profile.reportReceipt.targetMessage',
-  comment: 'profile.reportReceipt.targetComment',
-  user: 'profile.reportReceipt.targetUser',
+  [MODERATION_TARGET_KIND.message]: 'profile.reportReceipt.targetMessage',
+  [MODERATION_TARGET_KIND.comment]: 'profile.reportReceipt.targetComment',
+  [MODERATION_TARGET_KIND.user]: 'profile.reportReceipt.targetUser',
 } as const;
 
 /** Why the reader says they reported it, as the server names it. */
 export const REASON_KEYS = {
-  harmful: 'profile.reportReceipt.reasonHarmful',
-  illegal: 'profile.reportReceipt.reasonIllegal',
-  harassment: 'profile.reportReceipt.reasonHarassment',
-  spam: 'profile.reportReceipt.reasonSpam',
-  other: 'profile.reportReceipt.reasonOther',
+  [MODERATION_REASON.harmful]: 'profile.reportReceipt.reasonHarmful',
+  [MODERATION_REASON.illegal]: 'profile.reportReceipt.reasonIllegal',
+  [MODERATION_REASON.harassment]: 'profile.reportReceipt.reasonHarassment',
+  [MODERATION_REASON.spam]: 'profile.reportReceipt.reasonSpam',
+  [MODERATION_REASON.other]: 'profile.reportReceipt.reasonOther',
 } as const;
 
 /**

@@ -1,5 +1,7 @@
 import {
   EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+  EXPORT_SCHEMA_VERSION,
   ExportQueueMessageSchema,
   type ExportCursor,
   type ExportQueueMessage,
@@ -157,20 +159,54 @@ export async function handleGenerationFailure(input: {
   return 'retry';
 }
 
-export type ExportEnv = UserDataExportSecretsEnv & {
-  PRIMARY_STATE_DB: HyperdriveBinding;
-  /** Export warehouse. Read only, frozen at its load cutoff. */
-  EXPORT_WAREHOUSE_DB: HyperdriveBinding;
-  EXPORT_BUCKET: R2Bucket;
-  EXPORT_QUEUE: Queue<ExportQueueMessage>;
-  R2_ACCOUNT_ID: string;
-  R2_BUCKET_NAME: string;
-  USER_DATA_EXPORT_WEB_URL?: string;
-  /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
-  UTS_FEED?: UtsFeedBinding;
-  /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
-  CLIENT_GEO_HASH_KEY?: string;
-} & WebInternalAuthEnv &
+/**
+ * Deployment bindings and vars come from the generated `Cloudflare.Env` so a binding added to
+ * `worker-configuration.d.ts` flows through without being listed here. String literals widen to
+ * `string` so development and test overrides stay assignable. `wrangler-config.test.ts` checks
+ * that every binding and var in `wrangler.jsonc` is declared in the generated file.
+ */
+type GeneratedDeploymentEnv = {
+  [K in keyof Cloudflare.Env]: Cloudflare.Env[K] extends string ? string : Cloudflare.Env[K];
+};
+
+/**
+ * Generated keys this type narrows or makes optional. Every one is required to exist in
+ * `worker-configuration.d.ts`, so deleting a configured binding or var is a compile error.
+ */
+type OverriddenDeploymentEnvKey =
+  | 'PRIMARY_STATE_DB'
+  | 'EXPORT_WAREHOUSE_DB'
+  | 'EXPORT_QUEUE'
+  | 'USER_DATA_EXPORT_WEB_URL'
+  | 'WORKER_ENV'
+  | 'STS_ENVIRONMENT'
+  | 'STS_RESOURCE_ORIGIN'
+  | 'STS'
+  | 'UTS_FEED';
+
+/** Fails typecheck when an overridden key is absent from the generated env. */
+type AssertGeneratedEnvKeys<K extends keyof GeneratedDeploymentEnv> = K;
+
+type GeneratedDeployment = Omit<
+  GeneratedDeploymentEnv,
+  AssertGeneratedEnvKeys<OverriddenDeploymentEnvKey>
+>;
+
+export type ExportEnv = UserDataExportSecretsEnv &
+  GeneratedDeployment & {
+    PRIMARY_STATE_DB: HyperdriveBinding;
+    /** Export warehouse. Read only, frozen at its load cutoff. */
+    EXPORT_WAREHOUSE_DB: HyperdriveBinding;
+    EXPORT_QUEUE: Queue<ExportQueueMessage>;
+    USER_DATA_EXPORT_WEB_URL?: string;
+    WORKER_ENV?: string;
+    STS_ENVIRONMENT?: string;
+    STS_RESOURCE_ORIGIN?: string;
+    /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
+    UTS_FEED?: UtsFeedBinding;
+    /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
+    CLIENT_GEO_HASH_KEY?: string;
+  } & WebInternalAuthEnv &
   InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
@@ -1099,8 +1135,8 @@ export async function processScheduledExportWork(
   const claimed = await state.claimPendingOutbox();
   if (claimed.length === 0) return;
   const messages: ExportQueueMessage[] = claimed.map(item => ({
-    version: 1,
-    operation: 'generate',
+    version: EXPORT_SCHEMA_VERSION,
+    operation: EXPORT_MESSAGE_OPERATION,
     exportId: item.export_id,
     generation: item.generation,
   }));

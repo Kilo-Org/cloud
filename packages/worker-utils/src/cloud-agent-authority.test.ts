@@ -4,6 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
+import {
+  DIRECT_CLOUD_AGENT_MODES,
+  LEGACY_AGENT_MODE_ALIASES,
+  normalizeLegacyAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import { SignJWT } from 'jose';
 import type * as ZodModule from 'zod';
 
@@ -33,6 +38,9 @@ import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
+  cloudAgentScopedProcedure,
+  cloudAgentScopedProcedureNames,
+  isCloudAgentFolderProcedure,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
@@ -49,6 +57,21 @@ import {
   verifyKiloTokenForResource,
 } from './kilo-token-policy';
 import { verifyKiloToken } from './kilo-token';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  getPromptMimeForExtension,
+  getPromptMimeForFilename,
+} from './cloud-agent-attachments';
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS as SHARED_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME as SHARED_MIME_BY_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT as SHARED_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES as SHARED_MAX_SIZE_BYTES,
+} from '@kilocode/app-shared/cloud-agent';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -290,6 +313,34 @@ describe('Cloud Agent authority contract', () => {
     expect(
       validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
     ).toEqual(request);
+  });
+  it('accepts exactly the direct Cloud Agent modes and rejects custom and unknown slugs', () => {
+    expect(DIRECT_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+    ]);
+    for (const mode of DIRECT_CLOUD_AGENT_MODES) {
+      const request = { ...launch, mode };
+      expect(
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
+      ).toEqual(request);
+    }
+    for (const mode of ['custom', 'unknown']) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', {
+          ...launch,
+          mode,
+        })
+      ).toThrow();
+    }
+    expect(LEGACY_AGENT_MODE_ALIASES).toEqual({ build: 'code', architect: 'plan' });
+    expect(normalizeLegacyAgentMode('build')).toBe('code');
+    expect(normalizeLegacyAgentMode('architect')).toBe('plan');
   });
   it('accepts only the workspace callback destinations without widening spawn authority', () => {
     for (const target of [
@@ -852,7 +903,6 @@ describe('environment setup authority', () => {
   const updateDraft = {
     runId: setupRunId,
     expectedRevision: 3,
-    requiredHosts: ['registry.npmjs.org'],
   };
   const verificationLaunch = {
     ...launch,
@@ -927,6 +977,25 @@ describe('environment setup authority', () => {
     expect(schema).toMatchObject({ additionalProperties: false });
     expect(schema).not.toHaveProperty('properties.runId');
     expect(schema).toHaveProperty('required', expect.arrayContaining(['expectedRevision']));
+  });
+
+  it('rejects agent network host requests and required host updates', () => {
+    const requestNetworkHosts = 'cloudEnvironments.setupRuns.agent.requestNetworkHosts';
+    const updateDraftProcedure = 'cloudEnvironments.setupRuns.agent.updateDraft';
+    expect(cloudAgentAuthorityProcedures(setupScope)).not.toContain(requestNetworkHosts);
+    expect(() => cloudAgentAuthorityInputSchema(setupScope, requestNetworkHosts)).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, requestNetworkHosts, {
+        runId: setupRunId,
+        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
+      })
+    ).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, updateDraftProcedure, {
+        ...updateDraft,
+        requiredHosts: ['registry.npmjs.org'],
+      })
+    ).toThrow();
   });
 
   it('allows only a matching draft and verification launch pair', () => {
@@ -1433,5 +1502,93 @@ describe('workspace anchor session id', () => {
     'worktree_12345678-1234-4234-8234-123456789ab',
   ])('refuses a worktree id that has no anchor: %s', worktreeId => {
     expect(workspaceAnchorSessionId(worktreeId)).toBeUndefined();
+  });
+});
+
+describe('cloud agent attachment policy', () => {
+  const messageUuid = '123e4567-e89b-12d3-a456-426614174000';
+  const filename = (extension: string) => `123e4567-e89b-12d3-a456-426614174001.${extension}`;
+
+  it.each(['exe', 'dll', 'msi', 'com', 'scr', 'apk', 'ipa', 'dmg', 'pkg'])(
+    'rejects deny-listed extension %s',
+    extension => {
+      expect(
+        AttachmentsSchema.safeParse({ path: messageUuid, files: [filename(extension)] }).success
+      ).toBe(false);
+    }
+  );
+
+  it('resolves prompt and download MIME from the single canonical extension table', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.html).toBe('text/plain');
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.xml).toBe('text/plain');
+    expect(getPromptMimeForExtension('HTML')).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('html'))).toBe('text/plain');
+    expect(getPromptMimeForFilename(filename('svg'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('bin'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForFilename(filename('zip'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+  });
+
+  it('reuses the shared attachment contract instead of maintaining a local copy', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS).toBe(SHARED_DENIED_EXTENSIONS);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME).toBe(SHARED_MIME_BY_EXTENSION);
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_COUNT).toBe(SHARED_MAX_COUNT);
+    expect(SHARED_MAX_SIZE_BYTES).toBe(20 * 1024 * 1024);
+  });
+
+  it('enforces the per-message count limit', () => {
+    const files = Array.from(
+      { length: CLOUD_AGENT_ATTACHMENT_MAX_COUNT },
+      (_, index) => `123e4567-e89b-12d3-a456-42661417400${index + 1}.pdf`
+    );
+    expect(AttachmentsSchema.safeParse({ path: messageUuid, files }).success).toBe(true);
+    expect(
+      AttachmentsSchema.safeParse({
+        path: messageUuid,
+        files: [...files, '123e4567-e89b-12d3-a456-426614174009.pdf'],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('canonical scoped procedure names', () => {
+  const organizationScope: CloudAgentAuthority = { ...scope, organizationId };
+
+  it('resolves personal and organization procedures while preserving scope-neutral paths', () => {
+    expect(cloudAgentScopedProcedure(scope, 'getSession')).toBe('cloudAgentNext.getSession');
+    expect(cloudAgentScopedProcedure(organizationScope, 'getSession')).toBe(
+      'organizations.cloudAgentNext.getSession'
+    );
+    expect(
+      cloudAgentScopedProcedure(scope, cloudAgentScopedProcedureNames.cloudEnvironmentsList)
+    ).toBe('cloudEnvironments.list');
+    expect(
+      cloudAgentScopedProcedure(
+        organizationScope,
+        cloudAgentScopedProcedureNames.workspaceFolders.grantStatus
+      )
+    ).toBe('workspaceFolders.grantStatus');
+    expect(
+      cloudAgentScopedProcedure(organizationScope, cloudAgentScopedProcedureNames.modelsList)
+    ).toBe('models.list');
+  });
+
+  it('derives child and folder procedure metadata that the authority permits in both scopes', () => {
+    const folderNames = Object.values(cloudAgentScopedProcedureNames.workspaceFolders);
+    for (const name of Object.values(cloudAgentScopedProcedureNames.childOperations)) {
+      if (name !== cloudAgentScopedProcedureNames.repositoryList.bitbucket) {
+        expect(cloudAgentAuthorityProcedures(scope)).toContain(
+          cloudAgentScopedProcedure(scope, name)
+        );
+      }
+      expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(
+        cloudAgentScopedProcedure(organizationScope, name)
+      );
+    }
+    for (const name of folderNames) {
+      expect(isCloudAgentFolderProcedure(name)).toBe(true);
+      expect(cloudAgentAuthorityProcedures(scope)).toContain(name);
+      expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(name);
+    }
+    expect(isCloudAgentFolderProcedure('cloudAgentNext.getSession')).toBe(false);
   });
 });

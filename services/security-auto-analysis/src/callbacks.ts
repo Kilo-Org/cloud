@@ -1,10 +1,14 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
-  CloudAgentCallbackFailureSchema,
+  ExecutionCallbackPayloadSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  hasSupersededFindingIgnoredReason,
+} from '@kilocode/worker-utils/security-finding-audit';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -39,17 +43,7 @@ import type {
 
 type CallbackFailure = CloudAgentSafeFailure;
 
-export const SecurityAnalysisCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  failure: CloudAgentCallbackFailureSchema,
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
+export const SecurityAnalysisCallbackPayloadSchema = ExecutionCallbackPayloadSchema;
 
 export type SecurityAnalysisCallbackPayload = z.infer<typeof SecurityAnalysisCallbackPayloadSchema>;
 
@@ -102,7 +96,7 @@ export function classifyAnalysisCallback(
       finding.cli_session_id &&
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
-  if (finding.ignored_reason?.startsWith('superseded:')) return 'superseded';
+  if (hasSupersededFindingIgnoredReason(finding.ignored_reason)) return 'superseded';
   if (finding.analysis_status === 'completed' || finding.analysis_status === 'failed') {
     return 'already-terminal';
   }
@@ -220,6 +214,8 @@ const CONFIGURATION_ERROR_MESSAGE_PATTERNS = [
   /^(?:NEXTAUTH_SECRET|CALLBACK_TOKEN_SECRET|INTERNAL_API_SECRET) is not configured$/,
 ];
 const AUDIT_INVARIANT_MESSAGES = new Set([
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  // Legacy messages from in-flight deployments predating the shared helper.
   'Security analysis finding has no audit owner',
   'Terminal Security Finding analysis has no completion time',
   'Security remediation finding has no audit owner',

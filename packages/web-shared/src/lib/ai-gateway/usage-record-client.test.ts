@@ -59,8 +59,10 @@ global.fetch = mockFetch as unknown as typeof fetch;
 // timeout immediately and closes the client. The client's real backoff is a few
 // hundred milliseconds, which is cheap enough to just wait out.
 
+const usageId = '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a70';
+
 const payload = {
-  core: { id: 'usage-1' },
+  core: { id: usageId },
   metadata: {},
   prior_microdollar_usage: 0,
   posthog_distinct_id: null,
@@ -73,7 +75,7 @@ function jsonResponse(body: unknown, status = 200) {
 const recorded = {
   status: 'recorded',
   result: {
-    usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a70',
+    usageId,
     createdAt: '2026-08-05T10:11:12.945Z',
     newMicrodollarsUsed: 42,
   },
@@ -135,22 +137,38 @@ describe('recordUsageInPrimaryRegion', () => {
   });
 
   test('treats a duplicate as success so a redelivered write is not reported as lost', async () => {
-    mockFetch.mockResolvedValue(
-      jsonResponse({
-        status: 'duplicate',
-        result: {
-          usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a70',
-          createdAt: '2026-08-05T10:11:12.945Z',
-          newMicrodollarsUsed: null,
-        },
-      })
-    );
+    const result = { ...recorded.result, newMicrodollarsUsed: null };
+    mockFetch.mockResolvedValue(jsonResponse({ status: 'duplicate', result }));
 
     const outcome = await recordUsageInPrimaryRegion(payload);
 
-    expect(outcome.kind).toBe('ok');
+    expect(outcome).toEqual({ kind: 'ok', result });
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
+
+  test.each(['recorded', 'duplicate'])(
+    'falls back without retrying when a %s response names another usage id',
+    async status => {
+      mockFetch.mockResolvedValue(
+        jsonResponse({
+          status,
+          result: { ...recorded.result, usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a71' },
+        })
+      );
+
+      const outcome = await recordUsageInPrimaryRegion(payload);
+
+      expect(outcome).toEqual({ kind: 'unavailable', reason: 'mismatched_usage_id' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          tags: { source: 'recordUsageInPrimaryRegion', reason: 'mismatched_usage_id' },
+          extra: { usageId },
+        })
+      );
+    }
+  );
 
   test('propagates a deliberate not_recorded outcome without retrying', async () => {
     mockFetch.mockResolvedValue(jsonResponse({ status: 'not_recorded', result: null }));
@@ -161,8 +179,7 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // 429/502/503 are refusals: the function provably did not run, so re-sending
-  // cannot produce a second write.
+  // These are direct handoff retries, not permission to bypass queue publication.
   test.each([429, 502, 503])('retries a %i refusal and succeeds', async status => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, status))
@@ -174,8 +191,7 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  // A 500 means our handler threw, possibly after the transaction committed. This
-  // was the dominant source of primary-key collisions, so it must not retry.
+  // The handler may have committed before failing to respond.
   test.each([500, 504])('does not retry an ambiguous %i', async status => {
     mockFetch.mockResolvedValue(jsonResponse({ error: 'boom' }, status));
 
@@ -185,8 +201,6 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // The regression this branch exists to prevent: a 10s timeout against a p95 of
-  // ~50s meant roughly 20% of deliveries were re-sent with the same core.id.
   test('never retries a timeout, because the write may still be in flight', async () => {
     const timeout = new Error('The operation was aborted due to timeout');
     timeout.name = 'TimeoutError';
@@ -198,8 +212,6 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  // Guards the invariant the incident violated: the attempt budget has to clear the
-  // endpoint's tail, and stay inside its maxDuration of 150s.
   test('keeps the attempt timeout above the observed p95 and below maxDuration', () => {
     expect(ATTEMPT_TIMEOUT_MS).toBeGreaterThan(50_000);
     expect(ATTEMPT_TIMEOUT_MS).toBeLessThan(150_000);
@@ -282,7 +294,7 @@ describe('recordUsageInPrimaryRegion', () => {
       { tags: Record<string, string>; extra: Record<string, unknown> },
     ];
     expect(options.tags.source).toBe('recordUsageInPrimaryRegion');
-    expect(options.extra.usageId).toBe('usage-1');
+    expect(options.extra.usageId).toBe(usageId);
   });
 });
 

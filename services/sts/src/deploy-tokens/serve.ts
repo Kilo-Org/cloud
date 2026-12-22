@@ -103,6 +103,8 @@ export async function serveDeployToken(
           caller: auditCaller,
           grant,
           ...(script === undefined ? {} : { script }),
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

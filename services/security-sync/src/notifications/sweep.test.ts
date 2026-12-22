@@ -4,7 +4,15 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 import { getWorkerDb } from '@kilocode/db/client';
 import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
-import { resolveNotificationRecipientUserIdsForOwners } from './recipients.js';
+import {
+  SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX,
+  SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX,
+  organizationNotificationOwnerKey,
+  resolveNotificationRecipientUserIds,
+  resolveNotificationRecipientUserIdsForOwners,
+  securityNotificationOwnerKey,
+  userNotificationOwnerKey,
+} from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 import { supersededSecurityFindingResultSchema } from '../security-finding-supersession.js';
 
@@ -171,6 +179,15 @@ function createStagedRecoveryDb(
 }
 
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
+  it('builds owner keys from the shared prefix constants', () => {
+    expect(SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX).toBe('org:');
+    expect(SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX).toBe('user:');
+    expect(organizationNotificationOwnerKey('org-1')).toBe('org:org-1');
+    expect(userNotificationOwnerKey('user-1')).toBe('user:user-1');
+    expect(securityNotificationOwnerKey({ organizationId: 'org-1' })).toBe('org:org-1');
+    expect(securityNotificationOwnerKey({ userId: 'user-1' })).toBe('user:user-1');
+  });
+
   it('batches organization membership lookup across enabled organization owners', async () => {
     const dialect = new PgDialect();
     const queries: RenderedQuery[] = [];
@@ -251,6 +268,57 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
     expect([...(recipients.get('user:user-blocked') ?? [])]).toEqual([]);
     expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
+  });
+
+  it('resolves single-owner recipients through the same eligibility query', async () => {
+    const dialect = new PgDialect();
+    const queries: RenderedQuery[] = [];
+    const db = {
+      select: (fields: Record<string, unknown>) => ({
+        from: () => {
+          const query = {
+            innerJoin() {
+              return query;
+            },
+            where: async (condition: unknown) => {
+              const rendered = dialect.sqlToQuery(condition as never);
+              queries.push(rendered);
+              if ('id' in fields) {
+                return rendered.params[0] === 'user-1' ? [{ id: 'user-1' }] : [];
+              }
+              return rendered.params.includes('org-1')
+                ? [{ organizationId: 'org-1', userId: 'user-1' }]
+                : [];
+            },
+          };
+          return query;
+        },
+      }),
+    };
+
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { userId: 'user-1' })
+    ).resolves.toEqual(['user-1']);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { userId: 'user-blocked' })
+    ).resolves.toEqual([]);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { organizationId: 'org-1' })
+    ).resolves.toEqual(['user-1']);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { organizationId: 'org-deleted' })
+    ).resolves.toEqual([]);
+
+    const userQuery = queries.find(query => /"kilocode_users"\."id" in \(/.test(query.sql));
+    const organizationQuery = queries.find(query => query.sql.includes('organization_memberships'));
+    expect(userQuery).toBeDefined();
+    expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(organizationQuery).toBeDefined();
+    expect(organizationQuery!.sql).toMatch(/"organization_memberships"\."role" = \$2/i);
+    expect(organizationQuery!.sql).toMatch(/"organizations"\."deleted_at" is null/i);
+    expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
   });
 });
 
@@ -806,6 +874,40 @@ describe('dispatchNotification', () => {
     expect(headers.get('authorization')).toBe('Bearer sts-token');
     expect(headers.has('X-Internal-Secret')).toBe(false);
   });
+
+  it('treats a response whose HTTP status disagrees with its outcome as unexpected', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 200 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'unexpected_response' });
+  });
+
+  it('accepts a retryable failure only with the shared 503 status', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 503 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
+  });
 });
 
 /**
@@ -1161,10 +1263,21 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(/"security_findings"\."severity" = 'low' THEN 3/);
     expect(candidateQuery.sql).toMatch(/END <= \$\d+/);
     expect(candidateQuery.sql).toMatch(
-      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE 'superseded:%'/
+      /WHEN "security_findings"\."sla_due_at" IS NULL THEN NULL\s+WHEN "security_findings"\."sla_due_at" <= .*?::timestamptz THEN 'sla_breach'\s+WHEN "security_findings"\."sla_due_at" <= [\s\S]*?interval '1 day'[\s\S]*? THEN 'sla_warning'/
     );
+    expect(candidateQuery.sql).toMatch(
+      /CASE\s+CASE[\s\S]*?END\s+WHEN 'sla_breach' THEN 0\s+WHEN 'sla_warning' THEN 1/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE \$\d+/
+    );
+    expect(candidateQuery.params).toContain('superseded:%');
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
+    expect(candidateQuery.params).toContain(3);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
     expect(candidateQuery.params).toContain(1);
@@ -1546,6 +1659,7 @@ describe('SLA notification materialization', () => {
     expect(rankOrder).toBeDefined();
     expect(rankOrder!.sql).toMatch(/partition by/i);
     expect(rankOrder!.sql).toMatch(/COALESCE\('org:' \|\|/);
+    expect(rankOrder!.sql).toContain("'user:' ||");
   });
 
   it('enforces a per-owner dispatch cap while dispatching other owners', async () => {

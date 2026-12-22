@@ -21,6 +21,7 @@ import {
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { parseBitbucketWorkspaceWorkflowGrantMetadata } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { TRPCError } from '@trpc/server';
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
   isNetworkFailure,
   ProviderApiStatusError,
@@ -30,6 +31,7 @@ import {
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
+import { readBoundedGitTokenServiceJson } from '@/lib/integrations/platforms/git-token-service-response';
 import {
   loadBitbucketWorkspaceAuthorizationSnapshot,
   type BitbucketWorkspaceAccessTokenRepositoryListResult,
@@ -241,7 +243,7 @@ const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('s
   z
     .object({
       status: z.literal('available'),
-      token: z.string().min(1).max(8_192),
+      token: z.string().min(1).max(BITBUCKET_TOKEN_MAX_LENGTH),
       workspace: z.object({ uuid: z.string().min(1), slug: z.string().min(1) }).strict(),
     })
     .strict(),
@@ -254,57 +256,6 @@ const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('s
 export type BitbucketWorkspaceAccessTokenReleaseResult = z.infer<
   typeof BitbucketWorkspaceAccessTokenReleaseResultSchema
 >;
-
-/**
- * Read the release response with a hard byte cap. The `Content-Length` guard
- * only runs when the header is present, so a chunked response — or one whose
- * header understates its body — would otherwise buffer the whole body before
- * the size check, leaving the cap unenforced. The body is streamed with the
- * cap counted per chunk and the reader cancelled on breach, the same bounded
- * read the Bitbucket transport and the git-token-service request reader use.
- */
-async function readBoundedReleaseJson(response: Response): Promise<unknown> {
-  if (!response.body) throw new Error('invalid_response');
-  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType !== 'application/json') throw new Error('invalid_response');
-  const contentLength = response.headers.get('Content-Length');
-  if (
-    contentLength &&
-    (!/^[0-9]+$/.test(contentLength) ||
-      Number(contentLength) > BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES)
-  ) {
-    throw new Error('invalid_response');
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!(value instanceof Uint8Array)) throw new Error('invalid_response');
-      totalBytes += value.byteLength;
-      if (totalBytes > BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The read remains rejected when cancellation itself fails.
-        }
-        throw new Error('invalid_response');
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return JSON.parse(new TextDecoder().decode(merged));
-}
 
 /**
  * Ask the git-token-service to release the workspace access token of the
@@ -392,7 +343,10 @@ async function releaseBitbucketWorkspaceAccessToken(input: {
 
   try {
     const parsed = BitbucketWorkspaceAccessTokenReleaseResultSchema.safeParse(
-      await readBoundedReleaseJson(response)
+      await readBoundedGitTokenServiceJson(
+        response,
+        BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES
+      )
     );
     if (!parsed.success) return { status: 'temporarily_unavailable' };
     // A released token is only usable for the workspace it was requested

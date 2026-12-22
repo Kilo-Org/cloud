@@ -10,25 +10,20 @@ import {
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
 } from '@kilocode/sts-contracts/service-names';
 import {
+  ADMIN_SECRETS_PATH,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_SECRET_CRUD_CONFIRM_PATH,
   resourceOriginOf,
   withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { classifyFailure, failureResponse } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import {
-  PRODUCTION_SECRETS_PATH,
-  PRODUCTION_SECRETS_REAUTH_PATH,
-  appProfileHref,
-  escapeHtml,
-  page,
-  secretCrudConfirmPage,
-  unavailablePage,
-} from './pages';
+import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
 import {
   AuthenticationResponseSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
@@ -97,7 +92,7 @@ export function secretCrudChallengeLookup(
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
+const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(ADMIN_SECRETS_PRODUCTION_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
@@ -160,7 +155,7 @@ function webReturnUrl(
   const base =
     resourceOriginOf(deps.config.environment, 'kilo-api') === null
       ? ''
-      : kiloApiHref(deps, '/admin/secrets');
+      : kiloApiHref(deps, ADMIN_SECRETS_PATH);
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
@@ -172,7 +167,7 @@ function webReturnUrl(
 }
 
 function invalidLinkPage(deps: SignInDeps): Response {
-  const href = kiloApiHref(deps, PRODUCTION_SECRETS_PATH);
+  const href = kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH);
   const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
@@ -236,7 +231,7 @@ export async function handleSecretCrudConfirmPage(
       classifyFailure(error, 'secret_crud_confirm_page') === 'retryable',
       `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`,
       null,
-      kiloApiHref(deps, PRODUCTION_SECRETS_PATH),
+      kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH),
       'Return to the admin secrets page'
     );
   }
@@ -284,7 +279,7 @@ ${detailRows.length === 0 ? '' : `${detailRows.join('\n')}\n`}<dt>Request</dt><d
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
 <a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
 <a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_REAUTH_PATH))}" hidden>Return to the admin secrets page and sign in again</a>
-<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_PATH))}" hidden>Return to the admin secrets page</a>`;
+<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
@@ -316,7 +311,9 @@ export async function handleSecretCrudConfirmStart(
   if (limited !== null) return limited;
   const lookup = await canonicalOf(deps, body);
   if (lookup.status === 'unavailable') {
-    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' });
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    });
   }
   const canonical = lookup.change;
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);

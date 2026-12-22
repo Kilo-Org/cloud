@@ -40,6 +40,7 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
 jest.mock('@/lib/kilo-pass/stripe-handlers', () => ({
   handleKiloPassInvoicePaid: jest.fn(async () => undefined),
   handleKiloPassSubscriptionEvent: jest.fn(async () => undefined),
+  handleKiloPassVoidedScheduledChangeInvoice: jest.fn(async () => ({ released: false })),
 }));
 jest.mock('@/lib/kiloclaw/stripe-handlers', () => ({
   handleKiloClawSubscriptionCreated: jest.fn(async () => undefined),
@@ -428,7 +429,11 @@ describe('paid seat coverage webhook dispatch', () => {
         expect(handlePaidSeatCoverageDisputeEvent).toHaveBeenCalledWith({
           charge: expect.objectContaining({ id: 'ch_seat_webhook' }),
           eventCreated,
+          ...(type === 'charge.dispute.created' ? { invoice: null } : {}),
         });
+        expect(getStripeChargeInvoice).toHaveBeenCalledTimes(
+          type === 'charge.dispute.created' || type === 'charge.dispute.closed' ? 1 : 0
+        );
       } finally {
         retrieveCharge.mockRestore();
       }

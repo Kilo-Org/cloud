@@ -26,7 +26,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { isServiceAccountUserId } from '@kilocode/uts-contracts';
+import { isServiceAccountUserId, type BotRuntimePurpose } from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
@@ -83,7 +83,7 @@ export type GatewayBearer =
       organizationId: string | null;
       leaseId: string;
       target: string;
-      purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
+      purpose?: BotRuntimePurpose;
     }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -144,7 +144,14 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one' | 'isolated-inference'
+  route?:
+    | 'ci-chat'
+    | 'bot-chat'
+    | 'responses'
+    | 'other-chat'
+    | 'system-one'
+    | 'isolated-inference'
+    | 'catalog'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -161,10 +168,11 @@ export function resolveGatewayBearer(
       allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       // The per-job CI bot grant serves chat, messages and responses.
-      allowCiBot: route !== 'system-one' && route !== 'isolated-inference',
-      allowBenchmarkBot: route !== 'system-one' && route !== 'isolated-inference',
+      allowCiBot: route !== 'system-one' && route !== 'isolated-inference' && route !== 'catalog',
+      allowBenchmarkBot:
+        route !== 'system-one' && route !== 'isolated-inference' && route !== 'catalog',
       // KWF internal bot grants call System One judge models in addition to chat and responses.
-      allowInternalBot: route !== 'isolated-inference',
+      allowInternalBot: route !== 'isolated-inference' && route !== 'catalog',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',

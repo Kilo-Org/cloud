@@ -49,6 +49,8 @@ import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
 
 const sentryError = sentryLogger('organization_seats', 'error');
 
@@ -417,10 +419,7 @@ async function handleSubscriptionEventInternal(
     }
 
     if (isSubscriptionEnded) {
-      await tx
-        .update(organizations)
-        .set({ seat_count: 0 })
-        .where(and(eq(organizations.id, meta.organizationId)));
+      await syncOrganizationSeatCount(tx, meta.organizationId);
 
       handleSubscriptionEndedNonEssential(meta);
       return;
@@ -433,43 +432,23 @@ async function handleSubscriptionEventInternal(
       return;
     }
 
-    // get all purchases which have the max purchase date for this organization
-    // this is to handle an instance where an older purchase or subscription event arrives AFTER a newer one
-    // not common but there are tests covering this case
-    const maxStartsAt = tx
-      .select({ maxDate: sql`max(${organization_seats_purchases.starts_at})` })
-      .from(organization_seats_purchases)
-      .where(eq(organization_seats_purchases.organization_id, meta.organizationId));
-
-    const purchaseRows = await tx
-      .select()
-      .from(organization_seats_purchases)
-      .where(
-        and(
-          eq(organization_seats_purchases.organization_id, meta.organizationId),
-          sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`
-        )
-      );
-
-    const maxSeatsForSubPeriod =
-      purchaseRows.length > 0 ? Math.max(...purchaseRows.map(x => x.seat_count)) : 0;
+    // Sync from the active seat purchases to handle out-of-order subscription events
+    // and delayed cancellations that overlap a replacement subscription.
+    const { seatCount: maxSeatsForSubPeriod, latestPeriodPurchaseCount } =
+      await syncOrganizationSeatCount(tx, meta.organizationId);
     logExceptInTest(
       `setting seatCount to ${maxSeatsForSubPeriod} for organization ${meta.organizationId}`
     );
 
     // send subscription updated email event..we only want to log and email if this
     // is the first seat purchase in the time period. e.g. we don't send emails when they update seats mid-month
-    if (!isCreation && purchaseRows.length === 1) {
+    if (!isCreation && latestPeriodPurchaseCount === 1) {
       handleSubscriptionUpdatedNonEssential(meta, maxSeatsForSubPeriod);
     }
-
-    await tx
-      .update(organizations)
-      .set({ seat_count: maxSeatsForSubPeriod })
-      .where(eq(organizations.id, meta.organizationId));
   });
 
   invalidateOrganizationEntitlementCache(meta.organizationId);
+  invalidateActiveKiloPassSeatSubscriptionCache(meta.organizationId);
 
   if (isCreation) {
     handleSubscriptionCreatedNonEssential(meta);

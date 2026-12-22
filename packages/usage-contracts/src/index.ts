@@ -17,7 +17,17 @@ export {
   KiloOrganizationIdSchema,
 } from './schema-types';
 export type { AbuseClassification, GatewayApiKind, KiloOrganizationId } from './schema-types';
-export { taggedQueueMessageSchema } from './queue-envelope';
+export {
+  ENKRYPT_USAGE_BATCH_QUEUE_KIND,
+  ENKRYPT_USAGE_QUEUE_KIND,
+  EXA_USAGE_QUEUE_KIND,
+  TAGGED_USAGE_QUEUE_KINDS,
+  USAGE_QUEUE_ENVELOPE_VERSION,
+  createTaggedQueueMessage,
+  isTaggedUsageQueueKind,
+  taggedQueueMessageSchema,
+} from './queue-envelope';
+export type { TaggedUsageQueueKind } from './queue-envelope';
 export {
   EXA_ALLOWED_PATHS,
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
@@ -27,6 +37,7 @@ export {
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  createExaUsageQueueMessage,
   isExaAllowedPath,
 } from './exa';
 export type {
@@ -49,6 +60,8 @@ export {
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
   MAX_ENKRYPT_USAGE_BATCH_SIZE,
+  createEnkryptUsageBatchQueueMessage,
+  createEnkryptUsageQueueMessage,
 } from './enkrypt';
 export type {
   EnkryptDetectorId,
@@ -159,21 +172,8 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
 /**
  * Wire contract for the web app's usage record endpoint (POST).
  *
- * The AI gateway deployment runs in both Frankfurt and SFO, while the
- * PostgreSQL primary is Frankfurt-only. The usage
- * write holds row locks on `kilocode_users` / `organizations` /
- * `organization_user_usage` across several sequential statements, so from SFO
- * the lock hold is dominated by transatlantic round trips rather than database
- * work.
- *
- * Selected usage is normally published to the configured queue transport, and
- * the production consumer calls the Frankfurt-local endpoint, which persists
- * idempotently by usage ID, so a redelivery does not create a second debit. HTTP
- * 202 means the queue accepted the event, not that a row or debit was
- * committed. Transport selection per deployment, the SFO handoff and its
- * fallback, the Frankfurt-local unselected write, and where a selected record
- * may fall back to a direct write are policy, documented once in
- * `packages/web-shared/AGENTS.md` ("AI gateway database and Redis access").
+ * Preserve `core.id` across delivery attempts. Transport selection, handoff and
+ * direct fallback are gateway policy; see packages/web-shared/AGENTS.md, “Usage transport”.
  *
  * Invariants this schema deliberately encodes:
  *
@@ -264,27 +264,17 @@ export type UsageQueueMessage =
   | ExaUsageQueueMessage;
 
 /**
- * `duplicate` means the usage row already existed, so this delivery was a retry
- * of a call that had already committed. Callers must treat it as success: the
- * row is persisted and its post-commit side effects ran on the first delivery.
- *
- * `not_recorded` mirrors today's local behaviour where `insertUsageRecord`
- * swallows database errors and returns `null`, so no row was committed.
- *
- * The status decides the shape: a `recorded` or `duplicate` reply always carries
- * the `result`, and a `not_recorded` reply carries a null `result`, so a caller
- * that checks the status never needs a null check.
+ * `recorded` and `duplicate` confirm persistence, not completion of best-effort
+ * post-commit work. `not_recorded` means the writer returned no result; it does
+ * not establish that an earlier attempt failed to commit.
  */
 export const UsageRecordResponseSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.enum(['recorded', 'duplicate']),
     result: z.object({
-      // The writer echoes the inserted `microdollar_usage.id`, which is the
-      // request's `core.id` (validated as a UUID above) or a generated UUID.
+      // The usage ID is the request's `core.id`.
       usageId: z.uuid(),
-      // Stays a plain string: this is read back out of PostgreSQL, so the
-      // strict-ISO rule for `created_at` above does not apply. See
-      // packages/db/AGENTS.md "Timestamp boundaries".
+      // The writer echoes `core.created_at`; accept older PostgreSQL-formatted replies too.
       createdAt: z.string(),
       newMicrodollarsUsed: z.number().nullable(),
     }),

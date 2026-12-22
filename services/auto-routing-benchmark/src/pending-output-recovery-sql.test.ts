@@ -66,4 +66,20 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
 
     expect(keys.map(key => key.case_id)).toEqual(['d-catalog', 'e-output']);
   });
+
+  it('does not treat an inference-attempted output as recoverable catalog output', async () => {
+    insertPending('a-spoofed-inference', {
+      stderrTail: 'Failed to load the Kilo model catalog (network).',
+      unavailableModelId: 'vendor/model',
+      inferenceAttempted: true,
+    });
+    insertPending('b-catalog', {
+      stderrTail: 'Failed to load the Kilo model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await listPendingOutputRecoveries(sqliteD1(sqlite), 'efficient', ENGINE, 10);
+
+    expect(keys.map(key => key.case_id)).toEqual(['b-catalog']);
+  });
 });

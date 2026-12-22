@@ -7,6 +7,16 @@ import {
 
 export const BENCHMARK_CASE_INFERENCE_PATH = '/case-inference';
 export const BENCHMARK_CASE_CAPABILITY_SCOPE = 'auto-routing-benchmark:case-inference';
+
+/**
+ * The one validity policy for a signed benchmark case credential (assignment, case inference
+ * capability, and case result claim). A credential is live for `BENCHMARK_CASE_TTL_MS` from its
+ * signed start, tolerates `BENCHMARK_CASE_CLOCK_SKEW_MS` of future-dated sender clock, and its
+ * encoded header is bounded by `BENCHMARK_CASE_MAX_ENCODED_LENGTH`.
+ */
+export const BENCHMARK_CASE_TTL_MS = 15 * 60_000;
+export const BENCHMARK_CASE_CLOCK_SKEW_MS = 5_000;
+export const BENCHMARK_CASE_MAX_ENCODED_LENGTH = 4096;
 /** Purpose separation for the Worker→gateway assignment credential (never a user token). */
 export const BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE = 'auto-routing-benchmark:gateway-assignment';
 
@@ -14,6 +24,16 @@ export const BENCHMARK_ASSIGNMENT_HEADER = 'x-kilo-benchmark-assignment';
 export const BENCHMARK_ADMISSION_HEADER = 'x-kilo-benchmark-admission';
 export const BENCHMARK_USAGE_ID_HEADER = 'x-kilo-benchmark-usage-id';
 export const BENCHMARK_MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
+export const BENCHMARK_CASE_HEADER = 'x-kilo-benchmark-case';
+export const BENCHMARK_CASE_RESULT_HEADER = 'x-kilo-benchmark-case-result';
+export const BENCHMARK_CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
+export const BENCHMARK_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
+/** Fixed upper bounds shared by the Worker, gateway and plain-JS container proxy. */
+export const BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const BENCHMARK_CASE_RESULT_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const BENCHMARK_PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const BENCHMARK_PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+export const BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS = 128_000;
 /** Admission facts the gateway always returns. */
 export const BENCHMARK_ADMISSION_HEADERS = [
   BENCHMARK_ADMISSION_HEADER,
@@ -307,6 +327,61 @@ export type BenchmarkCaseAdmitResponse = z.infer<typeof BenchmarkCaseAdmitRespon
 export const BENCHMARK_CASE_ADMIT_PATH = '/internal/case-admit';
 /** The pin the gateway adds to a *rebuilt* request, never read from an inbound caller. */
 export const BENCHMARK_CASE_INFERENCE_GATEWAY_PATH = '/internal/benchmark/case-inference';
+/** Full route through the web/gateway rewrite used by the Worker for case inference. */
+export const BENCHMARK_CASE_INFERENCE_URL_PATH = `/api/gateway/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
+/** Full internal route served by the AI Gateway app. */
+export const BENCHMARK_CASE_INFERENCE_STS_PATH = `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
+export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
+
+/** Environment variable that carries the derived proxy protocol into server.mjs. */
+export const BENCHMARK_CASE_PROTOCOL_ENV = 'KILO_BENCHMARK_CASE_PROTOCOL';
+export const BENCHMARK_CASE_PROTOCOL_VERSION = 1;
+
+export type BenchmarkCaseProtocolConfig = {
+  version: typeof BENCHMARK_CASE_PROTOCOL_VERSION;
+  caseCapabilityTtlMs: number;
+  inferencePath: string;
+  bodyMaxBytes: number;
+  probeBodyMaxBytes: number;
+  probeResponseMaxBytes: number;
+  headers: {
+    admission: string;
+    usageId: string;
+    modelRequestId: string;
+    case: string;
+    caseResult: string;
+    controlToken: string;
+    deliveryState: string;
+    stop: string;
+  };
+  stopReasons: readonly BenchmarkCaseStopReason[];
+};
+
+/**
+ * The single proxy protocol snapshot the worker derives from the contracts and injects into
+ * the plain-JS container image. Existing wire values are unchanged.
+ */
+export function benchmarkCaseProtocolConfig(): BenchmarkCaseProtocolConfig {
+  return {
+    version: BENCHMARK_CASE_PROTOCOL_VERSION,
+    caseCapabilityTtlMs: BENCHMARK_CASE_TTL_MS,
+    inferencePath: BENCHMARK_CASE_INFERENCE_PATH,
+    bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
+    probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
+    probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+    headers: {
+      admission: BENCHMARK_ADMISSION_HEADER,
+      usageId: BENCHMARK_USAGE_ID_HEADER,
+      modelRequestId: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+      case: BENCHMARK_CASE_HEADER,
+      caseResult: BENCHMARK_CASE_RESULT_HEADER,
+      controlToken: BENCHMARK_CONTROL_TOKEN_HEADER,
+      deliveryState: BENCHMARK_DELIVERY_STATE_HEADER,
+      stop: BENCHMARK_CASE_STOP_HEADER,
+    },
+    stopReasons: [...BENCHMARK_CASE_STOP_REASONS],
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Native usage receipts: the authenticated read that turns a deferred usage id into an actual

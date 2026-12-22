@@ -6,6 +6,7 @@ import '@/i18n';
 import { ProductChoices } from '@/components/home/product-choices';
 import { getCodeReviewerProfilePath, getPrReviewEntryPath } from '@/lib/profile-agent-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
+import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 
 const push = vi.hoisted(() => vi.fn());
 
@@ -25,6 +26,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   ShieldCheck: 'ShieldCheck',
+  Terminal: 'Terminal',
 }));
 
 function rows(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance[] {
@@ -72,14 +74,20 @@ async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> 
 }
 
 describe('ProductChoices', () => {
-  it('renders all three product rows', async () => {
+  it('renders all four product rows including SSH', async () => {
     const renderer = await mountProductChoices('org-1');
     expect(rows(renderer.root).map(row => row.props.title)).toEqual([
       'Code Reviewer',
       'Security Agent',
+      'SSH',
       'PR Review',
     ]);
-    expect(rows(renderer.root).map(row => row.props.hue)).toEqual(['honey', 'honey', 'gold']);
+    expect(rows(renderer.root).map(row => row.props.hue)).toEqual([
+      'honey',
+      'honey',
+      'sage',
+      'gold',
+    ]);
     await unmount(renderer);
   });
 
@@ -92,6 +100,9 @@ describe('ProductChoices', () => {
 
     pressRow(renderer.root, 'Security Agent');
     expect(push).toHaveBeenCalledWith(getSecurityAgentPath('org-1'));
+
+    pressRow(renderer.root, 'SSH');
+    expect(push).toHaveBeenCalledWith(SSH_HOSTS_ROUTE);
 
     pressRow(renderer.root, 'PR Review');
     expect(push).toHaveBeenCalledWith(getPrReviewEntryPath());

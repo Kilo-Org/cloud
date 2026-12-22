@@ -1,8 +1,11 @@
 export const SENSITIVE_QUERY_PARAMS = new Set([
+  'actoremail',
   'callbackurl',
   'code',
   'confirm_code',
   'email',
+  'fuzzysearch',
+  'repofullname',
   'state',
   'token',
 ]);
@@ -13,14 +16,30 @@ export const SENSITIVE_PATHS = new Set(['/auth/verify-magic-link']);
  * page rides along inside it.
  */
 const NESTED_PATH_QUERY_PARAMS = new Set(['callbackpath']);
-const SESSION_SHARE_SEGMENT = 's/:share_token';
-const LEGACY_SHARE_SEGMENT = 'share/:share_id';
-const SHARE_PATH_SEGMENT = /(^|\/)(s|share)\/[^/?#\s"']+/g;
+const MAX_CAPABILITY_ENCODING_DEPTH = 4;
+// A capability separator can be a literal slash or its percent-encoded form
+// through a bounded number of encoding layers (`%2F`, `%252F`, and so on).
+const ENCODED_PERCENT = String.raw`%(?:25){0,${MAX_CAPABILITY_ENCODING_DEPTH - 1}}`;
+const CAPABILITY_SLASH = String.raw`(?:\/|${ENCODED_PERCENT}2[fF])`;
+// A token segment stops at a path or query boundary, including its percent-encoded
+// forms, so redaction never consumes the following path or query.
+const CAPABILITY_BOUNDARY = String.raw`${ENCODED_PERCENT}(?:2[fF]|26|3[fF]|23)`;
+const CAPABILITY_SEGMENT = String.raw`(?:(?!${CAPABILITY_BOUNDARY})[^/?#&\s"'])+`;
+const SHARE_PATH_SEGMENT = new RegExp(
+  `(^|${CAPABILITY_SLASH})(s|share)(${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  'g'
+);
 // The legacy device-auth poll path carries the user code, which returns the
 // device token once a person approves it.
-const DEVICE_AUTH_CODE_SEGMENT = /(\/device-auth\/codes\/)[^/?#\s"']+/g;
+const DEVICE_AUTH_CODE_SEGMENT = new RegExp(
+  `(${CAPABILITY_SLASH}device-auth${CAPABILITY_SLASH}codes${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  'g'
+);
 // The invitation link carries the token that joins its holder to an organization.
-const INVITE_TOKEN_SEGMENT = /(\/users\/accept-invite\/)[^/?#\s"']+/g;
+const INVITE_TOKEN_SEGMENT = new RegExp(
+  `(${CAPABILITY_SLASH}users${CAPABILITY_SLASH}accept-invite${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  'g'
+);
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:/i;
 const HTTP_URL = /^https?:\/\//i;
 const MAX_NESTED_PATH_DEPTH = 4;
@@ -55,8 +74,8 @@ function redactCapabilityPaths(value: string): string {
   return value
     .replace(
       SHARE_PATH_SEGMENT,
-      (_match, prefix: string, route: string) =>
-        `${prefix}${route === 's' ? SESSION_SHARE_SEGMENT : LEGACY_SHARE_SEGMENT}`
+      (_match, prefix: string, route: string, slash: string) =>
+        `${prefix}${route}${slash}${route === 's' ? ':share_token' : ':share_id'}`
     )
     .replace(DEVICE_AUTH_CODE_SEGMENT, '$1:code')
     .replace(INVITE_TOKEN_SEGMENT, '$1:token');
@@ -78,11 +97,15 @@ export function sanitizeAnalyticsText(value: string): string {
 export function sanitizeAnalyticsFragment(fragment: string): string {
   if (!fragment.includes('=')) return fragment;
   const sanitized = new URLSearchParams();
+  let removedSensitive = false;
   new URLSearchParams(fragment).forEach((value, key) => {
-    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      removedSensitive = true;
+      return;
+    }
     sanitized.append(key, value);
   });
-  return sanitized.toString();
+  return removedSensitive ? sanitized.toString() : fragment;
 }
 
 /** A path with its own query and fragment sanitized. */
@@ -117,23 +140,29 @@ function sanitizeSearchParams(searchParams: string, depth = 0): string {
   return sanitizedParams.toString();
 }
 
-function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {
+function sanitizeUrlParts(
+  origin: string,
+  pathname: string,
+  searchParams: string,
+  fragment = ''
+): string {
   const sanitizedPathname = redactCapabilityPaths(pathname);
   const baseUrl = `${origin}${sanitizedPathname}`;
-  if (isSensitivePath(sanitizedPathname) || !searchParams) {
-    return baseUrl;
-  }
-
-  const sanitizedSearch = sanitizeSearchParams(searchParams);
-  return sanitizedSearch ? `${baseUrl}?${sanitizedSearch}` : baseUrl;
+  const sanitizedSearch =
+    isSensitivePath(sanitizedPathname) || !searchParams ? '' : sanitizeSearchParams(searchParams);
+  const sanitizedFragment = sanitizeAnalyticsFragment(fragment);
+  return `${baseUrl}${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+    sanitizedFragment ? `#${sanitizedFragment}` : ''
+  }`;
 }
 
 export function sanitizeAnalyticsUrl(
   origin: string,
   pathname: string,
-  searchParams: string
+  searchParams: string,
+  fragment = ''
 ): string {
-  return sanitizeUrlParts(origin, pathname, searchParams);
+  return sanitizeUrlParts(origin, pathname, searchParams, fragment);
 }
 
 export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
@@ -150,16 +179,23 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
     const baseOrigin = typeof window === 'undefined' ? 'http://localhost' : window.origin;
     const url = new URL(value, baseOrigin);
     if (isHttp || isRootRelative) {
-      return sanitizeUrlParts(url.origin, url.pathname, url.searchParams.toString());
+      return sanitizeUrlParts(
+        url.origin,
+        url.pathname,
+        url.searchParams.toString(),
+        url.hash.slice(1)
+      );
     }
 
     const sanitizedPathname = redactCapabilityPaths(url.pathname);
-    const sanitizedSearch = sanitizeSearchParams(url.searchParams.toString());
+    const rawSearch = url.searchParams.toString();
+    const sanitizedSearch =
+      isSensitivePath(sanitizedPathname) || !rawSearch ? '' : sanitizeSearchParams(rawSearch);
     const rawFragment = url.hash.slice(1);
     const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
     if (
       sanitizedPathname === url.pathname &&
-      sanitizedSearch === url.searchParams.toString() &&
+      sanitizedSearch === rawSearch &&
       sanitizedFragment === rawFragment
     ) {
       return value;

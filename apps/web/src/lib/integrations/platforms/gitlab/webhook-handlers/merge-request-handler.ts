@@ -38,6 +38,7 @@ import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
 import { resolveMergeRequestHeadRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { CreateReviewParamsSchema } from '@/lib/code-reviews/core/schemas';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
@@ -304,6 +305,20 @@ export async function handleMergeRequestCodeReview(
         project: project.path_with_namespace,
       });
       return NextResponse.json({ message: 'No head commit found' }, { status: 400 });
+    }
+    if (!CreateReviewParamsSchema.shape.headSha.safeParse(headSha).success) {
+      logExceptInTest('Invalid head commit SHA in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid head commit SHA' }, { status: 400 });
+    }
+    if (!CreateReviewParamsSchema.shape.prUrl.safeParse(mr.url).success) {
+      logExceptInTest('Invalid merge request URL in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid merge request URL' }, { status: 400 });
     }
 
     let providerRepositoryId: string | undefined;

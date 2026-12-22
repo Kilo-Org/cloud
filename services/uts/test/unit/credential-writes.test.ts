@@ -2,28 +2,43 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_LIVE_LIMIT,
+  requestedPatScopes,
 } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { orgBotKeys, personalAccessTokens } from '../../src/db/schema';
+import { oidcTrustPolicies, orgBotKeys, personalAccessTokens } from '../../src/db/schema';
 import type * as SelectedSsoModule from '../../src/subjects/selected-sso';
 import {
   createBotKey,
+  createOidcPolicy,
   createPat,
   keepBotKey,
   revokeBotKey,
+  revokeOidcPolicy,
   revokePat,
 } from '../../src/account/credential-writes';
 
 const sso = vi.hoisted(() => ({ live: true }));
+const gates = vi.hoisted(() => ({
+  checks: ['recent_sign_in'] as ('recent_sign_in' | 'passkey')[],
+}));
+const audit = vi.hoisted(() => ({
+  events: [] as { type: string; attributes: Record<string, unknown> }[],
+}));
 
 vi.mock('../../src/audit/write', () => ({
   auditClientId: async (clientId: string) => clientId,
-  writeAuditEvent: async () => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+  writeAuditEvent: async (
+    _tx: unknown,
+    input: { type: string; attributes: Record<string, unknown> }
+  ) => {
+    audit.events.push(input);
+    return 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  },
 }));
 vi.mock('../../src/signin/gates-store', () => ({
-  tierBChecks: async () => ['recent_sign_in'],
+  tierBChecks: async () => gates.checks,
 }));
 vi.mock('../../src/subjects/selected-sso', async importOriginal => {
   const actual = await importOriginal<typeof SelectedSsoModule>();
@@ -61,6 +76,7 @@ const state = {
   keepRows: [] as Row[],
   calls: [] as string[],
   quotaQueries: [] as { sql: string; params: unknown[] }[],
+  patInserts: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown>) {
@@ -158,6 +174,10 @@ function updateBuilder(table: unknown) {
         state.calls.push('update-pat-revoke');
         return Promise.resolve(state.revokeRows);
       }
+      if (table === oidcTrustPolicies) {
+        state.calls.push('update-oidc-policy-revoke');
+        return Promise.resolve(state.revokeRows);
+      }
       state.calls.push('update-other');
       return Promise.resolve([]);
     },
@@ -205,6 +225,7 @@ function execute(query: unknown) {
   }
   if (sql.includes('personal_access_tokens')) {
     state.calls.push('insert-pat');
+    state.patInserts.push({ sql, params });
     return createdRows();
   }
   if (sql.includes('org_bot_keys')) {
@@ -218,13 +239,38 @@ function execute(query: unknown) {
   if (sql.includes('revocations')) {
     state.calls.push('insert-revocation');
     const row: Row = {
-      kind: params[0],
-      id: params[1],
+      // The OIDC policy revoke spells its `grant` kind in the statement.
+      kind: params.length === 1 ? 'grant' : params[0],
+      id: params.at(-1),
       revoked_before: null,
       revoked_at: 1_700_000_000_000,
       expires_at: 1_700_000_001_000,
     };
     return Promise.resolve({ rows: [row] });
+  }
+  if (sql.includes('oidc_trust_policies')) {
+    state.calls.push('insert-oidc-policy');
+    const now = new Date();
+    return Promise.resolve({
+      rows: [
+        {
+          id: CREATED_ID,
+          orgId: params[0],
+          botUserId: params[1],
+          name: params[2],
+          issuer: params[3],
+          audience: params[4] ?? null,
+          subjectPattern: params[5],
+          extraClaims: params[6],
+          maxTtlSeconds: params[7],
+          createdBy: params[8],
+          createdAt: now.toISOString(),
+          lastUsedAt: null,
+          revokedAt: null,
+          status: 'active',
+        },
+      ],
+    });
   }
   state.calls.push('execute-other');
   return Promise.resolve({ rows: [] });
@@ -293,6 +339,31 @@ const botKeyActionInput = {
   keyId: KEY_ID,
 };
 
+const BOT_USER_ID = 'bot-sa-11111111-1111-4111-8111-111111111111';
+const SSO_ORG = '22222222-2222-4222-8222-222222222222';
+const SSO_CONNECTION = '33333333-3333-4333-8333-333333333333';
+
+const oidcPolicyInput = {
+  environment: 'development' as const,
+  accountId: ACCOUNT,
+  grantId: GRANT,
+  kid: 'kid_1',
+  orgId: ORG,
+  botUserId: BOT_USER_ID,
+  name: 'ci deploy',
+  issuer: 'https://oidc.example.com',
+  subjectPattern: 'repo:acme/deploy:*',
+};
+
+const revokeOidcPolicyInput = {
+  environment: 'development' as const,
+  accountId: ACCOUNT,
+  grantId: GRANT,
+  kid: 'kid_1',
+  orgId: ORG,
+  policyId: CREATED_ID,
+};
+
 function webHolder() {
   return {
     amr: ['passkey'],
@@ -305,8 +376,30 @@ function webHolder() {
   };
 }
 
+function ssoHolder() {
+  return {
+    ...webHolder(),
+    selectedSsoConnection: SSO_CONNECTION,
+    selectedSsoOrganization: SSO_ORG,
+  };
+}
+
+function orgAuthority() {
+  return {
+    kind: 'ok' as const,
+    appOrganizationId: ORG,
+    orgName: 'Acme',
+    workosOrganizationId: SSO_ORG,
+    workosConnectionIds: [SSO_CONNECTION],
+    workosConnectionId: SSO_CONNECTION,
+    verifiedDomains: ['example.com'],
+    enforcement: 'required' as const,
+  };
+}
+
 beforeEach(() => {
   sso.live = true;
+  gates.checks = ['recent_sign_in'];
   state.roundTrips = 0;
   state.sessionReads = 0;
   state.countQueries = 0;
@@ -318,6 +411,8 @@ beforeEach(() => {
   state.keepRows = [{ id: KEY_ID }];
   state.calls = [];
   state.quotaQueries = [];
+  state.patInserts = [];
+  audit.events = [];
 });
 
 describe('createPat', () => {
@@ -351,6 +446,57 @@ describe('createPat', () => {
     expect(query).toContain('"status" = \'active\'');
     expect(query).toContain('"expires_at" > now()');
     expect(query).toContain('"created_at" > now() - interval \'1 hour\'');
+  });
+
+  it('stores canonical scopes and derives audience from the canonical primary scope', async () => {
+    const result = await createPat(
+      db,
+      {
+        ...patInput,
+        scope: 'uts:probe.read',
+        scopes: ['uts:probe.read', 'gateway:routes.read', 'gateway:routes.read'],
+      },
+      null
+    );
+
+    expect(result.outcome).toBe('created');
+    expect(state.patInserts).toHaveLength(1);
+    const { params } = state.patInserts[0];
+    expect(params).toContain('gateway:routes.read');
+    expect(params).toContain('{gateway:routes.read,uts:probe.read}');
+    expect(params).toContain('gateway');
+    expect(params).not.toContain('uts');
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0]).toMatchObject({
+      type: 'ai.kilo.uts.pat.created',
+      attributes: {
+        audience: 'gateway',
+        scope: 'gateway:routes.read',
+        scopes: ['gateway:routes.read', 'uts:probe.read'],
+      },
+    });
+  });
+
+  it('rejects an empty multi-scope list instead of falling back to the legacy scope', async () => {
+    await expect(
+      createPat(
+        db,
+        {
+          ...patInput,
+          scopes: [] as unknown as readonly [string, ...string[]],
+        },
+        null
+      )
+    ).rejects.toThrow('CreatePatRequest requires at least one scope');
+    expect(state.patInserts).toHaveLength(0);
+  });
+
+  it('accepts readonly scope lists from the shared contract', () => {
+    const scopes = ['gateway:routes.read', 'uts:probe.read'] as const;
+    expect(requestedPatScopes({ scope: 'uts:probe.read', scopes })).toEqual([
+      'gateway:routes.read',
+      'uts:probe.read',
+    ]);
   });
 
   it('reports limit_reached before rate_limited', async () => {
@@ -539,5 +685,232 @@ describe('keepBotKey', () => {
     expect(result).toBe('not_org_admin');
     expect(state.roundTrips).toBe(1);
     expect(state.calls).toEqual(['session']);
+  });
+});
+
+describe('createOidcPolicy', () => {
+  it('creates a policy for a web session with a live matching SSO proof', async () => {
+    state.holderRows = [ssoHolder()];
+
+    const result = await createOidcPolicy(db, oidcPolicyInput, orgAuthority(), orgAuthority());
+
+    expect(result.outcome).toBe('created');
+    expect(result.outcome === 'created' && result.policy.id).toBe(CREATED_ID);
+    expect(state.calls).toEqual([
+      'lock-org',
+      'lock-account:key share',
+      'lock-session',
+      'session',
+      'insert-pass',
+      'execute-other',
+      'execute-other',
+      'select-other',
+      'select-other',
+      'insert-oidc-policy',
+      'insert-notice',
+    ]);
+    expect(audit.events.map(event => event.type)).toEqual(['ai.kilo.uts.oidc_policy.created']);
+  });
+
+  it('refuses a non-BFF caller before the original connection, SSO, gate, and bot checks', async () => {
+    sso.live = false;
+    gates.checks = [];
+    state.holderRows = [{ ...webHolder(), clientId: 'kilo-cli' }];
+
+    const result = await createOidcPolicy(
+      db,
+      oidcPolicyInput,
+      orgAuthority(),
+      orgAuthority(),
+      undefined,
+      false
+    );
+
+    expect(result).toEqual({ outcome: 'not_org_admin' });
+    expect(state.roundTrips).toBe(4);
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('refuses a dead original connection before SSO, gate, and bot checks', async () => {
+    sso.live = false;
+    gates.checks = [];
+    state.holderRows = [webHolder()];
+
+    const result = await createOidcPolicy(
+      db,
+      oidcPolicyInput,
+      orgAuthority(),
+      orgAuthority(),
+      undefined,
+      false
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(state.roundTrips).toBe(4);
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('requires organization SSO before the gate and bot-membership checks', async () => {
+    gates.checks = [];
+    state.holderRows = [webHolder()];
+
+    const result = await createOidcPolicy(
+      db,
+      oidcPolicyInput,
+      orgAuthority(),
+      orgAuthority(),
+      undefined,
+      false
+    );
+
+    expect(result).toEqual({ outcome: 'org_sso_required' });
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('refuses a mismatched session SSO proof with org_sso_required', async () => {
+    state.holderRows = [
+      {
+        ...webHolder(),
+        selectedSsoConnection: '44444444-4444-4444-8444-444444444444',
+        selectedSsoOrganization: SSO_ORG,
+      },
+    ];
+
+    const result = await createOidcPolicy(db, oidcPolicyInput, orgAuthority());
+
+    expect(result).toEqual({ outcome: 'org_sso_required' });
+    expect(state.calls).not.toContain('insert-pass');
+    expect(state.calls).not.toContain('insert-oidc-policy');
+    expect(audit.events).toEqual([]);
+  });
+
+  it('reports bot_user_not_found after the SSO proof passes', async () => {
+    state.holderRows = [ssoHolder()];
+
+    const result = await createOidcPolicy(
+      db,
+      oidcPolicyInput,
+      orgAuthority(),
+      orgAuthority(),
+      undefined,
+      false
+    );
+
+    expect(result).toEqual({ outcome: 'bot_user_not_found' });
+    expect(state.calls).not.toContain('insert-pass');
+    expect(state.calls).not.toContain('insert-oidc-policy');
+    expect(audit.events).toEqual([]);
+  });
+});
+
+describe('revokeOidcPolicy', () => {
+  it('revokes a policy for a web session with a live matching SSO proof', async () => {
+    state.holderRows = [ssoHolder()];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toMatchObject({
+      outcome: 'revoked',
+      feedEntries: [{ kind: 'grant', id: CREATED_ID, revokedAt: 1_700_000_000_000 }],
+    });
+    expect(state.calls).toEqual([
+      'lock-org',
+      'lock-account:key share',
+      'lock-session',
+      'session',
+      'update-oidc-policy-revoke',
+      'insert-revocation',
+    ]);
+    expect(audit.events.map(event => event.type)).toEqual(['ai.kilo.uts.oidc_policy.revoked']);
+  });
+
+  it('answers not_found without auditing when the organization holds no such policy', async () => {
+    state.holderRows = [ssoHolder()];
+    state.revokeRows = [];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'not_found', feedEntries: [] });
+    expect(state.calls).not.toContain('insert-revocation');
+    expect(audit.events).toEqual([]);
+  });
+
+  it('refuses a non-BFF caller before the original connection, SSO, and revocation', async () => {
+    sso.live = false;
+    state.holderRows = [{ ...webHolder(), clientId: 'kilo-cli' }];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'not_org_admin', feedEntries: [] });
+    expect(state.roundTrips).toBe(4);
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('refuses a dead original connection before SSO and revocation', async () => {
+    sso.live = false;
+    state.holderRows = [webHolder()];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_session', feedEntries: [] });
+    expect(state.roundTrips).toBe(4);
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('requires organization SSO without revoking the policy or auditing', async () => {
+    state.holderRows = [webHolder()];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'org_sso_required', feedEntries: [] });
+    expect(state.calls).toEqual(['lock-org', 'lock-account:key share', 'lock-session', 'session']);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('refuses a mismatched session SSO proof with org_sso_required', async () => {
+    state.holderRows = [
+      {
+        ...webHolder(),
+        selectedSsoConnection: SSO_CONNECTION,
+        selectedSsoOrganization: '55555555-5555-4555-8555-555555555555',
+      },
+    ];
+
+    const result = await revokeOidcPolicy(db, revokeOidcPolicyInput, orgAuthority());
+
+    expect(result).toEqual({ outcome: 'org_sso_required', feedEntries: [] });
+    expect(state.calls).not.toContain('update-oidc-policy-revoke');
+    expect(state.calls).not.toContain('insert-revocation');
+    expect(audit.events).toEqual([]);
   });
 });

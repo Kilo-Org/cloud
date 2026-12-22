@@ -133,6 +133,17 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('https://app.kilo.ai/%61uth/verify-magic-link');
   });
 
+  it('drops query params from custom-scheme URLs targeting a sensitive path', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/auth/verify-magic-link?token=secret&email=user%40example.com&foo=bar'
+      )
+    ).toBe('vscode://kilocode.kilo-code/auth/verify-magic-link');
+    expect(
+      sanitizeAnalyticsUrlValue('custom://host/%61uth/verify-magic-link?token=secret&foo=bar#top')
+    ).toBe('custom://host/%61uth/verify-magic-link#top');
+  });
+
   it('recursively sanitizes nested callbackPath parameters', () => {
     const callbackPath = `/workspace?state=secret&callbackPath=${encodeURIComponent(
       `/drive?token=secret-token&callbackPath=${encodeURIComponent(
@@ -176,9 +187,90 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('https://app.kilo.ai/users/sign_in?callbackPath=%2Fcloud');
   });
 
+  it('redacts audit log actor email and search query params', () => {
+    const actorEmail = 'canary.actor@example.invalid';
+    const fuzzySearch = 'canary-search-marker-4b2f';
+    const searchParams = new URLSearchParams({
+      action: 'session.create',
+      actorEmail,
+      fuzzySearch,
+      startTime: '2026-01-01T00:00:00.000Z',
+      endTime: '2026-01-02T00:00:00.000Z',
+    }).toString();
+
+    const sanitized = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/organizations/acme/audit-logs',
+      searchParams
+    );
+    expect(sanitized).not.toContain(actorEmail);
+    expect(sanitized).not.toContain(fuzzySearch);
+    expect(sanitized).toBe(
+      'https://app.kilo.ai/organizations/acme/audit-logs?action=session.create&startTime=2026-01-01T00%3A00%3A00.000Z&endTime=2026-01-02T00%3A00%3A00.000Z'
+    );
+
+    const caseInsensitive = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/organizations/acme/audit-logs',
+      new URLSearchParams({
+        ACTOREMAIL: actorEmail,
+        FuzzySearch: fuzzySearch,
+        action: 'x',
+      }).toString()
+    );
+    expect(caseInsensitive).not.toContain('canary');
+    expect(caseInsensitive).toBe('https://app.kilo.ai/organizations/acme/audit-logs?action=x');
+
+    const fullUrl = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/organizations/acme/audit-logs?${searchParams}`
+    );
+    expect(fullUrl).not.toContain(actorEmail);
+    expect(fullUrl).not.toContain(fuzzySearch);
+    expect(fullUrl).toBe(
+      'https://app.kilo.ai/organizations/acme/audit-logs?action=session.create&startTime=2026-01-01T00%3A00%3A00.000Z&endTime=2026-01-02T00%3A00%3A00.000Z'
+    );
+  });
+
   it('preserves non-sensitive query params', () => {
     expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/credits', 'tab=usage&page=2')).toBe(
       'https://app.kilo.ai/credits?tab=usage&page=2'
+    );
+  });
+
+  it('redacts repository filter canaries while preserving non-sensitive filters', () => {
+    const repoCanary = 'canary-private-repo-marker-8c1d4f';
+    const path = '/organizations/acme/security/audit-report';
+    const searchParams = new URLSearchParams({
+      action: 'view',
+      startDate: '2026-01-01',
+      endDate: '2026-01-02',
+      severity: 'high',
+      tab: 'findings',
+      repoFullName: repoCanary,
+    }).toString();
+
+    const sanitized = sanitizeAnalyticsUrl('https://app.kilo.ai', path, searchParams);
+    expect(sanitized).not.toContain(repoCanary);
+    expect(sanitized).toBe(
+      `https://app.kilo.ai${path}?action=view&startDate=2026-01-01&endDate=2026-01-02&severity=high&tab=findings`
+    );
+
+    const mixedCase = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      path,
+      `REPOFULLNAME=${repoCanary}&tab=findings`
+    );
+    expect(mixedCase).not.toContain(repoCanary);
+    expect(mixedCase).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
+    );
+
+    const fullUrl = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai${path}?repoFullName=${repoCanary}&tab=findings`
+    );
+    expect(fullUrl).not.toContain(repoCanary);
+    expect(fullUrl).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
     );
   });
 
@@ -202,6 +294,29 @@ describe('sanitizeAnalyticsUrl', () => {
         callbackPath: '/s/:share_token',
       }).toString()}`
     );
+  });
+
+  it('preserves non-sensitive fragments when sanitizing full URL values', () => {
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile?state=secret&foo=bar#section')
+    ).toBe('https://app.kilo.ai/profile?foo=bar#section');
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile?state=secret#note=hello%20world')
+    ).toBe('https://app.kilo.ai/profile#note=hello%20world');
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/profile#note=hello%20world')).toBe(
+      'https://app.kilo.ai/profile#note=hello%20world'
+    );
+    expect(sanitizeAnalyticsUrlValue('/profile?state=secret#section')).toMatch(
+      /\/profile#section$/
+    );
+    expect(
+      sanitizeAnalyticsUrl(
+        'https://app.kilo.ai',
+        '/profile',
+        'state=secret&foo=bar',
+        'token=secret&section=help'
+      )
+    ).toBe('https://app.kilo.ai/profile?foo=bar#section=help');
   });
 
   it('leaves non-URL property values unchanged', () => {
@@ -278,6 +393,62 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitizeAnalyticsPathname('/s/token')).toBe('/s/:share_token');
     expect(sanitizeAnalyticsPathname('/share/abc')).toBe('/share/:share_id');
     expect(sanitizeAnalyticsPathname('/cloud/sessions')).toBe('/cloud/sessions');
+  });
+
+  it('redacts percent-encoded capability paths without crossing query boundaries', () => {
+    expect(sanitizeAnalyticsText('%2Fs%2Fshare-secret')).toBe('%2Fs%2F:share_token');
+    expect(sanitizeAnalyticsText('%2fshare%2fshare-secret')).toBe('%2fshare%2f:share_id');
+    expect(sanitizeAnalyticsText('%2Fusers%2Faccept-invite%2Finvite-secret')).toBe(
+      '%2Fusers%2Faccept-invite%2F:token'
+    );
+    expect(sanitizeAnalyticsText('%2Fapi%2Fdevice-auth%2Fcodes%2FFAKE-CODE')).toBe(
+      '%2Fapi%2Fdevice-auth%2Fcodes%2F:code'
+    );
+    expect(sanitizeAnalyticsText('%2Fs%2Fshare-secret%3Ftab=usage')).toBe(
+      '%2Fs%2F:share_token%3Ftab=usage'
+    );
+    expect(sanitizeAnalyticsText('/s/share-secret%26next=1')).toBe('/s/:share_token%26next=1');
+    expect(sanitizeAnalyticsText('/s/share-secret&next=1')).toBe('/s/:share_token&next=1');
+    const callbackPath = encodeURIComponent('/users/accept-invite/invite-secret');
+    const sanitized = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+    );
+    expect(sanitized).not.toContain('invite-secret');
+  });
+
+  it('redacts capability paths encoded through multiple percent-encoding layers', () => {
+    expect(sanitizeAnalyticsText('%252Fusers%252Faccept-invite%252Finvite-secret')).toBe(
+      '%252Fusers%252Faccept-invite%252F:token'
+    );
+
+    for (const [path, token, placeholder] of [
+      ['/s/share-secret', 'share-secret', ':share_token'],
+      ['/share/share-secret', 'share-secret', ':share_id'],
+      ['/users/accept-invite/invite-secret', 'invite-secret', ':token'],
+      ['/api/device-auth/codes/FAKE-CODE', 'FAKE-CODE', ':code'],
+    ]) {
+      let encoded = path;
+      for (let depth = 1; depth <= 4; depth++) {
+        encoded = encodeURIComponent(encoded);
+        const sanitized = sanitizeAnalyticsText(encoded);
+        expect(sanitized).not.toContain(token);
+        expect(sanitized).toContain(placeholder);
+      }
+    }
+  });
+
+  it('redacts capability paths in deeply encoded URL values', () => {
+    for (let layers = 2; layers <= 5; layers++) {
+      let callbackPath = '/users/accept-invite/invite-secret';
+      for (let depth = 1; depth < layers; depth++) {
+        callbackPath = encodeURIComponent(callbackPath);
+      }
+      const sanitized = sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+      );
+      expect(sanitized).not.toContain('invite-secret');
+      expect(sanitized).toContain('token');
+    }
   });
 
   it('redacts the device-auth user code from the legacy poll path', () => {

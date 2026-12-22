@@ -3,6 +3,7 @@ import {
   buildGlanceableSnapshot,
   isApprovableGlanceableStatus,
   type GlanceableAgentsSnapshot,
+  type SessionCardSource,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import {
@@ -186,24 +187,7 @@ export async function buildHomeWidgetResponseForUser(
  * null when the session is gone or no longer in this scope: the card must end
  * at once. A session that exists but left the active list reads as `idle`.
  */
-export type GlanceableSessionCardSource = {
-  sessionId: string;
-  row: {
-    title: string | null;
-    status: string;
-    statusUpdatedAt: string | null;
-    scheduledAt: string | null;
-    approvalKey: string | null;
-    /** The stored per-session summary, parsed; null when absent or invalid. */
-    summary: SessionLiveSummary | null;
-    /** The pending request's command, on a `permission` status only. */
-    permissionCommand: string | null;
-    lastActivityAt: string | null;
-    costMicrodollars: number | null;
-    startedAt: string | null;
-    prOpened: boolean;
-  } | null;
-};
+export type GlanceableSessionCardSource = SessionCardSource;
 
 export type GlanceableDelivery = {
   /** Every session in the scope: the Home widget and the data-only wakes. */

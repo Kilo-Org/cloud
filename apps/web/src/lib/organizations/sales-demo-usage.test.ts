@@ -1,9 +1,11 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import {
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   organization_memberships,
   organization_user_limits,
   organization_user_usage,
@@ -15,6 +17,8 @@ import {
   buildSalesDemoUsagePlan,
   populateSalesDemoUsage,
 } from './sales-demo-usage';
+import { restoreSalesDemoOrganization } from './sales-demo';
+import { demoOrganizationSettings } from './sales-demo-settings';
 
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
   grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
@@ -153,6 +157,7 @@ async function cleanupCreatedFixtures() {
       .select({ id: microdollar_usage.id })
       .from(microdollar_usage)
       .where(inArray(microdollar_usage.organization_id, createdOrganizationIds));
+    await db.delete(microdollar_usage_v2).where(inArray(microdollar_usage_v2.id, usageIds));
     await db
       .delete(microdollar_usage_metadata)
       .where(inArray(microdollar_usage_metadata.id, usageIds));
@@ -295,7 +300,11 @@ describe('populateSalesDemoUsage', () => {
         memberIds,
         now: new Date(),
       });
-      return { populated, executeCount: counted.getExecuteCount() };
+      return {
+        populated,
+        executeCount: counted.getExecuteCount(),
+        organizationNumericId: organization.organization_numeric_id,
+      };
     });
 
     expect(result.populated.seededMicrodollars).toBeGreaterThan(0);
@@ -308,5 +317,103 @@ describe('populateSalesDemoUsage', () => {
       .where(eq(organization_user_usage.organization_id, organizationId));
     const usageSum = usageRows.reduce((acc, row) => acc + Number(row.microdollar_usage), 0);
     expect(usageSum).toBe(result.populated.seededMicrodollars);
+
+    const seededRows = await db
+      .select({
+        id: microdollar_usage.id,
+        mirroredId: microdollar_usage_v2.id,
+        mirroredOrganizationNumericId: microdollar_usage_v2.organization_numeric_id,
+        cost: microdollar_usage.cost,
+        mirroredCost: microdollar_usage_v2.cost,
+        featureId: microdollar_usage_metadata.feature_id,
+        mirroredFeatureId: microdollar_usage_v2.feature_id,
+        modeId: microdollar_usage_metadata.mode_id,
+        mirroredModeId: microdollar_usage_v2.mode_id,
+      })
+      .from(microdollar_usage)
+      .leftJoin(microdollar_usage_metadata, eq(microdollar_usage.id, microdollar_usage_metadata.id))
+      .leftJoin(
+        microdollar_usage_v2,
+        and(
+          eq(microdollar_usage.id, microdollar_usage_v2.id),
+          eq(microdollar_usage.created_at, microdollar_usage_v2.created_at)
+        )
+      )
+      .where(eq(microdollar_usage.organization_id, organizationId));
+    expect(seededRows.length).toBeGreaterThan(0);
+    expect(seededRows).toEqual(
+      seededRows.map(row => ({
+        ...row,
+        mirroredId: row.id,
+        mirroredOrganizationNumericId: result.organizationNumericId,
+        mirroredCost: row.cost,
+        featureId: expect.any(Number),
+        mirroredFeatureId: row.featureId,
+        modeId: expect.any(Number),
+        mirroredModeId: row.modeId,
+      }))
+    );
+  });
+
+  it('removes legacy-only and mirrored anonymous usage when restoring a sales demo', async () => {
+    const organizationId = await createFixtureOrganization();
+    const owner = await createFixtureUser();
+    const now = new Date();
+    const mirroredId = crypto.randomUUID();
+    const legacyOnlyId = crypto.randomUUID();
+    const ids = [mirroredId, legacyOnlyId];
+    const rollback = new Error('roll back sales demo restore fixture');
+
+    await expect(
+      db.transaction(async tx => {
+        await tx
+          .update(organizations)
+          .set({ created_by_kilo_user_id: owner.id, settings: demoOrganizationSettings(now) })
+          .where(eq(organizations.id, organizationId));
+        await tx.insert(microdollar_usage).values(
+          ids.map(id => ({
+            id,
+            organization_id: organizationId,
+            kilo_user_id: 'anon:192.0.2.1',
+            cost: 0,
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+          }))
+        );
+        await tx.insert(microdollar_usage_metadata).values(ids.map(id => ({ id })));
+        await mirrorInsertedUsage(tx, [mirroredId]);
+        const readMirrored = () =>
+          tx
+            .select({
+              id: microdollar_usage_v2.id,
+              organizationNumericId: microdollar_usage_v2.organization_numeric_id,
+              userNumericId: microdollar_usage_v2.user_numeric_id,
+            })
+            .from(microdollar_usage_v2)
+            .where(inArray(microdollar_usage_v2.id, ids));
+        expect(await readMirrored()).toEqual([
+          { id: mirroredId, organizationNumericId: null, userNumericId: null },
+        ]);
+
+        await restoreSalesDemoOrganization({ organizationId, actorUser: owner, txn: tx });
+
+        expect(await readMirrored()).toEqual([]);
+        expect(
+          await tx
+            .select({ id: microdollar_usage.id })
+            .from(microdollar_usage)
+            .where(inArray(microdollar_usage.id, ids))
+        ).toEqual([]);
+        expect(
+          await tx
+            .select({ id: microdollar_usage_metadata.id })
+            .from(microdollar_usage_metadata)
+            .where(inArray(microdollar_usage_metadata.id, ids))
+        ).toEqual([]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 });

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { CachedBitbucketRepositoryListSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -32,12 +32,6 @@ const CanonicalUuidSchema = z
   .string()
   .uuid()
   .refine(value => value === value.toLowerCase());
-const CachedRepositorySchema = z
-  .object({
-    id: CanonicalUuidSchema,
-    full_name: z.string().min(3).max(511),
-  })
-  .passthrough();
 
 type SelectedRepository = {
   uuid: string;
@@ -173,10 +167,7 @@ function selectedRepositoryFromConfig(
     return null;
   }
 
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(integrationRepositories);
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(integrationRepositories);
   if (!repositories.success) return null;
   const repository = repositories.data.find(candidate => candidate.id === repositoryUuid);
   if (!repository) return null;

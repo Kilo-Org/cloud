@@ -5,7 +5,7 @@
   "scripts": {
     "start": "expo start --dev-client",
     "android": "expo run:android",
-    "ios": "expo run:ios",
+    "ios": "bash modules/kilo-ssh/scripts/build-native.sh && expo run:ios",
     "build": "eas build --profile development",
     "build:ios": "eas build -p ios --profile development",
     "build:android": "eas build -p android --profile development",
@@ -16,6 +16,7 @@
     "assert:names": "node scripts/assert-language-search-names.mjs",
     "assert:resolution": "node scripts/assert-react-native-resolution.mjs",
     "assert:config": "node scripts/assert-expo-config.mjs",
+    "eas-build-pre-install": "bash modules/kilo-ssh/scripts/ensure-rust.sh && bash modules/kilo-ssh/scripts/build-native.sh",
     "eas-build-post-install": "pnpm --filter @kilocode/harness-sdk run build",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config apps/mobile/.oxlintrc.json apps/mobile/src apps/mobile/modules",
@@ -32,6 +33,7 @@
   "dependencies": {
     "@bsky.app/react-native-uitextview": "2.7.2",
     "@expo-google-fonts/jetbrains-mono": "0.4.1",
+    "@expo-google-fonts/roboto-mono": "0.4.1",
     "@expo/app-integrity": "~58.0.2",
     "@expo/react-native-action-sheet": "4.1.1",
     "@expo/ui": "~58.0.28",
@@ -153,6 +155,7 @@
     "@sentry/cli": "catalog:",
     "@types/react": "~19.3.0",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "babel-plugin-inline-import": "^3.0.0",
     "babel-preset-expo": "~58.0.25",
     "drizzle-kit": "catalog:",

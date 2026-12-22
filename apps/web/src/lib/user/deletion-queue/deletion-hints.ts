@@ -204,6 +204,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     action:
       'Open PostHog, delete or merge the matching people, then Retry or Mark done with evidence.',
   },
+  posthog_shared_identity: {
+    title: 'PostHog person is shared with another Kilo user',
+    action:
+      'Do not delete this PostHog person from this request. Split the shared person, then Retry or Mark done with evidence.',
+  },
   posthog_manual_required: {
     title: 'PostHog deletion needs a manual search',
     action:

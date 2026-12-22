@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  assignableOrganizationRoles,
+  invitableOrganizationRoles,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 
 import {
   assignableMemberRoles,
@@ -52,5 +56,14 @@ describe('submittedInviteRole', () => {
   it('falls back to member when the caller lost the authority for the selection', () => {
     expect(submittedInviteRole('admin', 'owner')).toBe('member');
     expect(submittedInviteRole('billing_manager', 'billing_manager')).toBe('member');
+  });
+});
+
+describe('shared organization role grant rules', () => {
+  it('derives every mobile role option list from the canonical shared helper', () => {
+    for (const role of [...ORGANIZATION_ROLES, undefined]) {
+      expect(invitableRoles(role)).toEqual(invitableOrganizationRoles(role));
+      expect(assignableMemberRoles(role)).toEqual(assignableOrganizationRoles(role));
+    }
   });
 });

@@ -1,8 +1,15 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_SCOPE_REGISTRY,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -73,6 +80,8 @@ async function stsToken(
     issuer?: string;
     kid?: string;
     key?: typeof pair.privateKey;
+    payloadPad?: number;
+    headerPad?: number;
   } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'development';
@@ -82,8 +91,19 @@ async function stsToken(
       ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
       : pair.privateKey);
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: options.kid ?? KID })
+  return await new SignJWT({
+    client_id: workload,
+    req: workload,
+    scope,
+    env: environment,
+    ...(options.payloadPad ? { pad: 'x'.repeat(options.payloadPad) } : {}),
+  })
+    .setProtectedHeader({
+      alg: 'EdDSA',
+      typ: 'at+jwt',
+      kid: options.kid ?? KID,
+      ...(options.headerPad ? { pad: 'x'.repeat(options.headerPad) } : {}),
+    })
     .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
@@ -107,6 +127,22 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
+  it('accepts every registered audience-uts STS scope and the runtime-mint exception', async () => {
+    const { botTokenCallers } = callers('development');
+    const scopes = [
+      ...(STS_SCOPE_REGISTRY[UTS_ACCOUNT_AUDIENCE]?.scopes ?? []),
+      SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+    ];
+    expect(scopes).toContain('uts:tickets.redeem');
+    for (const scope of new Set(scopes)) {
+      const token = await stsToken('web', scope);
+      expect(await botTokenCallers(`Bearer ${token}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+  });
+
   it('refuses a token naming a foreign issuer', async () => {
     const foreign = 'http://127.0.0.1:8826';
     const { serviceTokens } = callers('development');
@@ -585,6 +621,61 @@ describe('the PAT lookup HTTP boundary', () => {
   const productionLookup = () => ({
     environment: 'production' as const,
     callers: callers('production').patLookupCallers,
+  });
+
+  async function tokenAtAuthorizationLength(length: number): Promise<string> {
+    const target = length - 'Bearer '.length;
+    for (let headerPad = 0; headerPad <= 3; headerPad++) {
+      let low = 0;
+      let high = target;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, {
+          environment: 'production',
+          payloadPad: mid,
+          headerPad,
+        });
+        if (token.length === target) return token;
+        if (token.length < target) low = mid + 1;
+        else high = mid - 1;
+      }
+    }
+    throw new Error(`cannot build an Authorization header of length ${length}`);
+  }
+
+  it.each([8_193, 12_000, 16_384])(
+    'admits a valid STS Authorization header of length %i and invokes lookup',
+    async length => {
+      const token = await tokenAtAuthorizationLength(length);
+      const req = request(token);
+      expect(req.headers.get('authorization')).toHaveLength(length);
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const response = await handlePatLookup(req, { ...productionLookup(), lookup });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ status: 'not_found' });
+      expect(lookup).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects an Authorization header one character above 16,384 before verifying or lookup', async () => {
+    const req = request('x'.repeat(16_385 - 'Bearer '.length));
+    expect(req.headers.get('authorization')).toHaveLength(16_385);
+    const verify = vi.fn(async () => ({ status: 'verified' as const, workload: 'ai-gateway' }));
+    const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+    const response = await handlePatLookup(req, {
+      environment: 'production',
+      callers: verify,
+      lookup,
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer realm="uts", error="invalid_token"'
+    );
+    expect(await response.json()).toEqual({ error: 'invalid_token' });
+    expect(verify).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it.each(['production'] as const)(

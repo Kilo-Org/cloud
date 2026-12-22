@@ -1,9 +1,7 @@
 import type { OpenRouterReasoningConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import {
-  ORGANIZATION_AUTO_MODEL_ID,
-  type OpenCodeSettings,
-  type Verbosity,
-} from '@kilocode/db/schema-types';
+import type { OpenCodeSettings, Verbosity } from '@kilocode/db/schema-types';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import {
   GEMMA_4_26B_A4B_IT_FREE_ID,
   GEMMA_4_26B_A4B_IT_ID,
@@ -46,8 +44,8 @@ const UNKNOWN_PRICING: AutoModelPricing = {
 };
 
 export const KILO_AUTO_FRONTIER_MODEL: AutoModel = {
-  id: 'kilo-auto/frontier',
-  name: 'Auto Frontier',
+  id: KILO_AUTO_MODEL_TIERS.frontier.id,
+  name: KILO_AUTO_MODEL_TIERS.frontier.name,
   description: 'Highest performance and capability for any task.',
   context_length: 1_000_000,
   max_completion_tokens: 128_000,
@@ -58,8 +56,8 @@ export const KILO_AUTO_FRONTIER_MODEL: AutoModel = {
 };
 
 export const KILO_AUTO_FREE_MODEL: AutoModel = {
-  id: 'kilo-auto/free',
-  name: 'Auto Free',
+  id: KILO_AUTO_MODEL_TIERS.free.id,
+  name: KILO_AUTO_MODEL_TIERS.free.name,
   description:
     'Rotates through available free models. Limited capability and no credits required. [Learn more](https://kilo.ai/docs/code-with-ai/agents/auto-model)\n\n**Warning** Prompts may be logged by the upstream provider and used to improve their services. Not suitable for production or sensitive data workloads.',
   context_length: 256_000,
@@ -76,8 +74,8 @@ export const KILO_AUTO_FREE_MODEL: AutoModel = {
 };
 
 export const KILO_AUTO_BALANCED_MODEL: AutoModel = {
-  id: 'kilo-auto/balanced',
-  name: 'Auto Balanced',
+  id: KILO_AUTO_MODEL_TIERS.balanced.id,
+  name: KILO_AUTO_MODEL_TIERS.balanced.name,
   description: 'Great balance of price and capability.',
   context_length: 1_000_000,
   max_completion_tokens: 65_536,
@@ -88,8 +86,8 @@ export const KILO_AUTO_BALANCED_MODEL: AutoModel = {
 };
 
 export const KILO_AUTO_SMALL_MODEL: AutoModel = {
-  id: 'kilo-auto/small',
-  name: 'Auto Small',
+  id: KILO_AUTO_MODEL_TIERS.small.id,
+  name: KILO_AUTO_MODEL_TIERS.small.name,
   description: 'Automatically routes your request to a small model.',
   context_length: 262144,
   max_completion_tokens: 32768,
@@ -103,6 +101,11 @@ export const KILO_AUTO_SMALL_MODEL: AutoModel = {
   opencode_settings: undefined,
 };
 
+export const AUTO_ROUTING_FALLBACK_MODELS = {
+  efficient: PRIMARY_DEFAULT_MODEL,
+  frontier: '~openai/gpt-terra-latest',
+} as const satisfies Record<AutoRouter, string>;
+
 export const AUTO_SMALL_TARGET_MODELS = {
   paid: GEMMA_4_26B_A4B_IT_ID,
   // Internal-only, Kilo-funded alias served through the paid target, unavailable for direct requests.
@@ -111,16 +114,16 @@ export const AUTO_SMALL_TARGET_MODELS = {
 
 export const KILO_AUTO_EFFICIENT_MODEL: AutoModel = {
   ...KILO_AUTO_BALANCED_MODEL,
-  id: 'kilo-auto/efficient',
-  name: 'Auto Efficient',
+  id: KILO_AUTO_MODEL_TIERS.efficient.id,
+  name: KILO_AUTO_MODEL_TIERS.efficient.name,
   description:
     'Routes each request to the cheapest model that gets the job done, based on continuously benchmarked accuracy and cost.',
 };
 
 export const ORG_AUTO_MODEL: AutoModel = {
   ...KILO_AUTO_BALANCED_MODEL,
-  id: ORGANIZATION_AUTO_MODEL_ID,
-  name: 'Organization Auto',
+  id: KILO_AUTO_MODEL_TIERS.organization.id,
+  name: KILO_AUTO_MODEL_TIERS.organization.name,
   description: "Routes requests using your organization's mode-specific model settings.",
 };
 

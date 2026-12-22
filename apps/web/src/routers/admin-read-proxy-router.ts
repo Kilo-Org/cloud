@@ -23,10 +23,11 @@ import {
 } from '@/lib/internal-read-proxy/client';
 import { deliverReadProxyRevocationRow } from '@/lib/internal-read-proxy/revocation-outbox';
 import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admin-procedures';
+import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 
 function toTrpcError(error: unknown, operation: 'list' | 'mint' | 'revoke'): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: STEP_UP_REQUIRED_ERROR });
   }
   if (error instanceof InternalReadProxyClientError) {
     if (error.status === 403) {

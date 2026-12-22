@@ -1,11 +1,8 @@
 import 'server-only';
 import { captureException, startSpan } from '@sentry/nextjs';
 import { security_audit_log, security_findings } from '@kilocode/db/schema';
-import {
-  SecurityAuditLogAction,
-  SecurityAuditLogActorType,
-  SecuritySeverity,
-} from '@kilocode/db/schema-types';
+import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
+import { isSecuritySeverity, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
@@ -1265,15 +1262,7 @@ function severityFromSnapshot(
   snapshot: Record<string, unknown> | null
 ): SecuritySeverity | 'unknown' {
   const severity = stringFromSnapshot(snapshot, 'severity');
-  if (
-    severity === SecuritySeverity.CRITICAL ||
-    severity === SecuritySeverity.HIGH ||
-    severity === SecuritySeverity.MEDIUM ||
-    severity === SecuritySeverity.LOW
-  ) {
-    return severity;
-  }
-  return 'unknown';
+  return severity !== null && isSecuritySeverity(severity) ? severity : 'unknown';
 }
 
 function stringFromSnapshot(snapshot: Record<string, unknown> | null, key: string): string | null {

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   SignableClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableIdTokenClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_ID_TOKEN_TYPE,
@@ -33,6 +34,7 @@ import {
   type SignerKeyEvent,
   type SignerState,
 } from '../keys/lifecycle';
+import { computeAtHash } from '../token/mint';
 import { dataCenter } from './data-center';
 import { KeyLock } from './key-lock';
 import { UTS_SIGNER_DO_CLASS, signerRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
@@ -85,6 +87,13 @@ export type SignResult =
 export type SignManyResult =
   | { status: 'signed'; kid: string; tokens: string[] }
   | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** One access-token batch and its OIDC ID token, signed with one key in one RPC. */
+export type SignManyWithIdTokenResult =
+  | { status: 'signed'; kid: string; tokens: string[]; idToken: string }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' }
   | SigningUnavailable
   | Misconfigured;
 
@@ -185,9 +194,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
- * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
- * RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signCommittedBatch`,
+ * `signIdToken`, `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is
+ * never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -292,17 +301,56 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
-   * Signs one OIDC ID token with the current key: compact JWS, header `alg: EdDSA`, `typ: JWT`,
-   * `kid`. The claim set must name this environment's issuer, be issued now, and expire within 10
-   * minutes. Access-token claim sets never pass here, and ID-token claim sets never pass `sign`.
+   * Signs one OIDC ID token with the current key: compact JWS, header `alg` (`ML-DSA-87` or
+   * `EdDSA`), `typ: JWT`, `kid`. The claim set must name this environment's issuer, be issued now,
+   * and expire within 10 minutes. Access-token claim sets never pass here, and ID-token claim sets
+   * never pass `sign`.
    */
   async signIdToken(claims: unknown, auth?: string): Promise<SignResult> {
     return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth);
   }
 
   /**
-   * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg:
-   * EdDSA`, `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this environment's
+   * Signs the access-token claim sets of one mint and its OIDC ID token with the same current
+   * key and kid in one RPC. The ID token base claim set omits `at_hash`; the signer computes it
+   * from `tokens[0]` with the current key's algorithm and adds it before signing. Every claim set
+   * is admitted before anything is signed, and one invalid set refuses the entire batch.
+   */
+  async signManyWithIdToken(
+    claims: unknown,
+    idTokenClaims: unknown,
+    auth?: string
+  ): Promise<SignManyWithIdTokenResult> {
+    const denied = await this.#authorize('signManyWithIdToken', auth);
+    if (denied !== null) return denied;
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const idAdmission = this.#admitToken(idTokenClaims, nowSeconds, {
+      schema: SignableIdTokenBaseClaimsSchema,
+      maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    });
+    if (idAdmission.status === 'refused') return idAdmission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const alg = phase.state.current.publicJwk.alg;
+    const at_hash = await computeAtHash(tokens[0] ?? '', alg);
+    const idClaims = SignableIdTokenClaimsSchema.parse({ ...idAdmission.claims, at_hash });
+    const kid = phase.state.current.kid;
+    const idToken = await new SignJWT(idClaims)
+      .setProtectedHeader({ alg, typ: UTS_ID_TOKEN_TYPE, kid })
+      .sign(phase.signingKey);
+    return await this.#withPublishedKey(
+      kid,
+      () => ({ status: 'signed', kid, tokens, idToken }) as const
+    );
+  }
+
+  /**
+   * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg`
+   * (`ML-DSA-87` or `EdDSA`), `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this
+   * environment's
    * issuer, be issued now, and expire within 2 minutes. No access-token or ID-token claim set
    * passes here (a Logout Token carries `events` and never `nonce`), and a Logout Token claim set
    * passes neither `sign` nor `signIdToken`.
@@ -352,7 +400,9 @@ export class UtsSignerDO extends DurableObject<Env> {
     return await this.#continueIssuance(issuance.data, admitted, continuation);
   }
 
-  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
+  #admitBatch(
+    claims: unknown
+  ): SignableClaims[] | { status: 'refused'; reason: SignRefusal | 'invalid_batch' } {
     const batch = ClaimBatchSchema.safeParse(claims);
     if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
     const nowSeconds = Math.floor(Date.now() / 1000);

@@ -4,9 +4,4 @@ export type Owner = {
   userId: string;
 };
 
-export type MCPServerConfig = {
-  type: string;
-  url: string;
-  headers: Record<string, string>;
-  timeout: number;
-};
+export type { MCPServerConfig } from '@kilocode/app-shared/cloud-agent';

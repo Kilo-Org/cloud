@@ -376,32 +376,55 @@ export async function applyEasPlan(
     );
   }
 
-  const reverifyEligible = async (action: 'update' | 'delete', key: string): Promise<string> => {
-    const expectedId = state.recordIds.get(key);
-    if (!expectedId) {
-      throw new Error(`Refusing EAS ${action} for '${key}': no eligible PUBLIC record found`);
+  const reverifyPhase = async (
+    action: 'update' | 'delete',
+    ops: ReadonlyArray<{ key: string }>
+  ): Promise<Map<string, string>> => {
+    const verified = new Map<string, string>();
+    if (ops.length === 0) return verified;
+
+    // Batch all phase keys into one filtered GraphQL query, then index the returned records by
+    // ID (keeping the first match) so every exact ID is verified before any mutation is sent.
+    const { variables, accountId } = await listTargetVariables(
+      scope,
+      deps,
+      ops.map(op => op.key)
+    );
+    const byId = new Map<string, (typeof variables)[number]>();
+    for (const item of variables) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
     }
-    const { variables, accountId } = await listTargetVariables(scope, deps, [key]);
-    const liveItem = variables.find(item => item.id === expectedId);
-    if (
-      accountId !== state.accountId ||
-      !liveItem ||
-      liveItem.name !== key ||
-      !isPublicString(liveItem) ||
-      !matchesTarget(liveItem, scope)
-    ) {
-      throw new Error(
-        `Refusing EAS ${action} for '${key}': record '${expectedId}' is no longer an eligible PUBLIC variable`
-      );
+    for (const op of ops) {
+      const expectedId = state.recordIds.get(op.key);
+      if (!expectedId) {
+        throw new Error(`Refusing EAS ${action} for '${op.key}': no eligible PUBLIC record found`);
+      }
+      const liveItem = byId.get(expectedId);
+      if (
+        accountId !== state.accountId ||
+        !liveItem ||
+        liveItem.name !== op.key ||
+        !isPublicString(liveItem) ||
+        !matchesTarget(liveItem, scope)
+      ) {
+        throw new Error(
+          `Refusing EAS ${action} for '${op.key}': record '${expectedId}' is no longer an eligible PUBLIC variable`
+        );
+      }
+      verified.set(op.key, expectedId);
     }
-    return expectedId;
+    return verified;
   };
 
   for (const op of plan.updates) {
     if (op.after.length === 0) {
       throw new Error(`EAS variable '${op.key}' cannot have an empty string value`);
     }
-    const id = await reverifyEligible('update', op.key);
+  }
+  const updateIds = await reverifyPhase('update', plan.updates);
+  for (const op of plan.updates) {
+    const id = updateIds.get(op.key);
+    if (!id) continue;
     const label = `update '${op.key}'`;
     const raw = await callExpoGraphql(
       deps,
@@ -412,8 +435,10 @@ export async function applyEasPlan(
     readWriteAcknowledgment(raw, 'updateEnvironmentVariable', label, op.key, scope, id);
   }
 
+  const deleteIds = await reverifyPhase('delete', plan.deletes);
   for (const op of plan.deletes) {
-    const id = await reverifyEligible('delete', op.key);
+    const id = deleteIds.get(op.key);
+    if (!id) continue;
 
     const raw = await callExpoGraphql(deps, DELETE_MUTATION, { id }, `delete '${op.key}'`);
     const parsed = EasDeleteResponseSchema.safeParse(raw);

@@ -1,6 +1,76 @@
-import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { cli_sessions_v2, cloud_agent_worktrees, github_branch_pull_requests } from './schema';
+
+/**
+ * Strip the wide raw check and thread arrays from a PR observation JSONB value
+ * once the writer has persisted the compact `summary`. Legacy rows without a
+ * summary keep the full value so readers can still fall back to array parsing.
+ */
+export function compactPrObservationsSql(
+  column: SQLWrapper = github_branch_pull_requests.pr_observations
+): SQL {
+  return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - 'checks' - 'threads' ELSE ${column} END`;
+}
+
+/** SQL boolean: true for an open or draft PR state, false for null/other states. */
+export function isOpenOrDraftPullRequestSql(
+  stateColumn: SQLWrapper = github_branch_pull_requests.pr_state
+): SQL {
+  return sql`coalesce(${stateColumn} IN ('open', 'draft'), false)`;
+}
+
+/** Workspace PR priority: open/draft first, then the newest PR number. */
+export function workspacePullRequestPriorityOrderSql(
+  stateColumn: SQLWrapper = github_branch_pull_requests.pr_state,
+  numberColumn: SQLWrapper = github_branch_pull_requests.pr_number
+): SQL {
+  return sql`${isOpenOrDraftPullRequestSql(stateColumn)} DESC, ${numberColumn} DESC`;
+}
+
+/** Displayable workspace PR rows require identity, URL and sync timestamp. */
+export function displayablePullRequestCacheRowSql(columns?: {
+  prNumber?: SQLWrapper;
+  prUrl?: SQLWrapper;
+  prLastSyncedAt?: SQLWrapper;
+}): SQL {
+  const prNumber = columns?.prNumber ?? github_branch_pull_requests.pr_number;
+  const prUrl = columns?.prUrl ?? github_branch_pull_requests.pr_url;
+  const prLastSyncedAt = columns?.prLastSyncedAt ?? github_branch_pull_requests.pr_last_synced_at;
+  return sql`${prNumber} IS NOT NULL AND ${prUrl} IS NOT NULL AND ${prLastSyncedAt} IS NOT NULL`;
+}
+
+/**
+ * A tenant's ownership of a PR cache row. Organization and user ownership are
+ * mutually exclusive: the other column must be null, matching the table check.
+ * Plain equality in each branch lets PostgreSQL use the tenant-leading partial
+ * indexes and prove their `owned_by_* IS NOT NULL` predicates.
+ */
+export function workspacePullRequestTenantSql(columns: {
+  ownedByOrganizationId: SQLWrapper;
+  ownedByUserId: SQLWrapper;
+  organizationId: SQLWrapper;
+  userId: SQLWrapper;
+}): SQL {
+  return sql`((${columns.ownedByOrganizationId} = ${columns.organizationId} AND ${columns.ownedByUserId} IS NULL) OR (${columns.organizationId} IS NULL AND ${columns.ownedByOrganizationId} IS NULL AND ${columns.ownedByUserId} = ${columns.userId}))`;
+}
+
+/** Ownership predicate for a web read scope (personal or organization). */
+export function workspacePullRequestScopeSql(
+  scope: { userId: string; organizationId: string | null },
+  columns: Pick<
+    Parameters<typeof workspacePullRequestTenantSql>[0],
+    'ownedByOrganizationId' | 'ownedByUserId'
+  > = {
+    ownedByOrganizationId: github_branch_pull_requests.owned_by_organization_id,
+    ownedByUserId: github_branch_pull_requests.owned_by_user_id,
+  }
+): SQL {
+  if (scope.organizationId === null) {
+    return sql`${columns.ownedByOrganizationId} IS NULL AND ${columns.ownedByUserId} = ${scope.userId}`;
+  }
+  return sql`${columns.ownedByOrganizationId} = ${scope.organizationId} AND ${columns.ownedByUserId} IS NULL`;
+}
 
 /**
  * The PR cache row of a session's Cloud Agent workspace: a PR on the
@@ -46,7 +116,7 @@ const sessionAssociatedPrColumns = {
   pr_state: github_branch_pull_requests.pr_state,
   pr_title: github_branch_pull_requests.pr_title,
   pr_head_sha: github_branch_pull_requests.pr_head_sha,
-  pr_observations: github_branch_pull_requests.pr_observations,
+  pr_observations: compactPrObservationsSql().as('pr_observations'),
   pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
   pr_review_decision: github_branch_pull_requests.pr_review_decision,
   review_decision_pending: github_branch_pull_requests.review_decision_pending,
@@ -57,8 +127,12 @@ const sessionAssociatedPrColumns = {
 } as const;
 
 export type SessionAssociatedPrQueryOptions =
-  | { workspaceMatch: 'correlated'; tenant: 'mixed' }
-  | { workspaceMatch: 'joined'; tenant: 'organization' | 'user' };
+  | { workspaceMatch: 'correlated'; tenant: 'mixed'; rawObservations?: boolean }
+  | {
+      workspaceMatch: 'joined';
+      tenant: 'organization' | 'user';
+      rawObservations?: boolean;
+    };
 
 function tenantOwnershipPredicate(tenant: 'mixed' | 'organization' | 'user') {
   if (tenant === 'organization') {
@@ -104,6 +178,9 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
   return new QueryBuilder()
     .select({
       ...sessionAssociatedPrColumns,
+      ...(options.rawObservations
+        ? { pr_observations: github_branch_pull_requests.pr_observations }
+        : {}),
       updated_at: github_branch_pull_requests.updated_at,
       git_url: github_branch_pull_requests.git_url,
       git_branch: github_branch_pull_requests.git_branch,
@@ -118,7 +195,7 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
       )
     )
     .orderBy(
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
+      sql`${isOpenOrDraftPullRequestSql()} DESC`,
       sql`"pr_from_workspace" DESC`,
       desc(github_branch_pull_requests.pr_number)
     )
@@ -133,6 +210,16 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
 export const sessionAssociatedPr = createSessionAssociatedPr({
   workspaceMatch: 'correlated',
   tenant: 'mixed',
+});
+
+/**
+ * Same correlated session PR lookup, but keeping the full raw observations
+ * payload for incremental refresh merging.
+ */
+export const sessionAssociatedPrRefresh = createSessionAssociatedPr({
+  workspaceMatch: 'correlated',
+  tenant: 'mixed',
+  rawObservations: true,
 });
 
 type SessionAssociatedPrAlias = ReturnType<typeof createSessionAssociatedPr>;
@@ -163,5 +250,6 @@ export function selectSessionAssociatedPrRefreshColumns(alias: SessionAssociated
     cache_updated_at: alias.updated_at,
     cache_git_url: alias.git_url,
     cache_git_branch: alias.git_branch,
+    pr_observations: alias.pr_observations,
   };
 }

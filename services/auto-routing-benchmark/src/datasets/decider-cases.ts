@@ -1,5 +1,6 @@
 import type { ClassifierSubtaskType, ClassifierTaskType } from '@kilocode/auto-routing-contracts';
 import type { DeciderCheck } from '../grading';
+import { AGENT_SYS, CODE_SYS, SYS_SYS } from './decider-system-prompts';
 import { AGENTIC_EXECUTION_V2_CASES } from './decider-cases-v2/agentic-execution';
 import { DEBUGGING_V2_CASES } from './decider-cases-v2/debugging';
 import { IMPLEMENTATION_V2_CASES } from './decider-cases-v2/implementation';
@@ -21,13 +22,6 @@ export type DeciderCase = {
   /** Fewer tool calls in the measured run than this scores 0, whatever the answer. */
   requiredToolCalls?: number;
 };
-
-const CODE_SYS =
-  'You are a precise coding assistant. Answer with only what is asked, no explanations.';
-const SYS_SYS =
-  'You are a precise systems engineer. Answer with only what is asked, no explanations.';
-const AGENT_SYS =
-  'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified, then answer with only what is asked, no explanations.';
 
 // Golden answers below were each worked through by hand (and re-verified
 // mechanically where a snippet could be executed). Every case has a single

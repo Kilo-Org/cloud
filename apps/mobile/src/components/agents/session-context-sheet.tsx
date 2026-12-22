@@ -12,13 +12,14 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Bot, ChevronDown, ChevronUp, Copy, FileDiff, History } from '@/components/ui/icons';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber, formatPercent } from '@/lib/format';
-import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { ROW_TARGET_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { resolveRunningOnLabel } from '@/lib/instance-target-label';
 import { cn } from '@/lib/utils';
@@ -61,6 +62,7 @@ import { Row, TokenRow } from './session-detail-rows';
 import { SessionPageSheet } from './session-page-sheet';
 import { SessionSandboxSection } from './session-sandbox-section';
 import { copySessionId, copySessionLink } from './session-row-actions';
+import { sshSandboxPath } from '@/lib/ssh/routes';
 import { type SessionConnectionDisplay } from './session-connection-indicator-state';
 import { SessionTodoLinkRow } from '@/components/todos/session-todo-link';
 import { SessionShareSection } from './session-share-section';
@@ -69,6 +71,9 @@ type SessionContextSheetProps = {
   visible: boolean;
   info: SessionContextInfo | undefined;
   sessionId: string;
+  /** The runtime id that addresses this session's sandbox, or null when it has none. */
+  cloudAgentSessionId: string | null;
+  organizationId: string | undefined;
   /** Message the copied link resumes at; null copies the session link without a position. */
   anchorMessageId: string | null;
   sessionTitle: string;
@@ -85,11 +90,8 @@ type SessionContextSheetProps = {
   onAutoApproveChange: (enabled: boolean) => void;
   connectionDisplay: SessionConnectionDisplay;
   onRetryConnection: () => void;
-  /** The control-plane session id; null when this session has no sandbox. */
-  cloudAgentSessionId: string | null;
   /** See `SessionSandboxSection`: only a failed start offers a fresh start. */
   cloudStatusType: string | null;
-  organizationId: string | undefined;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -188,6 +190,8 @@ export function SessionContextSheet({
   visible,
   info,
   sessionId,
+  cloudAgentSessionId,
+  organizationId,
   anchorMessageId,
   sessionTitle,
   activeSessionType,
@@ -203,9 +207,7 @@ export function SessionContextSheet({
   onAutoApproveChange,
   connectionDisplay,
   onRetryConnection,
-  cloudAgentSessionId,
   cloudStatusType,
-  organizationId,
 }: Readonly<SessionContextSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
@@ -417,6 +419,15 @@ export function SessionContextSheet({
           ) : null}
 
           <SessionChangesRow sessionId={sessionId} onClose={onClose} />
+
+          {cloudAgentSessionId === null ? null : (
+            <SandboxTerminalRow
+              cloudAgentSessionId={cloudAgentSessionId}
+              organizationId={organizationId}
+              title={sessionTitle}
+              onClose={onClose}
+            />
+          )}
 
           <CopyRow
             testID="session-context-sheet-copy-id"
@@ -691,6 +702,52 @@ function SessionChangesRow({
         })();
       }}
     />
+  );
+}
+
+/**
+ * Opens a terminal inside the session's sandbox. Like the changes row, the
+ * sheet dismisses before the push so the route does not render behind it, and
+ * the router is imported at press time for the mounted sheet test's sake.
+ */
+function SandboxTerminalRow({
+  cloudAgentSessionId,
+  organizationId,
+  title,
+  onClose,
+}: Readonly<{
+  cloudAgentSessionId: string;
+  organizationId: string | undefined;
+  title: string;
+  onClose: () => void;
+}>) {
+  const { t } = useTranslation();
+  return (
+    <Pressable
+      onPress={() => {
+        onClose();
+        void (async () => {
+          const { router } = await import('expo-router');
+          router.push(
+            sshSandboxPath({
+              cloudAgentSessionId,
+              title,
+              ...(organizationId === undefined ? {} : { organizationId }),
+            })
+          );
+        })();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={t('ssh.sandbox.title')}
+      className={cn(
+        TOUCH_TARGET_CLASS,
+        'flex-row items-center justify-between gap-3 active:opacity-70'
+      )}
+      testID="session-context-sheet-terminal"
+    >
+      <Text className="text-base font-medium text-foreground">{t('ssh.sandbox.title')}</Text>
+      <RowChevron />
+    </Pressable>
   );
 }
 

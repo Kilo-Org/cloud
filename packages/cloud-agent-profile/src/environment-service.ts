@@ -659,6 +659,17 @@ async function updateEnvironmentInternal(
   const egress = resolveEnvironmentEgressPolicy(input);
   const requiredHosts = resolveEnvironmentRequiredHosts(input.requiredHosts);
 
+  // Under unrestricted (or unset) egress the setup agent may record required
+  // hosts without user approval. Switching to allowlist without an explicit
+  // requiredHosts input treats those hosts as unapproved and clears them.
+  const resolvedRequiredHosts = (environment: CloudAgentEnvironment): string[] => {
+    if (requiredHosts !== undefined) return requiredHosts;
+    if (egress?.egress_mode === 'allowlist' && environment.egress_mode !== 'allowlist') {
+      return [];
+    }
+    return environment.egress_required_hosts ?? [];
+  };
+
   if (secretChanges !== undefined) {
     for (const change of secretChanges) {
       assertValidEnvironmentKey(change.key);
@@ -730,10 +741,7 @@ async function updateEnvironmentInternal(
         egress === undefined
           ? (environment.egress_allowlist ?? [])
           : (egress.egress_allowlist ?? []);
-      assertEffectiveAllowlistWithinLimit(
-        allowedHosts,
-        requiredHosts ?? environment.egress_required_hosts ?? []
-      );
+      assertEffectiveAllowlistWithinLimit(allowedHosts, resolvedRequiredHosts(environment));
     }
   };
 
@@ -814,8 +822,11 @@ async function updateEnvironmentInternal(
     if (plainVars !== undefined && !buildInputsChanged) {
       buildInputsChanged = !sameRecord(plainVars, storedPlainVars);
     }
-    if (requiredHosts !== undefined && !buildInputsChanged) {
-      buildInputsChanged = !sameStrings(requiredHosts, environment.egress_required_hosts ?? []);
+    if (!buildInputsChanged) {
+      buildInputsChanged = !sameStrings(
+        resolvedRequiredHosts(environment),
+        environment.egress_required_hosts ?? []
+      );
     }
     if (plainVars !== undefined) {
       assertNoPlainSecretCollision(plainVars, [...retainedSecretKeys, ...addedSecretKeys]);
@@ -1012,9 +1023,8 @@ async function updateEnvironmentInternal(
     ...(startCommands !== undefined && !sameStrings(startCommands, environment.start_commands)
       ? { start_commands: startCommands }
       : {}),
-    ...(requiredHosts !== undefined &&
-    !sameStrings(requiredHosts, environment.egress_required_hosts ?? [])
-      ? { egress_required_hosts: requiredHosts }
+    ...(!sameStrings(resolvedRequiredHosts(environment), environment.egress_required_hosts ?? [])
+      ? { egress_required_hosts: resolvedRequiredHosts(environment) }
       : {}),
     ...(state.repositoriesUpdate?.changed
       ? {
@@ -1203,41 +1213,21 @@ export async function getEnvironmentAllocation(
   return environment.sandboxAllocation;
 }
 
-export async function getEnvironment(
-  db: WorkerDb,
-  environmentId: string,
-  owner: EnvironmentOwner
-): Promise<EnvironmentResponse> {
-  const [environment] = await db
-    .select()
-    .from(cloud_agent_environments)
-    .where(
-      and(eq(cloud_agent_environments.id, environmentId), buildEnvironmentOwnershipCondition(owner))
-    )
-    .limit(1);
+type EnvironmentVarRow = {
+  key: string;
+  value: string | null;
+  isSecret: boolean;
+  delivery: 'env' | 'network';
+  allowedHosts: string[] | null;
+  locations: string[] | null;
+  createdAt: string;
+  updatedAt: string;
+};
 
-  if (!environment) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
-  }
-
-  const vars = await db
-    .select({
-      key: cloud_agent_environment_vars.key,
-      // Secret envelopes and SSM references never leave Postgres.
-      value: sql<
-        string | null
-      >`case when ${cloud_agent_environment_vars.is_secret} then null else ${cloud_agent_environment_vars.value} end`,
-      isSecret: cloud_agent_environment_vars.is_secret,
-      delivery: cloud_agent_environment_vars.delivery,
-      allowedHosts: cloud_agent_environment_vars.allowed_hosts,
-      locations: cloud_agent_environment_vars.injection_locations,
-      createdAt: cloud_agent_environment_vars.created_at,
-      updatedAt: cloud_agent_environment_vars.updated_at,
-    })
-    .from(cloud_agent_environment_vars)
-    .where(eq(cloud_agent_environment_vars.environment_id, environmentId))
-    .orderBy(cloud_agent_environment_vars.key);
-
+function buildEnvironmentResponse(
+  environment: CloudAgentEnvironment,
+  vars: readonly EnvironmentVarRow[]
+): EnvironmentResponse {
   const plainVars: EnvironmentResponse['plainVars'] = [];
   const secretKeys: string[] = [];
   const networkSecrets: NonNullable<EnvironmentResponse['networkSecrets']> = [];
@@ -1272,6 +1262,104 @@ export async function getEnvironment(
     secretKeys,
     networkSecrets,
   };
+}
+
+const environmentVarSelection = {
+  key: cloud_agent_environment_vars.key,
+  // Secret envelopes and SSM references never leave Postgres.
+  value: sql<
+    string | null
+  >`case when ${cloud_agent_environment_vars.is_secret} then null else ${cloud_agent_environment_vars.value} end`,
+  isSecret: cloud_agent_environment_vars.is_secret,
+  delivery: cloud_agent_environment_vars.delivery,
+  allowedHosts: cloud_agent_environment_vars.allowed_hosts,
+  locations: cloud_agent_environment_vars.injection_locations,
+  createdAt: cloud_agent_environment_vars.created_at,
+  updatedAt: cloud_agent_environment_vars.updated_at,
+};
+
+export async function getEnvironment(
+  db: WorkerDb,
+  environmentId: string,
+  owner: EnvironmentOwner
+): Promise<EnvironmentResponse> {
+  const [environment] = await db
+    .select()
+    .from(cloud_agent_environments)
+    .where(
+      and(eq(cloud_agent_environments.id, environmentId), buildEnvironmentOwnershipCondition(owner))
+    )
+    .limit(1);
+
+  if (!environment) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+  }
+
+  const vars = await db
+    .select(environmentVarSelection)
+    .from(cloud_agent_environment_vars)
+    .where(eq(cloud_agent_environment_vars.environment_id, environmentId))
+    .orderBy(cloud_agent_environment_vars.key);
+
+  return buildEnvironmentResponse(environment, vars);
+}
+
+/** Fetch multiple owned environments and their variables in at most two batched queries. */
+export async function getEnvironments(
+  db: WorkerDb,
+  environmentIds: readonly string[],
+  owner: EnvironmentOwner
+): Promise<Map<string, EnvironmentResponse>> {
+  const uniqueIds = [...new Set(environmentIds)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const environments = await db
+    .select()
+    .from(cloud_agent_environments)
+    .where(
+      and(
+        inArray(cloud_agent_environments.id, uniqueIds),
+        buildEnvironmentOwnershipCondition(owner)
+      )
+    );
+
+  if (environments.length === 0) return new Map();
+
+  const vars = await db
+    .select({
+      environmentId: cloud_agent_environment_vars.environment_id,
+      ...environmentVarSelection,
+    })
+    .from(cloud_agent_environment_vars)
+    .where(
+      inArray(
+        cloud_agent_environment_vars.environment_id,
+        environments.map(environment => environment.id)
+      )
+    )
+    .orderBy(
+      asc(cloud_agent_environment_vars.environment_id),
+      asc(cloud_agent_environment_vars.key)
+    );
+
+  const varsByEnvironment = new Map<string, EnvironmentVarRow[]>();
+  for (const row of vars) {
+    const rows = varsByEnvironment.get(row.environmentId);
+    if (rows) {
+      rows.push(row);
+    } else {
+      varsByEnvironment.set(row.environmentId, [row]);
+    }
+  }
+
+  const responses = new Map<string, EnvironmentResponse>();
+  for (const environment of environments) {
+    responses.set(
+      environment.id,
+      buildEnvironmentResponse(environment, varsByEnvironment.get(environment.id) ?? [])
+    );
+  }
+  return responses;
 }
 
 async function summarizeEnvironments(

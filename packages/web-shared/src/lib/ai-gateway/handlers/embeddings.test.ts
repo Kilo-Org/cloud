@@ -42,6 +42,7 @@ import {
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import {
   logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
@@ -111,6 +112,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/processUsage'),
   logMicrodollarUsageAndReportToBouncer: jest.fn(),
+  prepareTokenData: jest.fn(),
   processTokenData: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
@@ -1361,6 +1363,49 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('embedding request extensions', () => {
+    it.each([
+      {
+        label: 'OpenRouter',
+        route: { provider: OPENROUTER, userByok: null, isFree: false },
+        hasGatewayOptions: false,
+      },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+        hasGatewayOptions: true,
+      },
+    ])(
+      'forwards session_id, trace and new request fields on $label',
+      async ({ route, hasGatewayOptions }) => {
+        mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+        const { handleEmbeddingsRequest } = await import('./embeddings');
+        const fields = {
+          session_id: 'session-1',
+          trace: { trace_id: 'trace-1', metadata: { tags: ['search'] } },
+          future_field: { enabled: false },
+          encoding_format: 'float',
+          dimensions: 512,
+          input_type: 'search_query',
+        };
+        const response = await handleEmbeddingsRequest(
+          makeRequest({ ...fields, usage: { include: false } })
+        );
+
+        expect(response.status).toBe(200);
+        const upstreamBody = getUpstreamBody();
+        expect(upstreamBody).toEqual({
+          model,
+          input: 'hello world',
+          ...fields,
+          safety_identifier: expect.any(String),
+          ...(hasGatewayOptions ? { providerOptions: { gateway: expect.any(Object) } } : {}),
+        });
+      }
+    );
+  });
+
   describe('client providerOptions', () => {
     it.each([
       { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
@@ -1386,11 +1431,67 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   });
 
   describe('ledger and response cost', () => {
+    it('delivers and bills an embedding whose usage follows 32 MiB of data', async () => {
+      const size = 32 * 1024 * 1024;
+      const body = JSON.stringify({
+        object: 'list',
+        data: [{ object: 'embedding', index: 0, embedding: 'A'.repeat(size) }],
+        model: 'upstream/model',
+        usage: { prompt_tokens: 12, cost: 0.000004, is_byok: false },
+      });
+      mockedFetch.mockResolvedValue(
+        new Response(body, {
+          headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
+        })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      expect(response.status).toBe(200);
+      const reported = await response.json();
+      expect(reported.data[0].embedding.length).toBe(size);
+      expect(reported.usage.cost).toBe(0.000004);
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(billed).toMatchObject({ inputTokens: 12, cost_mUsd: 4, hasError: false });
+    }, 20_000);
+
     const vercelByok = {
       provider: VERCEL_AI_GATEWAY,
       userByok: [{ providerId: 'openai' as const, decryptedAPIKey: 'test-byok-key' }],
       isFree: false,
     };
+
+    it('bills a paid embedding without inline cost through generation accounting', async () => {
+      mockedFetch.mockResolvedValue(
+        Response.json({
+          object: 'list',
+          data: [],
+          model: 'upstream/model',
+          usage: { prompt_tokens: 12 },
+        })
+      );
+      jest.mocked(prepareTokenData).mockImplementationOnce(async stats => ({
+        ...stats!,
+        cost_mUsd: 25_000,
+        market_cost: 25_000,
+      }));
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const reported = (await response.json()) as { usage: { cost: number } };
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+
+      expect(prepareTokenData).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokens: 12, cost_mUsd: 0, hasError: false }),
+        expect.anything(),
+        expect.anything()
+      );
+      expect(processTokenData).not.toHaveBeenCalled();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(reported.usage.cost).toBe(0.025);
+      expect(billed?.cost_mUsd).toBe(25_000);
+    });
 
     it.each([
       {

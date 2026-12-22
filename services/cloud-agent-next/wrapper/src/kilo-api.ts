@@ -31,6 +31,7 @@ import {
   type SlashCommandInfo,
 } from '../../src/shared/slash-commands.js';
 import { KILO_CLI_VERSION } from '../../src/shared/kilo-cli-version.js';
+import { formatDefaultSessionTitle } from '../../src/shared/default-session-title.js';
 import { sessionChildSchema } from './control/session-child-schema.js';
 import type { ControlPlaneSessionCredentialsPayload } from '../../src/shared/control-plane-protocol.js';
 
@@ -1417,7 +1418,7 @@ export function createWrapperKiloClient(
           projectID: project.id,
           // A re-pointed record keeps the fields it already carries.
           slug: carriedSlug(record?.slug) ?? sessionId.slice(0, 24),
-          title: record?.title ?? 'New session - ' + new Date(now).toISOString(),
+          title: record?.title ?? formatDefaultSessionTitle('root', now),
           version: KILO_CLI_VERSION,
           ...(record ? { force: true } : {}),
           ...(record?.workspaceID === undefined ? {} : { workspaceID: record.workspaceID }),

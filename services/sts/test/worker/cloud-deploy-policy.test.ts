@@ -909,6 +909,54 @@ dynamic:
 });
 
 describe('deploy-workers.yml caller pins', () => {
+  it('requires a protected ref for ci-deploy-bouncer and rejects unprotected tokens', async () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing Bouncer deploy policy');
+    expect(policy.identity.requireRefProtected).toBe(true);
+    expect(
+      policyFileProblems({
+        ...policy,
+        identity: { ...policy.identity, requireRefProtected: undefined },
+      }).join('\n')
+    ).toContain('Workers Routes Write requires zone patterns');
+
+    const STS_ISSUER = 'https://sts.test';
+    const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+    const WORKFLOW = 'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main';
+    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+    const verifier = new IdentityVerifier({
+      policies: policyIndex.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: providerFetch([github]).fetch,
+    });
+    const claims = (refProtected: string | null): Record<string, string> => ({
+      sub: 'repo:Kilo-Org@201822503/bouncer@1395255492:environment:production',
+      repository: 'Kilo-Org/bouncer',
+      repository_id: '1395255492',
+      repository_owner_id: '201822503',
+      environment: 'production',
+      ref: 'refs/heads/main',
+      ...(refProtected === null ? {} : { ref_protected: refProtected }),
+      event_name: 'push',
+      job_workflow_ref: WORKFLOW,
+      workflow_ref: WORKFLOW,
+      run_id: '4242',
+    });
+
+    expect(await verifier.verify(await signToken(github, claims('true')))).toMatchObject({
+      status: 'verified',
+      workload: 'ci-deploy-bouncer',
+    });
+    for (const refProtected of ['false', null]) {
+      expect(await verifier.verify(await signToken(github, claims(refProtected)))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: 'ci-deploy-bouncer' },
+      });
+    }
+  });
+
   const STS_ISSUER = 'https://sts.test';
   const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
   const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';

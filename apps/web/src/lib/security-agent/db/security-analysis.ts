@@ -7,7 +7,6 @@ import {
   security_findings,
   security_analysis_queue,
   security_analysis_owner_state,
-  type SecurityFinding,
 } from '@kilocode/db/schema';
 import {
   SecurityAuditLogAction,
@@ -15,16 +14,19 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { getSecuritySeverityThresholdRank } from '@kilocode/worker-utils/security-severity';
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
   AutoAnalysisMinSeverity,
-  SecuritySeverity,
   SecurityReviewOwner,
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
@@ -49,48 +51,38 @@ function toOwner(owner: SecurityReviewOwner): Owner {
   throw new Error('Invalid owner: must have either organizationId or userId');
 }
 
-function toAuditOwner(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security finding has no audit owner');
-}
+type TerminalAnalysisFinding = SecurityFindingAuditEventFinding & {
+  analysis_completed_at: string | null;
+};
 
-function ownerAuditKeyPart(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): string {
-  if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security finding has no audit owner');
-}
+const terminalAuditFindingColumns = {
+  id: security_findings.id,
+  owned_by_user_id: security_findings.owned_by_user_id,
+  owned_by_organization_id: security_findings.owned_by_organization_id,
+  repo_full_name: security_findings.repo_full_name,
+  source: security_findings.source,
+  source_id: security_findings.source_id,
+  severity: security_findings.severity,
+  ghsa_id: security_findings.ghsa_id,
+  cve_id: security_findings.cve_id,
+  package_name: security_findings.package_name,
+  package_ecosystem: security_findings.package_ecosystem,
+  patched_version: security_findings.patched_version,
+  manifest_path: security_findings.manifest_path,
+  title: security_findings.title,
+  status: security_findings.status,
+  fixed_at: security_findings.fixed_at,
+  sla_due_at: security_findings.sla_due_at,
+  dependabot_html_url: security_findings.dependabot_html_url,
+  cwe_ids: security_findings.cwe_ids,
+  cvss_score: security_findings.cvss_score,
+  session_id: security_findings.session_id,
+  first_detected_at: security_findings.first_detected_at,
+  analysis_completed_at: security_findings.analysis_completed_at,
+} satisfies Record<keyof TerminalAnalysisFinding, AnyPgColumn>;
 
-function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
+function toAuditFinding(finding: TerminalAnalysisFinding): SecurityFindingAuditEventFinding {
   return finding;
-}
-
-const severityRankBySeverity = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-} satisfies Record<SecuritySeverity, number>;
-
-function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
-  switch (minSeverity) {
-    case 'critical':
-      return severityRankBySeverity.critical;
-    case 'high':
-      return severityRankBySeverity.high;
-    case 'medium':
-      return severityRankBySeverity.medium;
-    case 'all':
-      return severityRankBySeverity.low;
-  }
 }
 
 /**
@@ -175,7 +167,7 @@ function analysisStatusUpdatePredicate(findingId: string) {
     eq(security_findings.id, findingId),
     or(
       isNull(security_findings.ignored_reason),
-      not(like(security_findings.ignored_reason, 'superseded:%'))
+      not(like(security_findings.ignored_reason, SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN))
     )
   );
 }
@@ -191,7 +183,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 ): Promise<Array<{ id: string }>> {
   return db.transaction(async tx => {
     const [previousFinding] = await tx
-      .select()
+      .select({ analysis_status: security_findings.analysis_status })
       .from(security_findings)
       .where(analysisStatusUpdatePredicate(findingId))
       .limit(1);
@@ -202,7 +194,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
       .update(security_findings)
       .set(updateData)
       .where(analysisStatusUpdatePredicate(findingId))
-      .returning();
+      .returning(terminalAuditFindingColumns);
 
     if (!updatedFinding) return [];
 
@@ -220,8 +212,8 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 async function insertAnalysisAuditEvent(
   db: Parameters<typeof insertSecurityFindingAuditEvent>[0],
   params: {
-    previousFinding: SecurityFinding;
-    updatedFinding: SecurityFinding;
+    previousFinding: { analysis_status: string | null };
+    updatedFinding: TerminalAnalysisFinding;
     status: 'completed' | 'failed';
     analysis?: SecurityFindingAnalysis;
   }
@@ -239,13 +231,13 @@ async function insertAnalysisAuditEvent(
   const suggestedAction = sandbox?.suggestedAction ?? triage?.suggestedAction;
 
   await insertSecurityFindingAuditEvent(db, {
-    owner: toAuditOwner(updatedFinding),
+    owner: toSecurityFindingAuditOwner(updatedFinding),
     finding: toAuditFinding(updatedFinding),
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
     action,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(updatedFinding),
+      securityFindingAuditOwnerKeyPart(updatedFinding),
       updatedFinding.id,
       action,
       correlationId,
@@ -700,7 +692,7 @@ export async function enqueueBacklogFindings(params: {
   admittedConfigRevision: number;
 }): Promise<number> {
   const ownerConverted = toOwner(params.owner);
-  const maxRank = minSeverityToMaxRank(params.autoAnalysisMinSeverity);
+  const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
 
   const ownerCondition =
     ownerConverted.type === 'org'

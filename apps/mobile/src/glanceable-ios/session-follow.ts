@@ -1,3 +1,4 @@
+import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
   type SessionLiveActivityContentState,
@@ -65,8 +66,7 @@ export type SessionFollowContext = { userId: string; organizationId: string | nu
 
 export type FollowResult = 'started' | 'followed' | 'refused';
 
-/** A finished card stays on the Lock Screen this long (spec "Ending" rule 1). */
-export const SESSION_FINISHED_DISMISS_MS = 15 * 60 * 1000;
+export const SESSION_FINISHED_DISMISS_MS = SESSION_CARD_FINISHED_DISMISS_MS;
 
 /** The visible card of each followed session. */
 const cards = new Map<string, SessionActivity>();

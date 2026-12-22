@@ -3,8 +3,12 @@
  * Appends model + token count info to the review summary posted on GitHub/GitLab.
  */
 
-const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
-const REVIEW_GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+import {
+  REVIEW_GUIDANCE_FOOTER_MARKER,
+  USAGE_FOOTER_MARKER,
+} from '@kilocode/app-shared/code-review';
+
+const WHITESPACE_REGEX = /\s/;
 
 type UsageFooterData = {
   model: string;
@@ -89,7 +93,7 @@ export function appendReviewSummaryFooter(
 }
 
 export function stripReviewSummaryFooter(existingBody: string): string {
-  const markers = [USAGE_FOOTER_MARKER, REVIEW_GUIDANCE_FOOTER_MARKER];
+  const markers = [USAGE_FOOTER_MARKER, REVIEW_GUIDANCE_FOOTER_MARKER] as const;
   const markerIdx = Math.max(...markers.map(marker => existingBody.lastIndexOf(marker)));
 
   if (markerIdx === -1) {
@@ -120,7 +124,12 @@ export function appendUsageFooter(
 }
 
 function findBackendFooterStart(body: string, markerIdx: number): number | null {
-  const beforeMarker = body.substring(0, markerIdx);
+  const trimmedBody = body.trimEnd();
+  if (trimmedBody.length - markerIdx > 2_000) {
+    return null;
+  }
+
+  const beforeMarker = trimmedBody.substring(0, markerIdx);
   const horizontalRuleMatches = Array.from(beforeMarker.matchAll(/^[ \t]*---[ \t]*$/gm));
 
   for (const horizontalRuleMatch of horizontalRuleMatches.reverse()) {
@@ -130,14 +139,22 @@ function findBackendFooterStart(body: string, markerIdx: number): number | null 
     }
 
     let footerContentStart = horizontalRuleIdx + horizontalRuleMatch[0].length;
-    if (body[footerContentStart] === '\n') {
+    if (trimmedBody[footerContentStart] === '\n') {
       footerContentStart += 1;
     }
 
-    const footerContent = body.substring(footerContentStart).trim();
-    if (footerContent.length > 2_000) {
-      continue;
+    while (
+      footerContentStart < trimmedBody.length &&
+      WHITESPACE_REGEX.test(trimmedBody.charAt(footerContentStart))
+    ) {
+      footerContentStart += 1;
     }
+
+    if (trimmedBody.length - footerContentStart > 2_000) {
+      break;
+    }
+
+    const footerContent = trimmedBody.substring(footerContentStart);
     if (
       !footerContent.includes(USAGE_FOOTER_MARKER) &&
       !footerContent.includes(REVIEW_GUIDANCE_FOOTER_MARKER)

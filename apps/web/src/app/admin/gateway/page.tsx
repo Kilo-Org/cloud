@@ -18,11 +18,13 @@ import { ByokOnlyProvidersContent } from '@/app/admin/gateway/ByokOnlyProvidersC
 import { CustomPricingContent } from '@/app/admin/gateway/CustomPricingContent';
 import { OrganizationFeaturesContent } from '@/app/admin/gateway/OrganizationFeaturesContent';
 import { AnthropicUserProfilesContent } from '@/app/admin/gateway/AnthropicUserProfilesContent';
+import { ClaudeBillingContent } from '@/app/admin/gateway/ClaudeBillingContent';
 import ApiRequestLogPage from '@/app/admin/api-request-log/page';
 import { ProviderMetadataContent } from '@/app/admin/gateway/ProviderMetadataContent';
 import RequestLoggingOptInsContent from '@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent';
 import { EnkryptCallsContent } from '@/app/admin/gateway/EnkryptCallsContent';
 import { EnkryptLimitsContent } from '@/app/admin/gateway/EnkryptLimitsContent';
+import { UsageBackfillContent } from '@/app/admin/gateway/UsageBackfillContent';
 
 type GatewayTab = {
   value: string;
@@ -123,6 +125,11 @@ const GROUPS: readonly GatewayGroup[] = [
         label: 'Anthropic profiles',
         content: () => <AnthropicUserProfilesContent />,
       },
+      {
+        value: 'claude-billing',
+        label: 'Claude billing',
+        content: () => <ClaudeBillingContent />,
+      },
     ],
   },
   {
@@ -146,6 +153,11 @@ const GROUPS: readonly GatewayGroup[] = [
         value: 'provider-metadata',
         label: 'Provider metadata',
         content: () => <ProviderMetadataContent />,
+      },
+      {
+        value: 'usage-backfill',
+        label: 'Usage backfill',
+        content: () => <UsageBackfillContent />,
       },
       {
         value: 'enkrypt-calls',

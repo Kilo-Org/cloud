@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const mockCaptureMessage = jest.fn();
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -63,6 +65,7 @@ import {
 } from './code-reviews';
 
 const REPO = `test-org/session-continuation-${Date.now()}`;
+const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 
 describe('review identity', () => {
   let firstUser: User;
@@ -215,7 +218,7 @@ describe('review identity', () => {
         prAuthor: 'octocat',
         baseRef: 'main',
         headRef: 'feature/shared',
-        headSha: 'shared-head-sha',
+        headSha: sha('shared-head-sha'),
         platform: 'github',
       });
       createdReviewIds.push(id);
@@ -242,7 +245,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/idempotent-integration-conflict',
-      headSha: 'idempotent-integration-conflict-head-sha',
+      headSha: sha('idempotent-integration-conflict-head-sha'),
       platform: 'github',
     });
     createdReviewIds.push(existingReviewId);
@@ -266,7 +269,7 @@ describe('review identity', () => {
           prAuthor: 'octocat',
           baseRef: 'main',
           headRef: 'feature/idempotent-integration-conflict',
-          headSha: 'idempotent-integration-conflict-head-sha',
+          headSha: sha('idempotent-integration-conflict-head-sha'),
           platform: 'github',
         }
       )
@@ -277,7 +280,7 @@ describe('review identity', () => {
 
   it('resolves two concurrent creates at the same head SHA to one review', async () => {
     const repoFullName = `${REPO}-concurrent-idempotent-create`;
-    const headSha = 'concurrent-idempotent-create-head-sha';
+    const headSha = sha('concurrent-idempotent-create-head-sha');
     const owner = { type: 'user' as const, id: firstUser.id, userId: firstUser.id };
     const scope = {
       owner,
@@ -377,16 +380,16 @@ describe('review identity', () => {
       triggerSource: 'webhook' as const,
     });
 
-    const firstReviewId = await createCodeReview(params('head-a'));
+    const firstReviewId = await createCodeReview(params(sha('head-a')));
     createdReviewIds.push(firstReviewId);
 
-    await expect(createCodeReviewIfAbsent(scope, params('head-b'))).rejects.toBeInstanceOf(
+    await expect(createCodeReviewIfAbsent(scope, params(sha('head-b')))).rejects.toBeInstanceOf(
       CodeReviewActivePublisherConflictError
     );
 
     const retried = await supersedeActivePublisherAndCreateReview({
       scope,
-      params: params('head-b'),
+      params: params(sha('head-b')),
       blockerId: firstReviewId,
     });
     expect(retried.kind).toBe('created');
@@ -408,7 +411,7 @@ describe('review identity', () => {
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, retried.reviewId));
     expect(secondRow?.status).toBe('pending');
-    expect(await findActiveReviewsForPR(scope, 'head-a')).toEqual([retried.reviewId]);
+    expect(await findActiveReviewsForPR(scope, sha('head-a'))).toEqual([retried.reviewId]);
   });
 
   it('keeps retry contention typed when the observed blocker no longer matches', async () => {
@@ -436,13 +439,13 @@ describe('review identity', () => {
       triggerSource: 'webhook' as const,
     });
 
-    const blockerReviewId = await createCodeReview(params('head-a'));
+    const blockerReviewId = await createCodeReview(params(sha('head-a')));
     createdReviewIds.push(blockerReviewId);
 
     await expect(
       supersedeActivePublisherAndCreateReview({
         scope,
-        params: params('head-b'),
+        params: params(sha('head-b')),
         // The observed blocker was not this row, so the cancellation matches
         // nothing and the retry hits the surviving active publisher.
         blockerId: crypto.randomUUID(),
@@ -458,7 +461,7 @@ describe('review identity', () => {
 
   it('resolves the conflict winner only within the requesting review scope', async () => {
     const repoFullName = `${REPO}-scope-mismatch-conflict`;
-    const headSha = 'scope-mismatch-conflict-head-sha';
+    const headSha = sha('scope-mismatch-conflict-head-sha');
     const [existingRow] = await db
       .insert(cloud_agent_code_reviews)
       .values({
@@ -516,7 +519,7 @@ describe('review identity', () => {
 
   it('reuses the same-owner manual provider review at the same head SHA', async () => {
     const repoFullName = `${REPO}-manual-provider-conflict`;
-    const headSha = 'manual-provider-conflict-head-sha';
+    const headSha = sha('manual-provider-conflict-head-sha');
     const manualConfig: ManualCodeReviewConfig = {
       agentConfig: {
         review_style: 'balanced',
@@ -586,7 +589,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/organization-duplicate',
-      headSha: 'organization-duplicate-head-sha',
+      headSha: sha('organization-duplicate-head-sha'),
       platform: 'github' as const,
     };
     const reviewId = await createCodeReview(params);
@@ -606,7 +609,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/cross-integration-duplicate',
-      headSha: 'cross-integration-duplicate-head-sha',
+      headSha: sha('cross-integration-duplicate-head-sha'),
       platform: 'github' as const,
     };
     const reviewId = await createCodeReview(params);
@@ -627,7 +630,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-cross-integration-duplicate`,
         prNumber: 23,
       },
-      'cross-integration-duplicate-head-sha'
+      sha('cross-integration-duplicate-head-sha')
     );
 
     expect(matchingReview?.id).toBe(reviewId);
@@ -644,7 +647,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/covering-heads',
-      headSha: 'covering-heads-content-sha',
+      headSha: sha('covering-heads-content-sha'),
       platform: 'github' as const,
     };
     const reviewId = await createCodeReview(params);
@@ -660,21 +663,24 @@ describe('review identity', () => {
 
     // A head it holds covers it only while the review can still stand for the content.
     expect(
-      await findReviewCoveringHeads(scope, ['other-head-sha', 'covering-heads-content-sha'])
+      await findReviewCoveringHeads(scope, [
+        sha('other-head-sha'),
+        sha('covering-heads-content-sha'),
+      ])
     ).toEqual({
       checkRunId: null,
-      headSha: 'covering-heads-content-sha',
+      headSha: sha('covering-heads-content-sha'),
       id: reviewId,
       status: 'pending',
     });
 
     await updateCodeReviewStatus(reviewId, 'cancelled');
 
-    expect(await findReviewCoveringHeads(scope, ['covering-heads-content-sha'])).toBeNull();
+    expect(await findReviewCoveringHeads(scope, [sha('covering-heads-content-sha')])).toBeNull();
     expect(
       await findReviewCoveringHeads(
         { ...scope, platformIntegrationId: alternateFirstUserIntegrationId },
-        ['covering-heads-content-sha']
+        [sha('covering-heads-content-sha')]
       )
     ).toBeNull();
     expect(await findReviewCoveringHeads(scope, [])).toBeNull();
@@ -690,7 +696,7 @@ describe('review identity', () => {
       prAuthor: 'gitlab-user',
       baseRef: 'main',
       headRef: 'feature/gitlab-instance-scope',
-      headSha: 'gitlab-instance-scope-head-sha',
+      headSha: sha('gitlab-instance-scope-head-sha'),
       platform: 'gitlab' as const,
       platformProjectId: 501,
     };
@@ -728,7 +734,7 @@ describe('review identity', () => {
     const insert = (
       providerRepositoryId?: string,
       gitLabInstanceUrl: string | null = 'https://gitlab-a.example.com',
-      headSha = 'shared-head'
+      headSha = sha('shared-head')
     ) =>
       createCodeReview({
         ...scope,
@@ -749,7 +755,7 @@ describe('review identity', () => {
     });
 
     const legacy = { ...scope, providerRepositoryId: null };
-    expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([legacyId]);
+    expect(await findActiveReviewsForPR(legacy, sha('other-head'))).toEqual([legacyId]);
     await expect(
       createVerifiedGitLabWebhookReview({
         ...scope,
@@ -761,10 +767,10 @@ describe('review identity', () => {
         prAuthor: 'gitlab-user',
         baseRef: 'main',
         headRef: 'feature',
-        headSha: 'verified-head',
+        headSha: sha('verified-head'),
       })
     ).rejects.toMatchObject({ cause: { constraint: 'UQ_code_reviews_active_publisher_instance' } });
-    expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([legacyId]);
+    expect(await findActiveReviewsForPR(legacy, sha('other-head'))).toEqual([legacyId]);
     const { reviewId: firstId, cancelled } = await createVerifiedGitLabWebhookReview({
       ...scope,
       providerRepositoryId: firstIdentity,
@@ -775,7 +781,7 @@ describe('review identity', () => {
       prAuthor: 'gitlab-user',
       baseRef: 'main',
       headRef: 'feature',
-      headSha: 'verified-head',
+      headSha: sha('verified-head'),
     });
     expect(cancelled.map(row => row.id)).toEqual([legacyId]);
     const [legacyLedger] = await db
@@ -784,16 +790,22 @@ describe('review identity', () => {
       .where(eq(operation_ledgers.operation_key, `review:${legacyId}`));
     expect(legacyLedger?.status).toBe('superseded');
     createdReviewIds.push(firstId);
-    expect(await cancelSupersededReviewsForPR(legacy, 'other-head')).toEqual([]);
+    expect(await cancelSupersededReviewsForPR(legacy, sha('other-head'))).toEqual([]);
     const secondId = await insert(secondIdentity, 'https://gitlab-b.example.com');
     createdReviewIds.push(secondId);
     expect(
-      await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'verified-head')
+      await findExistingReview(
+        { ...scope, providerRepositoryId: firstIdentity },
+        sha('verified-head')
+      )
     ).toMatchObject({ id: firstId, status: 'pending' });
     expect(
-      await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')
+      await findExistingReview(
+        { ...scope, providerRepositoryId: secondIdentity },
+        sha('shared-head')
+      )
     ).toMatchObject({ id: secondId, status: 'pending' });
-    const historicalId = await insert(undefined, null, 'historical-head');
+    const historicalId = await insert(undefined, null, sha('historical-head'));
     createdReviewIds.push(historicalId);
     await updateCodeReviewStatus(historicalId, 'failed');
     await expect(resetCodeReviewForRetry(historicalId)).resolves.toEqual({
@@ -814,7 +826,7 @@ describe('review identity', () => {
       prAuthor: 'bitbucket-user',
       baseRef: 'main',
       headRef: 'feature/bitbucket',
-      headSha: 'bitbucket-head-sha',
+      headSha: sha('bitbucket-head-sha'),
       platform: 'bitbucket',
       providerRepositoryId,
     });
@@ -849,7 +861,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/exact-duplicate',
-      headSha: 'exact-duplicate-head-sha',
+      headSha: sha('exact-duplicate-head-sha'),
       platform: 'github',
     });
     createdReviewIds.push(firstReviewId);
@@ -861,7 +873,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-exact-duplicate`,
         prNumber: 18,
       },
-      'exact-duplicate-head-sha'
+      sha('exact-duplicate-head-sha')
     );
     const otherOwnerReview = await findExistingReview(
       {
@@ -870,7 +882,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-exact-duplicate`,
         prNumber: 18,
       },
-      'exact-duplicate-head-sha'
+      sha('exact-duplicate-head-sha')
     );
 
     expect(matchingReview?.id).toBe(firstReviewId);
@@ -902,14 +914,14 @@ describe('review identity', () => {
     const matchingReviewId = await createActiveReview(
       firstUser,
       firstIntegrationId,
-      'active-scope-old-head'
+      sha('active-scope-old-head')
     );
     const alternateIntegrationReviewId = await createActiveReview(
       firstUser,
       alternateFirstUserIntegrationId,
-      'active-scope-other-integration-head'
+      sha('active-scope-other-integration-head')
     );
-    await createActiveReview(secondUser, secondIntegrationId, 'active-scope-other-owner-head');
+    await createActiveReview(secondUser, secondIntegrationId, sha('active-scope-other-owner-head'));
 
     const activeReviewIds = await findActiveReviewsForPR(
       {
@@ -918,7 +930,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-active-scope`,
         prNumber: 20,
       },
-      'active-scope-new-head'
+      sha('active-scope-new-head')
     );
 
     expect(activeReviewIds).toHaveLength(2);
@@ -947,15 +959,15 @@ describe('review identity', () => {
     };
 
     const pendingReviewId = await createActiveReview(
-      'active-priority-pending-head',
+      sha('active-priority-pending-head'),
       firstIntegrationId
     );
     const queuedReviewId = await createActiveReview(
-      'active-priority-queued-head',
+      sha('active-priority-queued-head'),
       alternateFirstUserIntegrationId
     );
     const runningReviewId = await createActiveReview(
-      'active-priority-running-head',
+      sha('active-priority-running-head'),
       secondIntegrationId
     );
     await updateCodeReviewStatus(queuedReviewId, 'queued');
@@ -968,7 +980,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-active-priority`,
         prNumber: 25,
       },
-      'active-priority-new-head'
+      sha('active-priority-new-head')
     );
 
     expect(activeReviewIds).toEqual([runningReviewId, queuedReviewId, pendingReviewId]);
@@ -1002,19 +1014,19 @@ describe('review identity', () => {
       firstUser,
       firstIntegrationId,
       'agent_matching_previous',
-      'previous-scope-old-head'
+      sha('previous-scope-old-head')
     );
     await createCompletedReview(
       firstUser,
       alternateFirstUserIntegrationId,
       'agent_alternate_integration_previous',
-      'previous-scope-alternate-integration-head'
+      sha('previous-scope-alternate-integration-head')
     );
     await createCompletedReview(
       secondUser,
       secondIntegrationId,
       'agent_other_owner_previous',
-      'previous-scope-other-owner-head'
+      sha('previous-scope-other-owner-head')
     );
 
     const previousReview = await findPreviousCompletedReview(
@@ -1025,11 +1037,11 @@ describe('review identity', () => {
         prNumber: 21,
         platformIntegrationId: firstIntegrationId,
       },
-      'previous-scope-current-head'
+      sha('previous-scope-current-head')
     );
 
     expect(previousReview).toEqual({
-      head_sha: 'previous-scope-old-head',
+      head_sha: sha('previous-scope-old-head'),
       session_id: 'agent_matching_previous',
     });
   });
@@ -1059,17 +1071,17 @@ describe('review identity', () => {
     const matchingReviewId = await createActiveReview(
       firstUser,
       firstIntegrationId,
-      'owner-supersession-old-head'
+      sha('owner-supersession-old-head')
     );
     const alternateIntegrationReviewId = await createActiveReview(
       firstUser,
       alternateFirstUserIntegrationId,
-      'owner-supersession-other-integration-head'
+      sha('owner-supersession-other-integration-head')
     );
     const otherOwnerReviewId = await createActiveReview(
       secondUser,
       secondIntegrationId,
-      'owner-supersession-other-owner-head'
+      sha('owner-supersession-other-owner-head')
     );
 
     const cancelled = await cancelSupersededReviewsForPR(
@@ -1079,7 +1091,7 @@ describe('review identity', () => {
         repoFullName: `${REPO}-owner-supersession`,
         prNumber: 19,
       },
-      'owner-supersession-new-head'
+      sha('owner-supersession-new-head')
     );
 
     const [otherOwnerReview] = await db
@@ -1131,7 +1143,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/lifecycle-disable',
-      headSha: 'bitbucket-lifecycle-disable',
+      headSha: sha('bitbucket-lifecycle-disable'),
       platform: 'bitbucket',
     });
     createdReviewIds.push(reviewId);
@@ -1201,7 +1213,7 @@ describe('review identity', () => {
         prAuthor: 'octocat',
         baseRef: 'main',
         headRef: `feature/integration-disconnect-${prNumber}`,
-        headSha: `integration-disconnect-${prNumber}`,
+        headSha: sha(`integration-disconnect-${prNumber}`),
         platform: 'github',
       });
       createdReviewIds.push(id);
@@ -1289,7 +1301,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/integration-disconnect-reservation',
-      headSha: 'integration-disconnect-reservation',
+      headSha: sha('integration-disconnect-reservation'),
       platform: 'github',
     });
     createdReviewIds.push(reviewId);
@@ -1327,7 +1339,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/user-integration-disconnect',
-      headSha: 'user-integration-disconnect',
+      headSha: sha('user-integration-disconnect'),
       platform: 'github',
     });
     createdReviewIds.push(reviewId);
@@ -1357,7 +1369,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-user-cancel-settle',
-      headSha: 'ledger-user-cancel-settle-head-sha',
+      headSha: sha('ledger-user-cancel-settle-head-sha'),
       platform: 'github',
       triggerSource: 'manual',
     });
@@ -1390,7 +1402,7 @@ describe('review identity', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-admit',
-      headSha: 'ledger-admit-head-sha',
+      headSha: sha('ledger-admit-head-sha'),
       platform: 'github',
       triggerSource: 'webhook',
     });
@@ -1433,7 +1445,7 @@ describe('review identity', () => {
           prAuthor: 'octocat',
           baseRef: 'main',
           headRef: 'feature/ledger-transaction-no-admit',
-          headSha: 'ledger-transaction-no-admit-head-sha',
+          headSha: sha('ledger-transaction-no-admit-head-sha'),
           platform: 'github',
           triggerSource: 'webhook',
         }
@@ -1579,11 +1591,11 @@ describe('cancelSupersededReviewsForPR', () => {
 
   it('cancels active rows only for the scoped integration and leaves other integrations alone', async () => {
     const pendingId = await createReview({
-      headSha: 'sha-pending',
+      headSha: sha('sha-pending'),
       platformIntegrationId: githubIntegrationId,
     });
     const otherIntegrationId = await createReview({
-      headSha: 'sha-other-integration',
+      headSha: sha('sha-other-integration'),
       platformIntegrationId: secondGithubIntegrationId,
     });
     const pendingAttempt = await createCodeReviewAttempt({
@@ -1599,7 +1611,7 @@ describe('cancelSupersededReviewsForPR', () => {
         prNumber: 42,
         platformIntegrationId: githubIntegrationId,
       },
-      'sha-latest'
+      sha('sha-latest')
     );
 
     expect(cancelled).toHaveLength(1);
@@ -1607,7 +1619,7 @@ describe('cancelSupersededReviewsForPR', () => {
       expect.objectContaining({
         id: pendingId,
         prevStatus: 'pending',
-        headSha: 'sha-pending',
+        headSha: sha('sha-pending'),
         latestActiveAttemptId: pendingAttempt.id,
       })
     );
@@ -1666,21 +1678,24 @@ describe('cancelSupersededReviewsForPR', () => {
 
   it('cancels only named active review IDs', async () => {
     const keptId = await createReview({
-      headSha: 'sha-id-cancel-kept',
+      headSha: sha('sha-id-cancel-kept'),
       prNumber: 44,
       platformIntegrationId: githubIntegrationId,
     });
     const queuedDuplicateId = await createReview({
-      headSha: 'sha-id-cancel-queued',
+      headSha: sha('sha-id-cancel-queued'),
       prNumber: 44,
       platformIntegrationId: secondGithubIntegrationId,
     });
     const runningDuplicateId = await createReview({
-      headSha: 'sha-id-cancel-running',
+      headSha: sha('sha-id-cancel-running'),
       prNumber: 44,
       platformIntegrationId: thirdGithubIntegrationId,
     });
-    const unrelatedId = await createReview({ headSha: 'sha-id-cancel-unrelated', prNumber: 45 });
+    const unrelatedId = await createReview({
+      headSha: sha('sha-id-cancel-unrelated'),
+      prNumber: 45,
+    });
     const queuedAttempt = await createCodeReviewAttempt({
       codeReviewId: queuedDuplicateId,
       status: 'queued',
@@ -1767,33 +1782,33 @@ describe('cancelSupersededReviewsForPR', () => {
 
   it('ignores same-sha, different repo or pr, and already-terminal rows; second call is idempotent', async () => {
     const sameShaId = await createReview({
-      headSha: 'sha-keep',
+      headSha: sha('sha-keep'),
       platformIntegrationId: githubIntegrationId,
     });
-    const otherPrId = await createReview({ headSha: 'sha-other-pr', prNumber: 43 });
+    const otherPrId = await createReview({ headSha: sha('sha-other-pr'), prNumber: 43 });
     const otherRepoId = await createReview({
-      headSha: 'sha-other-repo',
+      headSha: sha('sha-other-repo'),
       repoFullName: `${repo}-other`,
     });
     const terminalCompletedId = await createReview({
-      headSha: 'sha-completed',
+      headSha: sha('sha-completed'),
       platformIntegrationId: secondGithubIntegrationId,
     });
     await updateCodeReviewStatus(terminalCompletedId, 'completed');
     const terminalFailedId = await createReview({
-      headSha: 'sha-failed',
+      headSha: sha('sha-failed'),
       platformIntegrationId: secondGithubIntegrationId,
     });
     await updateCodeReviewStatus(terminalFailedId, 'failed', {
       errorMessage: 'failed before cancel',
     });
     const otherPlatformId = await createReview({
-      headSha: 'sha-gitlab',
+      headSha: sha('sha-gitlab'),
       platform: 'gitlab',
       platformProjectId: 999,
     });
     const targetId = await createReview({
-      headSha: 'sha-target',
+      headSha: sha('sha-target'),
       platformIntegrationId: thirdGithubIntegrationId,
     });
 
@@ -1803,19 +1818,19 @@ describe('cancelSupersededReviewsForPR', () => {
       repoFullName: repo,
       prNumber: 42,
     };
-    const cancelled = await cancelSupersededReviewsForPR(reviewScope, 'sha-keep');
+    const cancelled = await cancelSupersededReviewsForPR(reviewScope, sha('sha-keep'));
     expect(cancelled).toHaveLength(1);
     expect(cancelled[0]).toEqual(
       expect.objectContaining({
         id: targetId,
         prevStatus: 'pending',
-        headSha: 'sha-target',
+        headSha: sha('sha-target'),
         platform: 'github',
         platformIntegrationId: thirdGithubIntegrationId,
       })
     );
 
-    const cancelledAgain = await cancelSupersededReviewsForPR(reviewScope, 'sha-keep');
+    const cancelledAgain = await cancelSupersededReviewsForPR(reviewScope, sha('sha-keep'));
     expect(cancelledAgain).toEqual([]);
 
     const rows = await db
@@ -1853,7 +1868,7 @@ describe('cancelSupersededReviewsForPR', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/ledger-superseded-settle',
-      headSha: 'sha-ledger-superseded-settle',
+      headSha: sha('sha-ledger-superseded-settle'),
       platform: 'github',
       triggerSource: 'webhook',
     });
@@ -1867,7 +1882,7 @@ describe('cancelSupersededReviewsForPR', () => {
         prNumber: 46,
         platformIntegrationId: githubIntegrationId,
       },
-      'sha-ledger-superseded-settle-new'
+      sha('sha-ledger-superseded-settle-new')
     );
 
     expect(cancelled.map(row => row.id)).toEqual([reviewId]);
@@ -1882,7 +1897,7 @@ describe('cancelSupersededReviewsForPR', () => {
 
   it('keeps a dispatch reservation while superseding for a new push', async () => {
     const reviewId = await createReview({
-      headSha: 'sha-superseded-reservation',
+      headSha: sha('sha-superseded-reservation'),
       prNumber: 47,
       platformIntegrationId: githubIntegrationId,
     });
@@ -1902,7 +1917,7 @@ describe('cancelSupersededReviewsForPR', () => {
         prNumber: 47,
         platformIntegrationId: githubIntegrationId,
       },
-      'sha-superseded-reservation-new'
+      sha('sha-superseded-reservation-new')
     );
 
     expect(cancelled.map(row => row.id)).toEqual([reviewId]);
@@ -2089,73 +2104,73 @@ describe('findPreviousCompletedReview', () => {
   }
 
   it('returns null when no previous completed review exists', async () => {
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'abc123');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('abc123'));
     expect(result).toBeNull();
   });
 
   it('returns head_sha and session_id: null for a completed review without session', async () => {
-    const id = await createReview('sha-no-session');
+    const id = await createReview(sha('sha-no-session'));
     await updateCodeReviewStatus(id, 'completed');
 
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('other-sha'));
     expect(result).not.toBeNull();
-    expect(result!.head_sha).toBe('sha-no-session');
+    expect(result!.head_sha).toBe(sha('sha-no-session'));
     expect(result!.session_id).toBeNull();
   });
 
   it('returns head_sha and session_id for a completed review with session', async () => {
-    const id = await createReview('sha-with-session');
+    const id = await createReview(sha('sha-with-session'));
     await updateCodeReviewStatus(id, 'completed', {
       sessionId: 'agent_test123',
     });
 
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('other-sha'));
     expect(result).not.toBeNull();
-    expect(result!.head_sha).toBe('sha-with-session');
+    expect(result!.head_sha).toBe(sha('sha-with-session'));
     expect(result!.session_id).toBe('agent_test123');
   });
 
   it('excludes the current SHA', async () => {
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'sha-with-session');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('sha-with-session'));
     // Should skip "sha-with-session" and fall back to "sha-no-session"
     expect(result).not.toBeNull();
-    expect(result!.head_sha).toBe('sha-no-session');
+    expect(result!.head_sha).toBe(sha('sha-no-session'));
   });
 
   it('returns the most recent completed review', async () => {
-    const id = await createReview('sha-newer');
+    const id = await createReview(sha('sha-newer'));
     await updateCodeReviewStatus(id, 'completed', {
       sessionId: 'agent_newer',
     });
 
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('other-sha'));
     expect(result).not.toBeNull();
-    expect(result!.head_sha).toBe('sha-newer');
+    expect(result!.head_sha).toBe(sha('sha-newer'));
     expect(result!.session_id).toBe('agent_newer');
   });
 
   it('ignores non-completed reviews', async () => {
-    const id = await createReview('sha-running');
+    const id = await createReview(sha('sha-running'));
     await updateCodeReviewStatus(id, 'running', {
       sessionId: 'agent_running',
     });
 
     // Should still return the most recent *completed* one
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('other-sha'));
     expect(result).not.toBeNull();
-    expect(result!.head_sha).toBe('sha-newer');
+    expect(result!.head_sha).toBe(sha('sha-newer'));
     expect(result!.session_id).toBe('agent_newer');
   });
 
   it('ensures session_id and head_sha come from the same row', async () => {
     // Create a completed review with no session (simulates v1 legacy)
-    const legacyId = await createReview('sha-legacy-newest');
+    const legacyId = await createReview(sha('sha-legacy-newest'));
     await updateCodeReviewStatus(legacyId, 'completed');
 
-    const result = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
+    const result = await findPreviousCompletedReview(githubReviewScope(), sha('other-sha'));
     expect(result).not.toBeNull();
     // The newest completed review has no session — both fields from same row
-    expect(result!.head_sha).toBe('sha-legacy-newest');
+    expect(result!.head_sha).toBe(sha('sha-legacy-newest'));
     expect(result!.session_id).toBeNull();
   });
 
@@ -2171,12 +2186,12 @@ describe('findPreviousCompletedReview', () => {
 
   it('returns each integration its own previous review session when repository and MR number match', async () => {
     const integrationAReviewId = await createGitLabReview(
-      'gitlab-integration-a-sha',
+      sha('gitlab-integration-a-sha'),
       gitLabIntegrationAId,
       501
     );
     const integrationBReviewId = await createGitLabReview(
-      'gitlab-integration-b-sha',
+      sha('gitlab-integration-b-sha'),
       gitLabIntegrationBId,
       501
     );
@@ -2188,15 +2203,21 @@ describe('findPreviousCompletedReview', () => {
     });
 
     await expect(
-      findPreviousCompletedReview(gitLabReviewScope(gitLabIntegrationAId), 'current-gitlab-sha')
+      findPreviousCompletedReview(
+        gitLabReviewScope(gitLabIntegrationAId),
+        sha('current-gitlab-sha')
+      )
     ).resolves.toEqual({
-      head_sha: 'gitlab-integration-a-sha',
+      head_sha: sha('gitlab-integration-a-sha'),
       session_id: 'agent_integration_a',
     });
     await expect(
-      findPreviousCompletedReview(gitLabReviewScope(gitLabIntegrationBId), 'current-gitlab-sha')
+      findPreviousCompletedReview(
+        gitLabReviewScope(gitLabIntegrationBId),
+        sha('current-gitlab-sha')
+      )
     ).resolves.toEqual({
-      head_sha: 'gitlab-integration-b-sha',
+      head_sha: sha('gitlab-integration-b-sha'),
       session_id: 'agent_integration_b',
     });
   });
@@ -2204,7 +2225,7 @@ describe('findPreviousCompletedReview', () => {
   it('returns null when the scoped integration has no completed review of the repository', async () => {
     const repoFullName = `${gitLabRepo}-other-integration`;
     const otherIntegrationReviewId = await createGitLabReview(
-      'gitlab-foreign-integration-sha',
+      sha('gitlab-foreign-integration-sha'),
       gitLabIntegrationBId,
       601,
       repoFullName
@@ -2215,7 +2236,7 @@ describe('findPreviousCompletedReview', () => {
 
     const result = await findPreviousCompletedReview(
       gitLabReviewScope(gitLabIntegrationAId, repoFullName),
-      'current-gitlab-sha'
+      sha('current-gitlab-sha')
     );
     expect(result).toBeNull();
   });
@@ -2226,33 +2247,35 @@ describe('findPreviousCompletedReview', () => {
         ...githubReviewScope(),
         repoFullName: gitLabRepo,
       },
-      'current-gitlab-sha'
+      sha('current-gitlab-sha')
     );
     expect(result).toBeNull();
   });
 
   it('excludes a completed manual review unless manual reviews are requested', async () => {
-    const automaticId = await createReview('sha-automatic-older');
+    const automaticId = await createReview(sha('sha-automatic-older'));
     await updateCodeReviewStatus(automaticId, 'completed');
     // Keep the two rows' created_at values distinct so the newest row wins.
     await new Promise(resolve => setTimeout(resolve, 10));
-    const manualId = await createManualReview('sha-manual-newest');
+    const manualId = await createManualReview(sha('sha-manual-newest'));
     await updateCodeReviewStatus(manualId, 'completed');
 
-    await expect(findPreviousCompletedReview(githubReviewScope(), 'other-sha')).resolves.toEqual({
-      head_sha: 'sha-automatic-older',
+    await expect(
+      findPreviousCompletedReview(githubReviewScope(), sha('other-sha'))
+    ).resolves.toEqual({
+      head_sha: sha('sha-automatic-older'),
       session_id: null,
     });
 
     await expect(
-      findPreviousCompletedReview(githubReviewScope(), 'other-sha', {
+      findPreviousCompletedReview(githubReviewScope(), sha('other-sha'), {
         includeManualReviews: true,
       })
-    ).resolves.toEqual({ head_sha: 'sha-manual-newest', session_id: null });
+    ).resolves.toEqual({ head_sha: sha('sha-manual-newest'), session_id: null });
   });
 
   it('persists terminal_reason for failed reviews', async () => {
-    const id = await createReview('sha-billing');
+    const id = await createReview(sha('sha-billing'));
     await updateCodeReviewStatus(id, 'failed', {
       errorMessage: 'Insufficient credits: add credits to continue',
       terminalReason: 'billing',
@@ -2268,7 +2291,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('creates new reviews with agent_version set to v2', async () => {
-    const id = await createReview('sha-v2-default');
+    const id = await createReview(sha('sha-v2-default'));
 
     const [review] = await db
       .select({ agentVersion: cloud_agent_code_reviews.agent_version })
@@ -2280,7 +2303,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('creates, links, lists, and updates code review attempts', async () => {
-    const reviewId = await createReview('sha-attempts');
+    const reviewId = await createReview(sha('sha-attempts'));
     const firstAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2320,7 +2343,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('updates the attempt matched by session id even when a newer attempt exists', async () => {
-    const reviewId = await createReview('sha-matched-session-attempt');
+    const reviewId = await createReview(sha('sha-matched-session-attempt'));
     const matchedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2352,7 +2375,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('updates the attempt matched by cli session id when no session id matches', async () => {
-    const reviewId = await createReview('sha-matched-cli-attempt');
+    const reviewId = await createReview(sha('sha-matched-cli-attempt'));
     const matchedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2378,7 +2401,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('returns the latest attempt unchanged when the callback session differs from it', async () => {
-    const reviewId = await createReview('sha-mismatched-session-callback');
+    const reviewId = await createReview(sha('sha-mismatched-session-callback'));
     const latestAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2401,7 +2424,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('creates an attempt when the callback session matches no existing attempt', async () => {
-    const reviewId = await createReview('sha-unmatched-callback-create');
+    const reviewId = await createReview(sha('sha-unmatched-callback-create'));
 
     const result = await updateCodeReviewAttemptForCallback({
       codeReviewId: reviewId,
@@ -2425,7 +2448,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('does not reopen a terminal attempt without session ids', async () => {
-    const reviewId = await createReview('sha-terminal-attempt');
+    const reviewId = await createReview(sha('sha-terminal-attempt'));
     const failedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'failed',
@@ -2460,7 +2483,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('keeps a cancelled attempt intact when a late completed callback names it explicitly', async () => {
-    const reviewId = await createReview('sha-late-callback-explicit');
+    const reviewId = await createReview(sha('sha-late-callback-explicit'));
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2494,7 +2517,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('keeps a cancelled attempt intact when a late completed callback matches its session', async () => {
-    const reviewId = await createReview('sha-late-callback-session');
+    const reviewId = await createReview(sha('sha-late-callback-session'));
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2527,7 +2550,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('does not reopen a cancelled attempt when a running callback matches its session', async () => {
-    const reviewId = await createReview('sha-running-callback-cancelled');
+    const reviewId = await createReview(sha('sha-running-callback-cancelled'));
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2560,7 +2583,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('creates only one infra retry attempt for the same failed attempt', async () => {
-    const reviewId = await createReview('sha-infra-retry');
+    const reviewId = await createReview(sha('sha-infra-retry'));
     await updateCodeReviewStatus(reviewId, 'running', { sessionId: 'agent_failed' });
     const failedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -2590,7 +2613,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('does not create an infra retry attempt for a superseded review', async () => {
-    const reviewId = await createReview('sha-superseded-retry');
+    const reviewId = await createReview(sha('sha-superseded-retry'));
     const failedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'failed',
@@ -2617,7 +2640,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('updates an explicit attempt id even when a newer attempt exists', async () => {
-    const reviewId = await createReview('sha-explicit-attempt');
+    const reviewId = await createReview(sha('sha-explicit-attempt'));
     const firstAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2648,7 +2671,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('leaves a terminal explicit attempt untouched and returns its stored row', async () => {
-    const reviewId = await createReview('sha-terminal-explicit-attempt');
+    const reviewId = await createReview(sha('sha-terminal-explicit-attempt'));
     const terminalAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'failed',
@@ -2678,7 +2701,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('throws for an explicit missing attempt id', async () => {
-    const reviewId = await createReview('sha-missing-explicit-attempt');
+    const reviewId = await createReview(sha('sha-missing-explicit-attempt'));
     await createCodeReviewAttempt({
       codeReviewId: reviewId,
       status: 'running',
@@ -2696,7 +2719,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('snapshots analytics enrollment once for a dispatched attempt', async () => {
-    const reviewId = await createReview('sha-analytics-snapshot');
+    const reviewId = await createReview(sha('sha-analytics-snapshot'));
     const [review] = await db
       .select()
       .from(cloud_agent_code_reviews)
@@ -2711,7 +2734,7 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('copies analytics enrollment to an infrastructure retry attempt', async () => {
-    const reviewId = await createReview('sha-analytics-retry-snapshot');
+    const reviewId = await createReview(sha('sha-analytics-retry-snapshot'));
     await updateCodeReviewStatus(reviewId, 'running');
     const failedAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -3091,13 +3114,13 @@ describe('resetCodeReviewForRetry', () => {
         platform_integration_id: integration.id,
         repo_full_name: repo,
         pr_number: 31,
-        head_sha: 'sha-active-publisher',
+        head_sha: sha('sha-active-publisher'),
       });
       const failedId = await insertReview('failed', {
         platform_integration_id: integration.id,
         repo_full_name: repo,
         pr_number: 31,
-        head_sha: 'sha-failed-publisher',
+        head_sha: sha('sha-failed-publisher'),
         terminal_reason: 'sandbox_error',
         error_message: 'Container shutdown: SIGTERM',
       });
@@ -3121,7 +3144,7 @@ describe('resetCodeReviewForRetry', () => {
 
     await updatePreviousReviewSummary(reviewId, {
       body: '## Summary\nactual\0NUL, literal \\u0000, and 😀',
-      headSha: 'previous-head-sha',
+      headSha: sha('previous-head-sha'),
       observed: true,
     });
 
@@ -3131,7 +3154,7 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.previous_summary_body).toBe(
       '## Summary\nactual\ufffdNUL, literal \\u0000, and 😀'
     );
-    expect(stored?.previous_summary_head_sha).toBe('previous-head-sha');
+    expect(stored?.previous_summary_head_sha).toBe(sha('previous-head-sha'));
     expect(stored?.previous_summary_observed).toBe(true);
 
     await updatePreviousReviewSummary(reviewId, { body: null, headSha: null, observed: false });
@@ -3241,7 +3264,7 @@ describe('recordGitLabRunningStatus', () => {
       recordGitLabRunningStatus({
         codeReviewId: 'invented-not-a-uuid',
         attemptId: inventedAttemptId,
-        sha: 'invented-sha-9c1f',
+        sha: sha('invented-sha-9c1f'),
       })
     ).rejects.toThrow();
 
@@ -3250,7 +3273,7 @@ describe('recordGitLabRunningStatus', () => {
       { level: 'error', tags: { operation: 'recordGitLabRunningStatus' } }
     );
     const serialized = JSON.stringify(mockCaptureMessage.mock.calls);
-    expect(serialized).not.toContain('invented-sha-9c1f');
+    expect(serialized).not.toContain(sha('invented-sha-9c1f'));
     expect(serialized).not.toContain('invented-not-a-uuid');
     expect(serialized).not.toContain(inventedAttemptId);
   });
@@ -3374,7 +3397,7 @@ describe('listCodeReviews narrows the list DTO', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/narrow-list',
-      headSha: 'narrow-list-head-sha',
+      headSha: sha('narrow-list-head-sha'),
       platform: 'github',
     });
     createdReviewIds.push(reviewId);
@@ -3492,7 +3515,7 @@ describe('claimCodeReviewAttemptPublicationOutcome', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/publication-outcome',
-      headSha: `publication-outcome-${Math.random()}`,
+      headSha: sha(`publication-outcome-${Math.random()}`),
       platform: 'github',
     });
     const attempt = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'queued' });
@@ -3623,7 +3646,7 @@ describe('failCodeReviewAttemptAndParentForMissingPublication', () => {
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/missing-publication',
-      headSha: `missing-publication-${Math.random()}`,
+      headSha: sha(`missing-publication-${Math.random()}`),
       platform: 'github',
     });
 

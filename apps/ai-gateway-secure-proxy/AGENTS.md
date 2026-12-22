@@ -1,9 +1,9 @@
 # ai-gateway-secure-proxy
 
 Minimal Next.js app that relays custom LLM requests from the AI gateway to an
-upstream. It deploys to the `kilocode-ai-gateway-secure-proxy` Vercel project, whose
-functions run in `sfo1` only (`vercel.json`), via the manually triggered
-`deploy-ai-gateway-secure-proxy.yml`.
+upstream. Deploy `kilocode-ai-gateway-secure-proxy` manually via
+`deploy-ai-gateway-secure-proxy.yml`. Keep `vercel.json` aligned with the
+[function regions](../../AGENTS.md#vercel-function-regions).
 
 - The STS check uses `@kilocode/verify` with `STS_SECURE_PROXY_FORWARD` from
   `@kilocode/sts-contracts` (audience `ai-gateway-secure-proxy`, scope
@@ -28,7 +28,10 @@ functions run in `sfo1` only (`vercel.json`), via the manually triggered
 - `POST /api/proxy` is the only relay route; it is API-agnostic. It reads
   `kilo_secure_proxy: { url, headers }` from the JSON body, removes it, and POSTs
   the remaining body to `url` with exactly `headers`. Incoming request headers
-  are never forwarded; response headers pass through the same allowlist as the
+  are never forwarded, except validated W3C Trace Context Level 1
+  `traceparent`/`tracestate` (shared validator in the contracts package), which
+  replaces any trace headers in `headers`; structured logs carry only the
+  32-hex trace id. Response headers pass through the same allowlist as the
   gateway's `wrapInSafeNextResponse`. Upstream redirects are not followed and
   become 502 errors.
 - The body contract lives in `@kilocode/ai-gateway-secure-proxy-contracts`,

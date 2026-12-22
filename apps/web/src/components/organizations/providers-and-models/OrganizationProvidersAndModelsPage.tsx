@@ -16,6 +16,7 @@ import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { providerLocations, sortedCountries } from './ProviderCountry';
+import { buildProviderRows } from './providerRows';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -41,7 +42,6 @@ import {
   modelTrains,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
-import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -334,7 +334,7 @@ function EnterpriseModelAccess({
       offerings.push({
         providerSlug,
         providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
+        providerIcon: provider.icon,
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
@@ -377,30 +377,10 @@ function EnterpriseModelAccess({
     [openRouterProviders]
   );
 
-  const providerRows = useMemo((): ProviderRow[] => {
-    const rows: ProviderRow[] = [];
-    for (const provider of openRouterProviders) {
-      const providerModels = provider.models.filter(m => m.endpoint);
-      if (providerModels.length === 0) {
-        continue;
-      }
-
-      rows.push({
-        providerSlug: normalizeInferenceProviderId(provider.slug),
-        providerDisplayName: provider.displayName,
-        providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
-        modelCount: providerModels.length,
-        trains: provider.dataPolicy.training,
-        retainsPrompts: provider.dataPolicy.retainsPrompts,
-        headquarters: provider.headquarters,
-        datacenters: provider.datacenters,
-        byokOnly: provider.byokOnly,
-      });
-    }
-
-    rows.sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
-    return rows;
-  }, [openRouterProviders]);
+  const providerRows = useMemo(
+    () => buildProviderRows(openRouterProviders, normalizeInferenceProviderId),
+    [openRouterProviders]
+  );
 
   const providerLocationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),
@@ -586,6 +566,7 @@ function EnterpriseModelAccess({
               organizationId={organizationId}
               canEdit={canEdit}
               settings={gatewaySettings}
+              dataCollection={settings.data_collection ?? null}
             />
           </TabsContent>
         )}

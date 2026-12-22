@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ const env = (values: Record<string, string | undefined>): Env => values as unkno
 type OperationDocument = {
   parameters?: Array<{ in: string; name: string; description?: string }>;
   security?: Array<Record<string, string[]>>;
+  requestBody?: { content?: Record<string, { schema?: Record<string, unknown> }> };
   responses: Record<string, { content?: Record<string, { schema?: Record<string, unknown> }> }>;
 };
 
@@ -121,6 +123,13 @@ describe('the cached /v1 OpenAPI document', () => {
         description: expect.stringContaining('Required for Factory workflow tokens'),
       })
     );
+  });
+
+  it('publishes the environment repository limit on the sandbox create request', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const schema = document.paths['/v1/sandboxes']?.post?.requestBody?.content?.['application/json']
+      ?.schema as { properties?: { repositories?: { maxItems?: number } } } | undefined;
+    expect(schema?.properties?.repositories?.maxItems).toBe(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

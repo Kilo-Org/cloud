@@ -95,7 +95,7 @@ jobs:
             --arg headline 'docs(kilo-app): curate the shipped changelog notes' \
             --arg path apps/mobile/CHANGELOG.md \
             --arg content "$(base64 -w0 apps/mobile/CHANGELOG.md)" \
-            '{branch: {repository: $repository, branchName: $branch},
+            '{branch: {repositoryNameWithOwner: $repository, branchName: $branch},
               expectedHeadOid: $parent,
               fileChanges: {additions: [{path: $path, contents: $content}]},
               message: {headline: $headline}}')

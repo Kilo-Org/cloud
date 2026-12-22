@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   MirrorPayloadSchema,
@@ -41,11 +43,11 @@ function positiveInteger(value: string, flag: string): number {
   return number;
 }
 
-function chatBody(testCase: ClassifierCase): ChatBody {
+export function chatBody(testCase: ClassifierCase): ChatBody {
   const { input } = testCase;
   if (!input.userPromptPrefix) throw new Error('Golden case is missing a user prompt');
   return {
-    model: 'kilo-auto/efficient',
+    model: input.requestedModel,
     stream: input.stream,
     messages: [
       ...(input.systemPromptPrefix
@@ -74,14 +76,11 @@ function chatBody(testCase: ClassifierCase): ChatBody {
   };
 }
 
-function decidePayload(
+export function decidePayload(
   body: ChatBody,
   identity: { userId: string; sessionId: string; machineId: string }
 ): MirrorPayload {
-  const input = normalizeClassifierInput('chat_completions', body, {
-    requestedModel: body.model,
-    providerHints: { provider: null, providerOptions: null },
-  });
+  const input = normalizeClassifierInput('chat_completions', body);
   if (!input) throw new Error('Could not normalize the synthetic request');
   const requiredInputModalities = detectRequiredInputModalities(body);
   const promptTokensEstimate = estimateRoutingTokens(body);
@@ -132,7 +131,7 @@ async function main(): Promise<void> {
   }
   const token = process.env.AUTO_ROUTING_DECIDE_STS_TOKEN?.trim();
   if (!token) throw new Error('AUTO_ROUTING_DECIDE_STS_TOKEN must be set');
-  const userId = values['user-id']?.trim();
+  const userId = values['user-id']?.trim() ?? '';
   if (!userId) throw new Error('--user-id is required; pass a seeded local user ID');
   const sessions = positiveInteger(values.sessions, '--sessions');
   const concurrency = positiveInteger(values.concurrency, '--concurrency');
@@ -145,7 +144,7 @@ async function main(): Promise<void> {
     (url.protocol === 'http:' || url.protocol === 'https:') &&
     (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
   if (
-    (!loopback && url.origin !== 'https://auto-routing.kiloapps.io') ||
+    (!loopback && url.origin !== AUTO_ROUTING_PRODUCTION_ORIGIN) ||
     url.username ||
     url.password ||
     url.pathname !== '/' ||
@@ -265,7 +264,9 @@ async function main(): Promise<void> {
   console.log(`Wrote replay metrics to ${values.out}`);
 }
 
-void main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : 'Replay failed');
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : 'Replay failed');
+    process.exitCode = 1;
+  });
+}

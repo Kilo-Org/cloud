@@ -43,7 +43,16 @@ describe('selectReactionPills', () => {
 
 describe('REACTION_EMOJI and reactionLabel', () => {
   it('cover all 8 REVIEW_REACTION_CONTENTS', () => {
-    expect(REVIEW_REACTION_CONTENTS).toHaveLength(8);
+    expect(REVIEW_REACTION_CONTENTS).toEqual([
+      'THUMBS_UP',
+      'THUMBS_DOWN',
+      'LAUGH',
+      'HOORAY',
+      'CONFUSED',
+      'HEART',
+      'ROCKET',
+      'EYES',
+    ]);
     for (const content of REVIEW_REACTION_CONTENTS) {
       expect(REACTION_EMOJI[content]).toBeTruthy();
       expect(typeof REACTION_EMOJI[content]).toBe('string');

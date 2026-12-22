@@ -1,12 +1,16 @@
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent } from '../audit/write';
+import { auditClientId, writeAuditEvent, writeAuditEvents, type AuditWrite } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { refreshGrants } from '../db/schema';
-import { feedEntriesOfTransaction } from '../revocation/store';
+import { KILO_MOBILE_CLIENT_CLASS, refreshGrants, revocations } from '../db/schema';
+import { StoredFeedEntryRowSchema, type FeedEntry } from '../revocation/entries';
+import { feedEntryProjection } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
@@ -19,7 +23,7 @@ import {
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
-import { endGrant } from './end';
+import { grantFeedCutoff, grantFeedExpiry } from './limits';
 import {
   noPersonalGrantSso,
   personalGrantSsoDecision,
@@ -60,8 +64,8 @@ export async function exchangeWidget(
     !parent.grantLive ||
     parent.id !== input.parentGrantId ||
     parent.clientId !== input.clientId ||
-    parent.clientId !== 'kilo-mobile' ||
-    parent.clientClass !== 'mobile' ||
+    parent.clientId !== KILO_MOBILE_CLIENT_ID ||
+    parent.clientClass !== KILO_MOBILE_CLIENT_CLASS ||
     parent.parentId !== null
   ) {
     return { outcome: 'invalid_grant' };
@@ -139,7 +143,7 @@ export async function exchangeWidget(
   }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const { scope } = input;
-  if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
+  if (scope !== KILO_API_HOME_WIDGET_SCOPE || !parent.scopes.includes(scope))
     return { outcome: 'invalid_scope' };
 
   const [quota] = await tx
@@ -164,13 +168,29 @@ export async function exchangeWidget(
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
 
-  const [replaced] = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(and(eq(refreshGrants.parentGrantId, parent.id), eq(refreshGrants.status, 'active')));
+  const { rows: replacedRows } = await tx.execute<{ id: string; feed_eligible: boolean }>(sql`
+    UPDATE ${refreshGrants}
+    SET status = 'revoked', revoked_at = now(), revoke_reason = 'replaced'
+    WHERE parent_grant_id = ${parent.id} AND status = 'active'
+    RETURNING id, idle_expires_at > ${grantFeedCutoff} AS feed_eligible
+  `);
+  const replaced = replacedRows[0];
   const clientId = await auditClientId(parent.clientId);
-  if (replaced && (await endGrant(tx, 'first_party', replaced.id, 'replaced')) !== null) {
-    await writeAuditEvent(tx, {
+  const { rows } = await tx.execute(sql`INSERT INTO ${refreshGrants} (
+    id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
+    selected_sso_connection, selected_sso_organization, selected_sso_activation
+  ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, ${KILO_MOBILE_CLIENT_CLASS},
+    ${input.widgetTokenHash}, ${parent.jkt}, ${sql.param(scopes)}::text[], ${orgId}, ${parent.idleExpiresAt},
+    ${parent.idleExpiresAt}, ${parent.id}, ${input.environment},
+    ${parent.selectedSsoConnection}, ${parent.selectedSsoOrganization},
+    ${parent.selectedSsoActivation}) RETURNING widget_revision::text AS revision`);
+  const revision: unknown = rows[0]?.revision;
+  if (typeof revision !== 'string') throw new Error('widget insert returned no revision');
+  const tokenIds = [crypto.randomUUID()];
+  const audits: AuditWrite[] = [];
+  if (replaced) {
+    audits.push({
       environment: input.environment,
       type: 'ai.kilo.uts.grant.revoked',
       classUid: 3002,
@@ -186,19 +206,7 @@ export async function exchangeWidget(
       },
     });
   }
-  const { rows } = await tx.execute(sql`INSERT INTO ${refreshGrants} (
-    id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
-    selected_sso_connection, selected_sso_organization, selected_sso_activation
-  ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, 'mobile',
-    ${input.widgetTokenHash}, ${parent.jkt}, ${sql.param(scopes)}::text[], ${orgId}, ${parent.idleExpiresAt},
-    ${parent.idleExpiresAt}, ${parent.id}, ${input.environment},
-    ${parent.selectedSsoConnection}, ${parent.selectedSsoOrganization},
-    ${parent.selectedSsoActivation}) RETURNING widget_revision::text AS revision`);
-  const revision: unknown = rows[0]?.revision;
-  if (typeof revision !== 'string') throw new Error('widget insert returned no revision');
-  const tokenIds = [crypto.randomUUID()];
-  await writeAuditEvent(tx, {
+  audits.push({
     environment: input.environment,
     type: 'ai.kilo.uts.grant.created',
     classUid: 3002,
@@ -215,11 +223,22 @@ export async function exchangeWidget(
       refreshRef: base64url(input.widgetTokenHash.subarray(0, 6)),
       tokenRefs: tokenIds,
       scopes,
-      audiences: ['kilo-api'],
+      audiences: [KILO_API_AUDIENCE],
       tokenLifetimeSeconds: [String(accessTokenLifetimeSeconds(scope))],
       org: orgId,
     },
   });
+  await writeAuditEvents(tx, audits);
+  let feedEntries: FeedEntry[] = [];
+  if (replaced?.feed_eligible) {
+    const { rows: feedRows } = await tx.execute<Record<string, unknown>>(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      VALUES ('grant', ${replaced.id}, ${grantFeedExpiry})
+      ON CONFLICT (kind, subject_id) DO NOTHING
+      RETURNING ${feedEntryProjection('revocations')}
+    `);
+    feedEntries = feedRows.map(row => StoredFeedEntryRowSchema.parse(row));
+  }
   const deadline = new Date(parent.idleExpiresAt);
   return {
     outcome: 'issued',
@@ -236,6 +255,6 @@ export async function exchangeWidget(
     refreshExpiresAt: deadline,
     grantRevision: Number(revision),
     grantExpiresAt: deadline,
-    feedEntries: replaced ? await feedEntriesOfTransaction(tx) : [],
+    feedEntries,
   };
 }

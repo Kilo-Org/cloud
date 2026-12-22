@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
   consumeGitHubConnectionOAuthState,
   createGitHubConnectionOAuthState,
 } from './connection-state';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { set: jest.fn(), getdel: jest.fn() };
+  const redisClient = { set: jest.fn(), get: jest.fn(), getdel: jest.fn() };
   return { redisClient, getRedisClient: async () => redisClient };
 });
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
@@ -14,6 +15,7 @@ const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
 );
 
 const mockedSet = jest.mocked(redisClient.set);
+const mockedGet = jest.mocked(redisClient.get);
 const mockedGetDel = jest.mocked(redisClient.getdel);
 const userId = 'oauth/github-connection-user';
 const attemptId = '00000000-0000-4000-8000-000000000001';
@@ -29,6 +31,7 @@ describe('GitHub connection OAuth state', () => {
       verifiers.set(key, value);
       return 'OK';
     });
+    mockedGet.mockImplementation(async key => verifiers.get(key) ?? null);
     mockedGetDel.mockImplementation(async key => {
       const verifier = verifiers.get(key) ?? null;
       verifiers.delete(key);
@@ -78,5 +81,55 @@ describe('GitHub connection OAuth state', () => {
     await expect(
       createGitHubConnectionOAuthState({ attemptId, userId, stage: 'discover' })
     ).rejects.toThrow('configured transient state storage');
+  });
+
+  test.each(['not-json', 'null', '{}', '{"attemptId":"not-a-uuid"}'])(
+    'rejects an invalid payload without touching storage: %s',
+    async payload => {
+      const state = await createOAuthState(
+        `github-connection:${Buffer.from(payload).toString('base64url')}`,
+        userId,
+        undefined,
+        { provider: 'github' }
+      );
+      await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toBeNull();
+      expect(mockedGetDel).not.toHaveBeenCalled();
+    }
+  );
+
+  test('rejects state minted for another provider or flow before touching storage', async () => {
+    const otherProvider = await createOAuthState('github-connection:{}', userId, undefined, {
+      provider: 'bitbucket',
+    });
+    const otherFlow = await createOAuthState('other-flow', userId, undefined, {
+      provider: 'github',
+    });
+    await expect(consumeGitHubConnectionOAuthState(otherProvider, userId)).resolves.toBeNull();
+    await expect(consumeGitHubConnectionOAuthState(otherFlow, userId)).resolves.toBeNull();
+    await expect(consumeGitHubConnectionOAuthState('malformed', userId)).resolves.toBeNull();
+    expect(mockedGetDel).not.toHaveBeenCalled();
+  });
+
+  test('returns null when transient storage fails during consumption', async () => {
+    const created = await createGitHubConnectionOAuthState({
+      attemptId,
+      userId,
+      stage: 'discover',
+    });
+    mockedGetDel.mockRejectedValue(new Error('redis unavailable'));
+    await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toBeNull();
+  });
+
+  test('consumes a state exactly once under concurrent callbacks', async () => {
+    const created = await createGitHubConnectionOAuthState({
+      attemptId,
+      userId,
+      stage: 'discover',
+    });
+    const results = await Promise.all([
+      consumeGitHubConnectionOAuthState(created.state, userId),
+      consumeGitHubConnectionOAuthState(created.state, userId),
+    ]);
+    expect(results.filter(result => result !== null)).toHaveLength(1);
   });
 });

@@ -3,10 +3,11 @@ import { saveLocalAgentSettings } from '@/src/shared/local-agents/settings';
 import type { LocalAgentStorageArea } from '@/src/shared/local-agents/storage';
 
 /*
- * Enabling asks for the optional nativeMessaging permission before the switch
- * is persisted, so the first native connect that follows the write already has
- * the grant. A refusal is not an error: loopback pairing still works and the
- * native endpoint reports `host_missing`.
+ * Enabling asks for the optional local-agent permissions before the switch is
+ * persisted, so the first connect that follows the write already has the
+ * grants. A refusal is not an error: the switch still saves, the native
+ * endpoint reports `host_missing`, and the settings section offers to allow
+ * pairing links when a new loopback pairing needs `webNavigation`.
  */
 export const setLocalAgentsEnabled = async ({
   next,

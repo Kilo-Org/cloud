@@ -1,10 +1,10 @@
 'use client';
 
-import { Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
+import { ByokConnectionRow, connectionActionClass } from './ByokConnections';
 import { formatByokDate } from '@/lib/byok/format-date';
 import type { ClaudeBillingOwnerInput } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
@@ -30,7 +30,7 @@ const LINKED_PLATFORMS_URL = 'https://platform.claude.com/linked-platforms';
  */
 export type ClaudeBillingScope = 'personal' | 'organization';
 
-const CARD_TITLE = 'Claude (linked billing)';
+const CARD_TITLE = 'Claude linked billing';
 
 const ELIGIBILITY_NOTE =
   'Linked billing works with Claude API organizations only. Claude Pro and Max subscriptions and cloud marketplace billing do not qualify.';
@@ -43,7 +43,7 @@ const CREDITS_NOTE =
 const EMAIL_NOTE =
   'Anthropic usually emails your Claude organization’s owners, admins, and billing members when Kilo is linked or unlinked, and emails admins when usage reaches 80% and 100% of a spend limit.';
 const DATA_NOTE =
-  'Linking changes only who pays. Requests still run in Kilo’s Anthropic organization under Kilo’s data terms with Anthropic, so your organization’s BAA, customer-managed keys, and data retention settings do not apply.';
+  'Linking changes only who pays. Requests still run in Kilo’s Anthropic organization under Kilo’s data terms with Anthropic, so HIPAA-covered organizations are not supported and your organization’s BAA, customer-managed keys, and data retention settings do not apply. Use a direct Anthropic API key instead if you need HIPAA or a BAA.';
 const REFUSED_BILLING_NOTE =
   'If Anthropic declines billing, Claude requests pause unless "Fall back to Kilo credits" is turned on.';
 
@@ -53,14 +53,14 @@ const SCOPE_COPY: Record<
 > = {
   personal: {
     description:
-      'Pay Anthropic directly for your Claude usage in Kilo through your Claude API organization. No API key needed.',
+      'Bill your Claude usage in Kilo to your Claude API organization. No API key needed.',
     coverageNote: null,
     removeNote:
       "Removing the link from Kilo ends Kilo's link at Anthropic unless another Kilo scope still uses it, then restores normal BYOK or Kilo-credit routing. Remove it first to switch to another Claude organization.",
   },
   organization: {
     description:
-      "Pay Anthropic directly for Claude usage in this organization, both members' requests and Kilo services such as code review, through a Claude API organization. No API key needed.",
+      'Bill Claude requests from all members and shared services to one Claude API organization.',
     coverageNote:
       "Covers every member's Claude requests in this organization and Kilo services such as code review.",
     removeNote:
@@ -68,15 +68,16 @@ const SCOPE_COPY: Record<
   },
 };
 
-function ClaudeConsoleLink({ children }: { children: ReactNode }) {
+function ClaudeConsoleLink() {
   return (
     <a
-      className="text-foreground underline underline-offset-4"
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 inline-flex items-center gap-1 rounded-sm text-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+      aria-label="Set a spend limit or unlink under Linked platforms in Claude Console"
       href={LINKED_PLATFORMS_URL}
       target="_blank"
       rel="noreferrer"
     >
-      {children}
+      Claude Console <ExternalLink aria-hidden className="size-3.5" />
     </a>
   );
 }
@@ -163,172 +164,176 @@ export function ClaudeBillingCardView({
   if (status && !linkingAvailable && status.state === 'not_connected' && !selectedShareLink) {
     return null;
   }
-  return (
-    <Card>
-      <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
-        <CardTitle>{CARD_TITLE}</CardTitle>
-        {!status ? (
-          <Skeleton className="h-5 w-20" />
-        ) : status.state === 'connected' ? (
-          <Badge variant="new">Linked</Badge>
-        ) : status.state === 'reconnect_required' ? (
-          <Badge variant="destructive">New link required</Badge>
-        ) : status.state === 'billing_unavailable' ? (
-          <Badge variant="destructive">Billing unavailable</Badge>
-        ) : null}
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {outcome && (outcome !== 'connected' || connected) ? (
-          <Alert variant={outcome === 'connected' ? 'default' : 'destructive'}>
-            <AlertDescription>{outcomeMessage(outcome, scope, connected)}</AlertDescription>
-          </Alert>
-        ) : null}
-        {error ? (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-            {onRetry ? (
-              <Button variant="outline" size="sm" onClick={onRetry}>
-                Try again
-              </Button>
-            ) : null}
-          </Alert>
-        ) : null}
-        {refusal ? (
-          <Alert variant="destructive">
-            <AlertDescription>{refusal}</AlertDescription>
-          </Alert>
-        ) : null}
-        {status ? (
-          <>
-            <p className="type-body text-muted-foreground">{copy.description}</p>
-            {connected && (status.connectedAt || status.sharedWith.length > 0) ? (
-              <p className="type-body text-muted-foreground">
-                {status.connectedAt ? `Linked on ${formatByokDate(status.connectedAt)}.` : null}
-                {status.connectedAt && status.sharedWith.length > 0 ? ' ' : null}
-                {status.sharedWith.length > 0
-                  ? `Shared with ${status.sharedWith.join(', ')}.`
-                  : null}
-              </p>
-            ) : null}
-            {status.canManage &&
-            ((onConnect && linkingAvailable) || (onShare && selectedShareLink) || connected) ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {onConnect && linkingAvailable ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={connecting || sharing || removing}
-                    onClick={onConnect}
-                    className="h-auto min-h-10 whitespace-normal text-left"
-                  >
-                    <ClaudeLogo />
-                    {connecting
-                      ? 'Redirecting to Claude…'
-                      : reconnectRequired
-                        ? 'Link Claude billing again'
-                        : connected
-                          ? 'Link your Claude organization again'
-                          : 'Link your Claude organization'}
-                  </Button>
-                ) : null}
-                {onShare && selectedShareLink ? (
-                  shareableLinks.length > 1 ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        value={selectedShareLink.payerId}
-                        onValueChange={setSelectedPayerId}
-                        disabled={connecting || sharing || removing}
-                      >
-                        <SelectTrigger
-                          aria-label="Existing Claude link"
-                          className="min-h-10 min-w-52"
-                        >
-                          <SelectValue>{selectedShareLink.label}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {shareableLinks.map(link => (
-                            <SelectItem key={link.payerId} value={link.payerId}>
-                              {link.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={connecting || sharing || removing}
-                        onClick={() => onShare(selectedShareLink.source)}
-                        className="h-auto min-h-10 whitespace-normal text-left"
-                      >
-                        <ClaudeLogo />
-                        {sharing ? 'Applying Claude link…' : 'Use selected Claude link'}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={connecting || sharing || removing}
-                      onClick={() => onShare(selectedShareLink.source)}
-                      className="h-auto min-h-10 whitespace-normal text-left"
-                    >
-                      <ClaudeLogo />
-                      {sharing
-                        ? 'Applying Claude link…'
-                        : selectedShareLink.source.organizationId === undefined &&
-                            selectedShareLink.label === 'Personal account'
-                          ? 'Use your personal Claude link'
-                          : `Use Claude link from ${selectedShareLink.label}`}
-                    </Button>
-                  )
-                ) : null}
-                {connected ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={connecting || sharing || removing}
-                    onClick={onRemove}
-                  >
-                    {removing ? 'Removing…' : 'Remove from Kilo'}
-                  </Button>
-                ) : null}
-              </div>
-            ) : !status.canManage && linkingAvailable ? (
-              <p className="type-body text-muted-foreground">
-                Ask a Kilo organization owner or admin to link a Claude organization.
-              </p>
-            ) : null}
-            <p className="type-body">
-              <ClaudeConsoleLink>
-                Set a spend limit or unlink under Linked platforms in Claude Console
-              </ClaudeConsoleLink>
+  const badge = !status ? (
+    <Skeleton className="h-5 w-20" />
+  ) : status.state === 'connected' ? (
+    <Badge variant="new">Linked</Badge>
+  ) : status.state === 'reconnect_required' ? (
+    <Badge variant="destructive">New link required</Badge>
+  ) : status.state === 'billing_unavailable' ? (
+    <Badge variant="destructive">Billing unavailable</Badge>
+  ) : null;
+  const message = (
+    <>
+      {outcome && (outcome !== 'connected' || connected) ? (
+        <Alert variant={outcome === 'connected' ? 'default' : 'destructive'}>
+          <AlertDescription>{outcomeMessage(outcome, scope, connected)}</AlertDescription>
+        </Alert>
+      ) : null}
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+          {onRetry ? (
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          ) : null}
+        </Alert>
+      ) : null}
+      {refusal ? (
+        <Alert variant="destructive">
+          <AlertDescription>{refusal}</AlertDescription>
+        </Alert>
+      ) : null}
+      {status ? (
+        <>
+          <p className="type-body text-muted-foreground">{copy.description}</p>
+          {connected && (status.connectedAt || status.sharedWith.length > 0) ? (
+            <p className="type-body text-muted-foreground">
+              {status.connectedAt ? `Linked on ${formatByokDate(status.connectedAt)}.` : null}
+              {status.connectedAt && status.sharedWith.length > 0 ? ' ' : null}
+              {status.sharedWith.length > 0 ? `Shared with ${status.sharedWith.join(', ')}.` : null}
             </p>
-            <details>
-              <summary className="type-body text-muted-foreground hover:text-foreground w-fit cursor-pointer">
-                How Linked billing with Claude Platform works
-              </summary>
-              <ul className="type-body text-muted-foreground mt-2 list-disc space-y-1 pl-5">
-                <li>{ELIGIBILITY_NOTE}</li>
-                <li>{APPROVAL_NOTE}</li>
-                <li>{SPEND_LIMIT_NOTE}</li>
-                <li>{CREDITS_NOTE}</li>
-                <li>{EMAIL_NOTE}</li>
-                <li>{DATA_NOTE}</li>
-                {copy.coverageNote ? <li>{copy.coverageNote}</li> : null}
-                <li>{REFUSED_BILLING_NOTE}</li>
-                {connected && status.canManage ? <li>{copy.removeNote}</li> : null}
-              </ul>
-            </details>
-          </>
-        ) : error ? null : (
-          <Skeleton className="h-24 w-full" />
-        )}
-      </CardContent>
-    </Card>
+          ) : null}
+          {!status.canManage && linkingAvailable ? (
+            <p className="type-body text-muted-foreground">
+              Ask a Kilo organization owner or admin to link a Claude organization.
+            </p>
+          ) : null}
+        </>
+      ) : error ? null : (
+        <Skeleton className="h-5 w-full max-w-80" />
+      )}
+    </>
+  );
+  const actions =
+    status?.canManage &&
+    ((onConnect && linkingAvailable) || (onShare && selectedShareLink) || connected) ? (
+      <>
+        {onConnect && linkingAvailable ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={connecting || sharing || removing}
+            onClick={onConnect}
+            className={connectionActionClass}
+          >
+            {connecting
+              ? 'Redirecting to Claude…'
+              : reconnectRequired
+                ? 'Link Claude billing again'
+                : connected
+                  ? 'Link your Claude organization again'
+                  : 'Link your Claude organization'}
+          </Button>
+        ) : null}
+        {onShare && selectedShareLink ? (
+          shareableLinks.length > 1 ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 @2xl:justify-end">
+              <Select
+                value={selectedShareLink.payerId}
+                onValueChange={setSelectedPayerId}
+                disabled={connecting || sharing || removing}
+              >
+                <SelectTrigger
+                  aria-label="Existing Claude link"
+                  className="pointer-coarse:min-h-11 h-8 w-52 max-w-full"
+                >
+                  <SelectValue>{selectedShareLink.label}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {shareableLinks.map(link => (
+                    <SelectItem key={link.payerId} value={link.payerId}>
+                      {link.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={connecting || sharing || removing}
+                onClick={() => onShare(selectedShareLink.source)}
+                className="pointer-coarse:min-h-11 h-auto min-h-8 whitespace-normal text-left"
+              >
+                {sharing ? 'Applying Claude link…' : 'Use selected Claude link'}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={connecting || sharing || removing}
+              onClick={() => onShare(selectedShareLink.source)}
+              className="pointer-coarse:min-h-11 h-auto min-h-8 whitespace-normal text-left wrap-anywhere"
+            >
+              {sharing
+                ? 'Applying Claude link…'
+                : selectedShareLink.source.organizationId === undefined &&
+                    selectedShareLink.label === 'Personal account'
+                  ? 'Use your personal Claude link'
+                  : `Use Claude link from ${selectedShareLink.label}`}
+            </Button>
+          )
+        ) : null}
+        {connected ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pointer-coarse:min-h-11"
+            disabled={connecting || sharing || removing}
+            onClick={onRemove}
+          >
+            {removing ? 'Removing…' : 'Remove from Kilo'}
+          </Button>
+        ) : null}
+      </>
+    ) : null;
+  const links = status ? (
+    <>
+      <ClaudeConsoleLink />
+      <details className="min-w-0 open:basis-full">
+        <summary className="type-body text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:py-3 w-fit cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:outline-none">
+          How billing works
+        </summary>
+        <ul className="type-body text-muted-foreground mt-2 list-disc space-y-1 pl-5">
+          <li>{ELIGIBILITY_NOTE}</li>
+          <li>{APPROVAL_NOTE}</li>
+          <li>{SPEND_LIMIT_NOTE}</li>
+          <li>{CREDITS_NOTE}</li>
+          <li>{EMAIL_NOTE}</li>
+          <li>{DATA_NOTE}</li>
+          {copy.coverageNote ? <li>{copy.coverageNote}</li> : null}
+          <li>{REFUSED_BILLING_NOTE}</li>
+          {connected && status.canManage ? <li>{copy.removeNote}</li> : null}
+        </ul>
+      </details>
+    </>
+  ) : null;
+  return (
+    <ByokConnectionRow
+      title={CARD_TITLE}
+      connection="claude"
+      badge={badge}
+      actions={actions}
+      links={links}
+    >
+      {message}
+    </ByokConnectionRow>
   );
 }
 

@@ -11,7 +11,6 @@ import {
   getSetupRun,
   updateDraftByAgent,
   addSecretRequests,
-  addNetworkRequests,
   reserveVerification,
   attachVerificationChild,
   releaseVerification,
@@ -30,7 +29,6 @@ import {
   setupWorkingDirectory,
 } from '@/lib/cloud-agent/environment-setup/paths';
 import { verifySecretReferences } from '@/lib/cloud-agent/environment-setup/secret-references';
-import { readEgressHosts } from '@/lib/cloud-agent/environment-setup/egress-evidence';
 import { buildVerificationPrompt } from '@/lib/cloud-agent/environment-setup/verification-prompt';
 import { userCloudAgentClient } from '@/lib/cloud-agent/environment-setup/worker';
 import { assertDraftPublishable } from '@/lib/cloud-agent/environment-setup/publish-validation';
@@ -39,14 +37,19 @@ import type { PrepareSessionOutput } from '@/lib/cloud-agent-next/cloud-agent-cl
 
 async function loadAgentDraft(ctx: TRPCContext, runId: string) {
   const scope = await requireAgentScope(ctx, runId);
-  const run = await getSetupRun(db, runId, scope.owner);
+  const [runResult, draftResult] = await Promise.allSettled([
+    getSetupRun(db, runId, scope.owner),
+    getEnvironment(db, scope.claim.environmentId, scope.owner),
+  ]);
+  if (runResult.status === 'rejected') throw runResult.reason;
+  const run = runResult.value;
   if (run.draft_environment_id !== scope.claim.environmentId)
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Environment setup draft does not match authority',
     });
-  const draft = await getEnvironment(db, scope.claim.environmentId, scope.owner);
-  return { scope, run, draft };
+  if (draftResult.status === 'rejected') throw draftResult.reason;
+  return { scope, run, draft: draftResult.value };
 }
 
 function completionGate(
@@ -117,9 +120,13 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
   updateDraft: baseProcedure
     .input(environmentSetupAgentOperations.updateDraft.schema)
     .mutation(async ({ ctx, input }) => {
-      const { scope } = await loadAgentDraft(ctx, input.runId);
+      const scope = await requireAgentScope(ctx, input.runId);
       return db.transaction(tx =>
-        updateDraftByAgent(tx, agentSecretEncryption(), { ...input, owner: scope.owner })
+        updateDraftByAgent(tx, agentSecretEncryption(), {
+          ...input,
+          owner: scope.owner,
+          expectedDraftEnvironmentId: scope.claim.environmentId,
+        })
       );
     }),
   requestSecrets: baseProcedure
@@ -139,49 +146,6 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
         message:
           'The user was asked in the environment editor. Wait for a follow-up message; do not ask for values in chat.',
       };
-    }),
-  requestNetworkHosts: baseProcedure
-    .input(environmentSetupAgentOperations.requestNetworkHosts.schema)
-    .mutation(async ({ ctx, input }) => {
-      const { scope, run, draft } = await loadAgentDraft(ctx, input.runId);
-      const sessionId = input.childSessionId ?? run.cloud_agent_session_id;
-      const restricted = draft.egressMode === 'allowlist';
-      if (restricted && sessionId === run.cloud_agent_session_id)
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Restricted hosts require denied requests from a verification session.',
-        });
-      if (!sessionId)
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Setup session is not available.',
-        });
-      if (
-        sessionId !== run.cloud_agent_session_id &&
-        run.data.pending_verification?.childSessionId !== input.childSessionId &&
-        run.data.last_verification?.childSessionId !== input.childSessionId
-      )
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Unknown verification session.' });
-      const client = await userCloudAgentClient(ctx, scope.organizationId);
-      const audit = await readEgressHosts(
-        client,
-        sessionId,
-        scope.organizationId,
-        input.auditCursor
-      );
-      const requests = input.hosts.map(request => {
-        const observed = audit.hosts.find(entry => entry.host === request.host);
-        const requestCount = restricted ? observed?.deniedRequestCount : observed?.requestCount;
-        if (!requestCount)
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: `No ${restricted ? 'denied' : 'observed'} request to ${request.host} in ${sessionId}'s egress audit.`,
-          });
-        return { ...request, evidence: { sessionId, requestCount } };
-      });
-      return db.transaction(tx =>
-        addNetworkRequests(tx, { runId: run.id, owner: scope.owner, requests })
-      );
     }),
   startVerification: baseProcedure
     .input(environmentSetupAgentOperations.startVerification.schema)
@@ -346,11 +310,12 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
   fail: baseProcedure
     .input(environmentSetupAgentOperations.fail.schema)
     .mutation(async ({ ctx, input }) => {
-      const { scope } = await loadAgentDraft(ctx, input.runId);
+      const scope = await requireAgentScope(ctx, input.runId);
       await db.transaction(tx =>
         failSetupRunByAgent(tx, {
           runId: input.runId,
           owner: scope.owner,
+          expectedDraftEnvironmentId: scope.claim.environmentId,
           reason: 'agent_failed',
           detail: input.reason,
         })

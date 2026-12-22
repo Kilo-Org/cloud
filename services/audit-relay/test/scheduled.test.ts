@@ -1,9 +1,10 @@
 import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
-import { archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
+import { ARCHIVE_RETENTION_MS, archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
 import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
 import { scanHoles, type HoleScanState } from '../src/relay/holes';
 import {
@@ -18,6 +19,36 @@ import {
 } from './helpers';
 
 const HOUR = 60 * 60_000;
+
+/** Counts synchronous checkpoint transactions while `restore` is not called. */
+function countCheckpointCommits(storage: DurableObjectStorage): {
+  calls: () => number;
+  restore: () => void;
+} {
+  let owner: object = storage;
+  while (!Object.prototype.hasOwnProperty.call(owner, 'transactionSync')) {
+    const parent = Object.getPrototypeOf(owner) as object | null;
+    if (parent === null) break;
+    owner = parent;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(owner, 'transactionSync');
+  const original = storage.transactionSync as unknown as (...args: unknown[]) => unknown;
+  let calls = 0;
+  Object.defineProperty(owner, 'transactionSync', {
+    configurable: true,
+    value: function (this: unknown, ...args: unknown[]) {
+      calls += 1;
+      return original.apply(storage, args);
+    },
+  });
+  return {
+    calls: () => calls,
+    restore: () => {
+      if (descriptor === undefined) Reflect.deleteProperty(owner, 'transactionSync');
+      else Object.defineProperty(owner, 'transactionSync', descriptor);
+    },
+  };
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -57,7 +88,7 @@ it('starts above a persisted floor when no scan state exists', async () => {
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(200);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({ legacyFloor: 200, highSeq: 201, holes: [] });
 });
 
@@ -84,7 +115,7 @@ it('retains the higher floor from the stored scan state', async () => {
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(300);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({ legacyFloor: 300, highSeq: 300, holes: [] });
 });
 
@@ -118,7 +149,7 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(200);
+  expect(floor).toBeUndefined();
   expect(state?.legacyFloor).toBe(200);
   expect(state?.holes).toEqual([{ fromSeq: 201, toSeq: 201, firstSeenAtMs }]);
   expect(pageTexts(http.requests)).toEqual([
@@ -160,7 +191,7 @@ it('reconciles holes atomically when a pre-page legacy-floor listing advances', 
     await storage.storage.get<HoleScanState>('sequence_holes'),
     await storage.storage.get<boolean>('scan_complete'),
   ]);
-  expect(floor).toBe(4);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({
     legacyFloor: 4,
     highSeq: 5,
@@ -251,6 +282,59 @@ it('keeps a truncated pre-page legacy-floor listing incomplete and resumes it ne
   ]);
 });
 
+it('skips the pre-commit in steady state while legacy floors and reconciliation still commit', async () => {
+  freezeClock();
+  const readCheckpoint = async (stream: string, initial: Record<string, unknown>) => {
+    const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+    await runInDurableObject(stub, (_instance, state) => state.storage.put(initial));
+    return runInDurableObject(stub, async (instance, state) => {
+      const counter = countCheckpointCommits(state.storage);
+      try {
+        const custody = await instance.check(stream);
+        return {
+          custody,
+          commits: counter.calls(),
+          floor: await state.storage.get<number>('legacy_floor'),
+          stored: await state.storage.get<HoleScanState>('sequence_holes'),
+        };
+      } finally {
+        counter.restore();
+      }
+    });
+  };
+
+  const steady = await readCheckpoint(uniqueStream('verifier-steady-state'), {
+    sequence_holes: { legacyFloor: 200, highSeq: 200, holes: [], next: 'forward' },
+  });
+  expect(steady.commits).toBe(1);
+  expect(steady.floor).toBeUndefined();
+  expect(steady.custody.complete).toBe(true);
+
+  const lingering = await readCheckpoint(uniqueStream('verifier-lingering-floor'), {
+    legacy_floor: 100,
+    sequence_holes: { legacyFloor: 200, highSeq: 200, holes: [], next: 'forward' },
+  });
+  expect(lingering.commits).toBe(2);
+  expect(lingering.floor).toBeUndefined();
+  expect(lingering.stored?.legacyFloor).toBe(200);
+
+  const reconciled = await readCheckpoint(uniqueStream('verifier-reconciled-floor'), {
+    legacy_floor: 200,
+    sequence_holes: {
+      legacyFloor: 100,
+      highSeq: 250,
+      holes: [{ fromSeq: 201, toSeq: 201, firstSeenAtMs: Date.now() }],
+      next: 'forward',
+    },
+  });
+  expect(reconciled.commits).toBe(2);
+  expect(reconciled.floor).toBeUndefined();
+  expect(reconciled.stored).toMatchObject({
+    legacyFloor: 200,
+    holes: [{ fromSeq: 201, toSeq: 201 }],
+  });
+});
+
 it('keeps the initial listing checkpoint and resumes beyond it on the next check', async () => {
   freezeClock();
   const stream = uniqueStream('legacy-floor-resume');
@@ -309,7 +393,7 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(300);
+  expect(floor).toBeUndefined();
   expect(state?.legacyFloor).toBe(300);
   const firstLegacyList = legacyListCalls.find(call => call.prefix === archiveStreamPrefix(stream));
   expect(firstLegacyList?.startAfter).toBe(archiveObjectKey(stream, 208));
@@ -596,6 +680,78 @@ it('pages an old hole as unconfirmed when the final LIST budget is exhausted', a
       `audit stream ${stream}: seq 500..500 observed missing for at least 24 hours — unconfirmed (recheck incomplete)`
     ),
   ]);
+});
+
+it('activates registered non-STS custody actors hourly so parked rows arm their expiry', async () => {
+  freezeClock();
+  const stream = `uts:test:${crypto.randomUUID()}`;
+  const unknown = getStreamDOStub(env, '~unknown');
+  const admittedAt = Date.now() - 30_000;
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream,
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+  await runInDurableObject(unknown, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream: '~unknown',
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+  await getRegistryDOStub(env).noteCustodyStream(stream);
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+
+  const expected = admittedAt + ARCHIVE_RETENTION_MS;
+  expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+    expected
+  );
+  expect(await runInDurableObject(unknown, (_instance, state) => state.storage.getAlarm())).toBe(
+    expected
+  );
+});
+
+it('re-activates an archive stream with completed scan state hourly', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-archive-parked');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const verifier = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    await state.storage.put('sequence_holes', {
+      legacyFloor: 1,
+      highSeq: 1,
+      holes: [],
+      next: 'forward',
+    } satisfies HoleScanState);
+  });
+  const stub = getStreamDOStub(env, stream);
+  const admittedAt = Date.now() - 30_000;
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put('pending_parked:000000000001', {
+      fromSeq: 1,
+      toSeq: 1,
+      stream,
+      digest: '0'.repeat(64),
+      envelope: new Uint8Array([1]),
+      admittedAt,
+    });
+  });
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+
+  expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+    admittedAt + ARCHIVE_RETENTION_MS
+  );
 });
 
 it('still serves an existing historical public key without its private bytes', async () => {

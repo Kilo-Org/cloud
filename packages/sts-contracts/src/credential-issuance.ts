@@ -29,6 +29,11 @@ export const CREDENTIAL_ISSUANCE_QUEUES = {
 export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'development'] as const;
 export type CredentialIssuanceEnvironment = (typeof CREDENTIAL_ISSUANCE_ENVIRONMENTS)[number];
 
+/** The retry dimension of a UTS authorization-code issuance receipt. */
+export const CREDENTIAL_ISSUANCE_RETRIES = ['initial', 'code_retry'] as const;
+export const CredentialIssuanceRetrySchema = z.enum(CREDENTIAL_ISSUANCE_RETRIES);
+export type CredentialIssuanceRetry = z.infer<typeof CredentialIssuanceRetrySchema>;
+
 /** A creation is OCSF API Activity `create` (1); a validity extension is `update` (3). */
 export const CREDENTIAL_ISSUANCE_CHANGE_ACTIVITY_IDS = {
   created: 1,
@@ -42,6 +47,14 @@ export function credentialIssuanceActivityId(change: 'created' | 'validity_exten
 /** The receipt `source` for one deployment environment. */
 export function credentialIssuanceSource(environment: CredentialIssuanceEnvironment): string {
   return `${CREDENTIAL_ISSUANCE_SOURCE}${environment}`;
+}
+
+/** The exact stream of one producer's credential-issuance receipts. */
+export function credentialIssuanceStream(
+  environment: CredentialIssuanceEnvironment,
+  producer: 'web' | 'uts'
+): string {
+  return `${CREDENTIAL_ISSUANCE_STREAM}${environment}:${producer}`;
 }
 
 /** The deployment id of the serving Vercel build, the only version a Web receipt may name. */
@@ -176,7 +189,7 @@ export function utsCredentialIssuanceLabelsSchema(isKnownScope: (scope: string) 
       flow: z.enum(['authorization_code', 'refresh_token', 'device_code']),
       change: Change,
       scope: z.string().refine(isKnownScope).optional(),
-      retry: z.enum(['initial', 'code_retry']).optional(),
+      retry: CredentialIssuanceRetrySchema.optional(),
     })
     .refine(
       labels =>
@@ -200,18 +213,32 @@ function receiptSourceSchema(environment: CredentialIssuanceEnvironment | undefi
     : z.literal(credentialIssuanceSource(environment));
 }
 
-function webCredentialIssuanceReceiptSchema(environment?: CredentialIssuanceEnvironment) {
-  return AuditEventSchema.extend({
-    source: receiptSourceSchema(environment),
+function credentialIssuanceReceiptFields<A extends z.ZodType, I extends z.ZodType>(input: {
+  environment: CredentialIssuanceEnvironment | undefined;
+  actorId: I;
+  attributes: A;
+}) {
+  return {
+    source: receiptSourceSchema(input.environment),
     type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
     data: z.strictObject({
       classUid: z.literal(6003),
       activityId: z.union([z.literal(1), z.literal(3)]),
       outcome: z.literal('success'),
-      actor: z.strictObject({ kind: z.literal('system'), id: z.literal('web') }),
-      attributes: WebCredentialIssuanceLabelsSchema,
+      actor: z.strictObject({ kind: z.literal('system'), id: input.actorId }),
+      attributes: input.attributes,
     }),
-  }).refine(
+  };
+}
+
+function webCredentialIssuanceReceiptSchema(environment?: CredentialIssuanceEnvironment) {
+  return AuditEventSchema.extend(
+    credentialIssuanceReceiptFields({
+      environment,
+      actorId: z.literal('web'),
+      attributes: WebCredentialIssuanceLabelsSchema,
+    })
+  ).refine(
     receipt =>
       receipt.data.activityId === credentialIssuanceActivityId(receipt.data.attributes.change),
     {
@@ -227,17 +254,13 @@ export function utsCredentialIssuanceReceiptSchema(input: {
   isKnownScope: (scope: string) => boolean;
   environment?: CredentialIssuanceEnvironment;
 }) {
-  return AuditEventSchema.extend({
-    source: receiptSourceSchema(input.environment),
-    type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
-    data: z.strictObject({
-      classUid: z.literal(6003),
-      activityId: z.union([z.literal(1), z.literal(3)]),
-      outcome: z.literal('success'),
-      actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
+  return AuditEventSchema.extend(
+    credentialIssuanceReceiptFields({
+      environment: input.environment,
+      actorId: z.literal('uts'),
       attributes: utsCredentialIssuanceLabelsSchema(input.isKnownScope),
-    }),
-  }).refine(
+    })
+  ).refine(
     receipt =>
       receipt.data.activityId === credentialIssuanceActivityId(receipt.data.attributes.change),
     {
@@ -251,20 +274,16 @@ export function credentialIssuanceReceiptSchema(input: {
   isKnownScope: (scope: string) => boolean;
   environment?: CredentialIssuanceEnvironment;
 }) {
-  return AuditEventSchema.extend({
-    source: receiptSourceSchema(input.environment),
-    type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
-    data: z.strictObject({
-      classUid: z.literal(6003),
-      activityId: z.union([z.literal(1), z.literal(3)]),
-      outcome: z.literal('success'),
-      actor: z.strictObject({ kind: z.literal('system'), id: z.enum(['web', 'uts']) }),
+  return AuditEventSchema.extend(
+    credentialIssuanceReceiptFields({
+      environment: input.environment,
+      actorId: z.enum(['web', 'uts']),
       attributes: z.union([
         WebCredentialIssuanceLabelsSchema,
         utsCredentialIssuanceLabelsSchema(input.isKnownScope),
       ]),
-    }),
-  }).refine(
+    })
+  ).refine(
     ({ data }) =>
       data.actor.id === data.attributes.producer &&
       data.activityId === credentialIssuanceActivityId(data.attributes.change),
@@ -313,7 +332,7 @@ export function utsCredentialIssuanceReceipt(input: {
   isKnownScope: (scope: string) => boolean;
 }): AuditEvent {
   const labels = utsCredentialIssuanceLabelsSchema(input.isKnownScope).parse(input.labels);
-  return utsCredentialIssuanceReceiptSchema({
+  const receipt = utsCredentialIssuanceReceiptSchema({
     isKnownScope: input.isKnownScope,
     environment: input.environment,
   }).parse({
@@ -331,4 +350,16 @@ export function utsCredentialIssuanceReceipt(input: {
       attributes: labels,
     },
   });
+  const attributes: Record<string, string> = Object.fromEntries(
+    Object.entries(receipt.data.attributes).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined
+    )
+  );
+  return {
+    ...receipt,
+    data: {
+      ...receipt.data,
+      attributes,
+    },
+  };
 }

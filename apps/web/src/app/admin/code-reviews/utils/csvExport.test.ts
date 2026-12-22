@@ -157,7 +157,7 @@ describe('exportCodeReviewsToCSV', () => {
     expect(records[0][header.indexOf('pr_title')]).toBe('first\rsecond');
   });
 
-  it.each(['=SUM(A1)', '+1', '-1', '@SUM(A1)', '\tformula'])(
+  it.each(['=SUM(A1)', '+1', '-1', '@SUM(A1)', '\tformula', ' =SUM(A1)', '  @SUM(A1)'])(
     'prefixes a leading formula character in %j with a single quote',
     async value => {
       const { header, records } = await exportRows([{ ...baseRow, pr_title: value }]);

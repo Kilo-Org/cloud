@@ -16,7 +16,6 @@ import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-c
 import {
   DBSC_REGISTRATION_HEADER,
   dbscOriginSupported,
-  dbscRegistrationEnabled,
   dbscRegistrationHeader,
   dbscRegistrationScope,
   mintDbscChallenge,
@@ -77,11 +76,10 @@ function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null =
 /**
  * Chrome carries the callback's initiator into its registration POST. A cross-site issuer
  * navigation can leave that POST without Lax cookies. Keep the existing cookie policy: this
- * attempt then gets 401 and the original sign-in still works. Verify registration and refresh
- * on real Chrome before turning on `UTS_BROWSER_DBSC` in a deployment.
+ * attempt then gets 401 and the original sign-in still works.
  */
 async function dbscRegistration(appOrigin: string, generation: string): Promise<string | null> {
-  if (!dbscRegistrationEnabled() || !dbscOriginSupported(appOrigin)) return null;
+  if (!dbscOriginSupported(appOrigin)) return null;
   try {
     const secret = await readNextAuthSecret();
     return dbscRegistrationHeader(

@@ -22,15 +22,15 @@ export type ModelUsage = z.infer<typeof modelUsageSchema>[number];
 // with the default locale, without rebuilding the collator per comparison.
 const compareText = new Intl.Collator().compare;
 
-async function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): Promise<ModelUsage[]> {
+function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): ModelUsage[] {
   const usageByKey = new Map<string, ModelUsage>();
 
   for (const row of rows) {
-    const model = await resolveLeaderboardModel(row.model ?? '', row.served_model ?? undefined);
+    const model = resolveLeaderboardModel(row.model, row.served_model);
     const { usage_date: usageDate, mode, sum_tokens: tokens } = row;
 
     if (!model) {
-      throw new Error('Leaderboard model usage row has no model');
+      continue;
     }
 
     const key = `${usageDate}\0${model}\0${mode ?? ''}`;
@@ -58,12 +58,18 @@ export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
   loader: createPublicReportLoader({
     load: async () => {
       const { modelUsageRows } = await loadLeaderboardWindowUsage();
-      // An empty window means no day in it is complete yet; failing keeps the
-      // last good report in the in-process cache instead of caching nothing.
+      // `loadLeaderboardWindowUsage` already throws when the window has no built
+      // days at all, so an empty modelUsageRows slice means built days exist but
+      // no public-model rows in them have input tokens. Failing keeps the last
+      // good report in the in-process cache instead of caching an empty one.
       if (modelUsageRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      return await aggregateModelUsage(modelUsageRows);
+      const usage = aggregateModelUsage(modelUsageRows);
+      if (usage.length === 0) {
+        throw new Error('Leaderboard model usage has no reportable models');
+      }
+      return usage;
     },
     schema: modelUsageSchema,
     source: 'public-leaderboard-model-usage-api',

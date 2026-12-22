@@ -150,6 +150,7 @@ vi.mock('@/components/ui/icons', () => ({
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',
   ShieldCheck: 'ShieldCheck',
+  Terminal: 'Terminal',
   WifiOff: 'WifiOff',
 }));
 vi.mock('@/components/ui/directional-icons', () => ({

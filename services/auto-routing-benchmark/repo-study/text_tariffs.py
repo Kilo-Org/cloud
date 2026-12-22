@@ -19,9 +19,10 @@ import hashlib
 import json
 import math
 import re
+from collections import namedtuple
 from typing import Annotated
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, create_model
 
 FINANCIAL_QUOTE_POLICY = "kilo-gateway-dearest-public-max-v2"
 MODEL_UNAVAILABLE = "No Kilo catalog model meets frozen text/context/output constraints"
@@ -43,34 +44,39 @@ CLASSIFIER_MAX_ATTEMPTS_PER_CLASSIFICATION = 2
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SELECTOR_KEYS = {"min_prompt_tokens", "utc_days", "utc_start", "utc_end"}
 
-# Documented component units from the catalog Pricing schema.
-COMPONENT_UNITS = {
-    "prompt": "usd_per_input_token",
-    "input_cache_read": "usd_per_input_token",
-    "input_cache_write": "usd_per_input_token",
-    "input_cache_write_1h": "usd_per_input_token",
-    "completion": "usd_per_output_token",
-    "internal_reasoning": "usd_per_output_token",
-    "request": "usd_per_request",
-    "audio": "usd_per_audio_input_token",
-    "audio_output": "usd_per_audio_output_token",
-    "image": "usd_per_input_image",
-    "image_output": "usd_per_output_image",
-    "image_token": "usd_per_image_token",
-    "input_audio_cache": "usd_per_cached_audio_input_token",
-    "web_search": "usd_per_web_search",
+# Documented component metadata from the catalog Pricing schema. Each entry
+# carries its unit, quantity class, override eligibility, and whether Pricing
+# requires it. Every key set, pricing model, and quote bucket derives from
+# this single table.
+ComponentSpec = namedtuple("ComponentSpec", ("unit", "quantity", "override", "required"))
+COMPONENT_SPECS = {
+    "prompt": ComponentSpec("usd_per_input_token", "input", True, True),
+    "input_cache_read": ComponentSpec("usd_per_input_token", "input", True, False),
+    "input_cache_write": ComponentSpec("usd_per_input_token", "input", True, False),
+    "input_cache_write_1h": ComponentSpec("usd_per_input_token", "input", True, False),
+    "completion": ComponentSpec("usd_per_output_token", "output", True, True),
+    "internal_reasoning": ComponentSpec("usd_per_output_token", "output", False, False),
+    "request": ComponentSpec("usd_per_request", "request", False, False),
+    "audio": ComponentSpec("usd_per_audio_input_token", "zero", True, False),
+    "audio_output": ComponentSpec("usd_per_audio_output_token", "output_modality", False, False),
+    "image": ComponentSpec("usd_per_input_image", "zero", False, False),
+    "image_output": ComponentSpec("usd_per_output_image", "output_modality", False, False),
+    "image_token": ComponentSpec("usd_per_image_token", "zero", False, False),
+    "input_audio_cache": ComponentSpec("usd_per_cached_audio_input_token", "zero", True, False),
+    "web_search": ComponentSpec("usd_per_web_search", "zero", False, False),
 }
-INPUT_COMPONENTS = ("prompt", "input_cache_read", "input_cache_write", "input_cache_write_1h")
-OUTPUT_COMPONENTS = ("completion", "internal_reasoning")
+COMPONENT_UNITS = {key: spec.unit for key, spec in COMPONENT_SPECS.items()}
+INPUT_COMPONENTS = tuple(key for key, spec in COMPONENT_SPECS.items() if spec.quantity == "input")
+OUTPUT_COMPONENTS = tuple(key for key, spec in COMPONENT_SPECS.items() if spec.quantity == "output")
 # Quantities the frozen text-only request itself proves are zero: no media or
 # audio input parts and no tools or search in the final payload.
-ZERO_QUANTITY_COMPONENTS = ("audio", "image", "image_token", "input_audio_cache", "web_search")
+ZERO_QUANTITY_COMPONENTS = tuple(key for key, spec in COMPONENT_SPECS.items() if spec.quantity == "zero")
 # Output modalities are not fully request-controlled. A nonzero rate blocks
 # unless frozen quantity evidence proves a zero quantity for the candidate.
-OUTPUT_MODALITY_COMPONENTS = ("audio_output", "image_output")
-PRICE_KEYS = frozenset(COMPONENT_UNITS)
-# PricingOverride carries only this documented subset of price keys.
-OVERRIDE_PRICE_KEYS = frozenset({"prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h", "audio", "input_audio_cache"})
+OUTPUT_MODALITY_COMPONENTS = tuple(key for key, spec in COMPONENT_SPECS.items() if spec.quantity == "output_modality")
+PRICE_KEYS = frozenset(COMPONENT_SPECS)
+# PricingOverride carries only the documented override-eligible price keys.
+OVERRIDE_PRICE_KEYS = frozenset(key for key, spec in COMPONENT_SPECS.items() if spec.override)
 
 
 class TariffError(RuntimeError, ValueError):
@@ -119,37 +125,26 @@ class _Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
-class PricingOverride(_Strict):
-    prompt: Money | None = None
-    completion: Money | None = None
-    input_cache_read: Money | None = None
-    input_cache_write: Money | None = None
-    input_cache_write_1h: Money | None = None
-    audio: Money | None = None
-    input_audio_cache: Money | None = None
-    min_prompt_tokens: float | int | None = None
-    utc_days: list[str] | None = None
-    utc_start: float | int | None = None
-    utc_end: float | int | None = None
+PricingOverride = create_model(
+    "PricingOverride",
+    __base__=_Strict,
+    **{key: (Money | None, None) for key, spec in COMPONENT_SPECS.items() if spec.override},
+    min_prompt_tokens=(float | int | None, None),
+    utc_days=(list[str] | None, None),
+    utc_start=(float | int | None, None),
+    utc_end=(float | int | None, None),
+)
 
-
-class Pricing(_Strict):
-    prompt: Money
-    completion: Money
-    internal_reasoning: Money | None = None
-    input_cache_read: Money | None = None
-    input_cache_write: Money | None = None
-    input_cache_write_1h: Money | None = None
-    request: Money | None = None
-    audio: Money | None = None
-    audio_output: Money | None = None
-    image: Money | None = None
-    image_output: Money | None = None
-    image_token: Money | None = None
-    input_audio_cache: Money | None = None
-    web_search: Money | None = None
-    discount: float | int | None = None
-    overrides: list[PricingOverride] | None = None
+Pricing = create_model(
+    "Pricing",
+    __base__=_Strict,
+    **{
+        key: ((Money, ...) if spec.required else (Money | None, None))
+        for key, spec in COMPONENT_SPECS.items()
+    },
+    discount=(float | int | None, None),
+    overrides=(list[PricingOverride] | None, None),
+)
 
 
 class Endpoint(BaseModel):
@@ -416,9 +411,11 @@ def ceil_microdollars(value):
 
 
 def _rates(maxima):
-    input_rate = sum((maxima.get(key, Decimal(0)) for key in INPUT_COMPONENTS), Decimal(0))
-    output_rate = sum((maxima.get(key, Decimal(0)) for key in OUTPUT_COMPONENTS), Decimal(0))
-    return input_rate, output_rate, maxima.get("request", Decimal(0))
+    totals = {"input": Decimal(0), "output": Decimal(0), "request": Decimal(0)}
+    for key, spec in COMPONENT_SPECS.items():
+        if spec.quantity in totals:
+            totals[spec.quantity] += maxima.get(key, Decimal(0))
+    return totals["input"], totals["output"], totals["request"]
 
 
 def _bound(maxima, input_quantity, output_quantity, allowance):
@@ -428,23 +425,21 @@ def _bound(maxima, input_quantity, output_quantity, allowance):
 
 
 def _components(maxima, input_quantity, output_quantity, architecture):
-    quantities = {key: input_quantity for key in INPUT_COMPONENTS}
-    quantities.update({key: output_quantity for key in OUTPUT_COMPONENTS})
-    quantities["request"] = 1
+    quantities = {"input": input_quantity, "output": output_quantity, "request": 1}
     components = {}
-    for key, unit in COMPONENT_UNITS.items():
+    for key, spec in COMPONENT_SPECS.items():
         component_rate = maxima.get(key)
         if component_rate is None:
             continue
-        if key in ZERO_QUANTITY_COMPONENTS:
+        if spec.quantity == "zero":
             quantity, treatment = 0, "quantity is zero under the frozen text-only final payload; raw rate preserved"
-        elif key in OUTPUT_MODALITY_COMPONENTS:
+        elif spec.quantity == "output_modality":
             if component_rate > 0 and architecture is None:
                 raise TariffError(f"No finite quantity bound can be proved for tariff component: {key}; validated candidate-bound text-only architecture evidence is required")
             quantity, treatment = 0, ("zero quantity: candidate-bound raw model architecture declares output_modalities == ['text']" if component_rate > 0 else "zero rate")
         else:
-            quantity, treatment = quantities[key], "frozen bounded quantity; additive across components"
-        components[key] = {"unit": unit, "max_rate_per_unit": str(component_rate), "quantity_bound": quantity, "max_charge_usd": str(component_rate * quantity), "treatment": treatment}
+            quantity, treatment = quantities[spec.quantity], "frozen bounded quantity; additive across components"
+        components[key] = {"unit": spec.unit, "max_rate_per_unit": str(component_rate), "quantity_bound": quantity, "max_charge_usd": str(component_rate * quantity), "treatment": treatment}
     return components
 
 

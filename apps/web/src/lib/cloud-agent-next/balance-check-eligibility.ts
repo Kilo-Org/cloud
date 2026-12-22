@@ -30,7 +30,6 @@ import {
 import { resolveClaudeBillingModel } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { resolveConnectionConnector } from '@kilocode/web-shared/lib/ai-gateway/connector';
 import {
-  claudeBillingEffectiveConnection,
   getGrantedClaudeBillingConnection,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
@@ -203,7 +202,7 @@ function createOwnerBillingContext(params: {
     (claudeOwnerEligibility ??= (async (): Promise<ClaudeBillingModelEligibility> => {
       const granted = await getGrantedClaudeBillingConnection(claudeOwner, fromDb);
       if (!granted) return 'none';
-      const row = claudeBillingEffectiveConnection(granted);
+      const row = granted.connection;
       if (row.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
       if (row.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
       if (claudeOwner.kind === 'organization') {

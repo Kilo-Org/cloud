@@ -21,6 +21,7 @@ import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
+import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import {
@@ -557,7 +558,7 @@ function runtimeProxyHeaders(request: Request, token: string, organizationId?: s
     headers.delete(name);
   }
   const attributionHeaders = new Set([
-    'x-kilocode-feature',
+    FEATURE_HEADER,
     'x-kilocode-editorname',
     'x-kilocode-mode',
     'x-kilocode-machineid',
@@ -819,7 +820,9 @@ async function forwardRuntimeCredentialProxy(
   };
   // Decode the path once. The destination below and every route allowlist read
   // this decoded path, so the token audience always matches the upstream.
-  const classified = classifyRuntimeCredentialProxyPath(route, pathname);
+  const classified = classifyRuntimeCredentialProxyPath(route, pathname, {
+    botRuntime: 'runtime' in claims && claims.runtime === 'bot',
+  });
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
   const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);

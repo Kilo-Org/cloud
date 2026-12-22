@@ -10,10 +10,17 @@ import {
   type ServiceFeeAssessmentRecord,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
 import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
-import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
+import {
+  createInvoiceServiceFeeAssessmentKey,
+  SERVICE_FEE_FAILURE_APPLICATION as CANONICAL_SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT as CANONICAL_SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+} from '@kilocode/web-shared/lib/service-fees/checkout';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
+import type * as SettlementModule from '@/lib/service-fees/settlement';
 import {
   settleKiloPassInvoiceServiceFee,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
   SERVICE_FEE_FAILURE_RATE_DEVIATION,
   type KiloPassServiceFeeSettlementDependencies,
   type ServiceFeeSettlementStore,
@@ -230,6 +237,35 @@ async function persistCheckoutAssessment(
 }
 
 describe('settleKiloPassInvoiceServiceFee', () => {
+  test('re-exports the canonical service-fee failure codes', () => {
+    expect(CANONICAL_SERVICE_FEE_FAILURE_APPLICATION).toBe('fee_application_failed');
+    expect(CANONICAL_SERVICE_FEE_FAILURE_MISSING_ASSESSMENT).toBe('missing_assessment');
+    expect(SERVICE_FEE_FAILURE_APPLICATION).toBe(CANONICAL_SERVICE_FEE_FAILURE_APPLICATION);
+    expect(SERVICE_FEE_FAILURE_MISSING_ASSESSMENT).toBe(
+      CANONICAL_SERVICE_FEE_FAILURE_MISSING_ASSESSMENT
+    );
+  });
+
+  test('settlement failure-code exports are bound to the canonical checkout module', async () => {
+    const checkoutPath = '@kilocode/web-shared/lib/service-fees/checkout';
+    let settlement: typeof SettlementModule | undefined;
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock(checkoutPath, () => {
+        const actual = jest.requireActual<Record<string, unknown>>(checkoutPath);
+        return {
+          ...actual,
+          SERVICE_FEE_FAILURE_APPLICATION: 'canonical_fee_application_failed',
+          SERVICE_FEE_FAILURE_MISSING_ASSESSMENT: 'canonical_missing_assessment',
+        };
+      });
+      settlement = await import('@/lib/service-fees/settlement');
+      jest.dontMock(checkoutPath);
+    });
+
+    expect(settlement?.SERVICE_FEE_FAILURE_APPLICATION).toBe('canonical_fee_application_failed');
+    expect(settlement?.SERVICE_FEE_FAILURE_MISSING_ASSESSMENT).toBe('canonical_missing_assessment');
+  });
+
   test('ignores invoices without paid evidence', async () => {
     const store = createMemorySettlementStore();
     await persistCheckoutAssessment(store, {

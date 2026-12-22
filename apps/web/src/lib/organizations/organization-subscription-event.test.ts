@@ -866,6 +866,7 @@ describe('Organization seat count tracking', () => {
     await handleSubscriptionEvent(firstSubscription, 'test-zero-first');
 
     const canceledSubscription = createMockSubscription({
+      id: firstSubscription.id,
       metadata: {
         type: 'organization_seats',
         kiloUserId: testUser.id,
@@ -896,6 +897,86 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(0);
+  });
+
+  test('should preserve replacement subscription seats when a delayed cancellation arrives', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+
+    const oldSubscription = createMockSubscription({
+      id: 'sub_replaced_old',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime + 2000,
+            current_period_end: baseTime + 2592000 + 2000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(oldSubscription, 'test-replaced-old-active');
+
+    const replacementSubscription = createMockSubscription({
+      id: 'sub_replacement_active',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '12',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 12,
+            current_period_start: baseTime + 1000,
+            current_period_end: baseTime + 2592000 + 1000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(replacementSubscription, 'test-replacement-active');
+
+    const delayedCancellation = createMockSubscription({
+      id: 'sub_replaced_old',
+      metadata: oldSubscription.metadata,
+      ended_at: baseTime + 2592000 + 4000,
+      status: 'canceled',
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 0,
+            current_period_start: baseTime + 3000, // Later than the replacement period
+            current_period_end: baseTime + 2592000 + 3000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(delayedCancellation, 'test-delayed-old-cancellation');
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(12);
   });
 
   test('should handle same starts_at with different seat counts (use latest processed)', async () => {

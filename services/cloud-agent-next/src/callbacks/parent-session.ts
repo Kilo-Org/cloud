@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { parseWorkspaceSessionCallbackTarget } from '@kilocode/worker-utils/cloud-agent-authority';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   CHILD_SESSION_CALLBACK_VERSION,
   formatChildQuestionCallbackPrompt,
@@ -160,6 +161,19 @@ export async function deliverWorkspaceSessionCallback(
       expectedOrganizationId: target.identity.orgId ?? null,
       expectedKiloSessionId: target.auth.kiloSessionId,
     });
+    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+    try {
+      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId);
+    } catch (error) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Account status is temporarily unavailable',
+        cause: error,
+      });
+    }
+    if (!account || account.blocked) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
+    }
     await preflightAndQueuePromptMessage(
       {
         cloudAgentSessionId: targetSessionId,
@@ -171,7 +185,12 @@ export async function deliverWorkspaceSessionCallback(
             : parentSessionCallbackPrompt(job.payload, targetSessionId),
         },
       },
-      { env, userId: source.userId, prefetchedMetadata: target },
+      {
+        env,
+        userId: source.userId,
+        prefetchedMetadata: target,
+        requireRuntimeAuthorization: true,
+      },
       'workspace_session_callback'
     );
     return { type: 'success' };

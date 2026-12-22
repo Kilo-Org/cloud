@@ -138,4 +138,44 @@ describe('createGitHubBotPlatform.authorizeBotActions', () => {
     expect(result).toEqual({ allowed: true });
     expect(mockGetCollaboratorPermissionLevelFn).not.toHaveBeenCalled();
   });
+
+  it('requires write access for personally owned integrations when requested', async () => {
+    mockGetCollaboratorPermissionLevelFn.mockResolvedValue('read');
+
+    const result = await githubPlatform.authorizeBotActions!({
+      thread: createThread('github:Kilo-Org/on-call:issue:37'),
+      message: createMessage({
+        id: '14',
+        text: '@kilocode-dev please fix',
+        login: 'personal-reader',
+      }),
+      platformIntegration: createIntegration({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_1',
+      }),
+      requireActorWriteAccess: true,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(mockGetCollaboratorPermissionLevelFn).toHaveBeenCalledWith(
+      '98765',
+      'Kilo-Org',
+      'on-call',
+      'personal-reader',
+      'standard',
+      'pi_1'
+    );
+  });
+
+  it('rejects a missing actor login when write access is required', async () => {
+    const result = await githubPlatform.authorizeBotActions!({
+      thread: createThread('github:Kilo-Org/on-call:issue:37'),
+      message: createMessage({ id: '15', text: '@kilocode-dev please fix', login: '' }),
+      platformIntegration: createIntegration(),
+      requireActorWriteAccess: true,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(mockGetCollaboratorPermissionLevelFn).not.toHaveBeenCalled();
+  });
 });

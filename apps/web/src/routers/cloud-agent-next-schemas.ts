@@ -1,6 +1,7 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import {
   cloudAgentPromptSchema,
@@ -12,6 +13,7 @@ import {
   CloudAgentSafeFailureSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
+  cloudRuntimeAgentsSchema,
   cloudSessionMetadataSchema,
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -29,12 +31,9 @@ import {
 } from '@cloud-agent-shared/runtime-profile';
 import { PermissionConfigSchema } from '@kilocode/db/schema-types';
 import {
-  MAX_ENCRYPTED_DATA_LENGTH,
-  MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
-  mcpCommandSchema,
-  mcpEnvOrHeadersRecordSchema,
-  mcpRemoteUrlSchema,
+  mcpSecretValueSchema,
+  mcpServerConfigSchema,
   mcpServersRecordSchema,
 } from '@cloud-agent-shared/prepare-session-limits';
 import { GetEgressAuditInputSchema } from '@kilocode/worker-utils/egress-audit';
@@ -47,18 +46,21 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
+import { CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES } from '@/lib/cloud-agent/constants';
 import {
+  AttachmentsSchema,
+  attachmentExtensionSchema,
+  attachmentFilenameSchema,
   CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
-  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
-  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
   CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
-  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
-  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
-} from '@/lib/cloud-agent/constants';
+  isActiveAttachmentContentType,
+} from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import { CloudAgentExecutionStatusSchema } from '@kilocode/session-ingest-contracts';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -84,56 +86,18 @@ export type {
  * Uses V2 WebSocket-based API only.
  */
 
-const DENIED_EXTENSION_SET = new Set<string>(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS);
-
 /**
- * Shared relaxed-filename regex for the post-S2 world: a UUID with any
- * `^[a-z0-9]{1,16}$` suffix. The deny-list is enforced separately by
- * `cloudAgentRelaxedAttachmentFilenameSchema` so callers that need a
- * deny-list-validated basename (download presign, attachment list) can use
- * the same regex without re-implementing the check.
+ * Filename schema that combines the shared relaxed regex with the deny-list
+ * check. Used by every layer that accepts an R2 object basename.
  */
-const cloudAgentRelaxedAttachmentFilenameShapeSchema = z
-  .string()
-  .regex(CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX);
-
-/**
- * Filename schema that combines the relaxed regex with the deny-list check.
- * Used by every layer that accepts an R2 object basename.
- */
-export const cloudAgentRelaxedAttachmentFilenameSchema = z.string().superRefine((value, ctx) => {
-  const shape = cloudAgentRelaxedAttachmentFilenameShapeSchema.safeParse(value);
-  if (!shape.success) {
-    ctx.addIssue({
-      code: 'custom',
-      message:
-        'Attachment filename must be a UUID with a 1-16 character lowercase alphanumeric extension',
-      path: [],
-    });
-    return;
-  }
-  const suffix = value.slice(value.lastIndexOf('.') + 1).toLowerCase();
-  if (DENIED_EXTENSION_SET.has(suffix)) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Attachment extension "${suffix}" is not allowed`,
-      path: [],
-    });
-  }
-});
+export const cloudAgentRelaxedAttachmentFilenameSchema = attachmentFilenameSchema;
 
 /**
  * Send-time attachment reference (`prepareSession`, `sendMessage`). Accepts
  * every basename the upload presign can issue, so a file uploaded with a
  * relaxed extension is not rejected when the message is sent.
  */
-export const cloudAgentAttachmentsSchema = z.object({
-  path: z.uuid(),
-  files: z
-    .array(cloudAgentRelaxedAttachmentFilenameSchema)
-    .min(1)
-    .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
-});
+export const cloudAgentAttachmentsSchema = AttachmentsSchema;
 
 /**
  * Upload-presign input. When `extension` is provided, the caller is opting
@@ -149,19 +113,7 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
     attachmentId: z.uuid(),
     contentType: z.string().min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH),
     contentLength: z.number().int().positive().max(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES),
-    extension: z
-      .string()
-      .regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX)
-      .superRefine((extension, ctx) => {
-        if (DENIED_EXTENSION_SET.has(extension.toLowerCase())) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Attachment extension "${extension}" is not allowed`,
-            path: [],
-          });
-        }
-      })
-      .optional(),
+    extension: attachmentExtensionSchema.optional(),
   })
   .superRefine((data, ctx) => {
     if (data.extension) {
@@ -170,6 +122,12 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
           code: 'custom',
           path: ['contentType'],
           message: 'contentType must match type/subtype',
+        });
+      } else if (isActiveAttachmentContentType(data.contentType)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['contentType'],
+          message: 'contentType must not be an active markup type',
         });
       }
     } else if (
@@ -207,41 +165,6 @@ export const cloudAgentReleasePendingUploadsSchema = z.object({
 export const messageIdNextSchema = z
   .string()
   .regex(MESSAGE_ID_PATTERN, 'Invalid message ID format');
-
-// Encrypted envelope shape (the shared limits module carries only the caps).
-const encryptedEnvelopeInputSchema = z.object({
-  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH),
-  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
-
-// MCP env / remote-header value: plain string or encrypted envelope. Plain
-// strings pass straight through to the sandbox; envelopes are decrypted
-// per key by the worker before materializing KILO_CONFIG_CONTENT.mcp.
-const mcpSecretValueSchema = z.union([z.string().max(4096), encryptedEnvelopeInputSchema]);
-
-// Local MCP server configuration (runs a command).
-const mcpLocalServerConfigSchema = z
-  .object({
-    type: z.literal('local'),
-    command: mcpCommandSchema,
-    environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
-  })
-  .strict();
-
-// Remote MCP server configuration (connects to a URL).
-const mcpRemoteServerConfigSchema = z
-  .object({
-    type: z.literal('remote'),
-    url: mcpRemoteUrlSchema,
-    headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
-  })
-  .strict();
 
 /**
  * The shared runtime agent schema keeps `permission` flat and permissive so the
@@ -289,10 +212,7 @@ export const agentSessionModeSchema = z
 export const agentVariantSchema = z.string().min(1).max(50);
 
 // Combined MCP server configuration schema — CLI-native local/remote format
-export const mcpServerConfigNextSchema = z.discriminatedUnion('type', [
-  mcpLocalServerConfigSchema,
-  mcpRemoteServerConfigSchema,
-]);
+export const mcpServerConfigNextSchema = mcpServerConfigSchema(mcpSecretValueSchema);
 
 /**
  * Discriminated execution payload for follow-up messages and prepared-session
@@ -403,7 +323,7 @@ const PrepareSessionSharedFields = {
 
   // Optional configuration
   envVars: z
-    .record(z.string().max(256), z.string().max(256))
+    .record(z.string().max(256), z.string().max(MAX_SESSION_ENV_VAR_VALUE_LENGTH))
     .refine(envVars => Object.keys(envVars).length <= MAX_ENV_VARS, {
       message: `Maximum ${MAX_ENV_VARS} environment variables allowed`,
     })
@@ -714,16 +634,6 @@ export const baseGetMessageResultNextSchema = z.object({
   messageId: messageIdNextSchema,
 });
 
-const sessionMessageCompletionSourceNextSchema = z.enum([
-  'assistant_message_event',
-  'manual_compact_summarize',
-  'idle_reconciliation',
-  'wrapper_failure',
-  'interrupt',
-  'delivery_failure',
-  'canceled',
-]);
-
 // Mirrors the Worker's public result contract without duplicating its strict
 // validation. Non-strict here keeps a rolling deploy's reads forward
 // compatible; the Worker remains the authority for the full shape.
@@ -735,7 +645,7 @@ export const baseGetMessageResultNextOutputSchema = z.object({
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
   terminalAt: z.number().optional(),
-  completionSource: sessionMessageCompletionSourceNextSchema.optional(),
+  completionSource: SessionMessageCompletionSourceSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
   gateResult: z.enum(['pass', 'fail']).optional(),
   branch: z.string().optional(),
@@ -850,6 +760,12 @@ export const cloudAgentTerminalPtySchema = z.object({
 export const baseCreateTerminalNextSchema = z
   .object({
     cloudAgentSessionId: z.string(),
+    /**
+     * `false` creates the PTY without a connection ticket: a bearer caller (the mobile app) mints
+     * its terminal ticket at UTS `POST /tickets` from its own grant. Absent or `true`, the browser
+     * session mints the ticket here.
+     */
+    mintTicket: z.boolean().optional(),
   })
   .extend(cloudAgentTerminalSizeSchema.partial().shape)
   .refine(data => (data.cols === undefined) === (data.rows === undefined), {
@@ -868,12 +784,13 @@ export const baseCloseTerminalNextSchema = z.object({
   ptyId: cloudAgentTerminalPtyIdSchema,
 });
 
+/** The ticket fields are absent exactly when the input asked for no ticket (`mintTicket: false`). */
 export const baseCreateTerminalNextOutputSchema = z.object({
   pty: cloudAgentTerminalPtySchema,
   ptyId: cloudAgentTerminalPtyIdSchema,
-  wsUrl: z.string().min(1),
-  ticket: z.string().min(1),
-  expiresAt: z.number().int().positive(),
+  wsUrl: z.string().min(1).optional(),
+  ticket: z.string().min(1).optional(),
+  expiresAt: z.number().int().positive().optional(),
 });
 
 export const baseRefreshTerminalTicketNextSchema = z.object({
@@ -925,8 +842,8 @@ export const basePreviewOptionsNextSchema = z.intersection(
  * one field; this narrows the union for the ownership check and ticket payload.
  */
 export function previewTargetFromInput(input: {
-  worktreeId?: `worktree_${string}`;
-  cloudAgentSessionId?: `workspace_${string}`;
+  worktreeId?: string;
+  cloudAgentSessionId?: string;
 }): PreviewTarget | null {
   if (input.worktreeId !== undefined) return { worktreeId: input.worktreeId };
   if (input.cloudAgentSessionId !== undefined) {
@@ -951,7 +868,7 @@ export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled'
 export const executionStatusNextSchema = z
   .object({
     id: z.string(),
-    status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
+    status: CloudAgentExecutionStatusSchema,
     startedAt: z.number(),
     lastHeartbeat: z.number().nullable(),
     processId: z.string().nullable(),
@@ -1002,21 +919,7 @@ export const baseGetSessionNextOutputSchema = z.object({
   branchName: z.string().optional(),
 
   /** Custom agents stored on this session, including agents excluded from the chat picker. */
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        /** Optional model override so the chat UI can lock its model picker. */
-        model: z.string().optional(),
-        /** Optional thinking-effort variant override so the chat UI can lock its variant picker. */
-        variant: z.string().optional(),
-      })
-    )
-    .optional(),
+  runtimeAgents: cloudRuntimeAgentsSchema,
 
   // Execution status (grouped for cleaner API)
   execution: executionStatusNextSchema,

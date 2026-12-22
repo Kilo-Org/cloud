@@ -3,6 +3,10 @@ import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair }
 import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
 import { firstPartyProof } from '../../src/oauth/proof';
+import { UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import { computeDpopAth } from '@kilocode/verify';
+import { checkAccountBearer } from '../../src/account/bearer';
+import { accessTokenClaims, tokenResponseBody } from '../../src/token/mint';
 
 const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
@@ -177,5 +181,130 @@ describe('DPoP proof verification', () => {
   it('decodes a dpop_jkt parameter of 32 bytes only', () => {
     expect(jktOfParameter(Buffer.alloc(32, 1).toString('base64url'))).toEqual(Buffer.alloc(32, 1));
     expect(jktOfParameter('short')).toBeNull();
+  });
+
+  it('emits cnf.jkt and token_type DPoP when bindDpopAccessTokens is on, and Bearer when off', () => {
+    const jktBytes = new Uint8Array(32).fill(9);
+    const expectedJkt = Buffer.from(jktBytes).toString('base64url');
+    const grantId = crypto.randomUUID();
+    const minted = {
+      subjectId: 'user-1',
+      scopes: ['kilo-gateway:inference'],
+      tokenIds: [crypto.randomUUID()],
+      orgId: null,
+      orgRole: null,
+      authTime: new Date('2026-12-20T00:00:00Z'),
+      amr: ['google'],
+    };
+    const now = 1_800_000_000;
+    const baseConfig = {
+      environment: 'production' as const,
+      endpoints: { issuer: 'https://uts.kiloapps.io', jwksUri: 'https://uts.kiloapps.io/jwks' },
+    };
+
+    const unbound = accessTokenClaims(
+      baseConfig as never,
+      'kilo-cli',
+      grantId,
+      minted as never,
+      now,
+      Infinity,
+      jktBytes
+    );
+    expect(unbound[0].cnf).toBeUndefined();
+    expect(tokenResponseBody(unbound, ['tok-1'], null, now * 1000).token_type).toBe('Bearer');
+
+    const bound = accessTokenClaims(
+      { ...baseConfig, bindDpopAccessTokens: true } as never,
+      'kilo-cli',
+      grantId,
+      minted as never,
+      now,
+      Infinity,
+      jktBytes
+    );
+    expect(bound[0].cnf).toEqual({ jkt: expectedJkt });
+    const dpopBody = tokenResponseBody(bound, ['tok-1'], null, now * 1000);
+    expect(dpopBody.token_type).toBe('DPoP');
+    expect(dpopBody.issued_tokens[0].token_type).toBe('DPoP');
+  });
+
+  it('enforces cnf.jkt + DPoP proof in checkAccountBearer so stolen bound CLI tokens cannot mint PATs', async () => {
+    const signerPair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+    const signerPub = await exportJWK(signerPair.publicKey);
+    const kid = `uts-token-00-${await calculateJwkThumbprint(signerPub)}`;
+    const dpopPair = await generateKeyPair('ES256', { extractable: true });
+    const dpopPub = await exportJWK(dpopPair.publicKey);
+    const dpopJkt = await calculateJwkThumbprint(dpopPub);
+    const now = 1_800_000_000;
+    const issuer = 'https://uts.kiloapps.io';
+    const token = await new SignJWT({
+      iss: issuer,
+      aud: 'uts',
+      sub: 'user-1',
+      client_id: 'kilo-cli',
+      iat: now,
+      exp: now + 600,
+      jti: crypto.randomUUID(),
+      sid: crypto.randomUUID(),
+      scope: UTS_PATS_MANAGE_SCOPE,
+      auth_time: now - 60,
+      amr: ['google'],
+      cnf: { jkt: dpopJkt },
+      env: 'production',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .sign(signerPair.privateKey);
+    const keys = async (requestedKid: string) =>
+      requestedKid === kid
+        ? {
+            status: 'found' as const,
+            key: {
+              kty: 'OKP' as const,
+              crv: 'Ed25519' as const,
+              x: signerPub.x!,
+              kid,
+              alg: 'EdDSA' as const,
+              use: 'sig' as const,
+            },
+          }
+        : { status: 'unknown' as const };
+    const cfg = {
+      environment: 'production' as const,
+      endpoints: { issuer, jwksUri: `${issuer}/jwks` },
+    } as never;
+
+    // Presenting a cnf.jkt-bound token as Bearer (or without a DPoP proof) fails closed with a DPoP challenge.
+    expect(
+      await checkAccountBearer(`Bearer ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now)
+    ).toEqual({ status: 'invalid_dpop', reason: 'dpop_required' });
+
+    // Presenting with Authorization: DPoP + valid DPoP proof (matching htm, htu, jkt, ath) succeeds.
+    const ath = await computeDpopAth(token);
+    const dpopProof = await new SignJWT({
+      jti: `acct-dpop-${crypto.randomUUID()}`,
+      htm: 'POST',
+      htu: `${issuer}/pats`,
+      iat: now,
+      ath,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopPub })
+      .sign(dpopPair.privateKey);
+    expect(
+      await checkAccountBearer(`DPoP ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now, {
+        proof: dpopProof,
+        method: 'POST',
+        url: `${issuer}/pats`,
+      })
+    ).toMatchObject({ status: 'ok', caller: { accountId: 'user-1' } });
+
+    // Replaying the exact same DPoP proof `jti` is rejected.
+    expect(
+      await checkAccountBearer(`DPoP ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now, {
+        proof: dpopProof,
+        method: 'POST',
+        url: `${issuer}/pats`,
+      })
+    ).toEqual({ status: 'invalid_dpop', reason: 'dpop_replayed' });
   });
 });

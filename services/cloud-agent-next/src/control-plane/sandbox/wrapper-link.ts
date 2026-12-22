@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   parseRuntimeHarness,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
   REVIEW_PUBLICATION_HEADER,
@@ -19,7 +21,12 @@ import {
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../shared/control-plane-runtime-contract.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../../shared/cloud-wakeup.js';
 import { sandboxCredentialMatchesHash } from '../../sandbox-control/credential.js';
 import {
   rejectSandboxWrapperUpgrade,
@@ -50,6 +57,7 @@ const wrapperSocketAttachmentSchema = z.object({
   heartbeatAck: z.literal(true).optional(),
   workspaceSnapshots: z.literal(true).optional(),
   cloudWakeups: z.literal(true).optional(),
+  cloudWakeupState: z.literal(true).optional(),
   redactsNamedSecrets: z.literal(true).optional(),
   installsSkillsSh: z.literal(true).optional(),
   worktreeGit: z.literal(true).optional(),
@@ -71,6 +79,7 @@ const wrapperSocketAttachmentSchema = z.object({
   reviewPublication: z.literal(true).optional(),
   /** The wrapper advertised review expected-head commit support on the upgrade. */
   reviewExpectedHead: z.literal(true).optional(),
+  reviewBaseBranch: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -369,8 +378,14 @@ export async function acceptWrapperSocket(
     ...(request.headers.get(REVIEW_EXPECTED_HEAD_HEADER) === REVIEW_EXPECTED_HEAD_VERSION
       ? { reviewExpectedHead: true as const }
       : {}),
+    ...(request.headers.get(REVIEW_BASE_BRANCH_HEADER) === REVIEW_BASE_BRANCH_VERSION
+      ? { reviewBaseBranch: true as const }
+      : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }
+      : {}),
+    ...(request.headers.get(CLOUD_WAKEUP_STATE_HEADER) === CLOUD_WAKEUP_STATE_CAPABILITY
+      ? { cloudWakeupState: true as const }
       : {}),
     ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
     ...(observedRuntime.kiloCliVersion === null

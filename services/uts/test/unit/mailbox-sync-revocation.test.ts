@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { refreshGrants } from '../../src/db/schema';
 import type * as GrantsEnd from '../../src/grants/end';
+import type * as HeldEffects from '../../src/subjects/held-effects';
 import type * as RevokeStoreModule from '../../src/subjects/revoke-store';
-import { revokeMailboxAccess } from '../../src/subjects/mailbox-sync';
+import { revokeMailboxAccess, syncPrimaryEmail } from '../../src/subjects/mailbox-sync';
 
 const mocks = vi.hoisted(() => ({
   revokeEmailCredentials: vi.fn(),
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   revokeThirdPartyConsents: vi.fn(),
   revokeFirstPartyGrants: vi.fn(),
   revokeThirdPartyFamilies: vi.fn(),
+  beginAuthorityEffect: vi.fn(),
 }));
 
 vi.mock('../../src/subjects/revoke-store', async importOriginal => ({
@@ -30,6 +32,11 @@ vi.mock('../../src/grants/end', async importOriginal => ({
   ...(await importOriginal<typeof GrantsEnd>()),
   revokeFirstPartyGrants: mocks.revokeFirstPartyGrants,
   revokeThirdPartyFamilies: mocks.revokeThirdPartyFamilies,
+}));
+
+vi.mock('../../src/subjects/held-effects', async importOriginal => ({
+  ...(await importOriginal<typeof HeldEffects>()),
+  beginAuthorityEffect: mocks.beginAuthorityEffect,
 }));
 
 const SUBJECT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -71,6 +78,8 @@ beforeEach(() => {
   mocks.revokeThirdPartyConsents.mockResolvedValue(2);
   mocks.revokeFirstPartyGrants.mockResolvedValue([]);
   mocks.revokeThirdPartyFamilies.mockResolvedValue([]);
+  mocks.beginAuthorityEffect.mockReset();
+  mocks.beginAuthorityEffect.mockResolvedValue({ kind: 'unheld' });
 });
 
 function fakeTx() {
@@ -905,5 +914,346 @@ describe('revoke-store non-email sweep primitives', () => {
     );
     expect(audit).toBeDefined();
     expect(JSON.stringify(audit?.params)).toContain('bot-key-1');
+  });
+});
+
+describe('email AMR classification', () => {
+  it('derives SQL membership and AMR classification from one canonical method list', async () => {
+    const { EMAIL_AMR_METHODS, emailAmr, hasEmailAmr } =
+      await import('../../src/subjects/email-amr');
+
+    expect(EMAIL_AMR_METHODS).toEqual(['email_link', 'email_code']);
+    expect(dialect.sqlToQuery(emailAmr).sql).toBe(
+      "ARRAY['email_link', 'email_code']::uts.auth_method[]"
+    );
+    for (const method of EMAIL_AMR_METHODS) {
+      expect(hasEmailAmr([method])).toBe(true);
+      expect(hasEmailAmr(['oauth', method])).toBe(true);
+    }
+    expect(hasEmailAmr(['oauth', 'sso'])).toBe(false);
+  });
+});
+
+describe('mailbox sync SCIM revocation and email code consumption', () => {
+  const OLD_EMAIL = 'old@example.test';
+  const NEW_EMAIL = 'new@example.test';
+
+  type SyncStatement =
+    | { kind: 'execute'; text: string; params: unknown[] }
+    | { kind: 'update'; table: string; text: string; params: unknown[] }
+    | { kind: 'delete'; table: string; text: string; params: unknown[] };
+
+  type SyncConfig = {
+    account?: { email: string; version: string };
+    tombstones?: { operation: string; reason: string; version: string }[];
+    removedEmailMethods?: number;
+    passkey?: boolean;
+    method?: boolean;
+    workos?: { connectionId: string | null; verifiedEmail: string | null }[];
+  };
+
+  function syncFakeTx(config: SyncConfig) {
+    const statements: SyncStatement[] = [];
+    const selectRows = (table: string): unknown[] => {
+      switch (table) {
+        case 'accounts':
+          return config.account ? [config.account] : [];
+        case 'pending_mailbox_moves':
+          return [];
+        case 'subject_tombstones':
+          return config.tombstones ?? [];
+        case 'sign_in_methods':
+          return config.workos ?? [];
+        case 'unconfirmed_mailbox_receipts':
+        case 'subject_operations':
+        case 'passkey_credentials':
+        case 'revocations':
+          return [];
+        default:
+          return [];
+      }
+    };
+    const updateResult = (table: string, returning: boolean) => {
+      if (returning || table === 'browser_sessions' || table === 'workflow_grants') return [];
+      return { rowCount: 0 };
+    };
+    const tx = {
+      execute: async (query: SQL) => {
+        const compiled = dialect.sqlToQuery(query);
+        statements.push({ kind: 'execute', text: compiled.sql, params: compiled.params });
+        if (/has_column_privilege/i.test(compiled.sql)) {
+          return { rows: [{ allowed: true }], rowCount: 1 } as never;
+        }
+        if (/otherPending/.test(compiled.sql)) {
+          return {
+            rows: [{ otherPending: false, anyPending: false, holder: false, otherMethod: false }],
+            rowCount: 1,
+          } as never;
+        }
+        if (/AS passkey/i.test(compiled.sql)) {
+          return {
+            rows: [{ passkey: config.passkey ?? false, method: config.method ?? false }],
+            rowCount: 1,
+          } as never;
+        }
+        return { rows: [], rowCount: 0 } as never;
+      },
+      select() {
+        let table = '';
+        let condition: Compiled = { text: '', params: [] };
+        const builder = {
+          from(tableValue: unknown) {
+            table = String(getTableName(tableValue as never));
+            return builder;
+          },
+          innerJoin() {
+            return builder;
+          },
+          where(query: SQL) {
+            const compiled = dialect.sqlToQuery(query);
+            condition = { text: compiled.sql, params: compiled.params };
+            return builder;
+          },
+          orderBy() {
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          for() {
+            return builder;
+          },
+          then<Result = unknown>(
+            onFulfilled?: (value: unknown) => Result,
+            onRejected?: (reason: unknown) => unknown
+          ) {
+            void condition;
+            return Promise.resolve(selectRows(table)).then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+      update(tableValue: unknown) {
+        const table = String(getTableName(tableValue as never));
+        let returning = false;
+        let condition: Compiled = { text: '', params: [] };
+        const builder = {
+          set() {
+            return builder;
+          },
+          where(query: SQL) {
+            const compiled = dialect.sqlToQuery(query);
+            condition = { text: compiled.sql, params: compiled.params };
+            return builder;
+          },
+          returning() {
+            returning = true;
+            return builder;
+          },
+          then<Result = unknown>(
+            onFulfilled?: (value: unknown) => Result,
+            onRejected?: (reason: unknown) => unknown
+          ) {
+            statements.push({ kind: 'update', table, ...condition });
+            return Promise.resolve(updateResult(table, returning)).then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+      delete(tableValue: unknown) {
+        const table = String(getTableName(tableValue as never));
+        let condition: Compiled = { text: '', params: [] };
+        const builder = {
+          where(query: SQL) {
+            const compiled = dialect.sqlToQuery(query);
+            condition = { text: compiled.sql, params: compiled.params };
+            return builder;
+          },
+          returning() {
+            return builder;
+          },
+          then<Result = unknown>(
+            onFulfilled?: (value: unknown) => Result,
+            onRejected?: (reason: unknown) => unknown
+          ) {
+            statements.push({ kind: 'delete', table, ...condition });
+            const rowCount = table === 'sign_in_methods' ? (config.removedEmailMethods ?? 0) : 0;
+            return Promise.resolve({ rowCount }).then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+    };
+    return { tx: tx as unknown as UtsDb, statements };
+  }
+
+  function emailCodeUpdates(statements: SyncStatement[]) {
+    return statements.filter(
+      statement => statement.kind === 'update' && statement.table === 'email_codes'
+    );
+  }
+
+  function syncInput(
+    overrides: Partial<Parameters<typeof syncPrimaryEmail>[1]> = {}
+  ): Parameters<typeof syncPrimaryEmail>[1] {
+    return {
+      environment: 'production',
+      workload: 'web',
+      operationId: '0190f6c2-0000-7000-8000-000000000001',
+      subject: SUBJECT,
+      primaryEmail: NEW_EMAIL,
+      actor: 'system:scim',
+      sourceVersion: 2,
+      ...overrides,
+    };
+  }
+
+  it('fully revokes a non-SSO SCIM move even without a removed email method', async () => {
+    const { tx, statements } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+      passkey: true,
+    });
+
+    const result = await syncPrimaryEmail(tx, syncInput({ actor: 'system:scim-mailbox-move' }), {
+      kind: 'not_required',
+    });
+
+    expect(result).toMatchObject({ outcome: 'applied' });
+    expect(mocks.revokePats).toHaveBeenCalledWith(tx, SUBJECT, 'scim_mailbox_move', 'production');
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(tx, SUBJECT, 'production', 'scim_mailbox_move');
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      tx,
+      SUBJECT,
+      undefined,
+      'credential',
+      null
+    );
+    const updates = emailCodeUpdates(statements);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.params).toEqual(expect.arrayContaining([OLD_EMAIL, NEW_EMAIL]));
+  });
+
+  it('revokes without organization SSO exemption on an SSO-required SCIM move', async () => {
+    const { tx, statements } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+      workos: [{ connectionId: 'conn_1', verifiedEmail: NEW_EMAIL }],
+    });
+
+    const result = await syncPrimaryEmail(
+      tx,
+      syncInput({ actor: 'system:scim-mailbox-move' }),
+      { kind: 'required', orgId: ORGANIZATION, workosOrganizationId: ORGANIZATION },
+      new Map([
+        [
+          'conn_1',
+          {
+            kind: 'ok' as const,
+            appOrganizationId: ORGANIZATION,
+            workosOrganizationId: ORGANIZATION,
+            verifiedDomains: new Set(['example.test']),
+          },
+        ],
+      ])
+    );
+
+    expect(result).toMatchObject({ outcome: 'applied' });
+    expect(mocks.revokePats).toHaveBeenCalledWith(tx, SUBJECT, 'scim_mailbox_move', 'production');
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(tx, SUBJECT, 'production', 'scim_mailbox_move');
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      tx,
+      SUBJECT,
+      undefined,
+      'credential',
+      null
+    );
+    const browserSweep = statements.find(
+      statement => statement.kind === 'update' && statement.table === 'browser_sessions'
+    );
+    expect(browserSweep?.params).not.toContain(ORGANIZATION);
+    expect(browserSweep?.text).not.toContain('IS DISTINCT FROM');
+  });
+
+  it('consumes pending email codes for both addresses on a changed-destination move', async () => {
+    const { tx, statements } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+    });
+
+    const result = await syncPrimaryEmail(tx, syncInput());
+
+    expect(result).toMatchObject({ outcome: 'applied' });
+    const updates = emailCodeUpdates(statements);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.params).toEqual(expect.arrayContaining([OLD_EMAIL, NEW_EMAIL]));
+  });
+
+  it('consumes pending email codes on a same-address unconfirmed move', async () => {
+    const { tx, statements } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+      passkey: true,
+    });
+
+    const result = await syncPrimaryEmail(
+      tx,
+      syncInput({ primaryEmail: OLD_EMAIL, move: 'unconfirmed' })
+    );
+
+    expect(result).toMatchObject({
+      outcome: 'already_applied',
+      mailboxMove: 'unconfirmed',
+      mailboxAction: 'confirm_with_existing_method',
+    });
+    const updates = emailCodeUpdates(statements);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.params).toContain(OLD_EMAIL);
+  });
+
+  it('sweeps SCIM access on a same-address unconfirmed move without a removed email method', async () => {
+    const { tx } = syncFakeTx({
+      account: { email: OLD_EMAIL, version: '1' },
+      removedEmailMethods: 0,
+      passkey: true,
+    });
+
+    const result = await syncPrimaryEmail(
+      tx,
+      syncInput({
+        actor: 'system:scim-mailbox-move',
+        primaryEmail: OLD_EMAIL,
+        move: 'unconfirmed',
+      })
+    );
+
+    expect(result).toMatchObject({
+      outcome: 'already_applied',
+      mailboxMove: 'unconfirmed',
+      mailboxAction: 'confirm_with_existing_method',
+    });
+    expect(mocks.revokePats).toHaveBeenCalledWith(tx, SUBJECT, 'scim_mailbox_move', 'production');
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(tx, SUBJECT, 'production', 'scim_mailbox_move');
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      tx,
+      SUBJECT,
+      undefined,
+      'credential',
+      null
+    );
+  });
+
+  it('consumes pending email codes on an absent-account unconfirmed reservation', async () => {
+    const { tx, statements } = syncFakeTx({ tombstones: [] });
+
+    const result = await syncPrimaryEmail(tx, syncInput({ move: 'unconfirmed' }));
+
+    expect(result).toMatchObject({ outcome: 'no_subject', mailboxMove: 'unconfirmed' });
+    const updates = emailCodeUpdates(statements);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.params).toContain(NEW_EMAIL);
   });
 });

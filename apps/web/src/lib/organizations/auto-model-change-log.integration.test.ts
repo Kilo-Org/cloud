@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   modelsByProvider,
@@ -17,44 +17,9 @@ import { inheritedModelSettings } from '@/lib/organizations/model-allow-list';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
-
-  return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
-  };
-}
+import { providerInitialsUrl, VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
+import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
 function logAutoModelChangesForAllOrgs(
   before: NormalizedOpenRouterResponse | null,
@@ -1287,6 +1252,83 @@ describe('model allow-list maintenance during snapshot sync', () => {
       'Removed models (no longer available): z-ai/glm-5',
     ]);
   });
+
+  test('scans live enterprise organizations through the partial id index', async () => {
+    type ExplainNode = {
+      'Node Type': string;
+      'Index Name'?: string;
+      Plans?: ExplainNode[];
+    };
+    const indexNames = (node: ExplainNode): string[] => [
+      ...(node['Index Name'] ? [node['Index Name']] : []),
+      ...(node.Plans ?? []).flatMap(indexNames),
+    ];
+
+    const { indexes, root } = await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const { rows } = await tx.execute<{ name: string; is_valid: boolean }>(sql`
+        SELECT i.relname AS name, x.indisvalid AS is_valid
+        FROM pg_class AS i
+        JOIN pg_index AS x ON x.indexrelid = i.oid
+        JOIN pg_class AS t ON t.oid = x.indrelid
+        WHERE t.relname = 'organizations'
+          AND i.relname = 'IDX_organizations_live_enterprise_id'
+      `);
+      const explained = await tx.execute<{ 'QUERY PLAN': [{ Plan: ExplainNode }] }>(sql`
+        EXPLAIN (FORMAT JSON)
+        SELECT org.id
+        FROM organizations AS org
+        WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
+        ORDER BY org.id
+      `);
+      return { indexes: rows, root: explained.rows[0]['QUERY PLAN'][0].Plan };
+    });
+
+    expect(indexes).toEqual([{ name: 'IDX_organizations_live_enterprise_id', is_valid: true }]);
+    expect(indexNames(root)).toContain('IDX_organizations_live_enterprise_id');
+  });
+
+  test('preserves pinned, variant, and explicit deny-all access across catalog changes', async () => {
+    const owner = await insertTestUser();
+    const initial = buildSnapshot([
+      {
+        slug: 'z-ai',
+        models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-6', 'z-ai/glm-7'],
+      },
+    ]);
+    const additionsOnly = buildSnapshot([
+      {
+        slug: 'z-ai',
+        models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-6', 'z-ai/glm-7', 'z-ai/glm-8'],
+      },
+    ]);
+    const removals = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-8'] }]);
+    const settings = {
+      disable_new_models: true,
+      model_allow_list: ['z-ai/glm-4.0:free', 'z-ai/glm-5'],
+      model_deny_list: ['z-ai/glm-6:free'],
+    };
+    const pinned = await createTestOrganization('Pinned variants', owner.id, 0, settings);
+    const denyAll = await createTestOrganization('Explicit deny-all', owner.id, 0, {
+      model_allow_list: [],
+    });
+    await db.insert(modelsByProvider).values({ data: initial });
+    const before = await getOrganizationById(pinned.id);
+
+    await applySnapshotChangesAndAudit({ providers: additionsOnly });
+
+    const afterAddition = await getOrganizationById(pinned.id);
+    expect(afterAddition?.settings).toEqual(settings);
+    expect(afterAddition?.updated_at).toEqual(before?.updated_at);
+
+    await applySnapshotChangesAndAudit({ providers: removals });
+
+    expect((await getOrganizationById(pinned.id))?.settings).toEqual({
+      ...settings,
+      model_deny_list: ['z-ai/glm-6:free', 'z-ai/glm-7'],
+    });
+    expect((await getOrganizationById(denyAll.id))?.settings).toEqual({ model_allow_list: [] });
+  });
 });
 
 describe('applySnapshotChangesAndAudit (wiring)', () => {
@@ -1330,6 +1372,28 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     const logs = await fetchAutoChangeLogs(enterpriseOrg.id);
     expect(logs).toHaveLength(1);
     expect(logs[0].message).toBe('Added models from provider z-ai: z-ai/glm-5.1');
+  });
+
+  test('only carries trusted Vercel logos into missing slots when publishing a new snapshot', async () => {
+    const slugs = ['retained', 'changed', 'untrusted', 'new'];
+    const old = buildSnapshot(slugs.slice(0, 3).map(slug => ({ slug, models: ['vendor/old'] })));
+    old.providers[0].icon = { url: `${VERCEL_LOGO_BASE}retained.png` };
+    old.providers[1].icon = { url: `${VERCEL_LOGO_BASE}old.png` };
+    old.providers[2].icon = { url: 'https://untrusted.invalid/icon.png' };
+    await db.insert(modelsByProvider).values({ data: old });
+
+    const next = buildSnapshot(slugs.map(slug => ({ slug, models: ['vendor/new'] })));
+    for (const provider of next.providers)
+      provider.icon = { url: providerInitialsUrl(provider.slug) };
+    next.providers[1].icon = { url: `${VERCEL_LOGO_BASE}new.png` };
+    const { data } = await applySnapshotChangesAndAudit({ providers: next });
+    expect(data.providers.map(p => p.icon?.url)).toEqual([
+      `${VERCEL_LOGO_BASE}retained.png`,
+      `${VERCEL_LOGO_BASE}new.png`,
+      providerInitialsUrl('untrusted'),
+      providerInitialsUrl('new'),
+    ]);
+    expect(data.providers[0].models[0].slug).toBe('vendor/new');
   });
 
   test('the first snapshot initializes the baseline without treating every model as new', async () => {

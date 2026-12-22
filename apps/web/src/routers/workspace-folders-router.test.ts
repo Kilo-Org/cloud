@@ -1468,6 +1468,45 @@ describe('workspaceFolders session moves', () => {
     });
   });
 
+  it('normalizes the raw aws-ec2 ledger provider when seeding runtime locations', async () => {
+    const folder = await createFolder();
+    const workspaceId = newWorkspaceId();
+    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const session = await insertSession({
+      cloud_agent_session_id: workspaceId,
+      cloud_agent_worktree_id: null,
+    });
+    const sandboxId = 'ses-standalone-aws-sandbox';
+    await db.insert(operation_ledgers).values({
+      operation_key: `create_cloud:${workspaceId}`,
+      domain: 'session',
+      intent: 'create_cloud',
+      kilo_user_id: USER_ID,
+      organization_id: null,
+      resource_key: null,
+      taxonomy: 'session.create_cloud',
+      canonical_result: {
+        cloudAgentSessionId: workspaceId,
+        kiloSessionId: session.session_id,
+        sandboxId,
+        sandboxProvider: 'aws-ec2',
+      },
+      lease_expires_at: LATER_TIME,
+      expires_at: LATER_TIME,
+    });
+
+    await callerFor().moveSession({
+      organizationId: null,
+      sessionId: workspaceId,
+      folderId: folder.id,
+    });
+
+    expect(await readWorktree(worktreeId)).toMatchObject({
+      folder_id: folder.id,
+      runtime_locations: [{ sandboxId, provider: 'aws' }],
+    });
+  });
+
   it('seeds runtime locations when moveWorktree materializes a missing row', async () => {
     const sandboxId = 'ses-move-worktree-runtime-sandbox';
     await db.insert(operation_ledgers).values({

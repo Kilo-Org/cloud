@@ -14,16 +14,8 @@ import {
 } from '@kilocode/db/github-identity';
 import { authorizeGitHubTaskCredential } from './github-task-authorization.js';
 import { authorizeGitHubTaskRequest } from './github-task-policy.js';
-import {
-  GitHubTaskResources,
-  GitHubTaskResourceError,
-  type GitHubTaskResourceFailure,
-} from './github-task-resources.js';
-import type {
-  GitHubTaskGrant,
-  GitHubTaskScope,
-  GitHubTaskPolicyFailure,
-} from '@kilocode/worker-utils/github-task-grant';
+import { GitHubTaskResources, GitHubTaskResourceError } from './github-task-resources.js';
+import type { GitHubTaskGrant, GitHubTaskScope } from '@kilocode/worker-utils/github-task-grant';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { factoryRepositories } from './factory-repositories.js';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
@@ -48,9 +40,92 @@ import {
   GITHUB_IP_ALLOW_LIST,
   GitHubUserAccessTokenOpSchema,
   GitHubUserAccessTokenResponseSchema,
+  getTokenForIntegrationParamsSchema as GetTokenForIntegrationParamsSchema,
+  type GetTokenForIntegrationParams,
+  type GetTokenForIntegrationResult,
+  type GetTokenForRepoParams,
+  type GetTokenForRepoResult,
+  type GetTokenForRepositoryIdParams,
+  type GitTokenService,
+  type ManagedGitHubFallbackReason,
+  type GetCloudAgentAuthForRepoParams,
+  type GetCloudAgentAuthForRepoResult,
+  type GetCloudAgentAuthForRepoSuccess,
+  type IssueGitHubSessionCapabilityParams,
+  type IssueGitHubSessionCapabilityResult,
+  type IssueGitLabSessionCapabilityParams,
+  type IssueGitLabSessionCapabilityResult,
+  type GetGitLabTokenParams,
+  type GetGitLabTokenResult,
+  type RedeemGitHubSessionCapabilityParams,
+  type RedeemGitHubSessionCapabilityResult,
+  type RedeemGitLabSessionCapabilityParams,
+  type RedeemGitLabSessionCapabilityFailureReason,
+  type RedeemGitLabSessionCapabilityResult,
+  type GetBitbucketTokenParams,
+  type GetBitbucketTokenResult,
+  type IssueBitbucketSessionCapabilityParams,
+  type IssueBitbucketSessionCapabilityResult,
+  type RedeemBitbucketSessionCapabilityParams,
+  type RedeemBitbucketSessionCapabilityFailureReason,
+  type RedeemBitbucketSessionCapabilityResult,
+  type ListHostedWorkspaceGitHubRepositoriesParams,
+  type ListHostedWorkspaceGitHubRepositoriesResult,
+  type ResolveHostedWorkspaceGitHubRepositoriesParams,
+  type ResolveHostedWorkspaceGitHubRepositoriesResult,
   type GitHubBrokerRejectionProvenance,
-  type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
+} from '@kilocode/worker-utils/github-authorization';
+
+export type {
+  GetTokenForIntegrationParams,
+  GetTokenForIntegrationResult,
+  GetTokenForRepoFailure,
+  GetTokenForRepoParams,
+  GetTokenForRepoResult,
+  GetTokenForRepoSuccess,
+  GetTokenForRepositoryIdParams,
+  GitTokenReadService,
+  GitTokenService,
+  ManagedGitHubFallbackReason,
+  GetCloudAgentAuthForRepoParams,
+  GetCloudAgentAuthForRepoSuccess,
+  GetCloudAgentAuthForRepoResult,
+  IssueGitHubSessionCapabilityParams,
+  IssueGitHubSessionCapabilitySuccess,
+  IssueGitHubSessionCapabilityResult,
+  RedeemGitHubSessionCapabilityParams,
+  RedeemGitHubSessionCapabilitySuccess,
+  RedeemGitHubSessionCapabilityFailureReason,
+  RedeemGitHubSessionCapabilityResult,
+  GetGitLabTokenParams,
+  GetGitLabTokenSuccess,
+  GetGitLabTokenFailure,
+  GetGitLabTokenResult,
+  GetGitLabTokenFailureReason,
+  IssueGitLabSessionCapabilityParams,
+  IssueGitLabSessionCapabilitySuccess,
+  IssueGitLabSessionCapabilityResult,
+  RedeemGitLabSessionCapabilityParams,
+  RedeemGitLabSessionCapabilityFailureReason,
+  RedeemGitLabSessionCapabilityResult,
+  GetBitbucketTokenParams,
+  GetBitbucketTokenResult,
+  BitbucketTokenFailureReason,
+  IssueBitbucketSessionCapabilityParams,
+  IssueBitbucketSessionCapabilityResult,
+  RedeemBitbucketSessionCapabilityParams,
+  RedeemBitbucketSessionCapabilityFailureReason,
+  RedeemBitbucketSessionCapabilityResult,
+  HostedGitHubRepositoryScope,
+  HostedGitHubRepositoryIdentity,
+  HostedGitHubRepositoryFailureReason,
+  ListHostedWorkspaceGitHubRepositoriesParams,
+  ListHostedWorkspaceGitHubRepositoriesResult,
+  ResolveHostedWorkspaceGitHubRepositoriesParams,
+  ResolveHostedWorkspaceGitHubRepositoriesResult,
+  GitHubUserAuthorizationFailure,
+  GitHubCommitSigningGrant as PublicGitHubCommitSigningGrant,
 } from '@kilocode/worker-utils/github-authorization';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
@@ -79,12 +154,7 @@ import {
   type GitHubAppType,
 } from './github-token-service.js';
 import { GitLabLookupService, type GitLabLookupSuccess } from './gitlab-lookup-service.js';
-import {
-  resolveGitLabRuntimeToken,
-  type GetGitLabTokenParams,
-  type GetGitLabTokenFailure,
-  type GetGitLabTokenResult,
-} from './gitlab-runtime-token-resolver.js';
+import { resolveGitLabRuntimeToken } from './gitlab-runtime-token-resolver.js';
 import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { readGitTokenServiceSecret } from './secrets';
@@ -95,14 +165,12 @@ import {
   validateGitLabSessionCapabilityPath,
   type GitLabAuthType,
   type GitLabCapabilityCredentialSource,
-  type GitLabSessionCapabilityFailureReason,
   type GitLabSessionIdentity,
 } from './gitlab-session-capability.js';
 import {
   normalizeGitLabInstanceUrl,
   parseGitLabBaseUrl,
   parseGitLabCloneUrl,
-  type GitLabCloneUrlFailureReason,
 } from '@kilocode/worker-utils/gitlab-url';
 import {
   GitLabCredentialBrokerRequestSchema,
@@ -118,10 +186,6 @@ import {
 import {
   HOSTED_GITHUB_REQUEST_TIMEOUT_MS,
   HostedWorkspaceGitHubRepositories,
-  type ListHostedWorkspaceGitHubRepositoriesParams,
-  type ListHostedWorkspaceGitHubRepositoriesResult,
-  type ResolveHostedWorkspaceGitHubRepositoriesParams,
-  type ResolveHostedWorkspaceGitHubRepositoriesResult,
 } from './hosted-workspace-github-repositories.js';
 import {
   GitHubSessionCapabilityCodec,
@@ -134,24 +198,20 @@ import {
 import {
   GitHubUserAuthorizationService,
   type GitAuthorConfig,
-  type GitHubCommitSigningGrant,
   type GitHubCommitSigningFailureReason,
+  type GitHubCommitSigningGrant as InternalGitHubCommitSigningGrant,
   type GitHubCommitSigningResult as UserCommitSigningResult,
-  type ManagedGitHubFallbackReason as UserAuthorizationFallbackReason,
 } from './github-user-authorization-service.js';
 import {
   listBitbucketRepositories,
   resolveBitbucketCapabilitySubject,
   resolveBitbucketToken,
   type BitbucketRepositoryListResult,
-  type GetBitbucketTokenParams,
-  type GetBitbucketTokenResult,
 } from './bitbucket-runtime-token-resolver.js';
 import {
   BitbucketSessionCapabilityCodec,
   BitbucketSessionCapabilityError,
   type BitbucketReviewScope,
-  type BitbucketSessionCapabilityFailureReason,
 } from './bitbucket-session-capability.js';
 import {
   BitbucketCodeReviewService,
@@ -173,137 +233,39 @@ import {
   BITBUCKET_GIT_ORIGIN,
 } from '@kilocode/worker-utils/scm-capability-contract';
 
-export type GetTokenForRepoParams = {
-  githubRepo: string;
-  userId: string;
-  orgId?: string;
-  expectedIntegrationId?: string;
-};
-
-export type GetTokenForRepositoryIdParams = {
-  repositoryId: number;
-  userId: string;
-  orgId?: string;
-  expectedIntegrationId: string;
-};
-
-export type GetTokenForRepoSuccess = {
-  success: true;
-  token: string;
-  installationId: string;
-  accountLogin: string;
-  appType: GitHubAppType;
-};
-
-export type GetTokenForRepoFailure = {
-  success: false;
-  reason: GitHubRepositoryAuthorizationFailureReason;
-  rejectionProvenance?: GitHubBrokerRejectionProvenance;
-};
-
-export type GetTokenForRepoResult = GetTokenForRepoSuccess | GetTokenForRepoFailure;
-
-const GetTokenForIntegrationParamsSchema = z.object({
-  integrationId: z.string().uuid(),
-  userId: z.string().min(1),
-  orgId: z.string().uuid().optional(),
-});
-
-export type GetTokenForIntegrationParams = z.infer<typeof GetTokenForIntegrationParamsSchema>;
-
-export type {
-  GetGitLabTokenParams,
-  GetGitLabTokenSuccess,
-  GetGitLabTokenFailure,
-  GetGitLabTokenResult,
-} from './gitlab-runtime-token-resolver.js';
-export type {
-  BitbucketRepositoryListResult,
-  GetBitbucketTokenParams,
-  GetBitbucketTokenResult,
-} from './bitbucket-runtime-token-resolver.js';
-
-export type ManagedGitHubFallbackReason = UserAuthorizationFallbackReason | 'lite_installation';
-
-export type GetCloudAgentAuthForRepoParams = GetTokenForRepoParams & {
-  accessPurpose?: 'workflow' | 'agent';
-  allowUserAuthorization?: boolean;
-  permissionScope?: 'repository';
-};
-
-export type GetCloudAgentAuthForRepoSuccess = {
-  success: true;
-  githubToken: string;
-  installationId: string;
-  accountLogin: string;
-  appType: GitHubAppType;
-  source: 'user' | 'installation';
-  /**
-   * The Kilo organization that owns the authorized installation; null when the installation is
-   * personal. A shared egress needs this value to equal the organization the call acts for.
-   */
-  ownedByOrganizationId: string | null;
-  gitAuthor: GitAuthorConfig;
-  commitCoAuthor?: GitAuthorConfig;
-  /** Present only for a personal, non-task-scoped grant with a stored signing key. */
-  gitSigning?: GitHubCommitSigningGrant;
-  fallbackReason?: ManagedGitHubFallbackReason;
-};
-
-export type GitHubUserAuthorizationFailure =
-  | 'user_authorization_unavailable'
-  | 'provided_token_not_supported';
-export type GetCloudAgentAuthForRepoResult =
-  | GetCloudAgentAuthForRepoSuccess
-  | GetTokenForRepoFailure
-  | { success: false; reason: 'repository_permissions_unavailable' }
-  | { success: false; reason: GitHubUserAuthorizationFailure };
+export type { BitbucketRepositoryListResult } from './bitbucket-runtime-token-resolver.js';
 
 export type PinnedGitHubUserAuthorization =
-  | (GetCloudAgentAuthForRepoSuccess & {
+  | (InternalGetCloudAgentAuthForRepoSuccess & {
       credentialSource: 'github_app' | 'provided_token';
       installationPermissions?: Record<string, unknown> | null;
     })
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
 
-export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams & {
-  readOnly?: true;
-  taskScope?: GitHubTaskScope;
-  outboundContainerId: string;
-  /**
-   * Immutable GitHub repository ID from a trusted internal caller. When set, every issue and
-   * redemption mints an installation token restricted to this ID, whatever the repository's
-   * current name.
-   */
-  repositoryId?: number;
-};
-export type PublicGitHubCommitSigningGrant = Omit<GitHubCommitSigningGrant, 'githubUserId'>;
-
 type ReadOnlyGitHubScope = { readOnly: true; integrationId: string; repositoryId: number };
 
-export type IssueGitHubSessionCapabilitySuccess = Omit<
+type InternalGetCloudAgentAuthForRepoSuccess = Omit<
   GetCloudAgentAuthForRepoSuccess,
-  'githubToken' | 'gitSigning'
+  'gitSigning' | 'ownedByOrganizationId'
 > & {
-  capability: string;
-  permissionScope?: 'repository';
-  taskGrant?: GitHubTaskGrant;
-  /** Present only for a personal, non-task-scoped grant with a stored signing key. */
-  gitSigning?: PublicGitHubCommitSigningGrant;
-} & (ReadOnlyGitHubScope | { readOnly?: never; integrationId?: never; repositoryId?: never });
-export type IssueGitHubSessionCapabilityResult =
-  | IssueGitHubSessionCapabilitySuccess
-  | GetTokenForRepoFailure
-  | {
-      success: false;
-      reason:
-        | 'capability_configuration_error'
-        | 'repository_permissions_unavailable'
-        | GitHubUserAuthorizationFailure
-        | GitHubTaskResourceFailure
-        | typeof GITHUB_INSTALLATION_TOKEN_REJECTED
-        | typeof GITHUB_IP_ALLOW_LIST;
-    };
+  ownedByOrganizationId: string | null;
+  gitSigning?: InternalGitHubCommitSigningGrant;
+};
+type InternalGetCloudAgentAuthForRepoResult =
+  | InternalGetCloudAgentAuthForRepoSuccess
+  | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
+
+function projectPublicGitHubCommitSigningGrant(
+  grant: InternalGitHubCommitSigningGrant
+): NonNullable<GetCloudAgentAuthForRepoSuccess['gitSigning']> {
+  return {
+    authorizationId: grant.authorizationId,
+    connectionGeneration: grant.connectionGeneration,
+    signingKeyVersion: grant.signingKeyVersion,
+    publicKey: grant.publicKey,
+    email: grant.email,
+  };
+}
 
 export type GitCommitSigningRequest = {
   capability: string;
@@ -321,124 +283,6 @@ export type GitCommitSigningFailureReason =
 export type GitCommitSigningResult =
   | { success: true; signature: string }
   | { success: false; reason: GitCommitSigningFailureReason };
-
-export type RedeemGitHubSessionCapabilityParams = {
-  requestContentType?: string;
-  requestBody?: Uint8Array;
-  capability: string;
-  outboundContainerId: string;
-  requestMethod: string;
-  requestUrl: string;
-};
-export type RedeemGitHubSessionCapabilitySuccess = {
-  success: true;
-  /** Null means the request is forwarded anonymously. */
-  authorization: string | null;
-  installationId: string;
-  source: 'user' | 'installation';
-  appType: GitHubAppType;
-} & ({ readOnly: true; authorization: string; source: 'installation' } | { readOnly?: never });
-export type RedeemGitHubSessionCapabilityFailureReason =
-  | GitHubSessionCapabilityFailureReason
-  | GitHubTaskPolicyFailure
-  | GitHubTaskResourceFailure
-  | 'container_mismatch'
-  | 'invalid_upstream_url'
-  | 'upstream_host_not_allowed'
-  | 'repository_mismatch'
-  | 'missing_graphql_body'
-  | 'invalid_upstream_request'
-  | 'source_unavailable'
-  | 'repository_permissions_unavailable'
-  | 'integration_mismatch'
-  | 'identity_mismatch'
-  | 'provided_token_not_supported';
-export type RedeemGitHubSessionCapabilityResult =
-  | RedeemGitHubSessionCapabilitySuccess
-  | { success: false; reason: RedeemGitHubSessionCapabilityFailureReason };
-
-export type IssueGitLabSessionCapabilityParams = GetGitLabTokenParams & {
-  gitUrl: string;
-  outboundContainerId: string;
-};
-export type IssueGitLabSessionCapabilitySuccess = {
-  success: true;
-  capability: string;
-  instanceOrigin: string;
-  instanceHost: string;
-  projectPath: string;
-  integrationId: string;
-  authType: GitLabAuthType;
-  identity: GitLabSessionIdentity;
-  source: GitLabCapabilityCredentialSource;
-  glabIsOAuth2: boolean;
-};
-export type IssueGitLabSessionCapabilityResult =
-  | IssueGitLabSessionCapabilitySuccess
-  | GetGitLabTokenFailure
-  | {
-      success: false;
-      reason:
-        | GitLabCloneUrlFailureReason
-        | 'integration_identity_missing'
-        | 'capability_configuration_error';
-    };
-export type RedeemGitLabSessionCapabilityParams = {
-  capability: string;
-  outboundContainerId: string;
-  requestMethod: string;
-  requestUrl: string;
-};
-export type RedeemGitLabSessionCapabilityFailureReason =
-  | GitLabSessionCapabilityFailureReason
-  | 'container_mismatch'
-  | 'invalid_upstream_url'
-  | 'upstream_origin_not_allowed'
-  | 'repository_mismatch'
-  | 'invalid_upstream_request'
-  | 'source_unavailable'
-  | 'identity_mismatch';
-export type RedeemGitLabSessionCapabilityResult =
-  | {
-      success: true;
-      headers:
-        | { authorization: string; 'PRIVATE-TOKEN'?: never }
-        | { authorization?: never; 'PRIVATE-TOKEN': string };
-    }
-  | { success: false; reason: RedeemGitLabSessionCapabilityFailureReason };
-
-export type IssueBitbucketSessionCapabilityParams = {
-  userId: string;
-  orgId: string;
-  outboundContainerId: string;
-  expectedIntegrationId?: string;
-  workspaceUuid: string;
-  repositoryUuid: string;
-  repositoryUrl: string;
-  reviewScope?: BitbucketReviewScope;
-};
-type BitbucketTokenFailureReason = Extract<GetBitbucketTokenResult, { success: false }>['reason'];
-export type IssueBitbucketSessionCapabilityResult =
-  | { success: true; capability: string; gitUrl: string }
-  | { success: false; reason: BitbucketTokenFailureReason | 'capability_configuration_error' };
-
-export type RedeemBitbucketSessionCapabilityParams = {
-  capability: string;
-  outboundContainerId: string;
-  requestMethod: string;
-  requestUrl: string;
-};
-export type RedeemBitbucketSessionCapabilityFailureReason =
-  | BitbucketSessionCapabilityFailureReason
-  | 'container_mismatch'
-  | 'invalid_upstream_url'
-  | 'upstream_origin_not_allowed'
-  | 'repository_mismatch'
-  | 'invalid_upstream_request'
-  | 'source_unavailable';
-export type RedeemBitbucketSessionCapabilityResult =
-  | { success: true; headers: { authorization: string } }
-  | { success: false; reason: RedeemBitbucketSessionCapabilityFailureReason };
 
 const DISCONNECT_PATH = '/internal/github-user-authorizations/disconnect';
 const USER_ACCESS_TOKEN_PATH = '/internal/github-user-authorizations/token';
@@ -801,7 +645,10 @@ const RPC_ROUTES: Record<GitTokenRpcRoute, InternalRpcRouteContract> = {
 };
 const gitTokenRpcPropsSchema = z.object({ caller: z.string().min(1) });
 
-export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
+export class GitTokenRPCEntrypoint
+  extends WorkerEntrypoint<CloudflareEnv>
+  implements GitTokenService
+{
   private githubService: GitHubTokenService;
   private installationLookupService: InstallationLookupService;
   private hostedWorkspaceGitHubRepositories: HostedWorkspaceGitHubRepositories;
@@ -1148,7 +995,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
       };
     }
-    return guardRpc('getCloudAgentAuthForRepo', () => this.#resolveCloudAgentAuthForRepo(params));
+    return guardRpc('getCloudAgentAuthForRepo', async () => {
+      const result = await this.#resolveCloudAgentAuthForRepo(params);
+      if (!result.success || result.gitSigning === undefined) return result;
+      return { ...result, gitSigning: projectPublicGitHubCommitSigningGrant(result.gitSigning) };
+    });
   }
 
   /**
@@ -1160,7 +1011,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     orgId?: string;
     expectedIntegrationId: string;
     repositoryId: number;
-  }): Promise<GetCloudAgentAuthForRepoResult> {
+  }): Promise<InternalGetCloudAgentAuthForRepoResult> {
     const installation =
       await this.installationLookupService.findInstallationForRepositoryId(params);
     if (!installation.success) {
@@ -1202,7 +1053,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
   async #resolveCloudAgentAuthForRepo(
     params: GetCloudAgentAuthForRepoParams & { taskScope?: GitHubTaskScope }
-  ): Promise<GetCloudAgentAuthForRepoResult> {
+  ): Promise<InternalGetCloudAgentAuthForRepoResult> {
     const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success) {
       switch (installation.reason) {
@@ -1230,7 +1081,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     const installationAuthor = this.#getInstallationAuthor(installation.githubAppType);
     const installationAuth = async (
       fallbackReason?: ManagedGitHubFallbackReason
-    ): Promise<GetCloudAgentAuthForRepoResult> => {
+    ): Promise<InternalGetCloudAgentAuthForRepoResult> => {
       try {
         return {
           success: true,
@@ -1308,7 +1159,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     repositoryId?: number;
     expectedIdentity?: GitHubSessionIdentity;
   }): Promise<
-    | (GetCloudAgentAuthForRepoSuccess & ReadOnlyGitHubScope)
+    | (InternalGetCloudAgentAuthForRepoSuccess & ReadOnlyGitHubScope)
     | {
         success: false;
         reason:
@@ -1442,7 +1293,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           )
             return { success: false, reason: 'capability_configuration_error' };
 
-          let auth: GetCloudAgentAuthForRepoResult;
+          let auth: InternalGetCloudAgentAuthForRepoResult;
           let readOnlyScope: ReadOnlyGitHubScope | undefined;
           try {
             if (readOnly && params.orgId !== undefined) {
@@ -1589,15 +1440,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
             ...(signing !== undefined
-              ? {
-                  gitSigning: {
-                    authorizationId: signing.authorizationId,
-                    connectionGeneration: signing.connectionGeneration,
-                    signingKeyVersion: signing.signingKeyVersion,
-                    publicKey: signing.publicKey,
-                    email: signing.email,
-                  },
-                }
+              ? { gitSigning: projectPublicGitHubCommitSigningGrant(signing) }
               : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };
@@ -1779,7 +1622,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               : {}),
             githubRepo: `${claims.owner}/${claims.repo}`,
           };
-          let auth: GetCloudAgentAuthForRepoResult | null;
+          let auth: InternalGetCloudAgentAuthForRepoResult | null;
           if (claims.source === 'user') {
             const selected = await this.#redeemPinnedUserAuthorization(authParams);
             if (selected?.success && selected.credentialSource === 'provided_token')
@@ -1908,7 +1751,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async #redeemPinnedUserAuthorization(
-    params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
+    params: GetCloudAgentAuthForRepoParams
   ): Promise<PinnedGitHubUserAuthorization | null> {
     const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success && installation.reason === 'integration_mismatch') {
@@ -2034,7 +1877,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   async getTokenForIntegration(
     params: GetTokenForIntegrationParams,
     auth?: unknown
-  ): Promise<{ success: true; token: string } | { success: false; reason: 'unavailable' }> {
+  ): Promise<GetTokenForIntegrationResult> {
     if ((await this.#admitRpc(auth, 'getTokenForIntegration')) !== 'admitted') {
       return { success: false, reason: 'unavailable' };
     }

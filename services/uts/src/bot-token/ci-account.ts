@@ -8,12 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import {
-  BEARER_CHALLENGE,
-  INVALID_TOKEN_CHALLENGE,
-  REFUSED_CHALLENGE,
-  type ServiceTokenVerifier,
-} from '../subjects/service-tokens';
+import { admitServiceCaller, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts } from '../db/schema';
@@ -48,29 +43,20 @@ type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccou
 /** A provision request names one bot: nothing needs more than this. */
 const MAX_BODY_BYTES = 4 * 1024;
 
-async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
+async function admitWebBotProvision(
+  request: Request,
+  verify: ServiceTokenVerifier
+): Promise<Response | null> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await verify(
-    request.headers.get('Authorization'),
-    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    verify,
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+    workload => workload === 'web'
   );
-  if (check.status === 'unavailable') {
-    return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-      'Retry-After': String(check.retryAfterSeconds),
-    });
-  }
-  if (check.status === 'missing') {
-    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
-  }
-  if (check.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
-  }
-  if (check.status !== 'verified' || check.workload !== 'web') {
-    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
-  }
-  return null;
+  return caller instanceof Response ? caller : null;
 }
 
 export async function handleInternalBotAccount(

@@ -1,20 +1,20 @@
 import {
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
-  workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
-  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export type Env = CloudflareEnv & StsBrokerEnv;
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'security-auto-analysis', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'security-auto-analysis',
+  env => env.ENVIRONMENT
+);
 
 /**
  * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
@@ -59,24 +59,16 @@ export function secretsSource(
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readSecurityAutoAnalysisSecret(
-  env: SecurityAutoAnalysisSecretsEnv,
-  name: SecurityAutoAnalysisSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error('ENVIRONMENT must be "production" or "development"');
-  }
-  if (source === 'sts') {
-    const binding = env.STS;
-    if (binding === undefined) {
-      throw new Error('production requires the STS service binding');
-    }
-    return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
-  }
-  return readLegacyBinding(env, BINDINGS[name]);
-}
+export const readSecurityAutoAnalysisSecret = createWorkerSecretReader<
+  SecurityAutoAnalysisSecretsEnv,
+  SecurityAutoAnalysisSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'ENVIRONMENT must be "production" or "development"',
+  bindingName: name => BINDINGS[name],
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: 'production requires the STS service binding',
+});
 
 /**
  * The legacy shared secret the development Web push presents. Production pins the lifecycle push

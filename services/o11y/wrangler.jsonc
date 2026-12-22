@@ -82,16 +82,28 @@
     },
   ],
   /**
-   * Durable Objects — strongly consistent alert config storage
+   * Durable Objects — strongly consistent alert config storage, and the product-signal episode
+   * state and route history (one `global` SignalStateDO, written only by the cron)
    */
   "durable_objects": {
-    "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
+    "bindings": [
+      { "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" },
+      { "name": "SIGNAL_STATE_DO", "class_name": "SignalStateDO" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["SignalStateDO"] },
+  ],
   "vars": {
     "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
+    // Product signals POST episode opens and closes to the KWF incident intake, authenticated with
+    // KWF_O11Y_INTAKE_TOKEN from STS; telemetry is read with O11Y_AXIOM_QUERY_TOKEN.
+    "O11Y_SIGNALS_ENABLED": "true",
+    "SIGNALS_DISPATCH_MODE": "webhook",
+    "SIGNALS_WEBHOOK_URL": "https://kwf-webhook-dqbttfjgaq-uc.a.run.app/intake/o11y",
   },
   /**
    * Alert deployment requirements:
@@ -134,10 +146,15 @@
         },
       ],
       "durable_objects": {
-        "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
+        "bindings": [
+          { "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" },
+          { "name": "SIGNAL_STATE_DO", "class_name": "SignalStateDO" },
+        ],
       },
       "vars": {
         "O11Y_ENVIRONMENT": "local",
+        "O11Y_SIGNALS_ENABLED": "false",
+        "SIGNALS_DISPATCH_MODE": "shadow",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
         // The local run verifies STS tokens from the simulated broker bound below.

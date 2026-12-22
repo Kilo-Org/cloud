@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoutingTable } from '@kilocode/auto-routing-contracts';
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import { clearRoutingTableCache, getRoutingTable } from './routing-table';
 import { stsBinding } from './test-support/sts-bundle';
 
-const SAMPLE_TABLE: RoutingTable = {
+const SAMPLE_TABLE: AutoRoutingContracts.RoutingTable = {
   version: 'bench-run-1',
   generatedAt: '2026-06-12T00:00:00.000Z',
   minAccuracy: 0.7,
@@ -188,6 +188,31 @@ describe('getRoutingTable', () => {
     );
   });
 
+  it('reads the origin routing table at the shared contract path', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+    }));
+    try {
+      vi.resetModules();
+      const { getRoutingTable: mockedGetRoutingTable } = await import('./routing-table');
+      const fetch = vi.fn(async () => Response.json({ table: SAMPLE_TABLE, publishedAt: null }));
+      const env = makeEnv(null);
+      env.BENCHMARK_SERVICE.fetch = fetch;
+      await mockedGetRoutingTable(env, 'frontier');
+      expect(fetch).toHaveBeenCalledWith(
+        'https://auto-routing-benchmark/admin/shared-routing-table?router=frontier',
+        expect.anything()
+      );
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('does not substitute the efficient table when the frontier table is missing', async () => {
     const get = vi.fn(async (key: string) =>
       key === 'routing_table_v1' ? JSON.stringify(SAMPLE_TABLE) : null
@@ -226,6 +251,113 @@ describe('getRoutingTable', () => {
     const env = makeEnv(null, { originThrow: true });
     expect(await getRoutingTable(env)).toBeNull();
     warn.mockRestore();
+  });
+
+  it('keeps recognized routes from a stored table with unknown taxonomy keys', async () => {
+    const skewed = {
+      ...SAMPLE_TABLE,
+      routes: {
+        ...SAMPLE_TABLE.routes,
+        'retired_taxonomy/removed_route': [
+          {
+            model: 'retired/model',
+            accuracy: 0.99,
+            avgCostUsd: 0.001,
+            meetsThreshold: true,
+          },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/feature_development': {
+          'google/gemini-2.5-flash-lite': {
+            low: null,
+            high: 'high',
+            extreme: 'max',
+          },
+        },
+        'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+      },
+    };
+    const table = await getRoutingTable(makeEnv(JSON.stringify(skewed)));
+    expect(table?.version).toBe(SAMPLE_TABLE.version);
+    expect(Object.keys(table?.routes ?? {}).sort()).toEqual(
+      Object.keys(SAMPLE_TABLE.routes).sort()
+    );
+    expect(table?.effortByComplexity).toEqual({
+      'implementation/feature_development': {
+        'google/gemini-2.5-flash-lite': { low: null, high: 'high' },
+      },
+    });
+  });
+
+  it('keeps recognized routes from a skewed origin response', async () => {
+    const skewed = {
+      ...SAMPLE_TABLE,
+      routes: {
+        ...SAMPLE_TABLE.routes,
+        'retired_taxonomy/removed_route': [
+          {
+            model: 'retired/model',
+            accuracy: 0.99,
+            avgCostUsd: 0.001,
+            meetsThreshold: true,
+          },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/feature_development': {
+          'google/gemini-2.5-flash-lite': { low: null, high: 'high', impossible: 'max' },
+        },
+      },
+    };
+    const table = await getRoutingTable(makeEnv(null, { originTable: skewed }));
+    expect(table?.version).toBe(SAMPLE_TABLE.version);
+    expect(Object.keys(table?.routes ?? {}).sort()).toEqual(
+      Object.keys(SAMPLE_TABLE.routes).sort()
+    );
+    expect(table?.effortByComplexity).toEqual({
+      'implementation/feature_development': {
+        'google/gemini-2.5-flash-lite': { low: null, high: 'high' },
+      },
+    });
+  });
+
+  it('writes the raw origin table to shared KV without consumer stripping', async () => {
+    const skewed = {
+      ...SAMPLE_TABLE,
+      routes: {
+        ...SAMPLE_TABLE.routes,
+        'retired_taxonomy/removed_route': [
+          {
+            model: 'retired/model',
+            accuracy: 0.99,
+            avgCostUsd: 0.001,
+            meetsThreshold: true,
+          },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/feature_development': {
+          'google/gemini-2.5-flash-lite': { low: null, high: 'high', extreme: 'max' },
+        },
+        'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+      },
+    };
+    const puts: Array<{ key: string; value: string }> = [];
+    const env = makeEnv(null, {
+      originTable: skewed,
+      onPut: (key, value) => puts.push({ key, value }),
+    });
+
+    const table = await getRoutingTable(env);
+
+    expect(table?.version).toBe(SAMPLE_TABLE.version);
+    expect(Object.keys(table?.routes ?? {}).sort()).toEqual(
+      Object.keys(SAMPLE_TABLE.routes).sort()
+    );
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.key).toBe('routing_table_v1');
+    expect(JSON.parse(puts[0]?.value ?? 'null')).toEqual(skewed);
   });
 
   it('returns null when origin returns a null table', async () => {

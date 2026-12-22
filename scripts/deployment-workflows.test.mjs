@@ -74,7 +74,7 @@ set -euo pipefail
 case " $* " in
   *" repos/fixture/repo/actions/workflows/ci.yml/runs "*)
     [[ " $* " == *" branch=main "* && " $* " == *" event=push "* &&
-       " $* " == *" status=success "* && " $* " == *" head_sha=$FIXTURE_SHA "* ]]
+       " $* " == *" head_sha=$FIXTURE_SHA "* && " $* " != *" status="* ]]
     response=$RUNS
     ;;
   *" repos/fixture/repo/actions/runs/12/attempts/2/jobs?per_page=100 "*)
@@ -93,9 +93,15 @@ jq -r "$2" <<< "$response"
       head_sha: sha,
       head_branch: 'main',
       event: 'push',
+      status: 'completed',
       conclusion: 'success',
     };
-    const migration = { name: 'uts-migrations / migrate', conclusion: 'success', head_sha: sha };
+    const migration = {
+      name: 'uts-migrations / migrate',
+      status: 'completed',
+      conclusion: 'success',
+      head_sha: sha,
+    };
 
     for (const [jobName, worker] of [['deploy-manual-sts', 'services/uts-feed']]) {
       const { steps, permissions } = workers.jobs[jobName];
@@ -126,9 +132,11 @@ jq -r "$2" <<< "$response"
         [[], [migration]],
         [[{ ...run, event: 'workflow_dispatch' }], [migration]],
         [[{ ...run, head_branch: 'other' }], [migration]],
+        [[{ ...run, status: 'in_progress' }], [migration]],
         [[{ ...run, conclusion: 'failure' }], [migration]],
         [[{ ...run, head_sha: '0'.repeat(40) }], [migration]],
         [[run], []],
+        [[run], [{ ...migration, status: 'in_progress' }]],
         [[run], [{ ...migration, conclusion: 'skipped' }]],
         [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
         [[run], [{ ...migration, name: 'other / migrate' }]],
@@ -946,20 +954,20 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
-test('change-detection gates keep full history and blobs lazy', () => {
+test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // The deployment gates diff a candidate against a base the run does not own,
   // so they need every commit and keep the mirror off to stay within budget: a
   // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
   // for the deploy gate leaves target_sha empty and silently stops every
-  // deployment. The CI change detectors are read-only and use the mirror, which
-  // serves their history locally. Every gate leaves blobs lazy because its diffs
-  // compare trees only.
+  // deployment. The CI change detectors are read-only, use the mirror, and
+  // fetch a missing base commit lazily from a shallow blobless checkout. Every
+  // gate leaves blobs lazy because its diffs compare trees only.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
     [gate, 'check', 0, blacksmithCheckout, true],
     [workers, 'detect-changes', 0, blacksmithCheckout, true],
     [ci, 'changes', 2, mirrorCheckout, false],
-    [extensionCi, 'changes', 0, mirrorCheckout, false],
+    [extensionCi, 'changes', 2, mirrorCheckout, false],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
   ]) {
     const name = `${workflow.name} ${job}`;
@@ -1798,6 +1806,19 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // Verify reusable-workflow caller/callee input contracts match declarations.
   const validateWf = workflow('validate-env-vars');
   const reconcileWf = workflow('reconcile-env-vars');
+  for (const [name, steps] of [
+    ['validate-env-vars', validateWf.jobs.validate.steps],
+    ['reconcile-env-vars', reconcileWf.jobs['prepare-engine'].steps],
+  ]) {
+    assert.equal(
+      steps.some(step => (step.uses ?? '').startsWith('pnpm/action-setup@')),
+      false,
+      `${name} must avoid third-party pnpm/action-setup so strict-allowlist sibling repos can call it`
+    );
+    const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
+    assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
+    assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+  }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
     assert.ok(

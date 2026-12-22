@@ -2,20 +2,40 @@ import { describe, it, expect } from 'vitest';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_PROJECT_PREFIX,
+  BENCHMARK_PROJECT_SLUG_PATTERN,
   benchmarkProjectId,
   isBenchmarkProjectId,
   parseBenchmarkProjectId,
 } from './benchmark-project';
+import { CUSTOM_ROUTER_SLUG_PATTERN } from './custom-router';
+import { OwnerTypeSchema } from './owner';
 import {
   BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_CASE_CLOCK_SKEW_MS,
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_INFERENCE_STS_PATH,
+  BENCHMARK_CASE_INFERENCE_URL_PATH,
+  BENCHMARK_CASE_MAX_ENCODED_LENGTH,
+  BENCHMARK_CASE_PROTOCOL_ENV,
+  BENCHMARK_CASE_RESULT_BODY_MAX_BYTES,
+  BENCHMARK_CASE_RESULT_HEADER,
+  BENCHMARK_CASE_RESULT_SCOPE,
   BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CONTROL_TOKEN_HEADER,
+  BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_PROBE_BODY_MAX_BYTES,
+  BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  benchmarkCaseProtocolConfig,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
@@ -52,6 +72,49 @@ describe('benchmark inference wire contract', () => {
     expect(BenchmarkInferenceApiSchema.options).toEqual([...BENCHMARK_INFERENCE_APIS]);
     expect(BENCHMARK_CASE_INFERENCE_PATH).toBe('/case-inference');
     expect(BENCHMARK_CASE_INFERENCE_GATEWAY_PATH).toBe('/internal/benchmark/case-inference');
+    expect(BENCHMARK_CASE_INFERENCE_URL_PATH).toBe(
+      '/api/gateway/v1/internal/benchmark/case-inference'
+    );
+    expect(BENCHMARK_CASE_INFERENCE_STS_PATH).toBe('/api/v1/internal/benchmark/case-inference');
+    expect(BENCHMARK_CASE_HEADER).toBe('x-kilo-benchmark-case');
+    expect(BENCHMARK_CASE_RESULT_HEADER).toBe('x-kilo-benchmark-case-result');
+    expect(BENCHMARK_CASE_RESULT_SCOPE).toBe('auto-routing-benchmark:case-result');
+    expect(BENCHMARK_CONTROL_TOKEN_HEADER).toBe('x-kilo-benchmark-control-token');
+    expect(BENCHMARK_DELIVERY_STATE_HEADER).toBe('x-kilo-benchmark-delivery-state');
+    expect(BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(BENCHMARK_CASE_RESULT_BODY_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(BENCHMARK_PROBE_BODY_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(BENCHMARK_PROBE_RESPONSE_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS).toBe(128_000);
+    const protocol = benchmarkCaseProtocolConfig();
+    expect(BENCHMARK_CASE_PROTOCOL_ENV).toBe('KILO_BENCHMARK_CASE_PROTOCOL');
+    // The container accepts only wire version 1; pin the literal so constant drift fails.
+    expect(protocol.version).toBe(1);
+    expect(protocol).toEqual({
+      version: 1,
+      caseCapabilityTtlMs: BENCHMARK_CASE_TTL_MS,
+      inferencePath: BENCHMARK_CASE_INFERENCE_PATH,
+      bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
+      probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
+      probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+      headers: {
+        admission: 'x-kilo-benchmark-admission',
+        usageId: 'x-kilo-benchmark-usage-id',
+        modelRequestId: 'x-kilo-benchmark-model-request-id',
+        case: BENCHMARK_CASE_HEADER,
+        caseResult: BENCHMARK_CASE_RESULT_HEADER,
+        controlToken: BENCHMARK_CONTROL_TOKEN_HEADER,
+        deliveryState: BENCHMARK_DELIVERY_STATE_HEADER,
+        stop: BENCHMARK_CASE_STOP_HEADER,
+      },
+      stopReasons: [...BENCHMARK_CASE_STOP_REASONS],
+    });
+  });
+
+  it('keeps one canonical case credential validity policy', () => {
+    expect(BENCHMARK_CASE_TTL_MS).toBe(15 * 60_000);
+    expect(BENCHMARK_CASE_CLOCK_SKEW_MS).toBe(5_000);
+    expect(BENCHMARK_CASE_MAX_ENCODED_LENGTH).toBe(4096);
   });
 });
 
@@ -64,6 +127,18 @@ describe('benchmark project id', () => {
       slug: 'my-pool',
       routerId: ROUTER_ID,
     });
+  });
+
+  it('shares the custom-router slug grammar and owner scope vocabulary', () => {
+    expect(BENCHMARK_PROJECT_SLUG_PATTERN).toBe(CUSTOM_ROUTER_SLUG_PATTERN);
+    for (const scope of OwnerTypeSchema.options) {
+      const id = benchmarkProjectId({ scope, slug: 'my-pool', routerId: ROUTER_ID });
+      expect(parseBenchmarkProjectId(id)).toEqual({
+        scope,
+        slug: 'my-pool',
+        routerId: ROUTER_ID,
+      });
+    }
   });
 
   it('refuses to emit an unparseable id', () => {

@@ -133,6 +133,9 @@ function unbilledFailure(
     lastEventTypes: ['error'],
     tools: emptyTools(),
     timedOut: false,
+    // A direct probe always attempts inference; its catalog was resolved in the Worker
+    // before the request, so its failure can never be a CLI catalog load failure.
+    inferenceAttempted: true,
     ...(stop === undefined ? {} : { stop }),
   };
 }
@@ -200,6 +203,7 @@ function measuredReply(
     lastEventTypes: [...reply.lastEventTypes],
     tools: toolsOf(reply),
     timedOut: false,
+    inferenceAttempted: true,
   };
 }
 

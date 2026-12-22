@@ -37,14 +37,12 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 
 const MAX_CALLBACK_TEXT_LENGTH = 12_000;
-const ExecutionCallbackPayloadSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().optional(),
+const ExecutionCallbackPayloadSchema = SharedExecutionCallbackPayloadSchema.extend({
+  sessionId: z.string().optional(),
   status: z.string().min(1),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
   lastAssistantMessageText: z.string().optional().catch(undefined),
   recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
 });
@@ -534,11 +532,13 @@ ${cloudAgentResultsForPrompt}`;
     return false;
   }
 
-  await postBotThreadMessage({
-    thread,
-    markdown: continuation.finalText,
-    platformIntegration,
-  });
+  if (!continuation.replyAlreadyPosted) {
+    await postBotThreadMessage({
+      thread,
+      markdown: continuation.finalText,
+      platformIntegration,
+    });
+  }
   return true;
 }
 

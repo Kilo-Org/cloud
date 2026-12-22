@@ -1,5 +1,5 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { sql, eq, and, isNull, type SQL } from 'drizzle-orm';
+import { sql, eq, and, inArray, isNull, type SQL } from 'drizzle-orm';
 import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import * as z from 'zod';
 import 'server-only';
@@ -14,9 +14,24 @@ export const SIGN_IN_CODE_MAX_ATTEMPTS = 5;
 // Reservations expire on their own after two minutes — no cleanup job is needed.
 const SIGN_IN_CODE_RESERVATION_MINUTES = 2;
 
-async function hashSignInCode(email: string, code: string): Promise<string> {
+export const EMAIL_CODE_PURPOSES = [
+  'sign_in_code',
+  'account_deletion',
+  'account_link',
+  'passkey_management',
+] as const;
+export type EmailCodePurpose = (typeof EMAIL_CODE_PURPOSES)[number];
+
+async function hashSignInCode(
+  email: string,
+  code: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
+): Promise<string> {
+  // Keep `sign_in_code` HMAC input byte-identical to pre-existing rows while
+  // domain-separating every dedicated email OTP purpose.
+  const payload = purpose === 'sign_in_code' ? `${email}:${code}` : `${purpose}:${email}:${code}`;
   return createHmac('sha256', await readNextAuthSecret())
-    .update(`${email}:${code}`)
+    .update(payload)
     .digest('hex');
 }
 
@@ -54,17 +69,19 @@ function signInCodeWhere({
   codeEmail,
   tokenHash,
   challengeId,
+  purpose = 'sign_in_code',
   clauses = [],
 }: {
   codeEmail: string;
   tokenHash: string;
   challengeId?: string;
+  purpose?: EmailCodePurpose;
   clauses?: SQL[];
 }) {
   return and(
     eq(magic_link_tokens.token_hash, tokenHash),
     eq(magic_link_tokens.email, codeEmail),
-    eq(magic_link_tokens.purpose, 'sign_in_code'),
+    eq(magic_link_tokens.purpose, purpose),
     isNull(magic_link_tokens.consumed_at),
     ...(challengeId ? [eq(magic_link_tokens.challenge_id, challengeId)] : []),
     ...clauses
@@ -80,10 +97,12 @@ function signInCodeWhere({
 function signInCodeRowWhere({
   codeEmail,
   challengeId,
+  purpose = 'sign_in_code',
   clauses = [],
 }: {
   codeEmail: string;
   challengeId?: string;
+  purpose?: EmailCodePurpose;
   clauses?: SQL[];
 }) {
   // The delivered address is always part of the identity, challenge or not:
@@ -92,21 +111,25 @@ function signInCodeRowWhere({
   return and(
     eq(magic_link_tokens.email, codeEmail),
     ...(challengeId ? [eq(magic_link_tokens.challenge_id, challengeId)] : []),
-    eq(magic_link_tokens.purpose, 'sign_in_code'),
+    eq(magic_link_tokens.purpose, purpose),
     isNull(magic_link_tokens.consumed_at),
     ...clauses
   );
 }
 
 /**
- * Serializes issuance and reservation for one delivered address. Both callers
- * run inside a transaction, so PostgreSQL releases the advisory lock when it
- * ends.
+ * Serializes issuance and reservation for one delivered address and purpose.
+ * Both callers run inside a transaction, so PostgreSQL releases the advisory
+ * lock when it ends.
  */
-async function lockSignInCodeEmail(tx: DrizzleTransaction, codeEmail: string): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sign-in-code:${codeEmail}`}, 0))`
-  );
+async function lockSignInCodeEmail(
+  tx: DrizzleTransaction,
+  codeEmail: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
+): Promise<void> {
+  const key =
+    purpose === 'sign_in_code' ? `sign-in-code:${codeEmail}` : `email-code:${purpose}:${codeEmail}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }
 
 export type MagicLinkToken = z.infer<typeof MagicLinkToken>;
@@ -116,7 +139,16 @@ export const MagicLinkToken = z.object({
   expires_at: z.string(),
   consumed_at: z.string().nullable(),
   created_at: z.string(),
-  purpose: z.enum(['magic_link', 'sign_in_code']),
+  purpose: z.enum([
+    'magic_link',
+    'sign_in_code',
+    'data_export_download',
+    'sign_in_method_change',
+    'passkey_enrollment',
+    'account_deletion',
+    'account_link',
+    'passkey_management',
+  ]),
 });
 
 export type MagicLinkTokenWithPlaintext = z.infer<typeof MagicLinkTokenWithPlaintext>;
@@ -249,8 +281,9 @@ export async function verifyAndConsumeMagicLinkToken(
  */
 export async function createSignInCode(
   email: string,
-  options?: { decoy?: boolean }
+  options?: { decoy?: boolean; purpose?: EmailCodePurpose }
 ): Promise<{ code: string; challengeId: string }> {
+  const purpose = options?.purpose ?? 'sign_in_code';
   const codeEmail = getDeliveredEmailAddress(email);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   // A decoy row carries the normal attempt budget for its challenge but
@@ -260,23 +293,52 @@ export async function createSignInCode(
   // wrong guesses still spend the shared budget exactly like a real row.
   const token_hash = options?.decoy
     ? `decoy:${createHash('sha256').update(randomBytes(32)).digest('hex')}`
-    : await hashSignInCode(codeEmail, code);
+    : await hashSignInCode(codeEmail, code, purpose);
   const challengeId = randomUUID();
   const expires_at = new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
   await db.transaction(async tx => {
-    await lockSignInCodeEmail(tx, codeEmail);
-    await tx.delete(magic_link_tokens).where(signInCodeRowWhere({ codeEmail }));
+    await lockSignInCodeEmail(tx, codeEmail, purpose);
+    await tx.delete(magic_link_tokens).where(signInCodeRowWhere({ codeEmail, purpose }));
     await tx.insert(magic_link_tokens).values({
       token_hash,
       email: codeEmail,
       expires_at,
-      purpose: 'sign_in_code',
+      purpose,
       challenge_id: challengeId,
     });
   });
 
   return { code, challengeId };
+}
+
+/**
+ * Look up the active purpose of a specific challenge row within an allowlist of
+ * purposes. Used during expand rollouts so legacy clients' `sign_in_code`
+ * challenges continue to resolve cleanly without double-spending attempts.
+ */
+export async function findEmailCodeChallengePurpose(
+  email: string,
+  challengeId: string,
+  allowedPurposes: readonly EmailCodePurpose[]
+): Promise<EmailCodePurpose | null> {
+  if (allowedPurposes.length === 0) return null;
+  const codeEmail = getDeliveredEmailAddress(email);
+  const [row] = await db
+    .select({ purpose: magic_link_tokens.purpose })
+    .from(magic_link_tokens)
+    .where(
+      and(
+        eq(magic_link_tokens.email, codeEmail),
+        eq(magic_link_tokens.challenge_id, challengeId),
+        inArray(magic_link_tokens.purpose, [...allowedPurposes]),
+        isNull(magic_link_tokens.consumed_at),
+        sql`${magic_link_tokens.expires_at} > NOW()`
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  return allowedPurposes.find(purpose => purpose === row.purpose) ?? null;
 }
 
 export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | 'in_progress';
@@ -297,15 +359,16 @@ export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | '
 export async function reserveSignInCode(
   email: string,
   code: string,
-  challengeId?: string
+  challengeId?: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
 ): Promise<ReserveSignInCodeResult> {
   const codeEmail = getDeliveredEmailAddress(email);
   const attemptsKey = challengeId ? 'attempts' : 'legacy_attempts';
   const attemptsColumn = magic_link_tokens[attemptsKey];
-  const token_hash = await hashSignInCode(codeEmail, code);
+  const token_hash = await hashSignInCode(codeEmail, code, purpose);
 
   return db.transaction(async tx => {
-    await lockSignInCodeEmail(tx, codeEmail);
+    await lockSignInCodeEmail(tx, codeEmail, purpose);
 
     const [row] = await tx
       .select()
@@ -315,6 +378,7 @@ export async function reserveSignInCode(
         signInCodeRowWhere({
           codeEmail,
           challengeId,
+          purpose,
           clauses: [sql`${magic_link_tokens.expires_at} > NOW()`],
         })
       )
@@ -349,6 +413,7 @@ export async function reserveSignInCode(
             codeEmail,
             tokenHash: token_hash,
             challengeId,
+            purpose,
             clauses: [
               sql`${magic_link_tokens.expires_at} > NOW()`,
               sql`${magic_link_tokens.attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
@@ -376,7 +441,7 @@ export async function reserveSignInCode(
     await tx
       .update(magic_link_tokens)
       .set({ [attemptsKey]: sql`${attemptsColumn} + 1` })
-      .where(signInCodeRowWhere({ codeEmail, challengeId, clauses: [attemptGuard] }));
+      .where(signInCodeRowWhere({ codeEmail, challengeId, purpose, clauses: [attemptGuard] }));
 
     // ponytail: remove legacy counter and no-challenge path when
     // native_signin_code_legacy_no_challenge_count drains to 0 for
@@ -401,15 +466,17 @@ async function settleSignInCode({
   email,
   code,
   challengeId,
+  purpose = 'sign_in_code',
   requireLiveReservation,
 }: {
   email: string;
   code: string;
   challengeId?: string;
+  purpose?: EmailCodePurpose;
   requireLiveReservation: boolean;
 }): Promise<boolean> {
   const codeEmail = getDeliveredEmailAddress(email);
-  const tokenHash = await hashSignInCode(codeEmail, code);
+  const tokenHash = await hashSignInCode(codeEmail, code, purpose);
   const settled = await db
     .update(magic_link_tokens)
     .set({ consumed_at: sql`NOW()`, reserved_until: null })
@@ -418,6 +485,7 @@ async function settleSignInCode({
         codeEmail,
         tokenHash,
         challengeId,
+        purpose,
         // Settlement never lands after the code's own expiry, whatever the
         // reservation state: the lease check alone let a commit settle an
         // expired row after another request owned the lease.
@@ -439,9 +507,10 @@ async function settleSignInCode({
 export async function commitSignInCode(
   email: string,
   code: string,
-  challengeId?: string
+  challengeId?: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
 ): Promise<boolean> {
-  return settleSignInCode({ email, code, challengeId, requireLiveReservation: true });
+  return settleSignInCode({ email, code, challengeId, purpose, requireLiveReservation: true });
 }
 
 /**
@@ -451,15 +520,16 @@ export async function commitSignInCode(
 export async function releaseSignInCode(
   email: string,
   code: string,
-  challengeId?: string
+  challengeId?: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
 ): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
-  const token_hash = await hashSignInCode(codeEmail, code);
+  const token_hash = await hashSignInCode(codeEmail, code, purpose);
 
   await db
     .update(magic_link_tokens)
     .set({ reserved_until: null })
-    .where(signInCodeWhere({ codeEmail, tokenHash: token_hash, challengeId }));
+    .where(signInCodeWhere({ codeEmail, tokenHash: token_hash, challengeId, purpose }));
 }
 
 /**
@@ -470,15 +540,20 @@ export async function releaseSignInCode(
 export async function consumeSignInCode(
   email: string,
   code: string,
-  challengeId?: string
+  challengeId?: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
 ): Promise<boolean> {
-  return settleSignInCode({ email, code, challengeId, requireLiveReservation: false });
+  return settleSignInCode({ email, code, challengeId, purpose, requireLiveReservation: false });
 }
 
-export async function deleteSignInCode(email: string, code: string): Promise<void> {
+export async function deleteSignInCode(
+  email: string,
+  code: string,
+  purpose: EmailCodePurpose = 'sign_in_code'
+): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
-  const tokenHash = await hashSignInCode(codeEmail, code);
-  await db.delete(magic_link_tokens).where(signInCodeWhere({ codeEmail, tokenHash }));
+  const tokenHash = await hashSignInCode(codeEmail, code, purpose);
+  await db.delete(magic_link_tokens).where(signInCodeWhere({ codeEmail, tokenHash, purpose }));
 }
 
 export function getMagicLinkUrl(

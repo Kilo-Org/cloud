@@ -1,4 +1,4 @@
-import { mintBrokerCallerProof, mintBrokerCallerProofV2 } from '@kilocode/sts-contracts';
+import { mintBrokerCallerProof } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyBrokerCaller } from '../../src/broker-auth';
 
@@ -29,7 +29,7 @@ afterEach(() => {
 describe('verifyBrokerCaller', () => {
   it('verifies v2 with the preimported previous key', async () => {
     const env = keysEnv({ o11y: [O11Y_KEY, O11Y_PREVIOUS_KEY] });
-    const proof = await mintBrokerCallerProofV2(
+    const proof = await mintBrokerCallerProof(
       O11Y_PREVIOUS_KEY,
       'getBundle',
       'production',
@@ -284,6 +284,100 @@ describe('verifyBrokerCaller', () => {
       verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
     ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
     expect(parseSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves warm raw-key lookups without hashing or reparsing and invalidates on rotation', async () => {
+    const keyA = 'warm-cache-key-a-that-is-long-enough-0123456789';
+    const keyB = 'warm-cache-key-b-that-is-long-enough-9876543210';
+    const envA = keysEnv({ o11y: keyA });
+    const envB = keysEnv({ o11y: keyB });
+    const proofA = await mintBrokerCallerProof(keyA, 'getBundle', 'production', 'o11y', NOW);
+    const proofB = await mintBrokerCallerProof(keyB, 'getBundle', 'production', 'o11y', NOW);
+
+    await expect(verifyBrokerCaller(envA, PROD, 'getBundle', 'o11y', proofA, NOW)).resolves.toEqual(
+      { mode: 'verified', keySlot: 'current' }
+    );
+
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    for (let index = 0; index < 2; index += 1) {
+      await expect(
+        verifyBrokerCaller(envA, PROD, 'getBundle', 'o11y', proofA, NOW)
+      ).resolves.toEqual({ mode: 'verified', keySlot: 'current' });
+    }
+    expect(digestSpy).not.toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    await expect(verifyBrokerCaller(envB, PROD, 'getBundle', 'o11y', proofB, NOW)).resolves.toEqual(
+      { mode: 'verified', keySlot: 'current' }
+    );
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    digestSpy.mockClear();
+    parseSpy.mockClear();
+    await expect(verifyBrokerCaller(envB, PROD, 'getBundle', 'o11y', proofB, NOW)).resolves.toEqual(
+      { mode: 'verified', keySlot: 'current' }
+    );
+    expect(digestSpy).not.toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+  it('clears the cached config on an undefined raw key string and repopulates after recovery', async () => {
+    const key = 'undefined-recovery-key-that-is-long-enough-0123456789';
+    const env = keysEnv({ o11y: key });
+    const proof = await mintBrokerCallerProof(key, 'getBundle', 'production', 'o11y', NOW);
+
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW)).resolves.toEqual({
+      mode: 'verified',
+      keySlot: 'current',
+    });
+    await expect(verifyBrokerCaller({}, PROD, 'getBundle', 'o11y', proof, NOW)).resolves.toEqual({
+      mode: 'refused',
+      reason: 'config_invalid',
+    });
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW)).resolves.toEqual({
+      mode: 'verified',
+      keySlot: 'current',
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares a single cold-start parse between concurrent verifications', async () => {
+    const coldKey = 'concurrent-cold-key-that-is-long-enough-0123456789';
+    const env = keysEnv({ o11y: coldKey, uts: UTS_KEY });
+    const proof = await mintBrokerCallerProof(coldKey, 'getBundle', 'production', 'o11y', NOW);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest');
+
+    const results = await Promise.all([
+      verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW),
+      verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW),
+    ]);
+
+    expect(results).toEqual([
+      { mode: 'verified', keySlot: 'current' },
+      { mode: 'verified', keySlot: 'current' },
+    ]);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(digestSpy).not.toHaveBeenCalled();
+  });
+
+  it('retries parsing after a transient key import failure', async () => {
+    const retryKey = 'retry-after-failure-key-that-is-long-enough-0123456789';
+    const env = keysEnv({ o11y: retryKey });
+    const proof = await mintBrokerCallerProof(retryKey, 'getBundle', 'production', 'o11y', NOW);
+    const importKeySpy = vi.spyOn(crypto.subtle, 'importKey');
+    importKeySpy.mockRejectedValueOnce(new Error('transient key import failure'));
+
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW)).rejects.toThrow(
+      'transient key import failure'
+    );
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW)).resolves.toEqual({
+      mode: 'verified',
+      keySlot: 'current',
+    });
   });
 
   it('logs distinct refusal reasons for unconfigured callers, missing proofs, and invalid proofs', async () => {

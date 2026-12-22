@@ -1,5 +1,9 @@
 import { it, expect, vi } from 'vitest';
 import { remoteArtifactStore } from './runtime-publish-store.js';
+import {
+  RUNTIME_DESCRIPTOR_MAX_BYTES,
+  RUNTIME_HARD_MAX_TRANSFER_BYTES,
+} from '../src/sandbox-control/runtime-release.js';
 const storeWith = (responses: Array<() => Response>) => {
   const request = vi.fn(async () => {
     const next = responses.shift();
@@ -132,4 +136,33 @@ it('signs every request with the session token of temporary credentials, and onl
     'fixture-session'
   );
   expect((await signed()).headers.get('x-amz-security-token')).toBeNull();
+});
+it.each([
+  'runtime-artifacts/v1/releases/objects/' + 'a'.repeat(64) + '.json',
+  'runtime-artifacts/v1/handoffs/sources/' + 'b'.repeat(40) + '.json',
+  'runtime-artifacts/v1/bases/objects/input.json',
+  'runtime-artifacts/v1/bases/sources/input.json',
+  'runtime-artifacts/v1/objects-archive/' + 'a'.repeat(64),
+  'runtime-artifacts/v1/sources-archive/cli.tgz',
+])('bounds non-payload key %s using the descriptor byte cap', async key => {
+  const atCap = storeWith([() => new Response(new Uint8Array(RUNTIME_DESCRIPTOR_MAX_BYTES))]);
+  await expect(atCap.store.getBytes(key)).resolves.toHaveLength(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  expect(atCap.request).toHaveBeenCalledTimes(1);
+
+  const overCap = storeWith([() => new Response(new Uint8Array(RUNTIME_DESCRIPTOR_MAX_BYTES + 1))]);
+  await expect(overCap.store.getBytes(key)).rejects.toThrow(
+    'runtime store object exceeds its byte cap'
+  );
+  expect(overCap.request).toHaveBeenCalledTimes(1);
+});
+it('allows prefix-anchored payload keys above the descriptor byte cap', async () => {
+  expect(RUNTIME_DESCRIPTOR_MAX_BYTES).toBeLessThan(RUNTIME_HARD_MAX_TRANSFER_BYTES);
+  const bytes = new Uint8Array(RUNTIME_DESCRIPTOR_MAX_BYTES + 1);
+  for (const key of [
+    'runtime-artifacts/v1/objects/' + 'c'.repeat(64),
+    'runtime-artifacts/v1/sources/' + 'd'.repeat(64) + '.tgz',
+  ]) {
+    const { store } = storeWith([() => new Response(bytes)]);
+    await expect(store.getBytes(key)).resolves.toHaveLength(bytes.byteLength);
+  }
 });

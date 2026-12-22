@@ -47,6 +47,8 @@ catalog:
   '@types/jsonwebtoken': 9.0.10
   '@types/node': 24.12.4
   '@typescript/native-preview': 7.0.0-dev.20260707.2
+  # Blacksmith Selective Execution Vitest plugin (pure-Node pilot suites).
+  '@useblacksmith/vitest': 0.8.8
   # The Vercel function's own OIDC token for STS: apps/web reads it through the
   # service-token client's `/vercel` subpath, which tests against the same pin.
   '@vercel/oidc': 4.0.9
@@ -430,6 +432,11 @@ patchedDependencies:
   # above moves EAS to 8.0.0, so this patch switches the single call site to the
   # named merge export. The key must equal the `'eas-cli@27.9.0>'` override above.
   eas-cli@27.9.0: patches/eas-cli@27.9.0.patch
+  # Resolve jest-runtime and @jest/test-sequencer through apps/web's jest@30
+  # graph before falling back to bare resolution, which under pnpm's .bin/jest
+  # NODE_PATH picks up hoisted jest@29 copies missing enterTestCode(). Upstream
+  # fixed this in 0.2.8; drop this patch once 0.2.8+ clears minimumReleaseAge.
+  '@useblacksmith/jest@0.2.7': patches/@useblacksmith+jest@0.2.7.patch
   # @cloudflare/workers-types@5 declares untyped `Buffer: any` / `process: any`
   # globals (both on ServiceWorkerGlobalScope and as `declare var`). A workspace
   # that also includes @types/node merges those declarations with its typed

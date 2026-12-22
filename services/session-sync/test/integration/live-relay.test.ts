@@ -4,6 +4,7 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import { type LiveEnvelope, liveEnvelopeSchema } from '@kilocode/session-ingest-contracts';
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
   sessionSyncRelayResource,
@@ -29,16 +30,7 @@ import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticke
 import type { Principal } from '../../src/protocol';
 import { client, grant, newSessionID, personal, testEnv } from '../helpers';
 
-const envelopeSchema = z.object({
-  v: z.literal(1),
-  channel: z.enum(['events', 'commands', 'control']),
-  seq: z.number(),
-  from: z.string(),
-  at: z.number(),
-  type: z.string(),
-  body: z.unknown(),
-});
-type Envelope = z.infer<typeof envelopeSchema>;
+type Envelope = LiveEnvelope;
 const sockets = new Map<WebSocket, Promise<CloseEvent>>();
 const drainDeferred: Array<() => Promise<void>> = [];
 
@@ -57,7 +49,7 @@ function inbox(ws: WebSocket): Inbox {
   const messages: Envelope[] = [];
   const pending: Array<{ type: string; resolve: (message: Envelope) => void }> = [];
   ws.addEventListener('message', event => {
-    const message = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const message = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     const index = pending.findIndex(item => item.type === message.type);
     const waiter = index < 0 ? undefined : pending.splice(index, 1)[0];
     if (waiter) waiter.resolve(message);
@@ -102,10 +94,11 @@ function setSocketExpiry(instance: unknown, state: DurableObjectState, exp: numb
   const relay = instance as { saveAttachment: (ws: WebSocket, attachment: unknown) => void };
   for (const ws of state.getWebSockets()) {
     const attachment = z
-      .object({ ticket: z.object({ exp: z.number() }).passthrough() })
+      .object({ ticket: z.object({ exp: z.number(), iat: z.number() }).passthrough() })
       .passthrough()
       .parse(ws.deserializeAttachment());
-    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp } });
+    const iat = Math.min(Math.max(attachment.ticket.iat, exp - 120), exp - 1);
+    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp, iat } });
   }
 }
 
@@ -238,6 +231,16 @@ async function subscribe(stream: Inbox, afterSeq = 0) {
   stream.ws.send(JSON.stringify({ type: 'subscribe', afterSeq }));
   return stream.next('subscribed');
 }
+
+it('routes relay stubs by the canonical tenant/session object name', () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const stub = getRelayStub(testEnv, principal.tenant, sessionID);
+  const canonical = JSON.stringify([principal.tenant.type, principal.tenant.id, sessionID]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(canonical))).toBe(true);
+  const otherSession = JSON.stringify([principal.tenant.type, principal.tenant.id, newSessionID()]);
+  expect(stub.id.equals(testEnv.SESSION_RELAY_DO.idFromName(otherSession))).toBe(false);
+});
 
 it('verifies tickets inside the DO and rejects tickets routed to another tenant/session', async () => {
   const fixture = await setup();
@@ -498,7 +501,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       return {
         frames: sent.map(envelope => envelope.type),
         body: sent.at(-1)?.body,
@@ -525,7 +528,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 0 }));
-      const sent = frames.map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       // Private relay state holds the delivered position this test needs to check.
       const relay = instance as unknown as { delivered: WeakMap<WebSocket, number> };
       return {
@@ -554,7 +557,7 @@ it('coalesces a repeated subscribe to the entries a socket has not received', as
     captureRelaySend(server, frames);
     try {
       await instance.webSocketMessage(server, JSON.stringify({ type: 'subscribe', afterSeq: 3 }));
-      return frames.map(frame => envelopeSchema.parse(JSON.parse(frame)).type);
+      return frames.map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)).type);
     } finally {
       vi.mocked(server.send).mockRestore();
     }
@@ -590,7 +593,7 @@ it('resumes a reconstructed subscribed socket from its valid cursor without a pe
       const runnerServer = relaySocket(state, saved => saved.ticket.role === 'runner');
       const frames: string[] = [];
       captureRelaySend(viewerServer, frames);
-      const sent = () => frames.splice(0).map(frame => envelopeSchema.parse(JSON.parse(frame)));
+      const sent = () => frames.splice(0).map(frame => liveEnvelopeSchema.parse(JSON.parse(frame)));
       try {
         await restored.webSocketMessage(
           viewerServer,
@@ -795,7 +798,7 @@ it('keeps a queued command unrecorded when the runner hand-off send fails, then 
   const controller = await fixture.connect('controller');
   const announced = Promise.withResolvers<'announced'>();
   const recordStatus = (event: MessageEvent) => {
-    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     if (frame.type === 'command_status') announced.resolve('announced');
   };
   controller.ws.addEventListener('message', recordStatus);
@@ -1027,7 +1030,7 @@ it('commits already-sent mailbox commands before runner close cleanup on mid-bat
   const controller = await fixture.connect('controller');
   const observed: Array<{ type: string; body: unknown }> = [];
   const onMessage = (event: MessageEvent) => {
-    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(String(event.data)));
     observed.push({ type: frame.type, body: frame.body });
   };
   controller.ws.addEventListener('message', onMessage);
@@ -2089,7 +2092,7 @@ it('hydrates hibernated sockets before sweeping, broadcasting, and scheduling', 
     const frames: string[] = [];
     captureRelaySend(viewerServer, frames);
     relay.broadcastControl('runner_status', { runnerConnected: true });
-    const frame = envelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
+    const frame = liveEnvelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
     expect(frame).toMatchObject({ channel: 'control', type: 'runner_status' });
 
     resetCaches();
@@ -2370,6 +2373,36 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
     expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
   }
 );
+
+it('rejects reconstructed attachments whose ticket exceeds the canonical lifetime', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  const closed = whenClosed(viewer.ws);
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const server = state.getWebSockets()[0];
+    if (!server) throw new Error('Missing native viewer socket');
+    const saved = server.deserializeAttachment() as {
+      ticket: { exp: number; iat: number };
+    };
+    server.serializeAttachment({
+      ...saved,
+      ticket: { ...saved.ticket, iat: saved.ticket.exp - 121 },
+    });
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      const restored = new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      const cache = restored as unknown as { attachments: Map<WebSocket, unknown> };
+      expect(cache.attachments.size).toBe(0);
+    } finally {
+      initialize.mockRestore();
+    }
+  });
+  expect((await closed).code).toBe(1008);
+});
 
 it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
   const fixture = await setup();

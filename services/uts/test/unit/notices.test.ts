@@ -1,6 +1,5 @@
 import {
   SecurityNoticeAttemptSchema,
-  UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
@@ -14,7 +13,7 @@ import {
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
 } from '../../src/db/client';
-import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
+import { noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -43,6 +42,7 @@ import {
 } from '../../src/notices/kinds';
 import {
   type ClaimedNotice,
+  type CredentialCreatedKey,
   type FinishInput,
   type FinishResult,
   KNOWN_SIGN_IN_CONTEXT_DAYS,
@@ -119,13 +119,8 @@ function deps(store: NoticeStore, answers: FakeAnswers, outbox: RecordedMessage[
 }
 
 describe('notice kinds', () => {
-  it('match the identity-store enum and the contract list', () => {
-    expect([...UTS_NOTICE_KINDS]).toEqual([...noticeKind.enumValues]);
-    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...noticeKind.enumValues].sort());
-  });
-
-  it('match the identity-store attempt outcomes in the contract list', () => {
-    expect([...UTS_NOTICE_ATTEMPT_OUTCOMES]).toEqual([...noticeAttemptOutcome.enumValues]);
+  it('cover every notice kind in the contract list with a channel plan', () => {
+    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...UTS_NOTICE_KINDS].sort());
   });
 
   it('accept the final delivery round and refuse the next one', () => {
@@ -286,6 +281,83 @@ describe('notice kinds', () => {
     expect(bot.title).toBe('Leaked organization bot key revoked');
     expect(bot.text).not.toContain('kilo_bot_secret');
     expect(bot.text).not.toContain('evil');
+  });
+
+  it('tells admins which credentials of an offboarded member need a review', () => {
+    const keys = renderNotice('bot_key_flagged', { flaggedKeys: 2 }, CREATED_AT);
+    expect(keys.title).toBe('Organization bot keys flagged');
+    expect(keys.text).not.toContain('OIDC');
+
+    const policies = renderNotice(
+      'bot_key_flagged',
+      { oidcPolicies: 3, oidcPolicyIds: ['https://evil.example/policy-1'] },
+      CREATED_AT
+    );
+    expect(policies.title).toBe('Organization OIDC trust policies need review');
+    expect(policies.text).toContain('owner or admin role: 3.');
+    expect(policies.text).not.toContain('bot key');
+    expect(policies.text).not.toContain('evil');
+
+    const both = renderNotice('bot_key_flagged', { flaggedKeys: 2, oidcPolicies: 3 }, CREATED_AT);
+    expect(both.title).toBe('Organization bot keys flagged');
+    expect(both.text).toContain('2 bot key(s)');
+    expect(both.text).toContain('owner or admin role: 3.');
+  });
+
+  it('tells the owner an OIDC trust policy was created, and no other detail', () => {
+    const rendered = renderNotice(
+      'credential_created',
+      {
+        credential: 'oidc_policy',
+        policyId: 'https://evil.example/policy-1',
+        org: 'evil.example',
+      },
+      CREATED_AT
+    );
+    expect(rendered).toEqual({
+      title: 'New OIDC trust policy',
+      text: [
+        'Your Kilo account added an OIDC trust policy for an organization service account.',
+        'Time: 2026-11-26 14:05 UTC',
+      ].join('\n'),
+    });
+    const email = noticeEmail(rendered, 2026);
+    const push = noticePush(rendered);
+    expect(push).toEqual({
+      title: 'New OIDC trust policy',
+      body: 'Your Kilo account added an OIDC trust policy for an organization service account.',
+    });
+    expect(email.subject).toBe('Kilo security notice: New OIDC trust policy');
+    expect(email.text).toContain(
+      'Your Kilo account added an OIDC trust policy for an organization service account.'
+    );
+    for (const text of [rendered.title, rendered.text, email.subject, email.text, email.html]) {
+      expect(text).not.toContain('evil.example');
+      expect(text).not.toContain('policy-1');
+      expect(text).not.toContain('policyId');
+    }
+  });
+
+  it('names each credential_created variant and falls back to a personal access token', () => {
+    expect(renderNotice('credential_created', { credential: 'bot_key' }, CREATED_AT)).toEqual({
+      title: 'New organization bot key',
+      text: [
+        'Your Kilo account created an organization bot key.',
+        'Time: 2026-11-26 14:05 UTC',
+      ].join('\n'),
+    });
+    const pat = {
+      title: 'New personal access token',
+      text: [
+        'A personal access token was created for your Kilo account.',
+        'Time: 2026-11-26 14:05 UTC',
+      ].join('\n'),
+    };
+    expect(renderNotice('credential_created', { credential: 'pat' }, CREATED_AT)).toEqual(pat);
+    expect(renderNotice('credential_created', {}, CREATED_AT)).toEqual(pat);
+    expect(renderNotice('credential_created', { credential: 'unrecognized' }, CREATED_AT)).toEqual(
+      pat
+    );
   });
 
   it('refuses text that reads as a link', () => {
@@ -695,6 +767,51 @@ describe('notice delivery', () => {
     expect(result.retention).toEqual({ status: 'failed' });
   });
 
+  it('delivers an OIDC trust policy credential notice once, claiming its policy id', async () => {
+    const outbox: RecordedMessage[] = [];
+    const policyId = '00000000-0000-4000-8000-0000000000aa';
+    const notice = claimed('credential_created', {
+      details: { credential: 'oidc_policy', policyId },
+    });
+    const calls: Array<{ accountId: string; key: CredentialCreatedKey }> = [];
+    const base = memoryStore([notice]);
+    const store: NoticeStore = {
+      ...base.store,
+      claimCredentialNotice: async (accountId, key) => {
+        calls.push({ accountId, key });
+        return notice;
+      },
+    };
+    await credentialNotices(deps(store, ALWAYS_SENT, outbox))({
+      kind: 'oidc_policy_created',
+      accountId: 'oauth/user-1',
+      credentialId: policyId,
+    });
+    expect(calls).toEqual([
+      { accountId: 'oauth/user-1', key: { credential: 'oidc_policy', policyId } },
+    ]);
+    expect(base.finished).toHaveLength(1);
+    expect(outbox.map(entry => entry.channel)).toEqual(['push', 'email']);
+    expect(outbox[0]).toMatchObject({
+      message: {
+        title: 'New OIDC trust policy',
+        body: 'Your Kilo account added an OIDC trust policy for an organization service account.',
+      },
+    });
+    expect(outbox[1]).toMatchObject({
+      message: {
+        to: ['user@example.com'],
+        subject: 'Kilo security notice: New OIDC trust policy',
+      },
+    });
+    const email = outbox[1];
+    expect(email?.channel).toBe('email');
+    if (email?.channel !== 'email') throw new Error('expected email');
+    expect(email.message.text).toContain(
+      'Your Kilo account added an OIDC trust policy for an organization service account.'
+    );
+  });
+
   it('delivers the credential notice the create statement wrote, once', async () => {
     const outbox: RecordedMessage[] = [];
     const { store, finished } = memoryStore([claimed('credential_created')]);
@@ -705,6 +822,12 @@ describe('notice delivery', () => {
     });
     expect(finished).toHaveLength(1);
     const empty = memoryStore([]);
+    await credentialNotices(deps(empty.store, ALWAYS_SENT, outbox))({
+      kind: 'oidc_policy_created',
+      accountId: 'oauth/user-1',
+      credentialId: '00000000-0000-4000-8000-0000000000cc',
+    });
+    expect(empty.finished).toEqual([]);
     await credentialNotices(deps(empty.store, ALWAYS_SENT, outbox))({
       kind: 'bot_key_created',
       accountId: 'oauth/user-1',

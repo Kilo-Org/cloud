@@ -1,4 +1,5 @@
 import { testSts } from '../sts-test-fixture';
+import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { SignJWT, decodeProtectedHeader } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,11 +51,11 @@ const dbState = vi.hoisted(() => ({
   onDeviceQuery: null as (() => void) | null,
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
-const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
-  admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
 }));
 
 vi.mock('@kilocode/db/client', () => ({
@@ -75,9 +76,20 @@ vi.mock('@kilocode/db/client', () => ({
               const accountFailure = dbState.accountFailures.shift();
               if (accountFailure !== undefined) throw accountFailure;
               if (dbState.fails) throw new Error('connection refused');
+              const withDevice = fields !== undefined && 'device_session_active' in fields;
+              if (withDevice) {
+                dbState.onDeviceQuery?.();
+                if (dbState.deviceFails) throw new Error('connection refused');
+              }
               const row = userRowByUserId.get('usr_123');
               if (!row) return [];
-              return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+              return [
+                {
+                  api_token_pepper: row.pepper,
+                  blocked_reason: row.blockedReason,
+                  ...(withDevice ? { device_session_active: dbState.deviceActive } : {}),
+                },
+              ];
             } finally {
               dbState.accountInFlight = false;
             }
@@ -130,6 +142,13 @@ type TicketStore = {
 };
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
+const TICKET_MAC_DOMAIN = 'session-ingest:connection-ticket:v1';
+
+function signTicketPrefix(objectId: string, expiresAt: number, secret = TEST_JWT_SECRET): string {
+  const input = `${TICKET_MAC_DOMAIN}\0${objectId}\0${expiresAt.toString(16)}\0full`;
+  const mac = createHmac('sha256', secret).update(input).digest('hex');
+  return `${objectId}_${expiresAt.toString(16)}_${mac}`;
+}
 
 function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
@@ -153,7 +172,7 @@ function makeTicketStore(): TicketStore {
         ...(ticketDeviceSessionId ? { deviceSessionId: ticketDeviceSessionId } : {}),
         ...(ticketSession ? { session: ticketSession } : {}),
       });
-      return `${objectId}.${secret}`;
+      return `${signTicketPrefix(objectId, expiresAt)}.${secret}`;
     },
     namespace: {
       idFromString: (id: string) => {
@@ -210,6 +229,7 @@ function makeApp() {
     selectUtsUserRoute('connect')
   );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
   app.on('GET', '/api/sessions/active', selectUtsActiveSessionsRoute());
   app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
@@ -228,6 +248,13 @@ function makeApp() {
     return c.json({ user_id: c.get('user_id'), instances: [] });
   });
   app.get('/api/sessions/active', c => c.json({ user_id: c.get('user_id') }));
+  app.post('/api/session/:sessionId/ingest', c => {
+    dbState.downstreamCalls++;
+    return c.json({
+      user_id: c.get('user_id'),
+      organizationId: c.get('utsUploadOrganizationId') ?? null,
+    });
+  });
   app.get('/api/session/:sessionId/diff', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
@@ -392,7 +419,7 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.accountFailures = [];
     dbState.onDeviceQuery = null;
     getWorkerDbMock.mockClear();
-    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
   });
 
   it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
@@ -532,7 +559,7 @@ describe('kiloJwtAuthMiddleware', () => {
       user_id: 'usr_123',
       cliRelayGrant: {
         kid: decodeProtectedHeader(liveConnect).kid,
-        expiresAt: relayExpirySeconds * 1000,
+        expiresAt: relayExpirySeconds,
       },
     });
     const fixtureConnection = await fixture.mint({
@@ -573,7 +600,7 @@ describe('kiloJwtAuthMiddleware', () => {
     };
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
 
-    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
     const refused = await request(await fixture.mint(claims), {
       env,
       path: '/api/sessions/active',
@@ -581,19 +608,21 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(refused.status).toBe(403);
     expect(refused.headers.get('cache-control')).toBe('no-store');
     expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
       organizationId,
       amr: undefined,
       tokenOrganizationId: organizationId,
     });
 
-    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    readInteractiveOrganizationAccess.mockResolvedValue('admitted');
     const admitted = await request(await fixture.mint({ ...claims, amr: ['sso'] }), {
       env,
       path: '/api/sessions/active',
     }).response;
     expect(admitted.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
       organizationId,
       amr: ['sso'],
       tokenOrganizationId: organizationId,
@@ -618,9 +647,9 @@ describe('kiloJwtAuthMiddleware', () => {
     };
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     let sawAccountInFlight = false;
-    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+    readInteractiveOrganizationAccess.mockImplementation(async () => {
       sawAccountInFlight = dbState.accountInFlight;
-      return true;
+      return 'admitted';
     });
 
     const res = await request(await fixture.mint(claims), {
@@ -649,7 +678,7 @@ describe('kiloJwtAuthMiddleware', () => {
       org: organizationId,
     };
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: 'blocked' });
-    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('sso unavailable'));
+    readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
 
     const res = await request(await fixture.mint(claims), {
       env,
@@ -658,6 +687,98 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+  });
+
+  it('refuses an organization token without live membership', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+      amr: ['sso'],
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(403);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ success: false, error: 'Forbidden' });
+  });
+
+  it('leaves an ingest membership refusal to the session access check', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.write',
+      client_id: 'kilo-cli',
+      org: organizationId,
+      amr: ['sso'],
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      method: 'POST',
+      path: '/api/session/ses_12345678901234567890123456/ingest',
+    }).response;
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123', organizationId });
+  });
+
+  it('refuses a token at its exact expiry boundary', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+      iat: now - 10,
+      exp: now,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+    expect(dbState.queries).toBe(0);
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
   });
 
   it('binds sso_org on the ordinary API route: a mismatched signer is refused, matching and legacy admitted', async () => {
@@ -678,9 +799,11 @@ describe('kiloJwtAuthMiddleware', () => {
       amr: ['sso'],
     };
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    admitsInteractiveOrganizationCredential.mockImplementation(
+    readInteractiveOrganizationAccess.mockImplementation(
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+          ? 'admitted'
+          : 'sso_required'
     );
 
     const mismatched = await request(await fixture.mint({ ...claims, sso_org: 'org_other' }), {
@@ -689,7 +812,8 @@ describe('kiloJwtAuthMiddleware', () => {
     }).response;
     expect(mismatched.status).toBe(403);
     expect(await mismatched.json()).toEqual({ success: false, error: 'sso_required' });
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
       organizationId,
       amr: ['sso'],
       tokenOrganizationId: organizationId,
@@ -707,7 +831,8 @@ describe('kiloJwtAuthMiddleware', () => {
       path: '/api/sessions/active',
     }).response;
     expect(legacy.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
       organizationId,
       amr: ['sso'],
       tokenOrganizationId: organizationId,
@@ -970,7 +1095,33 @@ describe('kiloJwtAuthMiddleware', () => {
       user_id: 'usr_123',
       device_session_id: '11111111-1111-4111-8111-111111111111',
     });
-    expect(dbState.queries).toBe(2);
+    // The account row and the device session share one connection and one query.
+    expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+    expect(dbState.queries).toBe(1);
+  });
+
+  it('repeats a device bearer read once after a dropped connection', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(failedAccountQuery({ code: 'ECONNRESET' }));
+    const token = await signDeviceUserToken('pepper-current');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        makeEnv(TEST_JWT_SECRET)
+      );
+
+      expect(res.status).toBe(200);
+      expect(getWorkerDbMock).toHaveBeenCalledTimes(2);
+      expect(dbState.queries).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'db_operation_retry', operation: 'kilo_user_pepper_read' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects a device token after its device session is revoked', async () => {
@@ -994,19 +1145,31 @@ describe('kiloJwtAuthMiddleware', () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     dbState.deviceFails = true;
     const token = await signDeviceUserToken('pepper-current');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        makeEnv(TEST_JWT_SECRET)
+      );
 
-    const res = await makeApp().fetch(
-      new Request('http://local/api/me', {
-        headers: { Authorization: `Bearer ${token}` },
-      }),
-      makeEnv(TEST_JWT_SECRET)
-    );
-
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({
-      success: false,
-      error: 'Service temporarily unavailable',
-    });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        success: false,
+        error: 'Service temporarily unavailable',
+      });
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'session-ingest',
+          stage: 'legacy_auth',
+        })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('Auth infrastructure failure');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('forwards the device session from a web ticket to the request context', async () => {
@@ -1527,12 +1690,18 @@ describe('kiloJwtAuthMiddleware', () => {
   it('rejects an expired ticket on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
     const ticket = ticketStore.mint('usr_123', Date.now() - 1);
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.STS = {
+      getBundle: async () => {
+        throw new Error('STS must not be read for an expired ticket');
+      },
+    };
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
         headers: { Upgrade: 'websocket' },
       }),
-      makeEnv(TEST_JWT_SECRET, ticketStore)
+      env
     );
 
     expect(res.status).toBe(401);
@@ -1545,10 +1714,10 @@ describe('kiloJwtAuthMiddleware', () => {
   it('rejects a ticket with the wrong secret and burns it on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
     const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
-    const [objectId] = ticket.split('.');
+    const [prefix] = ticket.split('.');
 
     const forged = await makeApp().fetch(
-      new Request(`http://local/api/user/web?ticket=${objectId}.${crypto.randomUUID()}`, {
+      new Request(`http://local/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`, {
         headers: { Upgrade: 'websocket' },
       }),
       makeEnv(TEST_JWT_SECRET, ticketStore)
@@ -1562,6 +1731,75 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(forged.status).toBe(401);
     expect(original.status).toBe(401);
+  });
+
+  it('rejects a forged-MAC ticket without touching the connection ticket object', async () => {
+    const ticketStore = makeTicketStore();
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const get = vi.spyOn(ticketStore.namespace, 'get');
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString, get };
+
+    const res = await makeApp().fetch(
+      new Request(
+        `http://local/api/user/web?ticket=${signTicketPrefix(
+          'a'.repeat(64),
+          Date.now() + 60_000,
+          'wrong-secret'
+        )}.${crypto.randomUUID()}`,
+        { headers: { Upgrade: 'websocket' } }
+      ),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed ticket before reading STS secrets', async () => {
+    const ticketStore = makeTicketStore();
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString };
+    env.STS = {
+      getBundle: async () => {
+        throw new Error('STS must not be read for a malformed ticket');
+      },
+    };
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${'a'.repeat(64)}.secret`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+  });
+
+  it('answers retryable without touching the connection ticket object when the signing secret is unavailable', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const idFromString = vi.fn(ticketStore.namespace.idFromString);
+    const get = vi.spyOn(ticketStore.namespace, 'get');
+    const env = makeEnv(TEST_JWT_SECRET, ticketStore);
+    env.CONNECTION_TICKET_DO = { ...ticketStore.namespace, idFromString, get };
+    env.STS = {
+      getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+    };
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(503);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 
   // Guard coverage for the ticket format lives in connection-ticket.test.ts.

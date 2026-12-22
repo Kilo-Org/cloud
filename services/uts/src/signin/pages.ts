@@ -6,6 +6,8 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -26,6 +28,7 @@ import {
   TURNSTILE_CREATE_ACTION,
   TURNSTILE_RESPONSE_FIELD,
 } from './email/turnstile';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
@@ -45,8 +48,8 @@ export { escapeHtml };
  */
 
 /** Shared Web admin secrets destination and re-auth fallback path. */
-export const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
-export const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
+export const PRODUCTION_SECRETS_PATH = ADMIN_SECRETS_PRODUCTION_PATH;
+export { PRODUCTION_SECRETS_REAUTH_PATH };
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
@@ -1087,6 +1090,7 @@ export function deviceApprovalPage(
     organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
+    authorizationDetails?: readonly string[];
   },
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
@@ -1141,6 +1145,15 @@ export function deviceApprovalPage(
     thirdParty === undefined || cannotApprove
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
+  // RFC 9396 section 5: surface authorization_details alongside the scope list before approval.
+  const requestedDetails =
+    thirdParty?.authorizationDetails === undefined || thirdParty.authorizationDetails.length === 0
+      ? ''
+      : `\n<dt>How the app says it will use this access</dt><dd><ul id="device-authorization-details">${thirdParty.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join(
+            ''
+          )}</ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>`;
   const linkNotice =
     source === 'link' && !noPasskeyBlocked
       ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
@@ -1230,7 +1243,7 @@ ${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
+${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}${requestedDetails}
 </dl>
 ${organizationNotice}
 ${noOrganization}
@@ -1524,7 +1537,7 @@ export function unavailablePage(
     `<p class="notice notice-error" role="alert">${escapeHtml(copy)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (retryable) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -1621,7 +1634,7 @@ export function logoutConfirmPage(view: {
 </form>`,
     view.retry ? 503 : 200
   );
-  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.retry) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   if (view.postLogoutRedirectUri !== null) {
     response.headers.set(
       'Content-Security-Policy',

@@ -8,6 +8,7 @@ import { CodeReviewStreamView } from '@/components/code-reviews/CodeReviewStream
 import { CouncilGovernancePanel } from '@/components/code-reviews/CouncilGovernancePanel';
 import { formatTokenCount } from '@/lib/code-reviews/summary/usage-footer';
 import { getCodeReviewJobsHref } from '@/lib/code-reviews/code-review-links';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
 import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
@@ -145,6 +146,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
       )
     : null;
   const prLabel = review.platform === 'gitlab' ? 'MR' : 'PR';
+  const prUrl = toSafeHttpUrl(review.pr_url);
   const jobsHref = getCodeReviewJobsHref(review.platform, review.owned_by_organization_id);
   // Billing-derived session cost is authoritative when available; fall back to the
   // orchestrator-accumulated review cost when the billing lookup has nothing (no
@@ -201,15 +203,21 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
             <span>{review.repo_full_name}</span>
             <span>&middot;</span>
-            <a
-              href={review.pr_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-foreground inline-flex items-center gap-1 transition-colors"
-            >
-              {prLabel} #{review.pr_number}
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            {prUrl ? (
+              <a
+                href={prUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-foreground inline-flex items-center gap-1 transition-colors"
+              >
+                {prLabel} #{review.pr_number}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : (
+              <span>
+                {prLabel} #{review.pr_number}
+              </span>
+            )}
             <span>&middot;</span>
             <span>by @{review.pr_author}</span>
           </div>

@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BITBUCKET_OAUTH_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketIntegrationMetadataSchema,
+  BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  BitbucketRepositorySchema,
+  CachedBitbucketRepositorySchema,
+  CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
@@ -20,6 +29,7 @@ import {
   hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketOAuthScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
@@ -33,6 +43,74 @@ const aadInput = {
 };
 
 describe('Bitbucket Workspace Access Token contract', () => {
+  it('validates the persisted Bitbucket repository cache row with a UUID id', () => {
+    const row = {
+      id: '123e4567-e89b-12d3-a456-426614174021',
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+      default_branch: 'main',
+    };
+
+    const nonUuidId = {
+      id: 'not-a-uuid',
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+    };
+    const withExtraKey = { ...row, unexpected: true };
+
+    expect(CachedBitbucketRepositorySchema.parse(row)).toEqual(row);
+    expect(CachedBitbucketRepositorySchema.safeParse(nonUuidId).success).toBe(false);
+    expect(CachedBitbucketRepositorySchema.safeParse(withExtraKey).success).toBe(false);
+    expect(CachedBitbucketRepositoryListSchema.safeParse([row]).success).toBe(true);
+  });
+
+  it('shares one Bitbucket repository API and list-result contract', () => {
+    const repository = {
+      id: '00000000-0000-0000-0000-000000000000',
+      workspaceUuid: '00000000-0000-0000-0000-000000000000',
+      name: 'widgets',
+      fullName: 'acme/widgets',
+      private: true,
+      defaultBranch: 'main',
+    };
+
+    expect(BitbucketRepositorySchema.parse(repository)).toEqual(repository);
+    expect(BitbucketRepositorySchema.safeParse({ ...repository, unexpected: true }).success).toBe(
+      false
+    );
+    expect(
+      BitbucketRepositoryListSchema.safeParse(
+        Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS }, () => repository)
+      ).success
+    ).toBe(true);
+    expect(
+      BitbucketRepositoryListSchema.safeParse(
+        Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, () => repository)
+      ).success
+    ).toBe(false);
+    expect(
+      BitbucketRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+      }).success
+    ).toBe(true);
+    expect(
+      BitbucketCachedRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+        syncedAt: '2026-07-13T12:00:00.000Z',
+      }).success
+    ).toBe(true);
+    expect(
+      BitbucketCachedRepositoryListResultSchema.safeParse({
+        status: 'available',
+        repositories: [repository],
+      }).success
+    ).toBe(false);
+  });
+
   it('requires the complete legacy Bitbucket OAuth credential profile', () => {
     const row = {
       id: 'credential-1',
@@ -260,6 +338,74 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(hasBitbucketAccessTokenFamilyPrefix('ATCT-valid-looking-token')).toBe(true);
     expect(hasBitbucketAccessTokenFamilyPrefix(' ATCT-valid-looking-token')).toBe(false);
     expect(hasBitbucketAccessTokenFamilyPrefix('oauth-token')).toBe(false);
+  });
+});
+
+describe('Bitbucket OAuth scope and integration metadata contract', () => {
+  it('requests the canonical OAuth scopes in authorization order', () => {
+    expect(BITBUCKET_OAUTH_SCOPES).toEqual([
+      'account',
+      'repository:write',
+      'pullrequest',
+      'webhook',
+    ]);
+  });
+
+  it('normalizes legacy aliases and implication closures through one shared contract', () => {
+    expect(
+      normalizeBitbucketOAuthScopes(
+        [
+          'read:pullrequest:bitbucket-legacy',
+          'pullrequest',
+          'offline_access',
+          'write:repository:bitbucket-legacy',
+          'read:account:bitbucket-legacy',
+          'admin:webhook:bitbucket-legacy',
+          'snippet',
+        ].join(' ')
+      )
+    ).toEqual({
+      status: 'valid',
+      scopes: ['account', 'email', 'pullrequest', 'repository', 'repository:write', 'webhook'],
+    });
+
+    expect(normalizeBitbucketOAuthScopes('account repository:write webhook')).toEqual({
+      status: 'invalid',
+      missingScopes: ['pullrequest'],
+      observedScopes: ['account', 'email', 'repository', 'repository:write', 'webhook'],
+    });
+  });
+
+  it('validates the shared active and pending integration metadata schemas', () => {
+    const workspace = {
+      uuid: '{workspace-uuid}',
+      slug: 'kilo-workspace',
+      name: 'Kilo Workspace',
+    };
+
+    expect(BitbucketIntegrationMetadataSchema.parse({ state: 'active', workspace })).toEqual({
+      state: 'active',
+      workspace,
+    });
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({ state: 'active', workspace }).success
+    ).toBe(true);
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'active',
+        workspace: { ...workspace, slug: 'kilo-workspace ' },
+      }).success
+    ).toBe(false);
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'workspace_selection_required',
+        availableWorkspaces: Array.from({ length: 501 }, (_, index) => ({
+          uuid: `{workspace-${index}}`,
+          slug: `workspace-${index}`,
+          name: `Workspace ${index}`,
+        })),
+      }).success
+    ).toBe(false);
   });
 });
 

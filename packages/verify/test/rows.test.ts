@@ -374,11 +374,31 @@ describe('row 5: typ is at+jwt', () => {
       expected: invalid('type'),
     },
     {
-      name: 'typ application/at+jwt is refused',
+      name: 'typ application/at+jwt is accepted (RFC 9068 §4)',
       token: h =>
         signWithHeader(h.sts, stsClaims(), {
           alg: 'EdDSA',
           typ: 'application/at+jwt',
+          kid: h.sts.kid,
+        }),
+      expected: OK,
+    },
+    {
+      name: 'typ AT+JWT is accepted case-insensitively (RFC 9068 §4)',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), {
+          alg: 'EdDSA',
+          typ: 'AT+JWT',
+          kid: h.sts.kid,
+        }),
+      expected: OK,
+    },
+    {
+      name: 'typ text/at+jwt is refused',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), {
+          alg: 'EdDSA',
+          typ: 'text/at+jwt',
           kid: h.sts.kid,
         }),
       expected: invalid('type'),
@@ -550,7 +570,7 @@ describe('row 7: sub, jti and client_id present', () => {
     },
     {
       name: 'unknown claims are tolerated',
-      token: h => sign(h.uts, utsClaims({ cnf: { jkt: 'x' }, custom: 1 })),
+      token: h => sign(h.uts, utsClaims({ future_claim: { nested: 'x' }, custom: 1 })),
       route: uts,
       expected: OK,
     },

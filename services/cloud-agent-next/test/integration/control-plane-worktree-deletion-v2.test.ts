@@ -139,9 +139,15 @@ async function startConnectedSandbox(): Promise<{
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
   const wrapper = await connectAndHello(provider, sandboxId, WRAPPER_ID);
   wrapper.send({ type: 'session.ready', sessionId });
+  const sessionStub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+  // Let the queued initial message finish delivering to the ready route before a test
+  // mutates the allocation: a failed delivery would ask the Sandbox DO to prepare again.
   await waitFor(async () => {
-    const snapshot = await sessions.getByName(sessionDoName(USER_ID, sessionId)).getSession();
+    const snapshot = await sessionStub.getSession();
     expect(snapshot.type === 'found' && snapshot.route.state === 'ready').toBe(true);
+    expect(snapshot.type === 'found' && snapshot.messages.map(message => message.state)).toEqual([
+      'accepted',
+    ]);
   });
   return {
     sandboxId,

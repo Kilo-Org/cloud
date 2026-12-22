@@ -51,12 +51,13 @@ export default {
 On Vercel pass `waitUntil` from `@vercel/functions`; on Fly pass a function that keeps the promise
 referenced (`promise => void promise`), since the process outlives the request.
 
-### Client address (PAT verifiers)
+### Client address (PAT and bot-key verifiers)
 
-A verifier whose config has `uts.pat` requires `clientAddress` in every `verify` call; the type
-of `verify` enforces it. Pass the address the platform's edge sets, never one the client can
-choose; pass `null` when the header is absent, and the library refuses any PAT with 400
-`invalid_request` (there is no shared fallback bucket for the per-address lookup limit).
+A verifier whose config has `uts.pat` or `uts.botKeys` requires `clientAddress` in every `verify`
+call; the type of `verify` enforces it. Pass the address the platform's edge sets, never one the
+client can choose; pass `null` when the header is absent, and the library refuses any PAT or org
+bot key with 400 `invalid_request` (there is no shared fallback bucket for the per-address lookup
+limit).
 
 | Runtime | Header |
 |---|---|
@@ -66,7 +67,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 
 ## API
 
-`createVerifier(config) -> { verify(input, route, ctx), warm(ctx), checkBrowserSession(record, ctx), checkUtsTokenRecord(record, ctx) }`
+`createVerifier(config) -> { verify(input, route, ctx), warm(ctx), checkBrowserSession(record, ctx), checkUtsTokenRecord(record, ctx), checkUtsPatRecord(record, ctx) }`
 
 | Input | Meaning |
 |---|---|
@@ -74,10 +75,10 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 | `config.environment` | The one `env` claim it accepts, from either issuer: `production`, or `development` in a local run |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
-| `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |
+| `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat?, botKeys? }` (ports below) |
 | `input` | A `Request`, its `Authorization` value, or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (8,192) characters is refused with 401 `invalid_token` before it is parsed |
 | `route` | `{ issuer: 'sts' \| 'uts', scope, org?, requiresSession? }`: exactly one issuer and one scope. With `org`, the credential must name exactly that org; a credential without one is refused (UTS only) |
-| `ctx` | `{ waitUntil, clientAddress }`: the request's own `waitUntil`; the client address, required when the config has `uts.pat` |
+| `ctx` | `{ waitUntil, clientAddress, patLookup? }`: the request's own `waitUntil`; `patLookup` overrides the PAT lookup for one request; the client address, required when the config has `uts.pat` or `uts.botKeys` |
 
 Issuers must be `https:` URLs; `http:` is accepted only on `localhost`, `127.0.0.1` and `[::1]`.
 
@@ -85,12 +86,14 @@ Issuers must be `https:` URLs; `http:` is accepted only on `localhost`, `127.0.0
 
 - `{ ok: true, credential: 'access_token', issuerKind, claims, caller }`
 - `{ ok: true, credential: 'pat', issuerKind: 'uts', pat, caller }`
+- `{ ok: true, credential: 'bot_key', issuerKind: 'uts', botKey, caller }`
 - `{ ok: false, status, error, reason, headers, body }`; `failureResponse(failure)` turns it into a
   `Response`. `reason` names the rule that refused the request, for logs and tests only; it is never
   sent.
 
 `caller` is `{ kind: 'service', workload }`, `{ kind: 'user', subject, clientId, org, sessionId,
-actor }` or `{ kind: 'pat', subject, patId, org }`. `verify` never throws for a bad credential or a
+actor }`, `{ kind: 'pat', subject, patId, org, scopes, ssoOrg }` or `{ kind: 'bot_key', botKeyId,
+org, botUserId? }`. `verify` never throws for a bad credential or a
 failed dependency; it rejects only for a route the verifier cannot serve (a programming error: a
 scope of another audience, an issuer the config lacks, an STS route that requires a session or
 names an org).
@@ -103,32 +106,45 @@ data.
 
 ### Record checks
 
-Two narrow checks of a record the caller already authenticated against the verifier's held
+Three narrow checks of a record the caller already authenticated against the verifier's held
 revocation feed. They read the same copy as `verify`, with its refresh and the 55 s head-age limit
 of a long-lived credential (as for a PAT), so they apply to the environment the verifier's UTS
-issuer and feed serve. Neither grants anything: `{ ok: true }` only says the feed revokes nothing
-about the record. Both take `ctx = { waitUntil }`, under which a background feed refresh runs.
+issuer and feed serve. None grants anything: `{ ok: true }` only says the feed revokes nothing
+about the record. All take `ctx.waitUntil`, under which a background feed refresh runs.
+
+`checkBrowserSession` and `checkUtsTokenRecord` take
+`ctx: BrowserSessionCheckContext = { waitUntil, feed?: 'refresh' | 'held-only',
+allowHeldDenialOnRefreshFailure? }`: `feed: 'refresh'` refetches the feed before deciding, and
+`feed: 'held-only'` inspects the held list without touching the network. Setting
+`allowHeldDenialOnRefreshFailure: false` distinguishes a failed refresh from a denial by the
+freshly read feed. `checkUtsPatRecord` takes `ctx = { waitUntil, feed?: 'refresh' }`.
 
 | Method | Record | Refusals |
 |---|---|---|
 | `checkBrowserSession(record, ctx)` | `{ sub, sid, issuedAt }` from the UTS `kilo-web` reply (`read` or the code exchange): `sid` = `session_id`, `issuedAt` = `issued_at`. No `kid`, so `revoked_kids` does not apply | 401 `invalid_session_record`, `revoked_session`, `account_blocked` |
 | `checkUtsTokenRecord(record, ctx)` | `{ sub, sid, issuedAt, kid }` of a UTS access token the caller verified and kept in a capability it authenticates itself: `issuedAt` = the token's `iat`, `kid` = its header `kid`. Never a value read from a URL | 401 `invalid_record`, `revoked_key`, `revoked_session`, `account_blocked` |
+| `checkUtsPatRecord(record, ctx)` | `{ sub, patId }` of a PAT the caller authenticated earlier; never the bearer secret | 401 `invalid_record`, `revoked_pat`, `account_blocked` |
 
-Both answer `RecordCheckResult`: `{ ok: true }`, `{ ok: false, status: 401, reason }`, or
-`{ ok: false, status: 503, reason: 'revocation_unavailable', retryAfterSeconds? }`, where
+All answer `RecordCheckResult`: `{ ok: true, feedHeadAt? }`, `{ ok: false, status: 401, reason }`,
+or `{ ok: false, status: 503, reason: 'revocation_unavailable', retryAfterSeconds? }`, where
 `retryAfterSeconds` is the retry time the key set, bootstrap or feed reported (the caller's
-`Retry-After`). The checks run in this order:
+`Retry-After`). `feedHeadAt` is the signed head time in ms: `checkBrowserSession` and
+`checkUtsTokenRecord` report it when `feed: 'refresh'` requires a refresh, a held-only
+`checkBrowserSession` reports it, and `checkUtsPatRecord` never reports it. The checks run in this
+order:
 
 1. Validation, before any fetch: `sub` 1 to 255 characters; `sid` a lowercase UUID; `issuedAt`
    integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future; for
-   a token record, `kid` under `uts-token-` and at most 255 characters. Anything else is 401
-   `invalid_session_record` (session) or `invalid_record` (token).
+   a token record, `kid` under `uts-token-` and at most 255 characters; for a PAT record, `patId`
+   1 to 255 characters. Anything else is 401 `invalid_session_record` (session) or `invalid_record`
+   (token or PAT).
 2. The feed: unavailable (cold and unreachable, or the held head past its 55 s ceiling) is 503
    `revocation_unavailable`.
 3. Token record only: `kid` in `revoked_kids` is 401 `revoked_key`.
 4. `sid` in `revoked_sids`, or `revoked_before[sub] >= issuedAt`, is 401 `revoked_session`, even
    for a blocked account.
-5. `sub` in `blocked_accounts` is 401 `account_blocked`.
+5. PAT record only: `patId` in `revoked_pat_ids` is 401 `revoked_pat`.
+6. `sub` in `blocked_accounts` is 401 `account_blocked`.
 
 They reject only when the config has no `uts` (a programming error). Step-up strength
 (`auth_time`) and a capability's own expiry, audience and scope are the caller's checks.
@@ -143,10 +159,12 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 | `RevocationFeedSource` `{ head(signal), list(listHash, signal), lists(listHashes, signal) }` | Phase 3 (service binding on Workers, HTTPS on Vercel and Fly) | `head` returns the signed head as a compact JWS string; `list` returns the list bytes for that hash; `lists` returns the list bytes for every hash in `listHashes`, in the same order, from one batched read (a sharded refresh fetches all changed shard lists in one call). The transport verifies nothing: the library verifies the head under a feed key and every list against its hash (format below). Any rejection is a failed fetch |
 | `UtsBootstrapSource` `(signal) => Promise<{ jwks, keyAges, head, list }>` | Phase 3 (the bootstrap endpoint) | One call: the UTS key-set body, its ages `keyAges: KeySetAges` = `{ newest, oldest }` (whole seconds at the feed Worker, `0 <= newest <= oldest`; the HTTPS JSON `key_ages`), a head and its list bytes, in the same formats. Used only while neither the UTS key set nor the feed holds data; it applies whole or not at all, and an answer without valid `keyAges` is a failed call. The keys count their age from `keyAges` and the start of the call, and never replace a held set that has newer keys |
 | `PatLookup` `(hash, signal)` | Phase 3 | `hash` is the lowercase-hex SHA-256 of the PAT. Answers `found` (a `PatRecordSchema` record), `not_found` (unknown, revoked or expired), `rate_limited` or `unavailable` with `retryAfterSeconds` |
+| `BotKeyLookup` `(hash, signal)` | Phase 3 | `hash` is the lowercase-hex SHA-256 of the org bot key. Answers `found` (a `BotKeyRecord`), `not_found` (unknown), `rate_limited` or `unavailable` with `retryAfterSeconds`. `config.uts.botKeys` is `{ lookup: BotKeyLookup }`; without it an org bot key is refused with 401 and uses the same bounds as a PAT (below) |
 | `SharedPatCache` `{ get, put }` | The service: Workers Cache API or Vercel Runtime Cache | Opaque strings; errors count as a miss, and so does a read (with its key provider) that has not answered within `PAT_SHARED_CACHE_TIMEOUT_MS` (1 s) |
 | `PatConfig.cacheKeys` `(ctx) => Promise<{ current, previous? }>` | The service that has a shared cache: two `Secrets.get` calls on its own bundle | Required with `sharedCache` and read on each shared-cache read and write, so a rotation reaches a running instance; `current` signs, `current` and `previous` verify; a rejection is a miss or a skipped write. A workload with no shared cache and no cache key keeps only its per-instance entry |
 | `BrowserSessionRecord` `{ sub, sid, issuedAt }` | The web app (BFF), from the UTS `kilo-web` reply that phase 3 authenticates (slice 3.12) | Passed to `checkBrowserSession` only after the `kilo-web` transport authenticated the reply; `issued_at` moves only at sign-in, a legacy-bridge exchange or a step-up rotation |
 | `UtsTokenRecord` `{ sub, sid, issuedAt, kid }` | The Pages capability verifier, from the UTS token it verified at issue time | Passed to `checkUtsTokenRecord` only from a capability the caller authenticated; the raw token is never kept |
+| `BotKeyRecord` `{ botKeyId, org, botUserId?, audience, scope, validUntil }` | Phase 3 (UTS supplies it through `BotKeyLookup`) | `validUntil` is Unix seconds: the earlier of the key's expiry and a flagged key's cutoff. A bot key carries no subject; the verifier applies the same audience, scope and organization rules as a PAT |
 
 ### Revocation feed format
 
@@ -187,6 +205,10 @@ the same SHA-256 digest name a PAT:
   of the UTS lookup.
 - `patReference(pat)`: the first 8 characters of the base64url digest. The token reference in logs
   and audit rows (design 8.2); never a lookup key.
+
+An org bot key uses the same body and checksum under `kilo_bot_`: `createBotKeyString()`,
+`parseBotKey`, `hashSecret` (lowercase-hex SHA-256) and `secretReference` (the 8-character token
+reference). `BOT_KEY_LENGTH` matches `PAT_LENGTH` (58 characters).
 
 ## Section 7 rows
 
@@ -235,7 +257,7 @@ Fail-closed and caching rules:
 | PAT: one lookup per hash; 429 above 20 uncached lookups/s per address (an IPv6 address by its /64), before the lookup; 503 above 1,000 pending lookups per instance, before the lookup; a 429 or 503 never evicts | `pat.ts` | merging and the per-address limit; fail-closed lookups; bounded bookkeeping |
 | PAT: bounded bookkeeping (10,000 found and 10,000 "no such PAT" instance entries held apart, so misses never evict a found entry, and 10,000 failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
 | Bot key: the PAT resolver's bounds (one lookup per hash, the per-address limit, 1,000 pending lookups, the retry wait, a 60 s per-instance positive cache overridden and evicted by the revocation feed, a 30 s "no such bot key" entry) | `verifyBotKey`, `createCredentialResolver` | `bot-key.test.ts` |
-| Record checks: validation before any fetch; the held feed with its refresh and the 60 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkRecord` | `records.test.ts` |
+| Record checks: validation before any fetch; the held feed with its refresh and the 60 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, PAT `patId`, then `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkUtsPatRecord`, `checkRecord` | `records.test.ts` |
 | No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |
 

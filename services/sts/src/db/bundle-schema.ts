@@ -1,9 +1,23 @@
-import type { SecretName, StsEnvironment, WorkloadName } from '@kilocode/sts-contracts';
+import type { AuditEvent, SecretName, StsEnvironment, WorkloadName } from '@kilocode/sts-contracts';
 import { sql } from 'drizzle-orm';
 import { check, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { auditEvent } from './audit-tables';
 
-export { auditEvent, auditPrune, auditWatermark } from './audit-tables';
+export { auditPrune, auditWatermark } from './audit-tables';
+
+/**
+ * BundleDO's audit_event table, with a covering `created_at` index for newest-event lookups
+ * and the delivery tail's recent-row window. Other Durable Objects keep the shared table
+ * definition from `audit-tables.ts` without this index.
+ */
+export const auditEvent = sqliteTable(
+  'audit_event',
+  {
+    seq: integer('seq').primaryKey({ autoIncrement: true }),
+    event: text('event', { mode: 'json' }).$type<AuditEvent>().notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  table => [index('audit_event_created_at').on(table.createdAt)]
+);
 
 /** One row, id 1: the workload's current bundle, sealed with the object's seal key. */
 export const bundle = sqliteTable('bundle', {
@@ -19,7 +33,11 @@ export const bundle = sqliteTable('bundle', {
   ciphertext: text('ciphertext').notNull(),
 });
 
-/** Revalidations that returned 304, counted per UTC minute (`YYYY-MM-DDTHH:MM`). */
+/**
+ * Legacy per-UTC-minute (`YYYY-MM-DDTHH:MM`) counter for 304 revalidations. No longer written:
+ * 304s are not counted here. The table is retained so the alarm can detect pending pruning
+ * and delete rows older than the retention window.
+ */
 export const deliveryCounter = sqliteTable('delivery_counter', {
   minute: text('minute').primaryKey(),
   count: integer('count').notNull(),

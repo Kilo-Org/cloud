@@ -250,6 +250,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
     // TODO(remon): point at a dedicated GitHub bot docs page once we have one.
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
     usesGenericLinkAccountRoute: false,
+    postsLinkPromptToThread: true,
     async getIdentity({ thread, message }) {
       const teamId = await githubAdapter.getInstallationId(thread);
 
@@ -271,12 +272,13 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         getGitHubRepositoryReference(thread, message)
       );
     },
-    async authorizeBotActions({ thread, message, platformIntegration }) {
+    async authorizeBotActions({ thread, message, platformIntegration, requireActorWriteAccess }) {
       return await authorizeGitHubRepository({
         platformIntegration,
         repository: getGitHubRepositoryReference(thread, message).fullName,
         threadRepository: getGitHubRepositoryFullNameFromThread(thread.id),
         actorLogin: message.author.userName,
+        requireActorWriteAccess,
       });
     },
     async promptLinkAccount({ thread, identity, platformIntegration }) {

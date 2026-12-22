@@ -4,6 +4,7 @@ import {
   type WorkGrantExchangeRule,
   utsExchangeRules,
   utsScopeEntry,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -18,6 +19,7 @@ import {
   selectedOrgAuthorityIsCurrent,
   subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
 
 /**
@@ -111,12 +113,7 @@ export async function automationRuntimePurpose(
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${grant.ssoConnectionId})`,
-      ssoOrganizationId: sql<
-        string | null
-      >`coalesce(${workSources.ssoOrganizationId}, ${grant.ssoOrganizationId})`,
+      ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))
@@ -176,7 +173,8 @@ export async function automationRuntimePurpose(
   switch (source.scope) {
     case 'cloud-agent-next:webhook.org-bot.execute':
       if (
-        source.subject !== `bot-webhook-${org}` ||
+        org === null ||
+        source.subject !== webhookBotUserId(org) ||
         (role !== 'owner' && role !== 'admin') ||
         !activePrincipal
       )

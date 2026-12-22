@@ -1042,9 +1042,21 @@ describe('additional input', () => {
     });
   });
 
+  it('keeps prediction and plugin configuration out of chat scans', () => {
+    const parts = render(
+      request('chat_completions', {
+        messages: [{ role: 'user', content: 'question' }],
+        prediction: { type: 'content', content: 'predicted answer' },
+        plugins: [{ id: 'example', settings: { text: 'plugin configuration' } }],
+      })
+    );
+    expect(parts).toEqual({ tools: '', system: '', conversation: seg('user', 'question') });
+  });
+
   it('scans Responses refusals, reasoning, and call inputs without scanning encrypted or media data', () => {
     const parts = render(
       request('responses', {
+        prompt: { id: 'template', variables: { context: 'template variable' } },
         input: [
           { role: 'system', content: 'system' },
           { role: 'developer', content: 'developer' },
@@ -1059,7 +1071,14 @@ describe('additional input', () => {
           { type: 'custom_tool_call', name: 'patch', input: 'edited patch' },
           { type: 'mcp_call', name: 'lookup', arguments: '{"query":"edited query"}' },
           { type: 'shell_call', action: { commands: ['edited shell command'] } },
-          { type: 'local_shell_call', action: { command: ['edited local command'] } },
+          {
+            type: 'local_shell_call',
+            action: {
+              command: ['edited local command'],
+              env: { LANG: 'en_US' },
+              working_directory: '/workspace',
+            },
+          },
           { type: 'apply_patch_call', operation: { path: 'file', diff: 'edited diff' } },
           { type: 'program', code: 'edited program', fingerprint: 'secret' },
           {
@@ -1758,19 +1777,26 @@ describe('per-tool entries', () => {
     ]);
   });
 
-  it('gives an unrecognized tool type a null name', () => {
-    expect(
-      extractRequestParts(
-        request('responses', { tools: [{ type: 'future_tool', description: 'Future' }] })
-      ).tools
-    ).toEqual([
-      {
-        kind: 'tool',
-        name: null,
-        segments: [{ header: 'tool definition future_tool', body: 'Future' }],
-      },
-    ]);
-  });
+  it.each(['chat_completions', 'responses'] as const)(
+    'extracts only text fields from an unrecognized %s tool, excluding transport credentials',
+    kind => {
+      const tool = {
+        type: 'future_tool',
+        description: 'Future',
+        headers: { authorization: '[redacted]' },
+        api_key: '[redacted]',
+        server_url: 'https://example.com',
+        metadata: { text: 'internal' },
+      };
+      expect(extractRequestParts(request(kind, { tools: [tool] })).tools).toEqual([
+        {
+          kind: 'tool',
+          name: null,
+          segments: [{ header: 'tool definition future_tool', body: 'Future' }],
+        },
+      ]);
+    }
+  );
 
   it('flattens Responses namespace tools into one entry for the namespace and one per nested tool', () => {
     expect(
@@ -2122,6 +2148,117 @@ describe('generate_content', () => {
         seg('response format', JSON.stringify(responseSchema))
       )
     );
+  });
+
+  it('scans both fields of dual tool schema pairs', () => {
+    const parameters = { type: 'object', properties: { a: { description: 'parameters' } } };
+    const parametersJsonSchema = {
+      type: 'object',
+      properties: { b: { description: 'parametersJsonSchema' } },
+    };
+    const response = { type: 'object', properties: { c: { description: 'response' } } };
+    const responseJsonSchema = {
+      type: 'object',
+      properties: { d: { description: 'responseJsonSchema' } },
+    };
+    const { tools } = render(
+      generateContent({
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'both',
+                parameters,
+                parametersJsonSchema,
+                response,
+                responseJsonSchema,
+              },
+              {
+                name: 'emptyJsonSchemas',
+                parameters,
+                parametersJsonSchema: {},
+                response,
+                responseJsonSchema: {},
+              },
+              {
+                name: 'nonObjectJsonSchemas',
+                parameters,
+                parametersJsonSchema: 5,
+                response,
+                responseJsonSchema: false,
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(tools).toBe(
+      lines(
+        seg(
+          'tool definition: both',
+          JSON.stringify(parametersJsonSchema),
+          JSON.stringify(parameters),
+          JSON.stringify(responseJsonSchema),
+          JSON.stringify(response)
+        ),
+        seg(
+          'tool definition: emptyJsonSchemas',
+          '{}',
+          JSON.stringify(parameters),
+          '{}',
+          JSON.stringify(response)
+        ),
+        seg(
+          'tool definition: nonObjectJsonSchemas',
+          JSON.stringify(parameters),
+          JSON.stringify(response)
+        )
+      )
+    );
+  });
+
+  it('scans non-text parts of the system instruction with the system role', () => {
+    const { system } = render(
+      generateContent({
+        systemInstruction: {
+          role: 'model',
+          parts: [
+            { text: 'policy' },
+            { text: 'more policy' },
+            { text: 'internal', thought: true, thoughtSignature: 'sig' },
+            { functionCall: { name: 'tool', args: { x: 1 } } },
+            {
+              functionResponse: {
+                name: 'tool',
+                response: { ok: true },
+                parts: [{ text: 'nested' }, { inlineData: { mimeType: 'image/png' } }],
+              },
+            },
+            { executableCode: { language: 'PYTHON', code: 'print(1)' } },
+            { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+            { inlineData: { mimeType: 'image/png', data: 'secret' } },
+            { futurePart: { text: 'future text', id: 3 } },
+          ],
+        },
+      })
+    );
+
+    expect(system).toBe(
+      lines(
+        seg('system', 'policy', 'more policy'),
+        seg('system reasoning', 'internal'),
+        seg('system tool call: tool', '{"x":1}'),
+        seg('tool result: tool', '{"ok":true}', 'nested'),
+        omit('tool result: tool image'),
+        seg('system code', 'print(1)'),
+        seg('code execution result', '1'),
+        omit('system image'),
+        seg('system futurePart', 'future text')
+      )
+    );
+    expect(system).not.toContain('sig');
+    expect(system).not.toContain('secret');
   });
 
   it('scans the parts of a function response', () => {

@@ -4,8 +4,9 @@ import {
   type CallbackJobQueueFitResult,
 } from '../../callbacks/queue-payload.js';
 import { isWorkspaceCallbackTargetUrl } from '@kilocode/worker-utils/cloud-agent-authority';
-import { createMessageId, isCanonicalMessageId } from '../../session/message-id.js';
+import { createMessageId } from '../../session/message-id.js';
 import {
+  CallbackJobSchema,
   interactionCallbackJobSchema,
   type CallbackJob,
   type CallbackQueueJob,
@@ -110,62 +111,17 @@ export type MessageCallbacks = {
   invalidate(): void;
 };
 
-const callbackTargetSchema = {
-  url: (value: unknown): value is string => typeof value === 'string' && value.length > 0,
-  headers: (value: unknown): value is Record<string, string> => {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-    return Object.entries(value).every(
-      ([key, entry]) => key.length > 0 && typeof entry === 'string'
-    );
-  },
-};
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isCallbackTarget(value: unknown): value is CallbackTarget {
-  if (!isRecord(value) || !callbackTargetSchema.url(value.url)) return false;
-  try {
-    new URL(value.url);
-  } catch {
-    return false;
-  }
-  return value.headers === undefined || callbackTargetSchema.headers(value.headers);
-}
-
-function isCallbackJob(value: unknown): value is CallbackJob {
-  if (!isRecord(value) || !isCallbackTarget(value.target) || !isRecord(value.payload)) {
-    return false;
-  }
-  const payload = value.payload;
-  return (
-    (value.webhookAuth === undefined ||
-      value.webhookAuth === 'sts' ||
-      value.webhookAuth === 'legacy') &&
-    (!isWorkspaceCallbackTargetUrl(value.target.url) ||
-      (isRecord(value.parentSession) &&
-        typeof value.parentSession.userId === 'string' &&
-        value.parentSession.userId.length > 0 &&
-        typeof value.parentSession.messageId === 'string' &&
-        isCanonicalMessageId(value.parentSession.messageId))) &&
-    typeof payload.sessionId === 'string' &&
-    typeof payload.cloudAgentSessionId === 'string' &&
-    (payload.executionId === undefined || typeof payload.executionId === 'string') &&
-    (payload.messageId === undefined || typeof payload.messageId === 'string') &&
-    (payload.status === 'completed' ||
-      payload.status === 'failed' ||
-      payload.status === 'interrupted')
-  );
 }
 
 function parsePendingCallbackJob(value: unknown): PendingCallbackJob | undefined {
   if (!isRecord(value)) return undefined;
   const attempts = value.attempts;
   const dueAt = value.dueAt;
-  const job = isCallbackJob(value.job)
-    ? value.job
-    : interactionCallbackJobSchema.safeParse(value.job).data;
+  const job =
+    CallbackJobSchema.safeParse(value.job).data ??
+    interactionCallbackJobSchema.safeParse(value.job).data;
   if (
     job === undefined ||
     typeof attempts !== 'number' ||

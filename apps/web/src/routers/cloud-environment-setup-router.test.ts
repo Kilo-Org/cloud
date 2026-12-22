@@ -29,6 +29,7 @@ import {
   createEnvironment,
   deleteEnvironment,
   addSecretRequests,
+  addNetworkRequests,
   recordVerification,
   cancelSetupRun,
 } from '@kilocode/cloud-agent-profile';
@@ -37,6 +38,7 @@ import {
   type SandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  cloudAgentAuthorityProcedures,
   ParentCallbackTargetSchema,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -713,22 +715,25 @@ async function verifyRun(run: Awaited<ReturnType<typeof runFor>>) {
 }
 
 describe('environment setup integration boundaries', () => {
-  test('full access records suggestions and publishes after full-access verification without host approval', async () => {
+  test('full access publishes after full-access verification with user-set required hosts', async () => {
     const user = await insertTestUser();
+    const owner: EnvironmentOwner = { type: 'user', id: user.id };
     const created = await caller(user).start({
       repositories,
       requirements: 'Run tests',
       model: 'test/model',
       egressMode: 'unrestricted',
     });
-    const run = await getSetupRun(db, created.runId, { type: 'user', id: user.id });
+    const run = await getSetupRun(db, created.runId, owner);
     if (!run.draft_environment_id) throw new Error('Expected draft');
     const api = caller(user, authority(user, run.id, run.draft_environment_id));
-    await api.agent.updateDraft({
-      runId: run.id,
-      expectedRevision: 1,
-      requiredHosts: ['registry.npmjs.org'],
-    });
+    await db.transaction(tx =>
+      updateEnvironment(tx, '', {
+        owner,
+        environmentId: run.draft_environment_id!,
+        requiredHosts: ['registry.npmjs.org'],
+      })
+    );
     mockPrepare.mockResolvedValue({ cloudAgentSessionId: childSessionId, kiloSessionId });
     await api.agent.startVerification({ runId: run.id, checks });
     mockGetSession.mockResolvedValue({
@@ -777,44 +782,26 @@ describe('environment setup integration boundaries', () => {
     const draft = await api.agent.getDraft({ runId: run.runId });
     expect(draft).not.toHaveProperty('network');
     expect(mockGetEgressAudit).not.toHaveBeenCalled();
-    await expect(
-      api.agent.requestNetworkHosts({
-        runId: run.runId,
-        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('verification session'),
-    });
     mockPrepare.mockResolvedValue({ cloudAgentSessionId: childSessionId, kiloSessionId });
     await api.agent.startVerification({ runId: run.runId, checks });
-    await expect(
-      api.agent.requestNetworkHosts({
+    await db.transaction(tx =>
+      addNetworkRequests(tx, {
         runId: run.runId,
-        childSessionId,
-        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('No denied request'),
-    });
-    mockGetEgressAudit.mockResolvedValue({
-      records: [
-        { hostname: 'registry.npmjs.org', decision: 'denied' },
-        { hostname: 'telemetry.example.com', decision: 'denied' },
-      ],
-      nextCursor: null,
-    });
-    expect(
-      await api.agent.requestNetworkHosts({
-        runId: run.runId,
-        childSessionId,
-        hosts: [
-          { host: 'registry.npmjs.org', reason: 'Install dependencies' },
-          { host: 'telemetry.example.com', reason: 'Optional tool telemetry' },
+        owner: run.owner,
+        requests: [
+          {
+            host: 'registry.npmjs.org',
+            reason: 'Install dependencies',
+            evidence: { sessionId: childSessionId, requestCount: 1 },
+          },
+          {
+            host: 'telemetry.example.com',
+            reason: 'Optional tool telemetry',
+            evidence: { sessionId: childSessionId, requestCount: 1 },
+          },
         ],
       })
-    ).toEqual({ requested: ['registry.npmjs.org', 'telemetry.example.com'] });
+    );
     expect((await getSetupRun(db, run.runId, run.owner)).data.network_requests[0]).toMatchObject({
       state: 'pending',
       evidence: { sessionId: childSessionId, requestCount: 1 },
@@ -1166,7 +1153,7 @@ describe('environment setup integration boundaries', () => {
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
-  test('network recommendations require observed audit evidence from a bound session', async () => {
+  test('setup agent tokens cannot request network hosts or set required hosts', async () => {
     const user = await insertTestUser();
     const run = await runFor(user);
     await verifyRun(run);
@@ -1178,42 +1165,26 @@ describe('environment setup integration boundaries', () => {
         egressAllowlist: [],
       })
     );
-    const api = caller(user, authority(user, run.runId, run.draftEnvironmentId));
-    const input = {
-      runId: run.runId,
-      childSessionId,
-      hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
-    } satisfies Parameters<typeof api.agent.requestNetworkHosts>[0];
+    const setupAuthority = authority(user, run.runId, run.draftEnvironmentId);
+    expect(cloudAgentAuthorityProcedures(setupAuthority)).not.toContain(
+      'cloudEnvironments.setupRuns.agent.requestNetworkHosts'
+    );
+    const api = caller(user, setupAuthority);
+    const draft = await api.agent.getDraft({ runId: run.runId });
     await expect(
-      api.agent.requestNetworkHosts({
-        ...input,
-        childSessionId: 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-      })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Unknown verification session.' });
-    expect(mockGetEgressAudit).not.toHaveBeenCalled();
-    await expect(api.agent.requestNetworkHosts(input)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('No denied request'),
-    });
-    mockGetEgressAudit.mockResolvedValue({
-      records: [
-        { hostname: 'registry.npmjs.org:443', decision: 'denied' },
-        { hostname: 'registry.npmjs.org', decision: 'allowed' },
-      ],
-      nextCursor: null,
-    });
-    expect(await api.agent.requestNetworkHosts(input)).toEqual({
-      requested: ['registry.npmjs.org'],
-    });
-    expect((await getSetupRun(db, run.runId, run.owner)).data.network_requests).toEqual([
-      expect.objectContaining({
-        host: 'registry.npmjs.org',
-        evidence: { sessionId: childSessionId, requestCount: 1 },
-      }),
-    ]);
+      api.agent.updateDraft({
+        runId: run.runId,
+        expectedRevision: draft.configurationRevision,
+        requiredHosts: ['registry.npmjs.org'],
+      } as never)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(
+      (await getEnvironment(db, run.draftEnvironmentId, run.owner)).egressRequiredHosts
+    ).toEqual([]);
+    expect((await getSetupRun(db, run.runId, run.owner)).data.network_requests).toEqual([]);
   });
 
-  test('full access retains recommendations through updateDraft instead of approval requests', async () => {
+  test('full access rejects agent requiredHosts updates and leaves network state unchanged', async () => {
     const user = await insertTestUser();
     const run = await runFor(user);
     await db.transaction(tx =>
@@ -1223,30 +1194,19 @@ describe('environment setup integration boundaries', () => {
         egressMode: 'unrestricted',
       })
     );
-    mockGetEgressAudit.mockResolvedValue({
-      records: [{ hostname: 'registry.npmjs.org', decision: 'allowed' }],
-      nextCursor: null,
-    });
     const api = caller(user, authority(user, run.runId, run.draftEnvironmentId));
-    await expect(
-      api.agent.requestNetworkHosts({
-        runId: run.runId,
-        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('Use update_environment_draft requiredHosts'),
-    });
     const draft = await api.agent.getDraft({ runId: run.runId });
     expect(draft).not.toHaveProperty('network');
-    await api.agent.updateDraft({
-      runId: run.runId,
-      expectedRevision: draft.configurationRevision,
-      requiredHosts: ['registry.npmjs.org'],
-    });
+    await expect(
+      api.agent.updateDraft({
+        runId: run.runId,
+        expectedRevision: draft.configurationRevision,
+        requiredHosts: ['registry.npmjs.org'],
+      } as never)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(
       (await getEnvironment(db, run.draftEnvironmentId, run.owner)).egressRequiredHosts
-    ).toEqual(['registry.npmjs.org']);
+    ).toEqual([]);
     expect((await getSetupRun(db, run.runId, run.owner)).data.network_requests).toEqual([]);
   });
 });

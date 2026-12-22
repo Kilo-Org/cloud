@@ -498,6 +498,99 @@ describe('control-plane callback outbox cache', () => {
   });
 });
 
+describe('control-plane callback outbox schema', () => {
+  const canonicalJob = {
+    target: { url: 'https://example.com/callback' },
+    payload: {
+      sessionId: 'workspace_activity',
+      cloudAgentSessionId: 'workspace_activity',
+      executionId: 'msg_legacy',
+      status: 'interrupted' as const,
+      errorMessage: 'partial text',
+      errorMessageTruncation: { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 4 },
+    },
+    webhookAuth: 'sts' as const,
+  };
+
+  it('round-trips canonical payloads, truncation metadata, and unknown fields', () => {
+    const pending = {
+      attempts: 1,
+      dueAt: 123,
+      job: {
+        ...canonicalJob,
+        futureJobField: 'kept',
+        target: { ...canonicalJob.target, futureTargetField: 'kept' },
+        payload: { ...canonicalJob.payload, futurePayloadField: 'kept' },
+      },
+    };
+    expect(parseCallbackOutboxValue(pending)).toEqual(pending);
+  });
+
+  it('rejects malformed callback payloads and truncation metadata', () => {
+    const pending = { attempts: 0, dueAt: 123, job: canonicalJob };
+    expect(
+      parseCallbackOutboxValue({
+        ...pending,
+        job: { ...pending.job, payload: { ...pending.job.payload, status: 'unknown' } },
+      })
+    ).toBeUndefined();
+    expect(
+      parseCallbackOutboxValue({
+        ...pending,
+        job: {
+          ...pending.job,
+          payload: {
+            ...pending.job.payload,
+            errorMessageTruncation: { originalUtf8ByteLength: -1, retainedUtf8ByteLength: 4 },
+          },
+        },
+      })
+    ).toBeUndefined();
+    expect(
+      parseCallbackOutboxValue({
+        ...pending,
+        job: { ...pending.job, webhookAuth: 'invalid' },
+      })
+    ).toBeUndefined();
+  });
+
+  it('requires valid parent routing context for workspace callback targets', () => {
+    const workspaceJob = {
+      ...canonicalJob,
+      target: { url: 'workspace:new-chat' },
+    };
+    expect(
+      parseCallbackOutboxValue({ attempts: 0, dueAt: 123, job: workspaceJob })
+    ).toBeUndefined();
+    expect(
+      parseCallbackOutboxValue({
+        attempts: 0,
+        dueAt: 123,
+        job: {
+          ...workspaceJob,
+          parentSession: { userId: '', messageId: 'msg_0123456789abABCDEFGHIJKLMN' },
+        },
+      })
+    ).toBeUndefined();
+    expect(
+      parseCallbackOutboxValue({
+        attempts: 0,
+        dueAt: 123,
+        job: { ...workspaceJob, parentSession: { userId: 'user', messageId: 'legacy' } },
+      })
+    ).toBeUndefined();
+    const valid = {
+      attempts: 0,
+      dueAt: 123,
+      job: {
+        ...workspaceJob,
+        parentSession: { userId: 'user', messageId: 'msg_0123456789abABCDEFGHIJKLMN' },
+      },
+    };
+    expect(parseCallbackOutboxValue(valid)).toEqual(valid);
+  });
+});
+
 describe('control-plane child question callback bounds', () => {
   afterEach(() => vi.useRealTimers());
 

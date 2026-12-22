@@ -8,8 +8,9 @@ import {
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
 import { SessionIngestRPC } from './session-ingest-rpc';
+import { CLOUD_AGENT_NEXT_WORKLOAD } from './internal-service-config';
 
-const CALLER = 'cloud-agent-next';
+const CALLER = CLOUD_AGENT_NEXT_WORKLOAD;
 
 /** Tenant methods take `organizationId` before `params`; the rest take `params` then `auth`. */
 const AUTH_INDEX: Readonly<Record<string, number>> = {

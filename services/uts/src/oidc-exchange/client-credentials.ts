@@ -7,7 +7,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
 import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
@@ -19,9 +18,13 @@ import {
   isWorkloadExtAuthScope,
   mintForTrustPolicies,
   namesWorkloadTarget,
+  storeAccessOf,
+  type WorkloadStoreAccessSource,
 } from './endpoint';
+import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
+  OIDC_JWT_CLOCK_SKEW_SECONDS,
   decodeUnverifiedJwtPayload,
   decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
@@ -29,17 +32,18 @@ import {
 
 /** Maximum lifetime of a `private_key_jwt` client assertion (5 minutes). */
 const MAX_CLIENT_ASSERTION_LIFETIME_SECONDS = 300;
-/** Maximum allowed clock skew for `iat` relative to `now` (matches jose `clockTolerance`). */
-const MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS = 30;
 /**
- * Ledger retention buffer past `exp` (jose `clockTolerance` is 30 s, plus 5 s margin so the
- * every-minute `dpop_proofs` prune never deletes a row while the assertion is still verifiable).
+ * Replay-ledger retention past `exp`: shared clock tolerance plus 5 s for the every-minute
+ * `dpop_proofs` prune, so a row never expires while the assertion is still verifiable.
  */
-const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = 35;
+const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = OIDC_JWT_CLOCK_SKEW_SECONDS + 5;
 
 /**
  * OAuth 2.0 Client Credentials grant authenticated with a `private_key_jwt` assertion (RFC 6749
- * §4.4, RFC 7523, RFC 10070, MCP `io.modelcontextprotocol/oauth-client-credentials` / SEP-1046).
+ * §4.4, RFC 7523, RFC 10070), in an IdP-federated profile: the assertion's `iss` is the HTTPS OIDC
+ * issuer of a trust policy, not the client. A generic RFC 7523 or MCP SEP-1046 client signs
+ * `iss = sub = client_id` with its own key, which UTS cannot verify, so discovery does not list
+ * the grant.
  *
  * Managed service accounts (`bot-sa-*`) authenticate without shared client secrets by presenting a
  * signed JWT assertion verified against their organization's active OIDC trust policies:
@@ -89,7 +93,7 @@ function clientAssertionLifetimeRefusal(
   claims: { iat: number; exp: number },
   nowSeconds: number
 ): WorkloadOidcMintError | null {
-  if (claims.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
+  if (claims.iat > nowSeconds + OIDC_JWT_CLOCK_SKEW_SECONDS) {
     return refusal(
       401,
       'invalid_client',
@@ -99,8 +103,7 @@ function clientAssertionLifetimeRefusal(
   if (
     claims.exp <= claims.iat ||
     claims.exp - claims.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS ||
-    claims.exp >
-      nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
+    claims.exp > nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + OIDC_JWT_CLOCK_SKEW_SECONDS
   ) {
     return refusal(
       401,
@@ -111,16 +114,17 @@ function clientAssertionLifetimeRefusal(
   return null;
 }
 
-export async function exchangeClientCredentialsAssertion(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  environment: UtsEnvironment;
-  request: ClientCredentialsRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, environment, request } = params;
+export async function exchangeClientCredentialsAssertion(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: ClientCredentialsRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, environment, request } = params;
 
   if (request.clientAssertionType !== UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER) {
     return refusal(
@@ -145,10 +149,20 @@ export async function exchangeClientCredentialsAssertion(params: {
     );
   }
 
+  const unverifiedPayload = decodeUnverifiedJwtPayload(request.clientAssertion);
+  if (
+    typeof unverifiedPayload?.iss === 'string' &&
+    unverifiedPayload.iss !== '' &&
+    !isAllowedOidcHttpsUrl(unverifiedPayload.iss)
+  ) {
+    return refusal(
+      401,
+      'invalid_client',
+      'client_credentials requires client_assertion iss to be the HTTPS OIDC issuer URL of an OIDC trust policy; self-issued client assertions are not supported'
+    );
+  }
   const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.clientAssertion);
-  const unverified = UnverifiedClientAssertionSchema.safeParse(
-    decodeUnverifiedJwtPayload(request.clientAssertion)
-  );
+  const unverified = UnverifiedClientAssertionSchema.safeParse(unverifiedPayload);
   if (!unverifiedIssuer || !unverified.success) {
     return refusal(401, 'invalid_client', 'Malformed client_assertion or missing required claims');
   }
@@ -191,10 +205,13 @@ export async function exchangeClientCredentialsAssertion(params: {
   }
 
   const claimsSchema = clientAssertionClaimsSchema(utsIssuer);
-  const policies = await listActiveOidcPoliciesForBot(store, serviceAccountId);
+  const access = storeAccessOf(params);
+  const policies = await access(store => listActiveOidcPoliciesForBot(store, serviceAccountId));
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
+    environment,
+    grantType: 'client_credentials',
     token: request.clientAssertion,
     serviceAccountId,
     policies: policies.filter(

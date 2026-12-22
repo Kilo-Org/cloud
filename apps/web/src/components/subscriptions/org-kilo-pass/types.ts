@@ -1,10 +1,8 @@
-export type OrgKiloPassTier = 'tier_19' | 'tier_49' | 'tier_199';
+import type { KiloPassOrgAgreementState, KiloPassTierValue } from '@kilocode/app-shared/commerce';
+
+export type OrgKiloPassTier = KiloPassTierValue;
 export type OrgKiloPassCadence = 'monthly' | 'annual';
-export type OrgKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
+export type OrgKiloPassCommercialState = KiloPassOrgAgreementState;
 export type OrgKiloPassBonusState =
   | 'locked'
   | 'unlocked'

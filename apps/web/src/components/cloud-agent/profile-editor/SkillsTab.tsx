@@ -13,9 +13,9 @@ import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirma
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
 import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
 import { cn } from '@/lib/utils';
+import { SKILL_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
 
-const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const SKILLS_SH_DIRECTORY_URL = 'https://skills.sh';
 const SKILLS_SH_EXAMPLE = 'anthropics/skills@frontend-design';
 const SKILLS_SH_SOURCE_ERROR =

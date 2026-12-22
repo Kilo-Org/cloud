@@ -12,25 +12,25 @@ import {
   presenceCommandRates,
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
+import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  sameTicket,
-  send,
+  sendEnvelope,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
-  isBoundedJson,
-  sessionIDSchema,
-  tenantSchema,
-  userIDSchema,
-  type Tenant,
-} from '../protocol';
+  sameTicket,
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
+import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, phase } from '../metrics';
 
@@ -67,27 +67,10 @@ export type Instance = {
   lastHeartbeatAt: number;
 };
 
-const ticketSchema = z
-  .strictObject({
-    version: z.literal(1),
-    aud: z.literal('session-presence'),
-    env: z.string(),
-    tenant: tenantSchema,
-    userID: userIDSchema,
-    role: z.enum(['runner', 'viewer', 'controller']),
-    sid: z.uuid().optional(),
-    runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
-    exp: z.number().int(),
-    iat: z.number().int(),
-  })
-  .refine(
-    ticket =>
-      ticket.runnerInstanceID === undefined ||
-      (ticket.role === 'runner' && ticket.sid === undefined)
-  );
+const presenceTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-presence');
 const attachmentSchema = z.strictObject({
   connectionID: z.uuid(),
-  ticket: ticketSchema,
+  ticket: presenceTicketSchema,
   subscribed: z.boolean(),
   lastHeartbeatAt: z.number(),
   instanceID: z.string().min(1).max(128).optional(),
@@ -371,7 +354,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         { status: 503, headers: { 'retry-after': String(Math.ceil(reconnectHint() / 1000)) } }
       );
     }
-    const parsed = ticketSchema.safeParse(ticket);
+    const parsed = presenceTicketSchema.safeParse(ticket);
     if (!parsed.success) return new Response('Invalid presence ticket', { status: 401 });
     const now = Date.now();
     const state: Attachment = {
@@ -484,7 +467,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
       const renewed = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
       state = this.attachment(ws);
       if (!state || state.closed || state.ticket !== expected) return;
-      const fresh = ticketSchema.safeParse(renewed);
+      const fresh = presenceTicketSchema.safeParse(renewed);
       if (
         !fresh.success ||
         !sameTicket(state.ticket, fresh.data) ||
@@ -813,15 +796,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     };
     if (
       byteLength(command) > LIVE_LIMITS.messageBytes ||
-      byteLength({
-        v: 1,
-        channel: 'commands',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: ticket.userID,
-        at: now,
-        type: command.type,
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'commands',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: ticket.userID,
+            at: now,
+            type: command.type,
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       return {
         ok: false,
@@ -914,15 +900,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const body = { commandID, instanceID: route.instance_id, payload };
     if (
-      byteLength({
-        v: 1,
-        channel: 'control',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: state.ticket.userID,
-        at: now,
-        type: 'reply',
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'control',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: state.ticket.userID,
+            at: now,
+            type: 'reply',
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       this.emit(ws, state, 'error', {
         code: 'message_too_large',
@@ -1163,15 +1152,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
     state.seq++;
     this.saveAttachment(ws, state);
     if (
-      !send(ws, {
-        v: 1,
-        channel,
-        seq: state.seq,
-        from,
-        at: Date.now(),
-        type,
-        body,
-      })
+      !sendEnvelope(
+        ws,
+        {
+          channel,
+          seq: state.seq,
+          from,
+          at: Date.now(),
+          type,
+        },
+        body
+      )
     ) {
       this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');
       return false;

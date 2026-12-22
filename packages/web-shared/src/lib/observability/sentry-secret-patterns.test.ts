@@ -33,6 +33,7 @@ const FAKE_STRIPE_WEBHOOK_SECRET = ['whs', 'ec_', 'x'.repeat(24)].join('');
 const FAKE_GITLAB_TOKEN = ['gl', 'pat-', 'x'.repeat(20)].join('');
 const FAKE_GOOGLE_TOKEN = ['ya', '29.', 'FAKE'.repeat(6)].join('');
 const FAKE_GOOGLE_API_KEY = ['AI', 'za', 'fake'.repeat(8), '1_-'].join('');
+const FAKE_ENCODED_CODE_TOKEN = ['4', '%2F0A', 'fake'.repeat(5)].join('');
 const FAKE_GOOGLE_AUTH_KEY = ['A', 'Q.', 'fake0123'.repeat(5)].join('');
 const FAKE_NPM_TOKEN = ['np', 'm_', 'fake0123'.repeat(4), 'AbC4'].join('');
 const FAKE_SENTRY_USER_TOKEN = ['sntry', 'u_', 'abcd0123'.repeat(8)].join('');
@@ -276,9 +277,37 @@ describe('redactSecretValues', () => {
       '{"code": "[Filtered]", "error": "x"}',
     ],
     [
+      'an escaped JSON credential value',
+      '{"error":"{\\"access_token\\":\\"fake-value-0000\\"}"}',
+      '{"error":"{\\"access_token\\":\\"[Filtered]\\"}"}',
+    ],
+    ['an escaped JSON number one-time code', '\\"otp\\":123456', '\\"otp\\":\\"[Filtered]\\"'],
+    [
+      'an escaped code-suffixed JSON credential',
+      '{"error":"{\\"error_code\\":\\"rate_limited\\",\\"confirm_code\\":\\"123456\\"}"}',
+      '{"error":"{\\"error_code\\":\\"rate_limited\\",\\"confirm_code\\":\\"[Filtered]\\"}"}',
+    ],
+    [
       'a header line in error text',
       'upstream rejected X-Api-Key: fake-key-value-0000 with 401',
       'upstream rejected X-Api-Key: [Filtered] with 401',
+    ],
+    ['a code-suffixed parameter', 'confirm_code=123456', 'confirm_code=[Filtered]'],
+    [
+      'a percent-encoded code-suffixed parameter',
+      `verification_code=${FAKE_ENCODED_CODE_TOKEN}`,
+      'verification_code=[Filtered]',
+    ],
+    [
+      'a code-suffixed header line',
+      'X-Verification-Code: 123456 rejected',
+      'X-Verification-Code: [Filtered] rejected',
+    ],
+    ['a snake-case code-suffixed header', 'confirm_code: 123456', "confirm_code: '[Filtered]'"],
+    [
+      'a quoted code-suffixed header',
+      'verification_code: "123456"',
+      'verification_code: "[Filtered]"',
     ],
     [
       'a header value with base64 padding',
@@ -417,6 +446,13 @@ describe('redactSecretValues', () => {
     'request 0f8fad5b-d9cb-469f-a165-70867728950e at https://api.example.com:8443/v1/items',
     'key=',
     'a == b',
+    'confirm_code=invalid',
+    'verification_code=12345',
+    'status_code=123456 exit_code=654321',
+    'X-Error-Code: rate_limited',
+    'status_code: 500',
+    '\\"error_code\\":\\"rate_limited\\"',
+    '\\"message\\":\\"ok\\"',
     '{"code":"invalid_grant","error_code":"rate_limited","status":429}',
     'Error: request failed after retries statusCode: 404',
     'sk_live_short',
@@ -495,6 +531,11 @@ describe('redactSecretValues', () => {
     ['JSON pair: repeated credential keys', nearMatches('"access_token":"')],
     ['JSON pair: repeated short pairs', nearMatches('"a":"')],
     ['JSON pair: one unterminated value', longValue('"access_token":"')],
+    ['escaped JSON pair: repeated credential keys', nearMatches('\\"access_token\\":\\"')],
+    ['escaped JSON pair: repeated plain pairs', nearMatches('\\"a\\":\\"b\\",')],
+    ['escaped JSON pair: repeated number pairs', nearMatches('\\"otp\\":1,')],
+    ['escaped JSON pair: one unterminated value', longValue('\\"access_token\\":\\"')],
+    ['escaped JSON pair: repeated backslashes', longValue('\\"a\\":\\"', '\\\\')],
     ['header line: repeated credential names', nearMatches('X-Api-Key: ')],
     ['header line: repeated values with =', nearMatches('a: bbbbbbbb=')],
     ['header line: nested braces before a value', nearMatches('{a:', '=')],

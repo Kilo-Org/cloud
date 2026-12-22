@@ -5,7 +5,6 @@ const GITHUB_INTEGRATION_ERROR_NEEDLES = [
   'Bad credentials',
   'Forbidden',
   'Resource not accessible',
-  // Match user-friendly messages from classifyAnalysisError
   'GitHub authentication failed',
   'Failed to clone the repository',
   'Repository not found',

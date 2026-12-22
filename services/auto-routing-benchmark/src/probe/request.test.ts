@@ -1,12 +1,17 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
+import { readProbeCliVersion } from '../../scripts/probe-cli-version';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
 import { probeEndpoint, probeFamily, probePromptId } from './family';
 import {
+  PROBE_MODEL_PLACEHOLDER,
   PROBE_TEMPLATES,
+  PROBE_TODAY_PLACEHOLDER,
+  PROBE_TOOLS_PLACEHOLDER,
   ProbeEffortSchema,
   ProbeTemplatesSchema,
   mergeProbeTemplates,
@@ -77,7 +82,25 @@ describe('probe request builder', () => {
     for (const capture of captures) {
       expect(PROBE_TEMPLATES.families[capture.family], capture.family).toBeDefined();
     }
-    expect(PROBE_TEMPLATES.cliVersion).toBe('7.8.27');
+    expect(PROBE_TEMPLATES.cliVersion).toBe(readProbeCliVersion());
+    for (const capture of captures) {
+      expect(capture.cliVersion).toBe(PROBE_TEMPLATES.cliVersion);
+    }
+  });
+
+  it('fails closed when the Dockerfile CLI pin is missing or ambiguous', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'probe-cli-version-'));
+    try {
+      const missing = join(dir, 'missing.Dockerfile');
+      writeFileSync(missing, 'FROM node:22-slim\nARG OTHER=1\n');
+      expect(() => readProbeCliVersion(missing)).toThrow(/No KILO_CLI_VERSION pin/);
+
+      const duplicate = join(dir, 'duplicate.Dockerfile');
+      writeFileSync(duplicate, 'ARG KILO_CLI_VERSION=7.8.27\nARG KILO_CLI_VERSION=7.8.28\n');
+      expect(() => readProbeCliVersion(duplicate)).toThrow(/exactly one KILO_CLI_VERSION pin/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each(captures.map(capture => [capture.family, capture] as const))(
@@ -87,14 +110,14 @@ describe('probe request builder', () => {
       const transcript = transcriptOf(capture);
       const built = probeRequestBody({
         template,
-        model: '{{MODEL_ID}}',
+        model: PROBE_MODEL_PLACEHOLDER,
         description: capture.description ?? null,
         effort: capture.effort,
         transcript,
         cutAfterStep: transcript.session.steps.length,
-        today: '{{TODAY}}',
+        today: PROBE_TODAY_PLACEHOLDER,
       });
-      expect(comparableBody({ ...built, tools: '{{TOOLS}}' })).toEqual(
+      expect(comparableBody({ ...built, tools: PROBE_TOOLS_PLACEHOLDER })).toEqual(
         comparableBody(capture.body)
       );
     }

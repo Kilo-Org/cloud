@@ -399,9 +399,10 @@ jobs:
             --body-file "$RUNNER_TEMP/extension-notes.md"
 
       # cloud main requires signed commits on every PR head, so the bump is a
-      # commit GitHub creates and signs. The version line and the section are in
-      # this worktree's main, so the API commit is a compare-and-swap on HEAD and
-      # creates the branch when it is missing.
+      # commit GitHub creates and signs. createCommitOnBranch requires an
+      # existing ref, so seed the branch at HEAD when missing (reusing an
+      # existing bump branch on retries) and delete the newly seeded ref if
+      # the commit mutation fails.
       - name: Commit the bump through the API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -409,17 +410,37 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="extension-version-bump-$NEW"
+          MAIN_SHA=$(git rev-parse HEAD)
+          if ! EXISTING_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha' 2>/dev/null); then
+            EXISTING_SHA=""
+          fi
+          if [ -n "$EXISTING_SHA" ] && [ "$EXISTING_SHA" != "$MAIN_SHA" ]; then
+            echo "Bump branch $BRANCH already has commit $EXISTING_SHA; reusing it."
+            exit 0
+          fi
+          if [ -z "$EXISTING_SHA" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$BRANCH" \
+              -f sha="$MAIN_SHA" > /dev/null
+          fi
+          COMMITTED=0
+          cleanup() {
+            if [ "$COMMITTED" -eq 0 ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" > /dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
           query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
           input=$(jq -n \
             --arg repository "$GITHUB_REPOSITORY" \
             --arg branch "$BRANCH" \
-            --arg parent "$(git rev-parse HEAD)" \
+            --arg parent "$MAIN_SHA" \
             --arg headline "chore(extension): bump version to $NEW" \
             --arg package apps/extension/package.json \
             --arg packageContent "$(base64 -w0 apps/extension/package.json)" \
             --arg changelog apps/extension/CHANGELOG.md \
             --arg changelogContent "$(base64 -w0 apps/extension/CHANGELOG.md)" \
-            '{branch: {repository: $repository, branchName: $branch},
+            '{branch: {repositoryNameWithOwner: $repository, branchName: $branch},
               expectedHeadOid: $parent,
               fileChanges: {additions: [
                 {path: $package, contents: $packageContent},
@@ -428,6 +449,7 @@ jobs:
           jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
             | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
           jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
+          COMMITTED=1
 
   # The pull-request create. It runs no repository code: a pinned checkout of the
   # workflow commit (for the STS action and for gh's repository context), the STS
@@ -502,3 +524,47 @@ jobs:
             --title "chore(extension): bump version to $NEW" \
             --body-file "$RUNNER_TEMP/bump-pr-body.md")
           gh pr edit "$PR_URL" --add-assignee iscekic --add-reviewer iscekic
+
+  # Best-effort observability, never a release gate: this job only reads the
+  # Axiom token (ci-cloud-extension-release) and annotates; it installs nothing.
+  annotate-release:
+    continue-on-error: true
+    needs: [build-artifacts, release]
+    # Explicit success gate, not implicit success(): a skipped transitive
+    # ancestor must never silently skip the annotation.
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the trusted actions
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/axiom-deploy-annotation
+            .github/actions/sts-bundle
+
+      - name: Read the Axiom annotation token from STS
+        id: sts_axiom
+        continue-on-error: true
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-extension-release
+          secrets: AXIOM_ANNOTATION_TOKEN
+
+      - name: Annotate production release in Axiom
+        continue-on-error: true
+        uses: ./.github/actions/axiom-deploy-annotation
+        with:
+          token: ${{ steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN }}
+          datasets: vercel
+          service: kilo-extension
+          sha: ${{ github.sha }}
+          version: ${{ needs.build-artifacts.outputs.version }}
+          url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}

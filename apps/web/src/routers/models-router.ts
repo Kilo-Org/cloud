@@ -1,5 +1,5 @@
 import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
-import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
@@ -48,7 +48,7 @@ async function loadSelectorList(
 }
 
 export const modelsRouter = createTRPCRouter({
-  preferred: baseProcedure.meta({ uts: KILO_API_MCP_READ_SCOPE }).query(() => getPreferredModels()),
+  preferred: baseProcedure.query(() => getPreferredModels()),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
@@ -132,7 +132,7 @@ export const modelsRouter = createTRPCRouter({
    * bare provider ids, rather than failing the picker.
    */
   providerNames: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead, utsAlternate: KILO_API_MCP_READ_SCOPE })
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
     .output(z.array(z.object({ slug: z.string(), displayName: z.string() })))
     .query(async () => providerDisplayNames(await getModelsByProviderSnapshot())),
 

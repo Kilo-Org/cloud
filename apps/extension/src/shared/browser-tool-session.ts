@@ -125,8 +125,15 @@ const SCRIPTING_NAVIGATION_TIMEOUT_MS = 15_000;
  * reports, and a short grace ends that wait instead of the full timeout.
  */
 const SCRIPTING_NAVIGATION_QUIET_MS = 1000;
-/** URL schemes a navigation refuses: they would run code or carry a whole page inline instead of loading one. */
-const REFUSED_NAVIGATION_SCHEMES: ReadonlySet<string> = new Set(['data', 'javascript']);
+/** URL schemes a navigation allows: pages loaded over HTTP(S), plus file pages when the caller holds a grant for them. */
+const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
+
+/** True when any of the caller's navigate grants covers the destination url's origin. */
+const grantsNavigationOrigin = (origins: readonly string[], url: string): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
 
 /** A tab's url before an action, so the wait can tell a navigation from an action that changed nothing. */
 const readTabUrl = async (
@@ -386,9 +393,11 @@ export interface BrowserToolRefEntry {
   readonly selector?: string;
 }
 
-/** An agent caller's read grants for one call: the origins whose frames it may read. */
+/** An agent caller's grants for one call: readable frame origins, and navigate origins when the call can navigate. */
 export interface BrowserToolCallScope {
   readonly readableOrigins: readonly string[];
+  /** The navigate grants the call may use; absent for a caller that is not an agent. */
+  readonly navigateOrigins?: readonly string[] | undefined;
   /** The call's shared frame inventory, so a snapshot splices frames from the tree the gate already read. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
 }
@@ -489,6 +498,12 @@ export interface BrowserToolSession {
    */
   readonly attach: () => Promise<void>;
   /**
+   * Releases the debugger attachment when no call is using the session, for a
+   * background watch that ended after its own attach resolved. A running call
+   * keeps its attachment. Idempotent.
+   */
+  readonly releaseAttachment: () => Promise<void>;
+  /**
    * A caller-scoped view of this tab session. It shares the tab's one
    * attachment, console/network buffers and dialogs, but its ref registry is
    * private: a full snapshot from one caller never invalidates another
@@ -561,7 +576,12 @@ export interface BrowserToolSession {
     args?: Record<string, unknown>,
     scope?: BrowserToolCallScope
   ) => Promise<BrowserToolCallResult>;
-  readonly consoleMessages: () => BrowserConsoleMessage[];
+  /**
+   * Console messages retained by the session. By default only messages since
+   * the latest top-level navigation are returned; `all: true` returns the whole
+   * retained buffer (which is cleared on a cross-origin top-level navigation).
+   */
+  readonly consoleMessages: (options?: { readonly all?: boolean }) => BrowserConsoleMessage[];
   /**
    * The WebMCP tools the tab's top-level document registers: the cached
    * discovery when the session already holds one, otherwise a fresh one.
@@ -580,7 +600,11 @@ export interface BrowserToolSession {
    * the same attachment the tool calls use. Never attaches or detaches a second
    * debugger: the session owns the tab's one attachment.
    */
-  readonly evaluateInTab: (code: string, timeoutMs?: number) => Promise<EvalTabResult>;
+  readonly evaluateInTab: (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ) => Promise<EvalTabResult>;
   /**
    * The tool error for a tool this platform cannot run, or `undefined` when it
    * can. The wiring layer consults it before dispatching a tool, so the
@@ -766,6 +790,36 @@ const frameNavigatedParamsSchema = z.object({
     url: z.string().optional(),
   }),
 });
+/**
+ * Whether two top-level document origins are known to be the same origin. An
+ * unknown or opaque origin is never trusted as equal, so prior-document console
+ * messages survive only same-origin top-level navigations.
+ */
+const sameDocumentOrigin = (previous: string | undefined, next: string | undefined): boolean =>
+  previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
+const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
+  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+interface ScriptingTabNavigationResolution {
+  readonly clearConsole: boolean;
+  readonly nextOrigin: string | undefined;
+}
+/**
+ * The main-document origin after one scripting tab update. A pending
+ * destination URL names the document that has not committed yet, so it wins
+ * over a committed URL; when neither yields an origin, the document's origin
+ * is unknown and must not keep the previous value.
+ */
+export const resolveScriptingTabNavigation = (
+  previousOrigin: string | undefined,
+  changeInfo: { readonly pendingUrl?: string; readonly url?: string }
+): ScriptingTabNavigationResolution => {
+  const nextOrigin = toBrowserOrigin(changeInfo.pendingUrl ?? changeInfo.url);
+
+  return {
+    clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin),
+    nextOrigin,
+  };
+};
 const attachedToTargetParamsSchema = z.object({
   sessionId: z.string(),
   targetInfo: z.object({
@@ -1594,6 +1648,18 @@ export const createBrowserToolSession = ({
   let screencastOwner: number | undefined = undefined;
   let screencastAttempt = 0;
   let attachPromise: Promise<void> | undefined = undefined;
+  let releasePromise: Promise<void> | undefined = undefined;
+  // Operations currently using this session: a background attach release must leave the attachment alone while one runs.
+  let activeOperations = 0;
+  const trackOperation = async <Result>(task: () => Promise<Result>): Promise<Result> => {
+    activeOperations += 1;
+
+    try {
+      return await task();
+    } finally {
+      activeOperations -= 1;
+    }
+  };
   // Bumped by every Debugger.detach for this tab, so an attach in flight can tell that the debugger it just acquired is gone.
   let detachCount = 0;
   let documentNodeId: number | undefined = undefined;
@@ -1604,8 +1670,6 @@ export const createBrowserToolSession = ({
   const pageLoadListeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
   // Monotonic ref numbering for scripting snapshots, so refs stay e1, e2, ... rather than restarting per snapshot.
   let scriptingRefCount = 0;
-  // Console messages pushed since the last main-frame navigation, for `all: false`.
-  let consoleMessagesSinceNavigation = 0;
   // `(child session, Runtime.executionContextId)` → frame id, so a console entry can be attributed to its frame without colliding across renderers.
   const frameIdByExecutionContext = new Map<string, string>();
   const executionContextKey = (sessionId: string | undefined, executionContextId: number): string =>
@@ -1634,6 +1698,10 @@ export const createBrowserToolSession = ({
   const frameOrigins = new Map<string, string>();
   // The tab's main frame id, learned from `Page.frameNavigated`. A `Document` request in this frame is a page load.
   let mainFrameId: string | undefined = undefined;
+  // The current top-level document's origin, from the browser or the tab URL; `all: true` console reads stop at a cross-origin navigation.
+  let mainDocumentOrigin: string | undefined = undefined;
+  // Console messages pushed since the last top-level navigation, for `all: false`.
+  let consoleMessagesSinceNavigation = 0;
   let webMcpDiscovery: { documentId: string; tools: readonly WebMcpToolDescriptor[] } | undefined =
     undefined;
 
@@ -1681,6 +1749,7 @@ export const createBrowserToolSession = ({
     frameIdByExecutionContext.clear();
     networkById.clear();
     mainFrameId = undefined;
+    mainDocumentOrigin = undefined;
     childFrames.clear();
     frameOrigins.clear();
     isolatedWorld.executionContextId = undefined;
@@ -1692,9 +1761,14 @@ export const createBrowserToolSession = ({
   };
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
-  const invalidateDocument = (): void => {
+  const invalidateDocument = (options?: { readonly clearConsole?: boolean }): void => {
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
+
+    if (options?.clearConsole === true) {
+      consoleBuffer.length = 0;
+    }
+
     webMcpDiscovery = undefined;
     isolatedWorld.executionContextId = undefined;
     probeWorlds.invalidate();
@@ -1708,6 +1782,21 @@ export const createBrowserToolSession = ({
     while (consoleBuffer.length > MAX_BROWSER_TOOL_CONSOLE_MESSAGES) {
       consoleBuffer.shift();
     }
+  };
+
+  /**
+   * Console messages since the latest top-level navigation by default, or the
+   * whole retained buffer for `all: true`. Scoping uses the trusted navigation
+   * boundary rather than an in-page timing value the page could spoof.
+   */
+  const readConsoleMessages = (options?: { readonly all?: boolean }): BrowserConsoleMessage[] => {
+    if (options?.all === true) {
+      return [...consoleBuffer];
+    }
+
+    const count = Math.min(consoleMessagesSinceNavigation, consoleBuffer.length);
+
+    return consoleBuffer.slice(consoleBuffer.length - count);
   };
 
   const handleConsoleApiCalled = (
@@ -1967,6 +2056,14 @@ export const createBrowserToolSession = ({
       }
 
       recordFrameTree(parsed.data.frameTree);
+
+      if (isTopLevel) {
+        const origin = normalizeDocumentOrigin(frameOrigins.get(parsed.data.frameTree.frame.id));
+
+        if (origin !== undefined) {
+          mainDocumentOrigin = origin;
+        }
+      }
     }
   };
 
@@ -2009,6 +2106,12 @@ export const createBrowserToolSession = ({
     }
 
     const { frame } = parsed.data;
+    // Read the outgoing document's origin before this event replaces the frame tree.
+    const previousOrigin =
+      mainDocumentOrigin ??
+      normalizeDocumentOrigin(
+        mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
+      );
 
     if (frame.id !== undefined && frame.securityOrigin !== undefined) {
       // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
@@ -2035,6 +2138,10 @@ export const createBrowserToolSession = ({
       mainFrameId = frame.id;
     }
 
+    const nextOrigin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
+
+    mainDocumentOrigin = nextOrigin;
+
     // A new top-level document replaces every frame the old one held: only its own origin is still known.
     frameOrigins.clear();
 
@@ -2042,7 +2149,8 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
-    invalidateDocument();
+    // Keep prior documents' console messages for `all: true` only across same-origin navigations; a cross-origin or unknown transition clears them.
+    invalidateDocument({ clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin) });
   };
 
   const enableChildSessionDomains = (sessionId: string): void => {
@@ -2293,10 +2401,20 @@ export const createBrowserToolSession = ({
   // The scripting backend gets no document events: the tab starting a new load is the navigation that makes every ref stale.
   const handleScriptingTabUpdated = (
     updatedTabId: number,
-    changeInfo: { readonly status?: string }
+    changeInfo: {
+      readonly pendingUrl?: string;
+      readonly status?: string;
+      readonly url?: string;
+    }
   ): void => {
     if (updatedTabId === tabId && changeInfo.status === 'loading') {
-      invalidateDocument();
+      const { clearConsole, nextOrigin } = resolveScriptingTabNavigation(
+        mainDocumentOrigin,
+        changeInfo
+      );
+
+      mainDocumentOrigin = nextOrigin;
+      invalidateDocument({ clearConsole });
     }
   };
 
@@ -2388,6 +2506,10 @@ export const createBrowserToolSession = ({
       throw new Error(resolution.error);
     }
 
+    if (mainDocumentOrigin === undefined && resolution.tab?.url !== undefined) {
+      mainDocumentOrigin = toBrowserOrigin(resolution.tab.url);
+    }
+
     if (debuggerApi === undefined) {
       // Scripting backend: there is no protocol to attach. An inspectable tab is the whole handshake; refs and the console buffer were already cleared by dispose/navigation.
       if (disposed) {
@@ -2455,6 +2577,16 @@ export const createBrowserToolSession = ({
       throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
     }
 
+    const pendingRelease = releasePromise;
+
+    if (pendingRelease !== undefined) {
+      await pendingRelease;
+    }
+
+    if (disposed) {
+      throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
+    }
+
     if (attached) {
       return;
     }
@@ -2472,6 +2604,27 @@ export const createBrowserToolSession = ({
     }
 
     attachPromise = undefined;
+  };
+
+  const releaseAttachment = async (): Promise<void> => {
+    if (disposed || !attached || activeOperations > 0 || attachPromise !== undefined) {
+      return;
+    }
+
+    attached = false;
+    focusEmulated = false;
+    clearState();
+    emitPageLoad({ kind: 'detached' });
+    const detaching = detachQuietly();
+    releasePromise = detaching;
+
+    try {
+      await detaching;
+    } finally {
+      if (releasePromise === detaching) {
+        releasePromise = undefined;
+      }
+    }
   };
 
   /**
@@ -3328,7 +3481,10 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const navigateTab = async (url: string): Promise<BrowserToolCallResult> => {
+  const navigateTab = async (
+    url: string,
+    scope?: BrowserToolCallScope
+  ): Promise<BrowserToolCallResult> => {
     const update = tabsApi.update?.bind(tabsApi);
     const current = await tabsApi.get?.(tabId);
     let destination: URL | undefined = undefined;
@@ -3343,9 +3499,24 @@ export const createBrowserToolSession = ({
       }
     }
 
-    const scheme = destination.protocol.slice(0, -1);
+    const navigateOrigins = scope?.navigateOrigins;
+    const granted =
+      navigateOrigins === undefined
+        ? undefined
+        : grantsNavigationOrigin(navigateOrigins, destination.href);
 
-    if (REFUSED_NAVIGATION_SCHEMES.has(scheme)) {
+    if (granted === false) {
+      return {
+        error: `Navigating to ${url} needs a navigate grant for that origin (blocked).`,
+        ok: false,
+      };
+    }
+
+    if (
+      !ALLOWED_NAVIGATION_PROTOCOLS.has(destination.protocol) &&
+      !(granted === true && destination.protocol === 'file:')
+    ) {
+      const scheme = destination.protocol.slice(0, -1);
       return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
     }
 
@@ -3407,11 +3578,13 @@ export const createBrowserToolSession = ({
         return { error: 'browser_console_messages arguments were invalid.', ok: false };
       }
 
-      const all = parsed.data.all ?? false;
-      const count = all ? consoleBuffer.length : consoleMessagesSinceNavigation;
-      const messages = consoleBuffer.slice(Math.max(0, consoleBuffer.length - count));
-
-      return { ok: true, value: formatConsoleMessages(messages, parsed.data.level ?? 'info') };
+      return {
+        ok: true,
+        value: formatConsoleMessages(
+          readConsoleMessages({ all: parsed.data.all === true }),
+          parsed.data.level ?? 'info'
+        ),
+      };
     }
 
     if (baseName === 'browser_network_requests') {
@@ -3745,7 +3918,7 @@ export const createBrowserToolSession = ({
           return { error: 'browser_navigate needs a url.', ok: false };
         }
 
-        return navigateTab(parsed.data.url);
+        return navigateTab(parsed.data.url, call.scope);
       }
 
       case 'browser_navigate_back': {
@@ -4058,7 +4231,11 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const evaluateInTab = async (code: string, timeoutMs?: number): Promise<EvalTabResult> => {
+  const evaluateInTab = async (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ): Promise<EvalTabResult> => {
     if (disposed) {
       return { error: BROWSER_TOOL_SESSION_DISPOSED_ERROR, ok: false };
     }
@@ -4086,12 +4263,14 @@ export const createBrowserToolSession = ({
         code,
         scriptingApi,
         tabId,
+        ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
     }
 
     return evaluateTabCode({
       code,
+      ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
       isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -4122,6 +4301,24 @@ export const createBrowserToolSession = ({
         }
       : undefined;
   const isolatedProbeMember = isolatedProbe === undefined ? {} : { isolatedProbe };
+  const trackedAttach: BrowserToolSession['attach'] = () => trackOperation(attach);
+  const trackedCaptureViewportImage: BrowserToolSession['captureViewportImage'] = (
+    format,
+    options,
+    guard
+  ) => trackOperation(() => captureViewportImage(format, options, guard));
+  const trackedEvaluateInTab: BrowserToolSession['evaluateInTab'] = (
+    code,
+    timeoutMs,
+    expectedOrigin
+  ) => trackOperation(() => evaluateInTab(code, timeoutMs, expectedOrigin));
+  const trackedResolveTarget = (
+    targetText: string,
+    refs: ReadonlyMap<string, BrowserToolRefEntry>
+  ): Promise<BrowserToolResolvedTarget | undefined> =>
+    trackOperation(() => resolveTarget(targetText, refs));
+  const trackedSend: BrowserToolSession['send'] = (method, params, sessionId) =>
+    trackOperation(() => send(method, params, sessionId));
 
   const createCallerView = (
     callerKey: string,
@@ -4135,22 +4332,22 @@ export const createBrowserToolSession = ({
     };
 
     return {
-      attach,
+      attach: trackedAttach,
       backend,
       ...isolatedProbeMember,
       bindCaller: nextKey => createCallerView(nextKey, callerRefs(nextKey), guard),
       callTool: (toolName, args, scope) => {
         throwIfCancelled();
 
-        return runCallTool(toolName, args ?? {}, { callerKey, refs, scope });
+        return trackOperation(() => runCallTool(toolName, args ?? {}, { callerKey, refs, scope }));
       },
       captureViewportImage: (format, options, callGuard) => {
         throwIfCancelled();
         // The capture checks the same guard before each command it sends, so a take-over mid-capture stops it.
-        return captureViewportImage(format, options, callGuard ?? guard);
+        return trackedCaptureViewportImage(format, options, callGuard ?? guard);
       },
       childFrames: () => new Map(childFrames),
-      consoleMessages: () => [...consoleBuffer],
+      consoleMessages: readConsoleMessages,
       discoverWebMcpTools,
       // A caller view owns only its ref registry: disposing it must not detach the tab's shared attachment.
       dispose: () => {
@@ -4165,7 +4362,7 @@ export const createBrowserToolSession = ({
         focusedFrames.delete(key);
       },
       downloads: () => [...downloadBuffer],
-      evaluateInTab,
+      evaluateInTab: trackedEvaluateInTab,
       getToolUnavailableError,
       isAttached: () => attached,
       networkRequests: () => [...networkById.values()],
@@ -4175,13 +4372,14 @@ export const createBrowserToolSession = ({
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
+      releaseAttachment,
       resolveTarget: targetText => {
         throwIfCancelled();
-        return resolveTarget(targetText, refs);
+        return trackedResolveTarget(targetText, refs);
       },
       send: (method, params, sessionId) => {
         throwIfCancelled();
-        return send(method, params, sessionId);
+        return trackedSend(method, params, sessionId);
       },
       takeDialog,
       takeDownloads,
@@ -4203,19 +4401,21 @@ export const createBrowserToolSession = ({
   }
 
   return {
-    attach,
+    attach: trackedAttach,
     backend,
     ...isolatedProbeMember,
     bindCaller: (callerKey, guard) => createCallerView(callerKey, callerRefs(callerKey), guard),
     callTool: (toolName, args, scope) =>
-      runCallTool(toolName, args ?? {}, {
-        callerKey: UNBOUND_CALLER_KEY,
-        refs: defaultRefs,
-        scope,
-      }),
-    captureViewportImage,
+      trackOperation(() =>
+        runCallTool(toolName, args ?? {}, {
+          callerKey: UNBOUND_CALLER_KEY,
+          refs: defaultRefs,
+          scope,
+        })
+      ),
+    captureViewportImage: trackedCaptureViewportImage,
     childFrames: () => new Map(childFrames),
-    consoleMessages: () => [...consoleBuffer],
+    consoleMessages: readConsoleMessages,
     discoverWebMcpTools,
     dispose,
     disposeCaller: callerKey => {
@@ -4224,7 +4424,7 @@ export const createBrowserToolSession = ({
       focusedFrames.delete(callerKey);
     },
     downloads: () => [...downloadBuffer],
-    evaluateInTab,
+    evaluateInTab: trackedEvaluateInTab,
     getToolUnavailableError,
     isAttached: () => attached,
     networkRequests: () => [...networkById.values()],
@@ -4234,8 +4434,9 @@ export const createBrowserToolSession = ({
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },
-    resolveTarget: targetText => resolveTarget(targetText, defaultRefs),
-    send,
+    releaseAttachment,
+    resolveTarget: targetText => trackedResolveTarget(targetText, defaultRefs),
+    send: trackedSend,
     takeDialog,
     takeDownloads,
     viewportState,

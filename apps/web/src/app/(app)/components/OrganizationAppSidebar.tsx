@@ -58,8 +58,8 @@ export default function OrganizationAppSidebar({
   const currentOrg = organizationData;
   const actualRole = currentOrg?.callerRole;
 
-  // Use the canonical effective role so sidebar gates agree with page gates.
-  const { userRole: currentRole } = useEffectiveOrganizationRole(actualRole);
+  // Use the canonical effective role and admin status so sidebar gates agree with page gates.
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(actualRole);
 
   // Show welcome if organization was created less than a week ago OR if currently on welcome page
   const showWelcome = useMemo(() => {
@@ -134,7 +134,7 @@ export default function OrganizationAppSidebar({
       url: `/organizations/${organizationId}/claw/chat`,
     },
     // Agent management is admin-only for now.
-    ...(user?.is_admin
+    ...(isKiloAdmin
       ? [
           {
             title: 'Agents',
@@ -330,7 +330,7 @@ export default function OrganizationAppSidebar({
 
   // Determine if we should show the OrganizationSwitcher
   // Hide it when an admin user is viewing an organization they're not a member of
-  const shouldShowOrganizationSwitcher = !user?.is_admin || currentOrg;
+  const shouldShowOrganizationSwitcher = !isKiloAdmin || currentOrg;
 
   return (
     <Sidebar {...props}>

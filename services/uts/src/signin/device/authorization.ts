@@ -1,14 +1,29 @@
 import {
   type DeviceAuthorizationResponse,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   isOidcScope,
+  parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ClientAttesters } from '../../attest/client-attestation';
+import type { GrantsAccess } from '../../grants/store';
 import { identifyClient } from '../../oauth/clients';
-import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
+import type { DpopNonceRead } from '../../oauth/dpop-nonce';
+import {
+  RETRY_AFTER_SECONDS,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../../oauth/errors';
+import {
+  clientAttestationRefusal,
+  mixedClientAttestation,
+  publicClientAuthRefusal,
+} from '../../oauth/token-endpoint';
 import {
   audiencesOfResources,
   parseScopes,
@@ -40,6 +55,9 @@ export type DeviceDeps = SignInDeps & {
   userCodeSecret: string;
   scopes: ScopeRegistry;
   thirdParty: { clients: ThirdPartyClients; store: ThirdPartyAccess };
+  grants?: GrantsAccess;
+  clientAttesters?: () => ClientAttesters;
+  dpopNonce?: DpopNonceRead;
 };
 
 export async function resolveDeviceClient(
@@ -77,6 +95,9 @@ export async function handleDeviceAuthorization(
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
+  const authRefused =
+    mixedClientAttestation(request, form.params) ?? publicClientAuthRefusal(request, form.params);
+  if (authRefused !== null) return authRefused;
   const clientIdParam = form.params.one('client_id');
   if (clientIdParam.status !== 'present') {
     return oauthError('invalid_request', 400, 'client_id is required once');
@@ -161,8 +182,9 @@ export async function handleDeviceAuthorization(
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {
     return oauthError('invalid_scope', 400, 'request organization pending interactions separately');
   }
-  // RFC 8707: validate any `resource` indicators against the requested scopes.
+  // RFC 8707: validate and canonicalize any `resource` indicators against the requested scopes.
   const resources = form.params.all('resource');
+  let canonicalResources: string[] | null = null;
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
     if (
@@ -176,11 +198,51 @@ export async function handleDeviceAuthorization(
         'each resource must name a Kilo service that a scope belongs to'
       );
     }
+    const sorted = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (sorted.length > 16 || sorted.some(r => r.length < 1 || r.length > 255)) {
+      return oauthError('invalid_target', 400, 'at most 16 valid resource indicators are allowed');
+    }
+    canonicalResources = sorted;
   }
 
-  const deviceCode = randomCredential();
+  // RFC 9396 section 5: parse and validate optional `authorization_details` (third-party only).
+  const detailsParam = form.params.one('authorization_details');
+  let authorizationDetails: UtsAuthorizationDetails | null = null;
+  if (detailsParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'authorization_details must appear once');
+  }
+  if (detailsParam.status === 'present') {
+    if (identity.kind !== 'third_party') {
+      return oauthError(
+        'invalid_authorization_details',
+        400,
+        'authorization_details is available to third-party clients only'
+      );
+    }
+    const parsed = parseAuthorizationDetails(detailsParam.value);
+    if (parsed === null) {
+      return oauthError(
+        'invalid_authorization_details',
+        400,
+        'authorization_details must be a JSON array of supported authorization details'
+      );
+    }
+    authorizationDetails = parsed;
+  }
+
   const limited = anonymousWriteRefusal(network.clientIp, 'device_authorization');
   if (limited !== null) return limited;
+  // Verify client attestation and consume its PoP jti only after request validation and rate
+  // limiting succeed so rejected or throttled calls neither grow `dpop_proofs` nor burn a PoP jti.
+  const attestationRefused = await clientAttestationRefusal(
+    request,
+    form.params,
+    deps.config.endpoints.issuer,
+    deps.clientAttesters,
+    { grants: deps.grants, dpopNonce: deps.dpopNonce, endpoint: 'device_authorization' }
+  );
+  if (attestationRefused !== null) return attestationRefused;
+  const deviceCode = randomCredential();
   try {
     const key = await importUserCodeKey(deps.userCodeSecret);
     const deviceCodeHash = await sha256(deviceCode);
@@ -193,6 +255,8 @@ export async function handleDeviceAuthorization(
           clientId: client.clientId,
           scopes,
           orgId,
+          ...(canonicalResources !== null ? { resources: canonicalResources } : {}),
+          ...(authorizationDetails !== null ? { authorizationDetails } : {}),
           network,
         })
       );
@@ -222,7 +286,9 @@ export async function handleDeviceAuthorization(
       };
       return jsonResponse(body, 200, { Pragma: 'no-cache' });
     }
-    return oauthError('temporarily_unavailable', 503, undefined, { 'Retry-After': '2' });
+    return oauthError('temporarily_unavailable', 503, undefined, {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    });
   } catch (error) {
     return failureResponse(error, 'device_authorization');
   }

@@ -8,6 +8,7 @@ import {
   UTS_ATTEST_JWT_CLIENT_AUTH,
   UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_END_SESSION_PATH,
   UTS_GRANT_TYPES,
@@ -23,6 +24,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
+import { SignableIdTokenClaimsSchema } from '../keys/claims';
+import { UTS_SIGNING_ALGS } from '../keys/ed25519';
 import type { OAuthService } from '../oauth/routes';
 
 /** Which conditionally served members the metadata lists. */
@@ -31,15 +34,17 @@ export type ServedEndpoints = {
   webClientReady: boolean;
   /** The device grant's user-code secret is read and valid. */
   deviceServed: boolean;
-  /** The server key that seals pushed authorization requests is read (src/oauth/par.ts). */
+  /** Pushed authorization requests (`POST /par`) are served (src/oauth/par.ts). */
   parServed: boolean;
+  /** The direct HMAC key that signs stateless client-attestation challenges is read. */
+  challengeServed?: boolean;
 };
 
 /**
  * RFC 8414 metadata for the issuer. It lists only what answers: the issuer and the key set on the
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
  * section 4) once its user-code secret is read and valid (`deviceServed`); the pushed
- * authorization request endpoint (RFC 9126 section 5) once its seal key is read (`parServed`);
+ * authorization request endpoint (RFC 9126 section 5) while served (`parServed`);
  * `private_key_jwt` (EdDSA or ES384) once `kilo-web`'s key set is valid (`webClientReady`);
  * `attest_jwt_client_auth` once `UTS_CLIENT_ATTESTERS` is valid; the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired
@@ -55,7 +60,7 @@ export type ServedEndpoints = {
 export function authorizationServerMetadata(
   config: UtsConfig,
   oauth: Extract<OAuthService, { kind: 'ready' }>,
-  { webClientReady, deviceServed, parServed }: ServedEndpoints
+  { webClientReady, deviceServed, parServed, challengeServed = false }: ServedEndpoints
 ): AuthorizationServerMetadata & {
   authorization_endpoint: string;
   token_endpoint: string;
@@ -97,42 +102,39 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
-      ...(oauth.deps.workloadOidc
-        ? [UTS_GRANT_TYPES.jwtBearer, UTS_GRANT_TYPES.clientCredentials]
-        : []),
+      // `/token` also serves `client_credentials`, but only for assertions a trust policy's OIDC
+      // issuer signed. It is not listed, because a generic RFC 7523 or MCP SEP-1046 client would
+      // read it as support for assertions it signs itself.
+      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: [
       'none',
-      ...(webClientReady || oauth.deps.workloadOidc ? ['private_key_jwt'] : []),
+      ...(webClientReady ? ['private_key_jwt'] : []),
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
-    ...(oauth.deps.workloadOidc
-      ? {
-          token_endpoint_auth_signing_alg_values_supported: [
-            'EdDSA',
-            'ES256',
-            'ES384',
-            'ES512',
-            'RS256',
-            'RS384',
-            'RS512',
-            'PS256',
-            'PS384',
-            'PS512',
-          ],
-        }
-      : webClientReady
-        ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
-        : {}),
+    ...(webClientReady
+      ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
+      : {}),
     // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
     ...(attestReady
       ? {
+          ...(challengeServed ? { challenge_endpoint: `${issuer}${UTS_CHALLENGE_PATH}` } : {}),
           client_attestation_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
           client_attestation_pop_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
         }
       : {}),
-    revocation_endpoint_auth_methods_supported: ['none'],
+    revocation_endpoint_auth_methods_supported: [
+      'none',
+      ...(webClientReady ? ['private_key_jwt'] : []),
+      ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
+    ],
+    ...(webClientReady
+      ? {
+          revocation_endpoint_auth_signing_alg_values_supported:
+            WebAssertionAlgorithmSchema.options,
+        }
+      : {}),
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
     // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are
     // refused when they send DPoP or call `/introspect`. Leaving `dpop_signing_alg_values_supported`
@@ -148,16 +150,17 @@ export function authorizationServerMetadata(
 
 /**
  * OIDC Discovery 1.0 metadata at `/.well-known/openid-configuration`: the RFC 8414 document plus
- * the OpenID Provider members. ID tokens are signed with the same Ed25519 signer keys as access
- * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
- * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
+ * the OpenID Provider members. ID tokens are signed with the same signer keys as access tokens
+ * (`ML-DSA-87` and `EdDSA`), subjects are the public account id, and the claims are those of the
+ * strict ID-token claim schema. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
  * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless
  * (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
  * `create` included (Initiating User Registration via OpenID Connect 1.0 section 4.2).
  * `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts). Back-Channel
- * Logout stays advertised as unsupported until a client can register its `backchannel_logout_uri`
- * and ID Tokens carry `sid`; until then no session end sends a Logout Token.
+ * Logout 1.0 (`backchannel_logout_supported` / `backchannel_logout_session_supported`) is served:
+ * ID Tokens carry `sid`, CIMD documents may declare `backchannel_logout_uri`, and session end
+ * dispatches signed `logout+jwt` notifications (src/oauth/backchannel-logout-dispatch.ts).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -168,27 +171,14 @@ export function openIdProviderMetadata(
     ...authorizationServerMetadata(config, oauth, served),
     userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
     subject_types_supported: ['public'],
-    id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
-    claims_supported: [
-      'sub',
-      'iss',
-      'aud',
-      'exp',
-      'iat',
-      'auth_time',
-      'amr',
-      'acr',
-      'nonce',
-      'at_hash',
-      'email',
-      'email_verified',
-    ],
+    id_token_signing_alg_values_supported: [...UTS_SIGNING_ALGS],
+    claims_supported: Object.keys(SignableIdTokenClaimsSchema.shape),
     request_parameter_supported: false,
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,
     prompt_values_supported: [...OIDC_PROMPT_VALUES],
     end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
-    backchannel_logout_supported: false,
-    backchannel_logout_session_supported: false,
+    backchannel_logout_supported: true,
+    backchannel_logout_session_supported: true,
   };
 }

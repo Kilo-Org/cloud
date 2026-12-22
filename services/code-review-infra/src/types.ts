@@ -10,18 +10,12 @@ import {
   type ReviewAgentSelection,
   type ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
-import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
-import {
-  sandboxAllocationSchema,
-  type SandboxAllocation,
-} from '@kilocode/worker-utils/sandbox-allocation';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { TraceContext } from './trace';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
-  CODE_REVIEW_PLATFORMS,
-  GATE_THRESHOLDS,
-  type GateThreshold,
+  CodeReviewSessionInputSchema,
+  type CodeReviewSessionInput,
   type CodeReviewWorkerStatus,
   type CodeReviewWorkerStatusResponse,
   type CodeReviewWorkerDispatchResponse,
@@ -33,59 +27,7 @@ export type { ReviewAgentSelection, ReviewAgentsConfig };
 
 export type CodeReviewStatus = CodeReviewWorkerStatus;
 
-export interface SessionInput {
-  /** GitHub repo in format "owner/repo" (for GitHub platform) */
-  githubRepo?: string;
-  /** Full git URL for cloning (for GitLab and other platforms) */
-  gitUrl?: string;
-  kilocodeOrganizationId?: string;
-  prompt: string;
-  mode: 'code';
-  model: string;
-  /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
-  variant?: string;
-  upstreamBranch: string;
-  /** GitHub installation token (for GitHub platform) */
-  githubToken?: string;
-  /** Generic git token for authentication (for GitLab and other platforms) */
-  gitToken?: string;
-  /** Git platform type for correct token/env var handling */
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  /** Managed Bitbucket workspace UUID. */
-  bitbucketWorkspaceUuid?: string;
-  /** Managed Bitbucket workspace slug. */
-  bitbucketWorkspaceSlug?: string;
-  /** Managed Bitbucket repository UUID. */
-  bitbucketRepositoryUuid?: string;
-  /** Managed Bitbucket repository slug. */
-  bitbucketRepositorySlug?: string;
-  /** Kilo Bitbucket platform integration ID. */
-  bitbucketIntegrationId?: string;
-  /** Bitbucket pull request ID. */
-  bitbucketPullRequestId?: number;
-  /** Head commit SHA that publication must remain fenced to. */
-  bitbucketExpectedHeadSha?: string;
-  /** GitHub pull request number the review must publish its summary to. */
-  githubPullRequestNumber?: number;
-  /** Exact GitHub pull request head commit recorded for the review. */
-  githubExpectedHeadSha?: string;
-  /** GitHub integration the session must authorize through (delegated reviews). */
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  /** GitLab merge request IID the review must publish its summary to. */
-  gitlabMergeRequestIid?: number;
-  envVars?: Record<string, string>;
-  mcpServers?: Record<string, MCPServerConfig>;
-  /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
-  gateThreshold?: GateThreshold;
-  /** Council runs only: inline sub-agents (one per specialist), forwarded to cloud-agent-next. */
-  runtimeAgents?: RuntimeAgentInput[];
-  /**
-   * Organization setting: the Cloud Agent compute allocation this review runs
-   * on. Absent keeps the dedicated Kilo review container.
-   */
-  sandboxAllocation?: SandboxAllocation;
-}
+export type SessionInput = CodeReviewSessionInput;
 
 export interface CodeReview {
   reviewId: string;
@@ -163,55 +105,7 @@ export interface CodeReviewRequest {
   reviewAgents?: ReviewAgentsConfig;
 }
 
-const MCPServerConfigSchema = z.looseObject({
-  type: z.string(),
-  url: z.string(),
-  headers: z.record(z.string(), z.string()),
-  timeout: z.number(),
-});
-
-const RuntimeAgentInputSchema = z.looseObject({
-  slug: z.string(),
-  name: z.string(),
-  config: z.looseObject({
-    mode: z.enum(['subagent', 'primary', 'all']).optional(),
-    model: z.string().nullable().optional(),
-    variant: z.string().optional(),
-    prompt: z.string().optional(),
-    description: z.string().optional(),
-  }),
-});
-
-export const SessionInputSchema = z.looseObject({
-  githubRepo: z.string().optional(),
-  gitUrl: z.string().optional(),
-  kilocodeOrganizationId: z.string().optional(),
-  prompt: z.string(),
-  mode: z.literal('code'),
-  model: z.string(),
-  variant: z.string().optional(),
-  upstreamBranch: z.string(),
-  githubToken: z.string().optional(),
-  gitToken: z.string().optional(),
-  platform: z.enum(CODE_REVIEW_PLATFORMS).optional(),
-  bitbucketWorkspaceUuid: z.string().optional(),
-  bitbucketWorkspaceSlug: z.string().optional(),
-  bitbucketRepositoryUuid: z.string().optional(),
-  bitbucketRepositorySlug: z.string().optional(),
-  bitbucketIntegrationId: z.string().optional(),
-  bitbucketPullRequestId: z.number().optional(),
-  bitbucketExpectedHeadSha: z.string().optional(),
-  githubPullRequestNumber: z.number().optional(),
-  githubExpectedHeadSha: z.string().optional(),
-  githubIntegrationId: z.string().optional(),
-  githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
-  gitlabMergeRequestIid: z.number().optional(),
-  envVars: z.record(z.string(), z.string()).optional(),
-  mcpServers: z.record(z.string(), MCPServerConfigSchema).optional(),
-  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
-  runtimeAgents: z.array(RuntimeAgentInputSchema).optional(),
-  sandboxAllocation: sandboxAllocationSchema.optional(),
-});
+export const SessionInputSchema = CodeReviewSessionInputSchema;
 
 const OwnerSchema = z.looseObject({
   type: z.enum(['user', 'org']),

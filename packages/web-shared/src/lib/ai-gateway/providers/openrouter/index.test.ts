@@ -585,6 +585,21 @@ describe('auto models', () => {
     expect(models.data.some(model => model.id === 'vendor/unavailable')).toBe(false);
   });
 
+  it('hides variant-suffixed models covered by a bare unavailable entry', async () => {
+    jest.mocked(getUnavailableModelIds).mockResolvedValueOnce(new Set(['vendor/unavailable']));
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([buildModel({ id: 'vendor/unavailable:free' })]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+
+    expect(models.data.some(model => model.id === 'vendor/unavailable:free')).toBe(false);
+  });
+
   it('hides the hard-coded unavailable Gemma model', async () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(

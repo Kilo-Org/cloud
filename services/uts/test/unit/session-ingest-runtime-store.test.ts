@@ -1,12 +1,30 @@
-import type { UtsOrgsListResponse } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_ACTOR,
+  SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+  type UtsOrgsListResponse,
+} from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it, vi } from 'vitest';
-import type { IdentityStore } from '../../src/db/client';
+import pg from 'pg';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IdentityStore, WaitUntil } from '../../src/db/client';
 import {
   identityStoreRuntimeTokens,
+  runtimeTokenStore,
   type RuntimeTokenInput,
 } from '../../src/session-ingest-runtime/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
+
+// Distinct values from the contract's current literals prove the store reads the shared
+// contract constants instead of keeping its own copies of the workload and lifetime cap.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    SESSION_INGEST_RUNTIME_ACTOR: 'shared-contract-actor',
+    SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS: 42,
+  };
+});
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const ACCOUNT = 'runtime-owner-1';
@@ -15,11 +33,11 @@ const ROOT = 'ses_0123456789abcdefghijklmnop';
 
 const baseInput: RuntimeTokenInput = {
   environment: 'development',
-  workload: 'cloud-agent-next',
+  workload: SESSION_INGEST_RUNTIME_ACTOR,
   parentId: PARENT,
   rootSessionId: ROOT,
   orgId: null,
-  maxLifetimeSeconds: 300,
+  maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
 };
 
 const dialect = new PgDialect();
@@ -141,7 +159,12 @@ const irrelevantPorts = makePorts(orgResponse([]));
 
 describe('identityStoreRuntimeTokens', () => {
   it('validates the lifetime before any database or network call', async () => {
-    for (const maxLifetimeSeconds of [0, 301, 1.5, Number.NaN]) {
+    for (const maxLifetimeSeconds of [
+      0,
+      SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS + 1,
+      1.5,
+      Number.NaN,
+    ]) {
       const h = harness({ locatedAccountId: ACCOUNT, row: row() });
       const mint = identityStoreRuntimeTokens(h.store, irrelevantPorts.ports);
       await expect(mint({ ...baseInput, maxLifetimeSeconds })).rejects.toMatchObject({
@@ -359,5 +382,163 @@ describe('identityStoreRuntimeTokens', () => {
     expect(ports.sso).not.toHaveBeenCalled();
     expect(h.queries).toHaveLength(2);
     expect(h.queries.some(query => query.sql.includes('audit_events'))).toBe(false);
+  });
+
+  it('releases the lookup connection before awaiting org membership and not otherwise', async () => {
+    const h = harness({ binding: { accountId: ACCOUNT, orgId: ORG }, row: row({ org_id: ORG }) });
+    const ports = makePorts(orgResponse([{ id: ORG, ssoEnforcement: 'off' }]));
+    let releases = 0;
+    let releasedBeforeOrgs = -1;
+    const orgs = async (...args: Parameters<typeof ports.orgs>) => {
+      releasedBeforeOrgs = releases;
+      return ports.orgs(...args);
+    };
+    const mint = identityStoreRuntimeTokens(
+      h.store,
+      { ...ports.ports, orgs: orgs as unknown as AuthorityPorts['orgs'] },
+      () => {
+        releases++;
+      }
+    );
+    const result = await mint({ ...baseInput, orgId: ORG });
+    expect(result.outcome).toBe('issued');
+    expect(releases).toBe(1);
+    expect(releasedBeforeOrgs).toBe(1);
+    expect(h.transactionCalls).toBe(1);
+
+    const personal = harness({ locatedAccountId: ACCOUNT, row: row() });
+    let personalReleases = 0;
+    const personalMint = identityStoreRuntimeTokens(personal.store, irrelevantPorts.ports, () => {
+      personalReleases++;
+    });
+    expect((await personalMint(baseInput)).outcome).toBe('issued');
+    expect(personalReleases).toBe(0);
+    expect(personal.drizzleCalls).toBe(0);
+    expect(personal.transactionCalls).toBe(1);
+  });
+});
+
+describe('runtimeTokenStore connection scopes', () => {
+  let activeClients: Set<number>;
+  let nextClientId: number;
+  let binding: Binding | null;
+  let rowState: Record<string, unknown> | null;
+
+  beforeEach(() => {
+    activeClients = new Set();
+    nextClientId = 0;
+    binding = null;
+    rowState = null;
+    vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
+      const id = ++nextClientId;
+      (this as unknown as { connectionId: number }).connectionId = id;
+      activeClients.add(id);
+    });
+    vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
+      const id = (this as unknown as { connectionId?: number }).connectionId;
+      if (id !== undefined) activeClients.delete(id);
+    });
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (
+      this: pg.Client,
+      arg: unknown
+    ) {
+      if (typeof arg === 'string') {
+        return {
+          command: arg.trim().startsWith('COMMIT') ? 'COMMIT' : 'SELECT',
+          rowCount: 0,
+          rows: [],
+          fields: [],
+        };
+      }
+      const query = arg as {
+        text?: string;
+        values?: readonly unknown[];
+        rowMode?: string;
+      };
+      const text = query.text ?? '';
+      const bindingQuery =
+        text.includes('"session_ingest_runtime_parents"') &&
+        !text.includes('with located') &&
+        !text.includes('with locked') &&
+        !text.includes('audit_events');
+      if (bindingQuery) {
+        const values = binding === null ? null : [binding.accountId, binding.orgId];
+        return {
+          command: 'SELECT',
+          rowCount: values === null ? 0 : 1,
+          rows:
+            values === null
+              ? []
+              : [query.rowMode === 'array' ? values : { account_id: values[0], org_id: values[1] }],
+          fields: [],
+        };
+      }
+      if (text.includes('with located as')) {
+        return { command: 'SELECT', rowCount: 1, rows: [{ account_id: ACCOUNT }], fields: [] };
+      }
+      if (text.includes('with locked as materialized')) {
+        return {
+          command: 'SELECT',
+          rowCount: 1,
+          rows: [rowState ?? row({ ...(binding === null ? {} : { org_id: binding.orgId }) })],
+          fields: [],
+        };
+      }
+      return { command: 'SELECT', rowCount: 0, rows: [], fields: [] };
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('releases the lookup client after runtimeParentBinding before org membership HTTP', async () => {
+    binding = { accountId: ACCOUNT, orgId: ORG };
+    rowState = row({ org_id: ORG });
+    let activeDuringOrgs = -1;
+    const orgs = vi.fn(async () => {
+      activeDuringOrgs = activeClients.size;
+      return orgResponse([{ id: ORG, ssoEnforcement: 'off' }]);
+    });
+    const sso = vi.fn(async () => ({ outcome: 'retry' }));
+    const context: WaitUntil = { waitUntil: () => undefined };
+    const mint = runtimeTokenStore('unused', context, {
+      orgs: orgs as unknown as AuthorityPorts['orgs'],
+      sso: sso as unknown as AuthorityPorts['sso'],
+    });
+    const result = await mint({ ...baseInput, orgId: ORG });
+    expect(result.outcome).toBe('issued');
+    expect(orgs).toHaveBeenCalledTimes(1);
+    expect(sso).not.toHaveBeenCalled();
+    expect(activeDuringOrgs).toBe(0);
+    expect(nextClientId).toBe(2);
+    expect(activeClients.size).toBe(0);
+  });
+
+  it('reuses one client for a personal parent with no org lookup', async () => {
+    rowState = row();
+    const orgs = vi.fn(async () => orgResponse([]));
+    const sso = vi.fn(async () => ({ outcome: 'retry' }));
+    const context: WaitUntil = { waitUntil: () => undefined };
+    const mint = runtimeTokenStore('unused', context, {
+      orgs: orgs as unknown as AuthorityPorts['orgs'],
+      sso: sso as unknown as AuthorityPorts['sso'],
+    });
+    const result = await mint(baseInput);
+    expect(result.outcome).toBe('issued');
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+    expect(nextClientId).toBe(1);
+    expect(activeClients.size).toBe(0);
+  });
+
+  it('isolates the connection session across concurrent invocations', async () => {
+    rowState = row();
+    const context: WaitUntil = { waitUntil: () => undefined };
+    const mint = runtimeTokenStore('unused', context, irrelevantPorts.ports);
+    const results = await Promise.all([mint(baseInput), mint(baseInput)]);
+    expect(results.map(result => result.outcome)).toEqual(['issued', 'issued']);
+    expect(nextClientId).toBe(2);
+    expect(activeClients.size).toBe(0);
   });
 });

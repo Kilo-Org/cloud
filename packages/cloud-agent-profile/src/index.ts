@@ -303,7 +303,9 @@ export {
 
 // Sandbox allocation settings (context default + per-repository overrides)
 export {
+  MAX_OWNER_REPO_SANDBOX_ALLOCATIONS,
   getSandboxAllocationSettings,
+  getRepoSandboxAllocation,
   getSandboxAllocationCandidates,
   setContextSandboxAllocation,
   clearContextSandboxAllocation,
@@ -424,6 +426,7 @@ export {
   updateEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironments,
   getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,

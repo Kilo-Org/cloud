@@ -5,6 +5,13 @@ import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/
 describe('getDirectByokProviderListings', () => {
   const listings = getDirectByokProviderListings();
 
+  test('publishes the monochrome treatment with the Eden AI favicon', () => {
+    expect(listings.find(provider => provider.slug === 'edenai')?.icon).toMatchObject({
+      url: expect.stringContaining('edenai.co'),
+      treatment: 'mono',
+    });
+  });
+
   test('lists only direct BYOK providers without a general provider counterpart', () => {
     expect(listings.map(listing => listing.slug).sort()).toEqual([
       'edenai',

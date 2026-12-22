@@ -6,6 +6,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
@@ -22,6 +23,7 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import {
   db,
   type DrizzleConnection,
@@ -33,10 +35,7 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   hasBitbucketWorkspaceDisconnectingMetadata,
 } from './metadata';
-import {
-  BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
-} from './token-service-client';
+import { fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
@@ -63,15 +62,15 @@ export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discrim
     z
       .object({
         status: z.literal('available'),
-        repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
+        repositories: BitbucketRepositoryListSchema,
         syncedAt: z.iso.datetime(),
       })
       .strict(),
-    z.object({ status: z.literal('not_connected') }).strict(),
-    z.object({ status: z.literal('reconnect_required') }).strict(),
-    z.object({ status: z.literal('insufficient_permissions') }).strict(),
-    z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-    z.object({ status: z.literal('invalid_request') }).strict(),
+    BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+    BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+    BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+    BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+    BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
   ]
 );
 

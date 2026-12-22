@@ -1,4 +1,5 @@
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from './default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from './default-prompt-template.json';
 import DEFAULT_PROMPT_TEMPLATE_GITLAB from './default-prompt-template-gitlab.json';
@@ -119,6 +120,24 @@ describe('generateReviewPrompt', () => {
     });
     expect(updated).toEqual(original);
   });
+  it('resolves the summary marker placeholder from the shared review contract', async () => {
+    for (const rawTemplate of [DEFAULT_PROMPT_TEMPLATE_GITHUB, DEFAULT_PROMPT_TEMPLATE_GITLAB]) {
+      expect(rawTemplate.summaryFormatIssuesFound).toContain('{REVIEW_SUMMARY_MARKER}');
+      expect(rawTemplate.summaryFormatIssuesFound).not.toContain(REVIEW_SUMMARY_MARKER);
+    }
+
+    const github = await generateReviewPrompt(baseConfig, 'owner/repo', 1);
+    expect(github.prompt).toContain(REVIEW_SUMMARY_MARKER);
+    expect(github.prompt).not.toContain('{REVIEW_SUMMARY_MARKER}');
+
+    const gitlab = await generateReviewPrompt(baseConfig, 'group/project', 10, {
+      platform: 'gitlab',
+      gitlabContext: { baseSha: 'base123', startSha: 'start123', headSha: 'head123' },
+    });
+    expect(gitlab.prompt).toContain(REVIEW_SUMMARY_MARKER);
+    expect(gitlab.prompt).not.toContain('{REVIEW_SUMMARY_MARKER}');
+  });
+
   it('always uses the checked-in GitHub template version and commands', async () => {
     const result = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
 

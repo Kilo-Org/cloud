@@ -6,6 +6,7 @@ const decide = vi.hoisted(() => vi.fn());
 const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const hasEffectiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const findKiloUserPepper = vi.hoisted(() => vi.fn());
+const tenantConnectionFetch = vi.hoisted(() => vi.fn());
 
 vi.mock('../uts-user-gate', () => ({
   userGate: { decide },
@@ -25,12 +26,14 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('../services/live-roster', () => ({}));
 vi.mock('../dos/TenantConnectionDO', () => ({
   ROSTER_GRANT_HEADER: 'X-Kilo-Roster-Grant',
-  getTenantConnection: () => ({ fetch: async () => new Response('roster', { status: 200 }) }),
+  getTenantConnection: () => ({ fetch: tenantConnectionFetch }),
 }));
 
 import { tenantRosterApi } from './tenant-roster';
+import { rosterGrantSchema } from '../types/tenant-roster';
 
 const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+const SESSION = crypto.randomUUID();
 
 const app = new Hono<{ Bindings: Env }>().route('/', tenantRosterApi);
 const env = {
@@ -38,7 +41,7 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
 } as unknown as Env;
 
-function decision(ssoOrg?: string) {
+function decision(ssoOrg?: string, claimOverrides: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000);
   return {
     kind: 'uts',
@@ -46,7 +49,7 @@ function decision(ssoOrg?: string) {
       userId: 'user_1',
       org: ORGANIZATION,
       clientId: 'kilo-cli',
-      sessionId: 'sid-1',
+      sessionId: SESSION,
     },
     claims: {
       org: ORGANIZATION,
@@ -54,12 +57,16 @@ function decision(ssoOrg?: string) {
       iat: now,
       exp: now + 3600,
       ...(ssoOrg === undefined ? {} : { sso_org: ssoOrg }),
+      ...claimOverrides,
     },
   };
 }
 
-async function roster(ssoOrg?: string): Promise<Response> {
-  decide.mockImplementation(async () => decision(ssoOrg));
+async function roster(
+  ssoOrg?: string,
+  claimOverrides: Record<string, unknown> = {}
+): Promise<Response> {
+  decide.mockImplementation(async () => decision(ssoOrg, claimOverrides));
   return app.request(
     '/api/user/cli/roster',
     {
@@ -75,6 +82,7 @@ async function roster(ssoOrg?: string): Promise<Response> {
 
 beforeEach(() => {
   decide.mockReset();
+  tenantConnectionFetch.mockReset().mockResolvedValue(new Response('roster', { status: 200 }));
   hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
   readInteractiveOrganizationAccess
@@ -117,5 +125,81 @@ describe('tenant roster organization SSO policy', () => {
       amr: ['sso'],
       tokenOrganizationId: ORGANIZATION,
     });
+  });
+
+  it('checks effective membership for a non-interactive organization grant', async () => {
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    const refused = await roster(undefined, { req: 'request_1' });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Unauthorized' });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'user_1',
+      organizationId: ORGANIZATION,
+    });
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+
+    hasEffectiveOrganizationAccess.mockResolvedValue(true);
+    const admitted = await roster(undefined, { req: 'request_1' });
+    expect(admitted.status).toBe(200);
+  });
+
+  it('refuses an expired token with 401 and a lookup failure with a retryable 503', async () => {
+    const expired = await roster(undefined, { exp: Math.floor(Date.now() / 1000) - 1 });
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toEqual({ error: 'Unauthorized' });
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+
+    findKiloUserPepper.mockRejectedValue(new Error('connection refused'));
+    const unavailable = await roster();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+    expect(await unavailable.json()).toEqual({ error: 'Roster unavailable' });
+  });
+
+  it('refuses a blocked account before the organization lookup result', async () => {
+    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
+    const refused = await roster();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('emits a roster grant that satisfies the shared strict schema', async () => {
+    const response = await roster();
+    expect(response.status).toBe(200);
+    expect(tenantConnectionFetch).toHaveBeenCalledOnce();
+    const [, init] = tenantConnectionFetch.mock.calls[0] as [string, RequestInit];
+    const header = (init.headers as Record<string, string>)['X-Kilo-Roster-Grant'];
+    expect(header).toBeDefined();
+    expect(rosterGrantSchema.parse(JSON.parse(header ?? ''))).toMatchObject({
+      sub: 'user_1',
+      sid: SESSION,
+      organizationId: ORGANIZATION,
+    });
+  });
+
+  it('refuses malformed grants before opening the DO connection', async () => {
+    const base = decision();
+    const malformed = [
+      { ...base, caller: { ...base.caller, sessionId: 'sid-1' } },
+      { ...base, claims: { ...base.claims, exp: 0 } },
+    ];
+    for (const candidate of malformed) {
+      decide.mockResolvedValue(candidate);
+      const response = await app.request(
+        '/api/user/cli/roster',
+        {
+          headers: {
+            Authorization: 'Bearer token',
+            Upgrade: 'websocket',
+            'X-Kilo-Roster-Tenant': ORGANIZATION,
+          },
+        },
+        env
+      );
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      expect(tenantConnectionFetch).not.toHaveBeenCalled();
+    }
   });
 });

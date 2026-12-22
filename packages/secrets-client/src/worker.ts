@@ -1,19 +1,28 @@
 import {
   brokerProofFromEnv,
   BundleResultSchema,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
   StsTransportError,
   mintBrokerProof,
   parseRpcResult,
   validateBrokerProofOptions,
+  WORKER_ENV_ERROR_MESSAGE,
   type BrokerProofEnv,
   type BrokerProofOptions,
   type BundleRequest,
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { createSecrets } from './client';
-import type { Secrets } from './types';
+import { SecretUnavailableError, type SecretUnavailableReason } from './errors';
+import type { Secrets, SecretsExecutionContext } from './types';
 
-export { brokerProofFromEnv };
+export {
+  brokerProofFromEnv,
+  parseWorkerEnvironment,
+  requireWorkerEnvironment,
+  WORKER_ENV_ERROR_MESSAGE,
+};
 export type { BrokerProofEnv, BrokerProofOptions };
 
 /**
@@ -27,6 +36,17 @@ export function workerBrokerProofFromEnv(
   selector: string | undefined
 ): BrokerProofOptions {
   return brokerProofFromEnv(env, caller, selector === 'development' ? 'development' : 'production');
+}
+
+/**
+ * A Worker's broker proof builder bound to its caller name and environment selector. The
+ * selector defaults to production for a Worker that always resolves the production environment.
+ */
+export function createWorkerBrokerProof<TEnv extends BrokerProofEnv>(
+  caller: string,
+  selector: (env: TEnv) => string | undefined = () => 'production'
+): (env: TEnv) => BrokerProofOptions {
+  return env => workerBrokerProofFromEnv(env, caller, selector(env));
 }
 
 /**
@@ -108,8 +128,9 @@ function validSecretsSource(value: string | undefined): SecretsSource | undefine
  */
 export function secretsSource(env: SecretsSourceEnv): SecretsSource | undefined {
   if (env.WORKER_ENV !== undefined) {
-    if (env.WORKER_ENV === 'production') return 'sts';
-    if (env.WORKER_ENV !== 'development') return undefined;
+    const workerEnv = parseWorkerEnvironment(env.WORKER_ENV);
+    if (workerEnv === undefined) return undefined;
+    if (workerEnv === 'production') return 'sts';
     return env.SECRETS_SOURCE === undefined
       ? 'secrets-store'
       : validSecretsSource(env.SECRETS_SOURCE);
@@ -136,6 +157,120 @@ export async function readLegacyBinding<N extends string>(
     throw new Error(`${name} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+/** The once-per-isolate marker a Worker logs on its first non-empty STS value. */
+export type StsSourceReadMarker = {
+  record(value: string): void;
+  resetForTest(): void;
+};
+
+/**
+ * A module-scoped marker that calls `log` once, on the first non-empty STS value only. An empty
+ * value never latches it, so a later non-empty read still logs; the writer receives no value.
+ */
+export function createStsSourceReadMarker(log: () => void): StsSourceReadMarker {
+  let logged = false;
+  return {
+    record(value: string): void {
+      if (logged || value === '') return;
+      logged = true;
+      log();
+    },
+    resetForTest(): void {
+      logged = false;
+    },
+  };
+}
+
+/** The fixed labels a secret read refusal maps to; never error text or a secret value. */
+export type SecretRefusalLabel =
+  | 'unsupported_environment'
+  | 'binding_missing'
+  | SecretUnavailableReason
+  | 'read_failed';
+
+const REFUSAL_LABELS: Record<SecretUnavailableReason, SecretRefusalLabel> = {
+  missing: 'missing',
+  not_granted: 'not_granted',
+  denied: 'denied',
+  unavailable: 'unavailable',
+};
+
+/** The fixed label a secret read error maps to, `read_failed` when it carries no typed reason. */
+export function mapSecretReadFailure(error: unknown): SecretRefusalLabel {
+  return error instanceof SecretUnavailableError && Object.hasOwn(REFUSAL_LABELS, error.reason)
+    ? REFUSAL_LABELS[error.reason]
+    : 'read_failed';
+}
+
+/**
+ * The fixed refusal label for a read under `source` and `hasBinding`: an unsupported environment
+ * names no source, a selected source without its binding is `binding_missing`, otherwise the error
+ * maps through `mapSecretReadFailure`.
+ */
+export function secretRefusalLabel(
+  source: SecretsSource | undefined,
+  hasBinding: boolean,
+  error: unknown
+): SecretRefusalLabel {
+  if (source === undefined) return 'unsupported_environment';
+  if (!hasBinding) return 'binding_missing';
+  return mapSecretReadFailure(error);
+}
+
+/** The per-worker configuration a legacy-versus-STS secret reader fixes. */
+export type WorkerSecretReaderOptions<
+  TEnv extends { STS?: BundleBinding },
+  TName extends string,
+> = {
+  source: (env: TEnv) => SecretsSource | undefined;
+  unsupportedSourceMessage: string;
+  /** The legacy binding name for a canonical secret name. */
+  bindingName: (name: TName) => string;
+  brokerProof: (env: TEnv) => BrokerProofOptions;
+  /** Explicit error for an STS read without its binding; the STS client's message otherwise. */
+  missingStsBindingMessage?: string;
+  /** Custom legacy read; defaults to `readLegacyBinding` by `bindingName`. */
+  readLegacy?: (env: TEnv, bindingName: string) => Promise<string>;
+  /** Guard before an STS read (for example a name only the legacy source serves). */
+  refuseSts?: (name: TName) => void;
+  onStsValue?: (value: string) => void;
+};
+
+/**
+ * Builds a Worker secret reader that selects the legacy binding or the STS bundle from `source`.
+ * The caller's error messages, binding mapping and optional STS hooks keep each Worker's contract.
+ */
+export function createWorkerSecretReader<
+  TEnv extends { STS?: BundleBinding },
+  TName extends string,
+>(
+  options: WorkerSecretReaderOptions<TEnv, TName>
+): (env: TEnv, name: TName, ctx?: SecretsExecutionContext) => Promise<string> {
+  return async (env, name, ctx) => {
+    const source = options.source(env);
+    if (source === undefined) throw new Error(options.unsupportedSourceMessage);
+    if (source === 'secrets-store') {
+      const bindingName = options.bindingName(name);
+      if (options.readLegacy !== undefined) return options.readLegacy(env, bindingName);
+      return readLegacyBinding(
+        env as unknown as Readonly<Partial<Record<string, LegacySecretValue | undefined>>>,
+        bindingName
+      );
+    }
+    options.refuseSts?.(name);
+    const binding = env.STS;
+    if (binding === undefined && options.missingStsBindingMessage !== undefined) {
+      throw new Error(options.missingStsBindingMessage);
+    }
+    const value = await workerSecretsFor(binding, { brokerProof: options.brokerProof(env) }).get(
+      name,
+      ctx
+    );
+    options.onStsValue?.(value);
+    return value;
+  };
 }
 
 /**

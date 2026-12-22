@@ -8,7 +8,13 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
+import {
+  deriveStreamOutcome,
+  emitApiMetricsForResponse,
+  getToolsAvailable,
+  getToolsUsed,
+  type StreamUsageStats,
+} from './api-metrics.server';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';
@@ -438,14 +444,158 @@ describe('emitApiMetricsForResponse', () => {
     }
   );
 
-  test('emits metrics for a missing body without a provider', async () => {
+  test.each([
+    {
+      name: 'in-stream 502 overwrites the initial HTTP 200',
+      stats: {
+        status_code: 502,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 502, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'out-of-range in-stream 999 keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 999,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'non-integer in-stream status keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 502.5,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+
+    {
+      name: 'error finish reason keeps the HTTP status',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: 'content_filter',
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'error_finish' },
+    },
+    {
+      name: 'cancelled stream is aborted',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
+      // The real stream-parser shape for a client abort: parsers hardcode
+      // `cancelled: null` and surface the abort via `wasAborted`.
+      name: 'wasAborted parser stats are aborted, not an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: null,
+        wasAborted: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
+      name: 'no content and no finish reason is empty',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'empty' },
+    },
+    {
+      name: 'content with a stop finish is completed',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: 'stop',
+        responseContent: 'hello',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'completed' },
+    },
+    {
+      name: 'reported error without a numeric code is an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+  ])('stream outcome: $name', async ({ stats, expected }) => {
+    const fullStats: StreamUsageStats = { inference_provider: 'Fireworks', ...stats };
+    expect(deriveStreamOutcome(fullStats, params.statusCode, params.isStreaming)).toEqual(expected);
+
+    emitApiMetricsForResponse(params, Promise.resolve(fullStats), performance.now());
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject(expected);
+  });
+
+  test('stream outcome: missing stats keep the HTTP status and omit the outcome', () => {
+    expect(deriveStreamOutcome(null, 429, true)).toEqual({ statusCode: 429 });
+  });
+
+  test('stream outcome: non-streamed responses omit the outcome instead of reporting empty', async () => {
+    // Embeddings/transcriptions succeed with no response text and no finish reason.
+    const stats: StreamUsageStats = {
+      inference_provider: 'Fireworks',
+      status_code: 200,
+      hasError: false,
+      finish_reason: null,
+      responseContent: '',
+      cancelled: null,
+    };
+    expect(deriveStreamOutcome(stats, params.statusCode, false)).toEqual({ statusCode: 200 });
+
+    emitApiMetricsForResponse(
+      { ...params, isStreaming: false },
+      Promise.resolve(stats),
+      performance.now()
+    );
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
+    expect(body).toMatchObject({ statusCode: 200, isStreaming: false });
+    expect(body).not.toHaveProperty('streamOutcome');
+  });
+
+  test('emits metrics for a missing body with the schema-defaulted provider', async () => {
     emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     await jest.mocked(after).mock.calls[0]?.[0];
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).not.toHaveProperty(
-      'inferenceProvider'
-    );
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      inferenceProvider: '',
+    });
   });
 
   test('emits metrics without a provider when usage parsing fails', async () => {
@@ -459,8 +609,12 @@ describe('emitApiMetricsForResponse', () => {
 
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
-    expect(body).toMatchObject({ statusCode: 200, ttfbMs: 10, completeRequestMs: 300 });
-    expect(body).not.toHaveProperty('inferenceProvider');
+    expect(body).toMatchObject({
+      statusCode: 200,
+      ttfbMs: 10,
+      completeRequestMs: 300,
+      inferenceProvider: '',
+    });
   });
 
   test('sends nothing for an endpoint that is not https or loopback', async () => {

@@ -8,9 +8,11 @@ const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..
 const sourceConfigPath = join(packageDir, 'wrangler.jsonc');
 const targetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-test.jsonc');
 const localTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-local.jsonc');
+const e2eWorkersTestTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-workers.jsonc');
 const localDevVarsPath = join(packageDir, '.wrangler', '.dev.vars.e2e-local');
 const e2eEntryPath = '../src/e2e-entry.ts';
 const E2E_WORKER_NAME = 'cloud-agent-e2e-test';
+const E2E_WORKERS_TEST_WORKER_NAME = 'cloud-agent-e2e-workers-test';
 const fakeLlmSourceConfigPath = join(packageDir, 'test', 'e2e', 'wrangler.fake-llm.jsonc');
 const fakeLlmTargetConfigPath = join(
   packageDir,
@@ -213,6 +215,52 @@ function callbackQueueOnly(queues) {
     producers: (queues?.producers ?? []).filter(p => p.queue === CALLBACK_QUEUE).map(rename),
     consumers: (queues?.consumers ?? []).filter(c => c.queue === CALLBACK_QUEUE).map(rename),
   };
+}
+
+/**
+ * Render the Worker test suite config used by `vitest.e2e-workers.config.ts`.
+ * Runtime settings that must match production are derived from `wrangler.jsonc`
+ * so the test Worker cannot drift when production adds compatibility flags,
+ * SQL rules, Durable Object bindings or migrations. Only the test-only name,
+ * vars and local Hyperdrive placeholder id stay explicit; account resources
+ * such as services, queues, R2 bindings and Secrets Store bindings are omitted.
+ */
+export function buildE2eWorkersTestConfig(sourceConfig) {
+  const source = structuredClone(sourceConfig);
+  /** @type {Record<string, any>} */
+  const config = {
+    $schema: '../node_modules/wrangler/config-schema.json',
+    name: E2E_WORKERS_TEST_WORKER_NAME,
+    main: e2eEntryPath,
+    compatibility_date: source.compatibility_date,
+    compatibility_flags: [...(source.compatibility_flags ?? ['nodejs_compat'])],
+    rules: source.rules,
+    vars: {
+      // The e2e entry skips its Cloudflare Access check only in development; the
+      // Access gate itself is covered by src/e2e-surface/access-gate.test.ts.
+      ENVIRONMENT: 'development',
+      CLOUD_WAKEUP_ORG_IDS: '',
+      NEXTAUTH_SECRET: 'cloud-agent-e2e-workers-test-secret',
+      INTERNAL_API_SECRET: 'cloud-agent-e2e-workers-test-internal-secret',
+    },
+    hyperdrive: (source.hyperdrive ?? []).map(entry => ({
+      binding: entry.binding,
+      id: '00000000000000000000000000000000',
+      localConnectionString: entry.localConnectionString,
+    })),
+    durable_objects: withCallbackBinding(source.durable_objects),
+    migrations: insertCallbackMigration(source.migrations),
+  };
+  withStrictlyPublicFetch(config);
+  return config;
+}
+
+export function renderE2eWorkersTest() {
+  const source = parse(readFileSync(sourceConfigPath, 'utf8'));
+  const rendered = buildE2eWorkersTestConfig(source);
+  mkdirSync(dirname(e2eWorkersTestTargetConfigPath), { recursive: true });
+  writeFileSync(e2eWorkersTestTargetConfigPath, `${JSON.stringify(rendered, null, 2)}\n`);
+  return e2eWorkersTestTargetConfigPath;
 }
 
 /**

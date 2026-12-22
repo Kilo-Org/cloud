@@ -1,5 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withRpcResult } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
   UTS_MANAGER_AUTH_DO_CLASS,
   doRpcAuthParam,
@@ -28,6 +29,12 @@ const MISS_CACHE_MS = 5_000;
 
 /** Seconds a manager waits before it asks again while the key object does not answer. */
 const UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+/** How long a JWKS read waits for the manager auth object before caching a failure. */
+export const MANAGER_AUTH_JWKS_DEADLINE_MS = 1_500;
+
+/** How long a login JWT signing call waits for the manager auth object before timing out. */
+export const MANAGER_AUTH_SIGN_DEADLINE_MS = 5_000;
 
 /** The isolate's last key-set read: the keys, an empty set before the first login, or a failure. */
 type HeldKeySet = { environment: string; expiresAt: number } & (
@@ -135,9 +142,10 @@ async function readKeySet(
   ctx?: SecretsExecutionContext
 ): Promise<HeldKeySet> {
   const loginsBefore = signedLogins;
+  const deadlineAt = Date.now() + MANAGER_AUTH_JWKS_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
   let result: ManagerJwksResult | { status: 'failed' };
   try {
-    const stub = getManagerAuthStub(env, config);
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_MANAGER_AUTH_DO_CLASS,
@@ -146,16 +154,18 @@ async function readKeySet(
       })
     );
     if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
-    result = await plain<ManagerJwksResult>(
-      () => stub.jwks(auth),
-      answer =>
-        answer.status === 'ok'
-          ? { status: 'ok', jwks: { keys: answer.jwks.keys.map(key => ({ ...key })) } }
-          : answer.status === 'unavailable'
-            ? { status: 'unavailable' }
-            : answer.status === 'refused'
-              ? { status: 'refused', reason: answer.reason }
-              : { status: 'misconfigured', reason: answer.reason }
+    result = await withCallScope({ deadlineAt }, () =>
+      plain<ManagerJwksResult>(
+        () => getManagerAuthStub(env, config, { retry }).jwks(auth),
+        answer =>
+          answer.status === 'ok'
+            ? { status: 'ok', jwks: { keys: answer.jwks.keys.map(key => ({ ...key })) } }
+            : answer.status === 'unavailable'
+              ? { status: 'unavailable' }
+              : answer.status === 'refused'
+                ? { status: 'refused', reason: answer.reason }
+                : { status: 'misconfigured', reason: answer.reason }
+      )
     );
   } catch (error) {
     console.error(
@@ -196,6 +206,8 @@ export async function signManagerLoginJwt(
   config: UtsConfig,
   ctx?: SecretsExecutionContext
 ): Promise<ManagerLoginJwtResult> {
+  const deadlineAt = Date.now() + MANAGER_AUTH_SIGN_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
   const auth = doRpcAuthParam(
     await mintDoRpcAuth(env, config, ctx, {
       class: UTS_MANAGER_AUTH_DO_CLASS,
@@ -205,9 +217,11 @@ export async function signManagerLoginJwt(
   );
   if (auth === 'unavailable') return { status: 'unavailable' };
   // Each call creates a fresh JWT and jti, so only the runtime's pre-delivery retries are safe.
-  const signed = await plain<ManagerLoginJwtResult>(
-    () => getManagerAuthStub(env, config).signLoginJwt(auth),
-    answer => ({ ...answer })
+  const signed = await withCallScope({ deadlineAt }, () =>
+    plain<ManagerLoginJwtResult>(
+      () => getManagerAuthStub(env, config, { retry }).signLoginJwt(auth),
+      answer => ({ ...answer })
+    )
   );
   if (signed.status === 'signed') {
     signedLogins += 1;

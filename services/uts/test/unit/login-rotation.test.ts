@@ -3,6 +3,7 @@ import type { SecretDescription, SecretWrite } from '../../src/manager/client';
 import {
   DEPLOYED_TIMING,
   developmentTiming,
+  isLoopbackHost,
   type LoginName,
   type OriginPin,
   originMatches,
@@ -22,7 +23,7 @@ import {
   type RotationStore,
   runRotation,
 } from '../../src/rotation/job';
-import type { AlterResult } from '../../src/rotation/postgres';
+import { type AlterResult, directClientConfig } from '../../src/rotation/postgres';
 import type { SeedRead } from '../../src/rotation/secrets';
 import {
   INITIAL_ROTATION,
@@ -850,8 +851,18 @@ describe('the pinned origins', () => {
     const target = { host: 'db.example.test', port: 5432, database: 'postgres' };
     expect(originMatches(PINNED, target)).toBe(true);
     expect(originMatches(PINNED, { ...target, port: 6543 })).toBe(false);
-    expect(originMatches({ kind: 'loopback' }, { ...target, host: '127.0.0.1' })).toBe(true);
-    expect(originMatches({ kind: 'loopback' }, target)).toBe(false);
+    for (const host of ['127.0.0.1', 'localhost']) {
+      expect(isLoopbackHost(host)).toBe(true);
+      expect(originMatches({ kind: 'loopback' }, { ...target, host })).toBe(true);
+      expect(directClientConfig({ ...target, host }, 'login').ssl).toBe(false);
+    }
+    for (const host of ['db.example.test', 'localhost.example.test', '192.0.2.1', '::1', '']) {
+      expect(isLoopbackHost(host)).toBe(false);
+      expect(originMatches({ kind: 'loopback' }, { ...target, host })).toBe(false);
+      expect(directClientConfig({ ...target, host }, 'login').ssl).toEqual({
+        rejectUnauthorized: true,
+      });
+    }
   });
 });
 

@@ -24,7 +24,7 @@ import {
   FolderPlus,
   Layers,
 } from 'lucide-react';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import {
@@ -32,6 +32,7 @@ import {
   SessionStatusIndicator,
 } from '@/components/shared/SessionStatusIndicator';
 import { usePathname, useRouter } from 'next/navigation';
+import { isLatestRunFailureStatus } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from './types';
 import {
   getRunningSessionSortTime,
@@ -75,6 +76,7 @@ import { WorkspaceFolderSection } from './WorkspaceFolderSection';
 import { WorkspaceFolderDialog } from './WorkspaceFolderDialog';
 import { SidebarListSkeleton } from './SidebarListSkeleton';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 import { getMostUrgentStackStatus } from './workspace-stacks';
 import {
   WorkspaceStackGroup,
@@ -167,7 +169,7 @@ function sidebarWorkspaceRow(
     status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
     hasPendingQuestion: activity.status === 'question' || activity.status === 'permission',
-    lastTurnFailed: activity.status === 'failed' || activity.status === 'system_interrupted',
+    lastTurnFailed: isLatestRunFailureStatus(activity.status),
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
 }
@@ -1088,11 +1090,13 @@ export function ChatSidebar({
 
   const basePath = organizationId ? `/organizations/${organizationId}/cloud` : '/cloud';
   const chatPath = `${basePath}/chat`;
+  const isRepositoryProviderOnboardingActive = useAtomValue(repositoryProviderOnboardingActiveAtom);
 
   const handleNewSession = useCallback(() => {
+    if (isRepositoryProviderOnboardingActive) return;
     router.push(basePath);
     onMobileSheetOpenChange?.(false);
-  }, [router, basePath, onMobileSheetOpenChange]);
+  }, [isRepositoryProviderOnboardingActive, router, basePath, onMobileSheetOpenChange]);
 
   const setStackedWorkspaceTarget = useSetAtom(stackedWorkspaceTargetAtom);
   const handleNewStackedWorkspace = useCallback(
@@ -1164,6 +1168,19 @@ export function ChatSidebar({
     () => new Set(activeSessions.map(session => session.id)),
     [activeSessions]
   );
+  const interruptibleSessionIds = useMemo(() => {
+    const scopeOrganizationId = organizationId ?? null;
+    return new Set(
+      activeSessions
+        .filter(
+          session =>
+            Boolean(session.scopedRosterFence) &&
+            session.scopedRosterWorktreeId !== undefined &&
+            session.organizationId === scopeOrganizationId
+        )
+        .map(session => session.id)
+    );
+  }, [activeSessions, organizationId]);
   const activeSessionStatuses = useMemo(
     () => new Map(activeSessions.map(session => [session.id, session.status])),
     [activeSessions]
@@ -1635,7 +1652,7 @@ export function ChatSidebar({
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
           onInterruptSession={
-            activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined
+            interruptibleSessionIds.has(session.sessionId) ? onInterruptSession : undefined
           }
           isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
@@ -1664,6 +1681,7 @@ export function ChatSidebar({
     },
     [
       activeSessionIds,
+      interruptibleSessionIds,
       canEditFolders,
       clearDrag,
       currentSessionId,
@@ -1690,15 +1708,37 @@ export function ChatSidebar({
       <div className={cn('flex items-center gap-2 border-b px-3 py-2.5', isInSheet && 'pt-14')}>
         <Tooltip>
           <TooltipTrigger asChild>
-            <button
-              onClick={handleNewSession}
-              className="hover:bg-accent rounded-md p-1.5 transition-colors"
-              aria-label="New session"
-            >
-              <SquarePen className="text-muted-foreground h-4 w-4" />
-            </button>
+            {isRepositoryProviderOnboardingActive ? (
+              <span
+                tabIndex={0}
+                className="focus-visible:ring-ring inline-flex rounded-md focus-visible:ring-2 focus-visible:outline-none"
+              >
+                <button
+                  type="button"
+                  onClick={handleNewSession}
+                  disabled
+                  className="text-muted-foreground cursor-not-allowed rounded-md p-1.5 opacity-50 transition-colors"
+                  aria-label="New session"
+                >
+                  <SquarePen className="h-4 w-4" />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleNewSession}
+                className="hover:bg-accent rounded-md p-1.5 transition-colors"
+                aria-label="New session"
+              >
+                <SquarePen className="text-muted-foreground h-4 w-4" />
+              </button>
+            )}
           </TooltipTrigger>
-          <TooltipContent side="bottom">New session</TooltipContent>
+          <TooltipContent side="bottom">
+            {isRepositoryProviderOnboardingActive
+              ? 'Connect a repository provider to start a new session'
+              : 'New session'}
+          </TooltipContent>
         </Tooltip>
         {workspaceFolders && (
           <Tooltip>
@@ -1996,7 +2036,7 @@ export function ChatSidebar({
                       >
                         {activeS.title}
                       </span>
-                      {onInterruptSession && (
+                      {onInterruptSession && interruptibleSessionIds.has(activeS.id) && (
                         <button
                           type="button"
                           className="text-muted-foreground hover:text-foreground shrink-0"

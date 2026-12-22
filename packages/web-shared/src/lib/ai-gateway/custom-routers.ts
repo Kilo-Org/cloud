@@ -34,7 +34,7 @@ export function toCustomRouterDefinition(row: AutoRoutingCustomRouter): CustomRo
 
 export async function listCustomRouters(
   owners: CustomRouterOwner[],
-  fromDb: typeof db = readDb
+  fromDb: typeof db | DrizzleTransaction = readDb
 ): Promise<CustomRouterDefinition[]> {
   if (owners.length === 0) return [];
   const rows = await fromDb

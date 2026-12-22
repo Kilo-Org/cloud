@@ -25,6 +25,35 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+/**
+ * The canonical HTTP status to tRPC error-code mapping shared by the Cloud
+ * Agent Worker and the web client.
+ */
+export const CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE = {
+  400: 'BAD_REQUEST',
+  401: 'UNAUTHORIZED',
+  402: 'PAYMENT_REQUIRED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  405: 'METHOD_NOT_SUPPORTED',
+  408: 'TIMEOUT',
+  409: 'CONFLICT',
+  412: 'PRECONDITION_FAILED',
+  413: 'PAYLOAD_TOO_LARGE',
+  415: 'UNSUPPORTED_MEDIA_TYPE',
+  422: 'UNPROCESSABLE_CONTENT',
+  429: 'TOO_MANY_REQUESTS',
+  499: 'CLIENT_CLOSED_REQUEST',
+  500: 'INTERNAL_SERVER_ERROR',
+  501: 'NOT_IMPLEMENTED',
+  502: 'BAD_GATEWAY',
+  503: 'SERVICE_UNAVAILABLE',
+  504: 'GATEWAY_TIMEOUT',
+} as const;
+
+export type CloudAgentTrpcErrorCode =
+  (typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE)[keyof typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE];
+
 export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
@@ -60,6 +89,24 @@ export function isRetryableSessionAuthorizationUnavailable(
  * worker failure keeps its report.
  */
 export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
+/**
+ * Canonical wrapper control-plane failure messages. The worker emits these,
+ * and the terminal retry classifiers across web, mobile, and shared code read
+ * them from this one list so a reconnectable wrapper failure is never
+ * mistaken for a permanent terminal error.
+ */
+export const WRAPPER_NOT_CONNECTED = 'Wrapper is not connected';
+export const WRAPPER_WRITE_FAILED = 'Wrapper socket write failed';
+export const WRAPPER_DISCONNECTED = 'Wrapper disconnected';
+export const WRAPPER_REQUEST_TIMED_OUT = 'Wrapper request timed out';
+
+export const RETRYABLE_WRAPPER_MESSAGES = [
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_WRITE_FAILED,
+  WRAPPER_DISCONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
+] as const;
 
 /**
  * The Worker's client error code for a management call whose target is the

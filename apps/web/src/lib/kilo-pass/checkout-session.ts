@@ -44,6 +44,12 @@ const PRODUCT_METADATA_KEYS = [
 ] as const;
 
 const ACTIVE_SUBSCRIPTION_MESSAGE = 'You already have an active Kilo Pass subscription.';
+const UNPAID_INVOICE_SUBSCRIPTION_MESSAGE =
+  'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.';
+const UNPAID_INCOMPLETE_SUBSCRIPTION_MESSAGE =
+  'Your existing Kilo Pass subscription has an unpaid invoice. Finish payment in Stripe before starting a new subscription.';
+const CHECKOUT_ELIGIBILITY_UNVERIFIED_MESSAGE =
+  'Unable to verify your existing Kilo Pass subscriptions. Please try again.';
 // The tRPC route that serves checkout sets maxDuration = 800, so the lock must outlive it:
 // a run killed without releasing the lock frees it when the TTL ends.
 const CHECKOUT_LOCK_TTL_MS = 900_000;
@@ -217,9 +223,15 @@ async function assertNoActiveSubscription(
   if (existing && !isStripeSubscriptionEnded(existing.status)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: ACTIVE_SUBSCRIPTION_MESSAGE,
+      message: subscriptionGuardMessage(existing.status),
     });
   }
+}
+
+function subscriptionGuardMessage(status: string): string {
+  if (status === 'incomplete') return UNPAID_INCOMPLETE_SUBSCRIPTION_MESSAGE;
+  if (status === 'past_due') return UNPAID_INVOICE_SUBSCRIPTION_MESSAGE;
+  return ACTIVE_SUBSCRIPTION_MESSAGE;
 }
 
 function isStripeCheckoutSessionClosedError(error: unknown): boolean {
@@ -255,8 +267,17 @@ function isActiveSubscriptionError(error: unknown): boolean {
   return (
     error instanceof TRPCError &&
     error.code === 'BAD_REQUEST' &&
-    error.message === ACTIVE_SUBSCRIPTION_MESSAGE
+    (error.message === ACTIVE_SUBSCRIPTION_MESSAGE ||
+      error.message === UNPAID_INVOICE_SUBSCRIPTION_MESSAGE ||
+      error.message === UNPAID_INCOMPLETE_SUBSCRIPTION_MESSAGE)
   );
+}
+
+function checkoutEligibilityUnverifiedError(): TRPCError {
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message: CHECKOUT_ELIGIBILITY_UNVERIFIED_MESSAGE,
+  });
 }
 
 async function createOrReuseKiloPassCheckoutSessionLocked(
@@ -279,6 +300,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
     PRODUCT_METADATA_KEYS.every(key => session.metadata?.[key] === params.metadata[key]);
   let checkoutCursor: string | undefined;
   let checkoutPageCount = 0;
+  let reusableSession: Stripe.Checkout.Session | undefined;
   do {
     const openSessions = await stripe.checkout.sessions.list(
       {
@@ -291,19 +313,25 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
     );
     checkoutPageCount++;
     for (const session of openSessions.data.filter(isUserKiloPassSession)) {
-      if (matchesRequestedProduct(session) && typeof session.url === 'string') {
-        return commitSession(session);
+      if (!reusableSession && matchesRequestedProduct(session) && typeof session.url === 'string') {
+        reusableSession = session;
+        continue;
       }
       await expireCheckoutSession(stripe, session.id);
     }
-    checkoutCursor =
-      openSessions.has_more && checkoutPageCount < MAX_STRIPE_PAGES
-        ? openSessions.data.at(-1)?.id
-        : undefined;
+    if (!openSessions.has_more) {
+      checkoutCursor = undefined;
+    } else {
+      const lastSessionId = openSessions.data.at(-1)?.id;
+      if (checkoutPageCount >= MAX_STRIPE_PAGES || !lastSessionId) {
+        throw checkoutEligibilityUnverifiedError();
+      }
+      checkoutCursor = lastSessionId;
+    }
   } while (checkoutCursor);
 
   let subscriptionCursor: string | undefined;
-  let hasLiveStripeSubscription = false;
+  let liveStripeSubscriptionStatus: Stripe.Subscription.Status | null = null;
   let subscriptionPageCount = 0;
   do {
     const subscriptions = await stripe.subscriptions.list(
@@ -316,25 +344,36 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
       { timeout: STRIPE_CHECKOUT_TIMEOUT_MS }
     );
     subscriptionPageCount++;
-    hasLiveStripeSubscription = subscriptions.data.some(
+    const liveSubscription = subscriptions.data.find(
       subscription =>
         subscription.metadata.type === 'kilo-pass' &&
         subscription.metadata.kiloUserId === params.userId &&
         !isStripeSubscriptionEnded(subscription.status)
     );
-    subscriptionCursor =
-      !hasLiveStripeSubscription &&
-      subscriptions.has_more &&
-      subscriptionPageCount < MAX_STRIPE_PAGES
-        ? subscriptions.data.at(-1)?.id
-        : undefined;
+    liveStripeSubscriptionStatus = liveSubscription?.status ?? null;
+    if (liveStripeSubscriptionStatus || !subscriptions.has_more) {
+      subscriptionCursor = undefined;
+    } else {
+      const lastSubscriptionId = subscriptions.data.at(-1)?.id;
+      if (subscriptionPageCount >= MAX_STRIPE_PAGES || !lastSubscriptionId) {
+        throw checkoutEligibilityUnverifiedError();
+      }
+      subscriptionCursor = lastSubscriptionId;
+    }
   } while (subscriptionCursor);
 
-  if (hasLiveStripeSubscription) {
+  if (liveStripeSubscriptionStatus) {
+    if (reusableSession) {
+      await expireCheckoutSession(stripe, reusableSession.id).catch(() => undefined);
+    }
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: ACTIVE_SUBSCRIPTION_MESSAGE,
+      message: subscriptionGuardMessage(liveStripeSubscriptionStatus),
     });
+  }
+
+  if (reusableSession) {
+    return commitSession(reusableSession);
   }
 
   const session = await params.createSession();

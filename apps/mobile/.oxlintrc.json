@@ -449,6 +449,7 @@
         "src/lib/chat/chat-fixture.test.ts",
         "src/lib/chat/store.test.ts",
         "src/lib/auth/uts-procedure-coverage.test.ts",
+        "src/lib/ssh/store.test.ts",
         "src/lib/expo-router-linking.mounted.test.tsx",
         "src/test/renderer.mounted.test.tsx"
       ],
@@ -555,6 +556,21 @@
       "files": ["src/lib/auth/logout-cleanup.ts"],
       "rules": {
         "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The kilo-ssh Expo module files mirror the native module and view names
+      // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
+      // Expo module layout the native side and the generated bindings use.
+      "files": [
+        "modules/kilo-ssh/src/ReactNativeSsh.types.ts",
+        "modules/kilo-ssh/src/ReactNativeSshModule.ts",
+        "modules/kilo-ssh/src/terminal/ReactNativeSshTerminalModule.ts",
+        "modules/kilo-ssh/src/terminal/TerminalView.tsx",
+        "modules/kilo-ssh/src/terminal/feedSource.ts"
+      ],
+      "rules": {
+        "unicorn/filename-case": "off"
       }
     }
   ]

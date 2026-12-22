@@ -10,6 +10,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organizat
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { matchesFactorySandbox, verifyFactoryGrant } from './factory-workflow.js';
@@ -102,6 +103,39 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
     logRefusal('cloud_agent_sandbox_v1_admission_refused', { reason: 'account_blocked' });
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
+}
+
+type LiveIdentityAdmission = { ok: true } | { ok: false; reason: string; retryable: boolean };
+
+/**
+ * The shared live identity gate: a blocked account or a revoked organization member
+ * cannot keep launching or renewing compute. A lookup outage is retryable, not a denial.
+ */
+async function assertOrganizationAccess(
+  env: Env,
+  principal: V1Principal
+): Promise<LiveIdentityAdmission> {
+  try {
+    await assertAccountHealthy(env, principal.userId);
+  } catch (error) {
+    if (error instanceof V1Failure) {
+      return { ok: false, reason: error.code, retryable: error.status === 503 };
+    }
+    throw error;
+  }
+  if (principal.orgId !== null) {
+    let member: boolean;
+    try {
+      member = await hasEffectiveOrganizationAccess(getPgDb(env), {
+        kiloUserId: principal.userId,
+        organizationId: principal.orgId,
+      });
+    } catch {
+      return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
+    }
+    if (!member) return { ok: false, reason: 'organization_access_revoked', retryable: false };
+  }
+  return { ok: true };
 }
 
 /** The billing service a managed containers allocation is metered under. */
@@ -585,18 +619,11 @@ export async function admitWorkspaceCompute(input: {
         return { ok: false, reason: 'workflow_not_authorized' };
       }
     }
-    await assertAccountHealthy(input.env, input.owner.userId);
-    if (principal.orgId !== null) {
-      let member: boolean;
-      try {
-        member = await hasEffectiveOrganizationAccess(getPgDb(input.env), {
-          kiloUserId: principal.userId,
-          organizationId: principal.orgId,
-        });
-      } catch {
-        return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
-      }
-      if (!member) return { ok: false, reason: 'organization_access_revoked' };
+    const identity = await assertOrganizationAccess(input.env, principal);
+    if (!identity.ok) {
+      return identity.retryable
+        ? { ok: false, reason: identity.reason, retryable: true }
+        : { ok: false, reason: identity.reason };
     }
     const recordedAdmission = input.loadRecordedAdmission
       ? await input.loadRecordedAdmission()
@@ -664,7 +691,7 @@ async function checkWorkspacePlacement(
 }
 
 /**
- * The $1 minimum balance check on billable chat turns and builds. The token is the
+ * The minimum balance check on billable chat turns and builds. The token is the
  * Worker-internal credential the request already derived; it never leaves the Worker.
  */
 export async function assertBillableBalance(
@@ -679,7 +706,7 @@ export async function assertBillableBalance(
     hasOrganization: orgId !== null,
   });
   if (result.status === 402) {
-    throw new V1Failure(402, 'insufficient_credits', 'Insufficient credits: $1 minimum required');
+    throw new V1Failure(402, 'insufficient_credits', CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE);
   }
   throw new V1Failure(503, 'balance_unavailable', 'The account balance is unavailable', {
     retryable: true,
@@ -760,6 +787,8 @@ export async function admitLiveEnvironmentBuildTarget(
   if (target.provider === 'vercel') {
     return { ok: false, reason: 'provider_retired', retryable: false };
   }
+  const identity = await assertOrganizationAccess(env, principal);
+  if (!identity.ok) return identity;
   // A launched build reused its recorded admission; keep the live BYOC check for BYOC targets.
   if (options?.recordedAdmission === true && target.provider === 'cloudflare-containers') {
     return { ok: true };

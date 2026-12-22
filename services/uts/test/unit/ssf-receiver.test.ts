@@ -3,14 +3,15 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import {
   clearOidcJwksCache,
-  fetchIssuerJwks,
+  fetchIssuerJwksWithStatus,
   type JwksDocument,
 } from '../../src/oidc-exchange/ssrf-jwks';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { type SsfTransmitter, ssfTransmitters } from '../../src/ssf/config';
 import {
+  SSF_RECEIVER_METADATA_PATH,
   handleSsfEvents,
-  ssfConfiguration,
+  ssfReceiverMetadata,
   type SsfDeps,
   type SubjectLookup,
 } from '../../src/ssf/receiver';
@@ -19,6 +20,12 @@ import {
   CAEP_CREDENTIAL_CHANGE,
   CAEP_DEVICE_COMPLIANCE_CHANGE,
   CAEP_SESSION_REVOKED,
+  CAEP_TOKEN_CLAIMS_CHANGE,
+  RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+  RISC_ACCOUNT_DISABLED,
+  RISC_ACCOUNT_PURGED,
+  RISC_IDENTIFIER_CHANGED,
+  RISC_SESSIONS_REVOKED,
   SSF_VERIFICATION,
 } from '../../src/ssf/set';
 import type { OperationInput, OperationRow } from '../../src/subjects/store';
@@ -41,7 +48,7 @@ beforeAll(async () => {
 
 async function signSet(
   claims: JWTPayload = {},
-  header: { typ?: string; key?: CryptoKey } = {}
+  header: { typ?: string; key?: CryptoKey; kid?: string } = {}
 ): Promise<string> {
   return new SignJWT({
     iss: ISSUER,
@@ -52,7 +59,11 @@ async function signSet(
     events: { [CAEP_SESSION_REVOKED]: { event_timestamp: NOW - 20 } },
     ...claims,
   })
-    .setProtectedHeader({ alg: 'ES256', kid: 'k1', typ: header.typ ?? 'secevent+jwt' })
+    .setProtectedHeader({
+      alg: 'ES256',
+      kid: header.kid ?? 'k1',
+      typ: header.typ ?? 'secevent+jwt',
+    })
     .sign(header.key ?? signingKey);
 }
 
@@ -88,6 +99,7 @@ function harness(
     noStore?: true;
     transmitter?: SsfTransmitter;
     storeFailure?: 'retryable' | 'permanent';
+    jwksFresh?: (forceRefresh: boolean) => boolean;
   } = {}
 ) {
   const lookups: SubjectLookup[] = [];
@@ -101,7 +113,11 @@ function harness(
     transmitters: [options.transmitter ?? { issuer: ISSUER, provider: 'google' }],
     jwks: async (_issuer, forceRefresh) => {
       jwksRefreshes.push(forceRefresh);
-      return jwks;
+      return {
+        jwks,
+        issuer: ISSUER,
+        refreshed: options.jwksFresh ? options.jwksFresh(forceRefresh) : true,
+      };
     },
     store: options.noStore
       ? null
@@ -222,39 +238,48 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
   });
 
   it('acts on credential, assurance and compliance changes only when they lower trust', async () => {
-    const cases: [string, Record<string, unknown>, boolean][] = [
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'update' }, true],
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'fido2-roaming', change_type: 'revoke' }, true],
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'create' }, false],
+    const sessions = ['end-browser-sessions', 'end-device-sessions'];
+    const cases: [string, Record<string, unknown>, string[]][] = [
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'update' }, ['revoke']],
+      [
+        CAEP_CREDENTIAL_CHANGE,
+        { credential_type: 'fido2-roaming', change_type: 'revoke' },
+        ['revoke'],
+      ],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'delete' }, ['revoke']],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'create' }, []],
       [
         CAEP_ASSURANCE_LEVEL_CHANGE,
         { namespace: 'NIST-AAL', current_level: 'nist-aal1', change_direction: 'decrease' },
-        true,
+        sessions,
       ],
       [
         CAEP_ASSURANCE_LEVEL_CHANGE,
         { namespace: 'NIST-AAL', current_level: 'nist-aal2', change_direction: 'increase' },
-        false,
+        [],
       ],
       [
         CAEP_DEVICE_COMPLIANCE_CHANGE,
         { previous_status: 'compliant', current_status: 'not-compliant' },
-        true,
+        sessions,
       ],
       [
         CAEP_DEVICE_COMPLIANCE_CHANGE,
         { previous_status: 'not-compliant', current_status: 'compliant' },
-        false,
+        [],
       ],
     ];
-    for (const [type, payload, ends] of cases) {
+    for (const [type, payload, operations] of cases) {
       const h = harness();
       const response = await handleSsfEvents(
         post(await signSet({ events: { [type]: payload } })),
         h.deps
       );
       expect(response.status, `${type} ${JSON.stringify(payload)}`).toBe(202);
-      expect(h.applied.length, `${type} ${JSON.stringify(payload)}`).toBe(ends ? 2 : 0);
+      expect(
+        h.applied.map(input => input.operation),
+        `${type} ${JSON.stringify(payload)}`
+      ).toEqual(operations);
     }
   });
 
@@ -281,7 +306,7 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
   it('accepts and ignores an event type it does not act on', async () => {
     const h = harness();
     const token = await signSet({
-      events: { 'https://schemas.openid.net/secevent/caep/event-type/token-claims-change': {} },
+      events: { 'https://schemas.openid.net/secevent/risc/event-type/account-enabled': {} },
     });
     expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
     expect(h.applied).toEqual([]);
@@ -327,7 +352,7 @@ describe('SSF push receiver: RFC 8935 errors for invalid SETs', () => {
   });
 
   it('refuses a SET signed by another key after one key-set refresh', async () => {
-    const h = harness();
+    const h = harness({ jwksFresh: forceRefresh => forceRefresh });
     const token = await signSet({}, { key: strangerKey });
     expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
       err: 'invalid_key',
@@ -502,24 +527,352 @@ describe('SSF transmitter configuration and discovery', () => {
           : jwks
       );
     }) as typeof fetch;
-    const fetched = await fetchIssuerJwks(`${ISSUER}/tenant`, {
+    const fetched = await fetchIssuerJwksWithStatus(`${ISSUER}/tenant`, {
       fetcher,
       metadata: 'ssf-configuration',
     });
-    expect(fetched.keys).toHaveLength(1);
+    expect(fetched.jwks.keys).toHaveLength(1);
     expect(urls).toEqual([
       `${ISSUER}/.well-known/ssf-configuration/tenant`,
       `${ISSUER}/tenant/jwks`,
     ]);
   });
 
-  it('publishes the push endpoint and the supported events', () => {
-    expect(ssfConfiguration(AUDIENCE)).toMatchObject({
+  it('routes account-level RISC and CAEP events to full revocation and session events to session-ending', async () => {
+    const sessions = ['end-browser-sessions', 'end-device-sessions'];
+    for (const [eventType, payload, operations] of [
+      [CAEP_TOKEN_CLAIMS_CHANGE, { claims: { role: 'member' } }, sessions],
+      [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }, ['revoke']],
+      [RISC_ACCOUNT_PURGED, {}, ['revoke']],
+      [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}, ['revoke']],
+      [RISC_SESSIONS_REVOKED, {}, sessions],
+      [RISC_IDENTIFIER_CHANGED, { 'new-value': 'new@example.com' }, ['revoke']],
+    ] as const) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: { format: 'opaque', id: 'ext-1' },
+        events: { [eventType]: payload },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(res.status).toBe(202);
+      expect(h.applied.map(op => op.operation)).toEqual(operations);
+      for (const input of h.applied) {
+        expect(input).toMatchObject({
+          workload: 'ssf',
+          reason: 'ssf_signal',
+          sourceVersion: 0,
+        });
+      }
+    }
+
+    // Empty claims object on token-claims-change is rejected as 400 invalid_request.
+    const badClaims = harness({ accounts: ['acc-risc'] });
+    const badClaimsToken = await signSet({
+      sub_id: { format: 'opaque', id: 'ext-1' },
+      events: { [CAEP_TOKEN_CLAIMS_CHANGE]: { claims: {} } },
+    });
+    const badClaimsRes = await handleSsfEvents(post(badClaimsToken), badClaims.deps);
+    expect(badClaimsRes.status).toBe(400);
+    expect(await badClaimsRes.json()).toMatchObject({ err: 'invalid_request' });
+    expect(badClaims.applied).toHaveLength(0);
+
+    // Malformed RISC payload (non-string reason) is rejected as 400 invalid_request.
+    const badRisc = harness({ accounts: ['acc-risc'] });
+    const badRiscToken = await signSet({
+      sub_id: { format: 'opaque', id: 'ext-1' },
+      events: { [RISC_ACCOUNT_DISABLED]: { reason: 123 } },
+    });
+    const badRiscRes = await handleSsfEvents(post(badRiscToken), badRisc.deps);
+    expect(badRiscRes.status).toBe(400);
+    expect(await badRiscRes.json()).toMatchObject({ err: 'invalid_request' });
+    expect(badRisc.applied).toHaveLength(0);
+
+    // RISC 1.0 §2.5 phone_number subjects (top-level or complex.user) on identifier-changed are ignored (202).
+    for (const subId of [
+      { format: 'phone_number', phone_number: '+12065550100' },
+      { format: 'complex', user: { format: 'phone_number', phone_number: '+12065550100' } },
+    ]) {
+      const phone = harness({ accounts: ['acc-risc'] });
+      const phoneToken = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': '+12065550199' } },
+      });
+      const phoneRes = await handleSsfEvents(post(phoneToken), phone.deps);
+      expect(phoneRes.status).toBe(202);
+      expect(phone.applied).toHaveLength(0);
+    }
+  });
+
+  it('publishes receiver metadata at /ssf/receiver (not transmitter /.well-known/ssf-configuration) with CAEP + RISC events', () => {
+    expect(SSF_RECEIVER_METADATA_PATH).toBe('/ssf/receiver');
+    const meta = ssfReceiverMetadata(AUDIENCE);
+    expect(meta).toMatchObject({
       spec_version: '1_0',
-      issuer: AUDIENCE,
+      audience: AUDIENCE,
       delivery_methods_supported: ['urn:ietf:rfc:8935'],
       delivery: { method: 'urn:ietf:rfc:8935', endpoint_url: `${AUDIENCE}/ssf/events` },
-      events_supported: expect.arrayContaining([CAEP_SESSION_REVOKED, SSF_VERIFICATION]),
+      events_supported: expect.arrayContaining([
+        CAEP_SESSION_REVOKED,
+        CAEP_TOKEN_CLAIMS_CHANGE,
+        RISC_ACCOUNT_DISABLED,
+        RISC_ACCOUNT_PURGED,
+        RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+        RISC_IDENTIFIER_CHANGED,
+        SSF_VERIFICATION,
+      ]),
     });
+    expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
+    expect('issuer' in meta).toBe(false);
+  });
+});
+
+describe('SSF push receiver: transient JWKS failures and refresh cooldown', () => {
+  afterEach(() => clearOidcJwksCache());
+
+  it('answers 503 for rotated-key SETs during a 502 and refresh cooldown, then accepts them once cooldown expires', async () => {
+    clearOidcJwksCache();
+    const initialPair = await generateKeyPair('ES256', { extractable: true });
+    const rotatedPair = await generateKeyPair('ES256', { extractable: true });
+    const initialJwk = await exportJWK(initialPair.publicKey);
+    const rotatedJwk = await exportJWK(rotatedPair.publicKey);
+    const initialJwks: JwksDocument = {
+      keys: [
+        {
+          kty: 'EC',
+          crv: initialJwk.crv,
+          x: initialJwk.x,
+          y: initialJwk.y,
+          kid: 'k1',
+          alg: 'ES256',
+        },
+      ],
+    };
+    const rotatedJwks: JwksDocument = {
+      keys: [
+        ...initialJwks.keys,
+        {
+          kty: 'EC',
+          crv: rotatedJwk.crv,
+          x: rotatedJwk.x,
+          y: rotatedJwk.y,
+          kid: 'k2',
+          alg: 'ES256',
+        },
+      ],
+    };
+    let nowMs = NOW * 1000;
+    let jwksStatus = 200;
+    let servedJwks = initialJwks;
+    const fetched: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      fetched.push(url);
+      if (url === `${ISSUER}/.well-known/ssf-configuration`) {
+        return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}/jwks` });
+      }
+      if (url === `${ISSUER}/jwks`) {
+        if (jwksStatus !== 200) {
+          return new Response('upstream error', { status: jwksStatus });
+        }
+        return Response.json(servedJwks);
+      }
+      throw new Error(`unexpected local fault stub URL: ${url}`);
+    }) as typeof fetch;
+
+    const seeded = await fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      now: () => nowMs,
+      metadata: 'ssf-configuration',
+    });
+    expect(seeded.refreshed).toBe(true);
+
+    const h = harness();
+    const deps: SsfDeps = {
+      ...h.deps,
+      jwks: (issuer, forceRefresh) =>
+        fetchIssuerJwksWithStatus(issuer, {
+          fetcher,
+          now: () => nowMs,
+          forceRefresh,
+          metadata: 'ssf-configuration',
+        }),
+      nowSeconds: () => NOW,
+    };
+    const rotatedToken = await signSet(
+      {
+        jti: 'rotated-set-1',
+        events: {
+          [CAEP_CREDENTIAL_CHANGE]: { credential_type: 'password', change_type: 'revoke' },
+        },
+      },
+      { key: rotatedPair.privateKey, kid: 'k2' }
+    );
+
+    // A transient 502 during the forced refresh is retryable, never a permanent 400.
+    jwksStatus = 502;
+    const during502 = await handleSsfEvents(post(rotatedToken), deps);
+    expect(during502.status).toBe(503);
+    expect(during502.headers.get('Retry-After')).toBe('2');
+    expect(await during502.json()).toMatchObject({ err: 'temporarily_unavailable' });
+
+    // The upstream recovers, but the 30s forced-refresh cooldown suppresses the refresh.
+    jwksStatus = 200;
+    servedJwks = rotatedJwks;
+    nowMs += 1_000;
+    const fetchesBeforeCooldown = fetched.length;
+    const duringCooldown = await handleSsfEvents(post(rotatedToken), deps);
+    expect(duringCooldown.status).toBe(503);
+    expect(duringCooldown.headers.get('Retry-After')).toBe('2');
+    expect(fetched).toHaveLength(fetchesBeforeCooldown);
+    expect(h.applied).toEqual([]);
+
+    // Once the cooldown expires, a fresh network fetch verifies the rotated key and applies it.
+    nowMs += 30_000;
+    const recovered = await handleSsfEvents(post(rotatedToken), deps);
+    expect(recovered.status).toBe(202);
+    expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
+    expect(h.published.flat()).toHaveLength(1);
+
+    // None of the 503 answers spent the writer's refusal-window quota.
+    const untrusted = await signSet({ iss: 'https://attacker.example.com' });
+    for (let refused = 0; refused < 30; refused += 1) {
+      expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(400);
+    }
+    expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(429);
+  });
+
+  it('does not force a redundant JWKS refresh when the initial load was already fresh', async () => {
+    const h = harness();
+    const token = await signSet({}, { key: strangerKey });
+    expect(await errorOf(await handleSsfEvents(post(token), h.deps))).toMatchObject({
+      err: 'invalid_key',
+    });
+    expect(h.jwksRefreshes).toEqual([false]);
+    expect(h.applied).toEqual([]);
+  });
+});
+
+describe('SSF push receiver: RISC identifier-changed phone_number carve-out boundaries', () => {
+  const phoneSubjects = [
+    { format: 'phone_number', phone_number: '+12065550100' },
+    { format: 'complex', user: { format: 'phone_number', phone_number: '+12065550100' } },
+  ];
+
+  it('rejects missing or unsupported subjects on identifier-changed with no store work', async () => {
+    for (const subId of [
+      undefined,
+      { format: 'did', did: 'did:example:123' },
+      { format: 'aliases', identifiers: ['acct-1'] },
+      { format: 'complex', user: { format: 'did', did: 'did:example:123' } },
+    ]) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': 'new@example.com' } },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+      expect(h.lookups).toHaveLength(0);
+      expect(h.applied).toHaveLength(0);
+    }
+  });
+
+  it('rejects malformed identifier-changed payloads even with phone_number subjects', async () => {
+    for (const subId of phoneSubjects) {
+      for (const payload of [{ 'new-value': '' }, { 'new-value': 123 }]) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects malformed identifier-changed payloads on revocable subjects with no store side effects', async () => {
+    const revocableSubjects = [
+      { format: 'opaque', id: 'ext-1' },
+      { format: 'email', email: 'user@example.com' },
+      { format: 'iss_sub', iss: ISSUER, sub: 'google-sub-1' },
+    ];
+    const malformedPayloads = [
+      { 'new-value': '' },
+      { 'new-value': 123 },
+      { 'new-value': null },
+      { 'new-value': 'a'.repeat(321) },
+    ];
+    for (const subId of revocableSubjects) {
+      for (const payload of malformedPayloads) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+        expect(h.published).toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects over-length identifier-changed payloads on phone_number subjects instead of ignoring them', async () => {
+    for (const subId of phoneSubjects) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': 'a'.repeat(321) } },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+      expect(h.lookups).toHaveLength(0);
+      expect(h.applied).toHaveLength(0);
+      expect(h.published).toHaveLength(0);
+    }
+  });
+
+  it('accepts valid identifier-changed boundary payloads on revocable subjects and revokes', async () => {
+    const revocableSubjects = [
+      { format: 'opaque', id: 'ext-1' },
+      { format: 'email', email: 'user@example.com' },
+      { format: 'iss_sub', iss: ISSUER, sub: 'google-sub-1' },
+    ];
+    const validPayloads = [{}, { 'new-value': 'a'.repeat(320) }];
+    for (const subId of revocableSubjects) {
+      for (const payload of validPayloads) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(res.status).toBe(202);
+        expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
+        expect(h.published.flat()).not.toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects phone_number subjects on other RISC events instead of ignoring them', async () => {
+    for (const subId of phoneSubjects) {
+      for (const [eventType, payload] of [
+        [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }],
+        [RISC_ACCOUNT_PURGED, {}],
+        [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}],
+        [RISC_SESSIONS_REVOKED, {}],
+      ] as const) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({ sub_id: subId, events: { [eventType]: payload } });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+      }
+    }
   });
 });

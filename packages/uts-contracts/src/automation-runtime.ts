@@ -1,7 +1,11 @@
 import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { webhookBotUserId } from './bot-identities';
 import {
   BotRuntimeSessionIdSchema,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UtsReviewAttemptTargetSchema,
   UtsWorkGrantTargetSchema,
 } from './work-grants';
@@ -16,9 +20,9 @@ const targetSlug = /^[A-Za-z0-9_-]+$/;
 const findingAttempt = /^finding:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9a-f]{64}$/;
 const subject = z.string().min(1).max(255);
 const scope = z.enum([
-  'cloud-agent-next:security-analysis.control',
-  'cloud-agent-next:review-session.start',
-  'cloud-agent-next:review-session.resume',
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
   'cloud-agent-next:webhook.personal.execute',
   'cloud-agent-next:webhook.creator.execute',
   'cloud-agent-next:webhook.org-bot.execute',
@@ -29,14 +33,14 @@ const webhookBinding = binding.extend({ requestId: z.uuid(), target: UtsWorkGran
 export const AutomationRuntimeSourceSchema = z
   .discriminatedUnion('scope', [
     binding.extend({
-      scope: z.literal(scope.enum['cloud-agent-next:security-analysis.control']),
+      scope: z.literal(scope.enum[UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]),
       rootGrantId: z.uuid(),
       target: z.string().regex(findingAttempt),
     }),
     binding.extend({
       scope: z.enum([
-        scope.enum['cloud-agent-next:review-session.start'],
-        scope.enum['cloud-agent-next:review-session.resume'],
+        scope.enum[UTS_REVIEW_SESSION_START_SCOPE],
+        scope.enum[UTS_REVIEW_SESSION_RESUME_SCOPE],
       ]),
       rootGrantId: z.uuid(),
       target: UtsReviewAttemptTargetSchema,
@@ -61,7 +65,7 @@ export const AutomationRuntimeSourceSchema = z
       source.target.startsWith(prefix) &&
       targetSlug.test(source.target.slice(prefix.length)) &&
       (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
-        source.subject === `bot-webhook-${source.organizationId}`)
+        source.subject === webhookBotUserId(source.organizationId))
     );
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;
@@ -107,10 +111,10 @@ export function readAutomationRuntimeSource(claims: unknown, requestId: string |
   if (!parsed.success) return null;
   const token = parsed.data;
   const actor =
-    token.scope === 'cloud-agent-next:security-analysis.control'
+    token.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE
       ? 'security-auto-analysis'
-      : token.scope === 'cloud-agent-next:review-session.start' ||
-          token.scope === 'cloud-agent-next:review-session.resume'
+      : token.scope === UTS_REVIEW_SESSION_START_SCOPE ||
+          token.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
         ? 'kilo-code-review-worker'
         : 'cloudflare-webhook-agent-ingest';
   if (

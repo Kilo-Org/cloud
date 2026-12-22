@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
+import { CLOUD_AGENT_STREAM_TICKET_AUDIENCE } from '@kilocode/uts-contracts';
 import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 type StreamTicketCommon = {
@@ -38,7 +39,7 @@ export async function signStreamTicket(
     {
       algorithm: 'HS384',
       expiresIn: expiresInSeconds,
-      audience: 'cloud-agent-stream',
+      audience: CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
     }
   );
 

@@ -85,6 +85,7 @@ import {
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubHttpCallerSchema,
   errorName,
@@ -109,6 +110,10 @@ export type DeployTokenMintRequest = {
   grant: CloudflareDeployGrant;
   /** The one Worker this job deploys, when it asks for a per-Worker scoped token. */
   script?: string;
+  /** Single-use OIDC `jti` from the verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   /** When STS called this object (epoch milliseconds): the creation budget runs from here. */
   requestedAt: number;
 };
@@ -119,6 +124,8 @@ const DeployTokenMintRequestSchema = z.strictObject({
   caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
   script: CloudflareDeployScriptSchema.optional(),
+  attestationJti: z.string().min(1).max(256).optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 
@@ -128,10 +135,13 @@ export type DeployTokenMintResult =
   | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
   /**
    * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids),
-   * the workload holds no compiled deploy grant in this object's own policy index, or the
-   * request names a Worker its grant does not map to a script tag.
+   * the workload holds no compiled deploy grant in this object's own policy index, the
+   * request names a Worker its grant does not map to a script tag, or the OIDC `jti` was replayed.
    */
-  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' }
+  | {
+      status: 'refused';
+      reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' | 'identity_rejected';
+    }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DeployTokenRevokeRequest = {
@@ -339,15 +349,15 @@ type LiveWindow = {
   row: DeployTokenRow;
   from: number;
   to: number;
-  intended: string[];
+  intended: ReadonlySet<string>;
   /** The zone route patterns the token's grant intends (`intendedRoutes`). */
-  routes: string[];
+  routes: ReadonlySet<string>;
   /**
    * The token's `(script, pattern)` route tuples (`intendedRoutesByScript`), or null for a grant
    * without them. A Map, so a Worker named `constructor` or `__proto__` reads no inherited member.
    */
-  routesByScript: ReadonlyMap<string, readonly string[]> | null;
-  zones: string[];
+  routesByScript: ReadonlyMap<string, ReadonlySet<string>> | null;
+  zones: ReadonlySet<string>;
 };
 
 /** The account's Worker script names at the previous complete window check, and when. */
@@ -378,9 +388,10 @@ function selectedTagsForRow(
   if (grant.scriptTags === undefined) return undefined;
   const everyTag = Object.values(grant.scriptTags);
   const grantScripts = [...intendedScripts].sort();
+  const sortedGrantScripts = [...grant.intendedScripts].sort();
   const allGrantScripts =
-    grantScripts.length === grant.intendedScripts.length &&
-    grantScripts.every((script, index) => script === [...grant.intendedScripts].sort()[index]);
+    grantScripts.length === sortedGrantScripts.length &&
+    grantScripts.every((script, index) => script === sortedGrantScripts[index]);
   if (grant.allowAllScripts === true && allGrantScripts) return everyTag;
   if (intendedScripts.length === 1) {
     const [onlyScript] = intendedScripts;
@@ -496,7 +507,7 @@ function liveTokens(live: LiveWindow[]) {
     tokenIds: live.flatMap(window => (window.row.tokenId === null ? [] : [window.row.tokenId])),
     workloads: [...new Set(live.map(window => window.row.workload))],
     runIds: [...new Set(live.map(window => window.row.runId))],
-    intendedScripts: [...new Set(live.flatMap(window => window.intended))],
+    intendedScripts: [...new Set(live.flatMap(window => [...window.intended]))],
   };
 }
 
@@ -665,6 +676,17 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: selection.reason };
     }
     const { selectedTags } = selection;
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        Date.now()
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
+    }
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
     // workload under its own script name, and account-wide Scripts Write only by the sole
     // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any
@@ -1261,85 +1283,120 @@ export class DeployTokenDO extends DurableObject<Env> {
         permissionSet: string | null;
         grant: CloudflareDeployGrant | undefined;
         policy: ReturnType<PolicyIndex['get']>;
+        identityDigest?: string;
+        coverageHash?: string;
+        fingerprints: Map<string, string>;
+        legacyFingerprints: Map<string, string>;
       }
     >();
     for (const row of rows) {
       let live = grants.get(row.workload);
       if (live === undefined) {
         const policy = index.get(this.#config.environment, row.workload);
-        const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-        live = { permissionSet: grant?.permissionSet ?? null, grant, policy };
+        const compiledGrant = policy === null ? undefined : cloudflareDeployGrant(policy);
+        live = {
+          permissionSet: compiledGrant?.permissionSet ?? null,
+          grant: compiledGrant,
+          policy,
+          fingerprints: new Map(),
+          legacyFingerprints: new Map(),
+        };
         grants.set(row.workload, live);
       }
+      const grant = live.grant;
+      let intendedScripts: string[] | undefined;
+      const intendedScriptsOfRow = () => {
+        if (intendedScripts === undefined) {
+          const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+          intendedScripts = intended.success ? intended.data : [];
+        }
+        return intendedScripts;
+      };
+      let selectedTags: readonly string[] | undefined;
+      let selectedTagsComputed = false;
+      const selectedTagsOfRow = (current: CloudflareDeployGrant) => {
+        if (!selectedTagsComputed) {
+          selectedTags = selectedTagsForRow(current, intendedScriptsOfRow());
+          selectedTagsComputed = true;
+        }
+        return selectedTags;
+      };
       const storedIdentityDigest =
         row.policyIdentityDigest ??
         this.ctx.storage.kv.get<string>(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`);
       // A row minted before identity digests were stored holds none and is grandfathered
       // until natural expiry, like a pre-fingerprint row.
-      const identityMatches =
-        storedIdentityDigest === undefined ||
-        live.policy === null ||
-        storedIdentityDigest === (await policyIdentityDigest(live.policy));
+      let identityMatches = true;
+      if (storedIdentityDigest !== undefined && live.policy !== null) {
+        if (live.identityDigest === undefined) {
+          live.identityDigest = await policyIdentityDigest(live.policy);
+        }
+        identityMatches = storedIdentityDigest === live.identityDigest;
+      }
       const stored =
         row.grantFingerprint ??
         this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
       let fingerprintMatches = stored === undefined;
-      if (!fingerprintMatches && live.grant !== undefined) {
-        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
-        const intendedScripts = intended.success ? intended.data : [];
-        const selectedTags = selectedTagsForRow(live.grant, intendedScripts);
+      if (!fingerprintMatches && grant !== undefined) {
+        const rowScripts = intendedScriptsOfRow();
+        const rowTags = selectedTagsOfRow(grant);
         // A scoped mint stored its one script; only it narrows the fingerprint's policies.
         const rowScript =
-          selectedTags !== undefined && intendedScripts.length === 1
-            ? intendedScripts[0]
-            : undefined;
-        const fingerprint = await sha256Base64Url(
-          deployGrantFingerprintSource(
-            live.grant,
-            this.#config.cloudflareDeployAccountId,
-            pins,
-            selectedTags,
-            rowScript
-          )
-        );
+          rowTags !== undefined && rowScripts.length === 1 ? rowScripts[0] : undefined;
+        // Grant fingerprints are a pure function of the workload's grant and this row's
+        // selection, so rows of one sweep that share them share a single digest.
+        const fingerprintKey = `${rowTags === undefined ? '\u0000' : rowTags.join(',')}\u0001${rowScript ?? ''}`;
+        let fingerprint = live.fingerprints.get(fingerprintKey);
+        if (fingerprint === undefined) {
+          fingerprint = await sha256Base64Url(
+            deployGrantFingerprintSource(
+              grant,
+              this.#config.cloudflareDeployAccountId,
+              pins,
+              rowTags,
+              rowScript
+            )
+          );
+          live.fingerprints.set(fingerprintKey, fingerprint);
+        }
         if (stored === fingerprint) {
           fingerprintMatches = true;
         } else {
           // A token minted by an instance before the resource-key sort fix holds the legacy
           // first-character-order fingerprint: accepting it grandfathers the in-flight token
           // across rollout, while newly minted rows are judged on the canonical fingerprint.
-          const legacyFingerprint = await sha256Base64Url(
-            deployGrantFingerprintSource(
-              live.grant,
-              this.#config.cloudflareDeployAccountId,
-              pins,
-              selectedTags,
-              rowScript,
-              { legacyResourceKeyOrder: true }
-            )
-          );
+          let legacyFingerprint = live.legacyFingerprints.get(fingerprintKey);
+          if (legacyFingerprint === undefined) {
+            legacyFingerprint = await sha256Base64Url(
+              deployGrantFingerprintSource(
+                grant,
+                this.#config.cloudflareDeployAccountId,
+                pins,
+                rowTags,
+                rowScript,
+                { legacyResourceKeyOrder: true }
+              )
+            );
+            live.legacyFingerprints.set(fingerprintKey, legacyFingerprint);
+          }
           // Rows minted before policies entered the fingerprint hold its coverage-only hash;
           // accepting it grandfathers them until expiry instead of revoking every live token
           // on this deploy, while newly minted rows are judged on the full fingerprint.
-          const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
-          fingerprintMatches = stored === legacyFingerprint || stored === coverageOnly;
+          if (live.coverageHash === undefined) {
+            live.coverageHash = await sha256Base64Url(deployGrantCoverageSource(grant));
+          }
+          fingerprintMatches = stored === legacyFingerprint || stored === live.coverageHash;
         }
       }
       // A live token minted before a tag was reserved (or under a grant the loader would now
       // refuse) is withdrawn, not left to run to expiry.
       let reservedViolation: string | undefined;
-      if (
-        live.grant !== undefined &&
-        live.permissionSet === row.permissionSet &&
-        fingerprintMatches
-      ) {
-        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
-        const rowScripts = intended.success ? intended.data : [];
+      if (grant !== undefined && live.permissionSet === row.permissionSet && fingerprintMatches) {
         reservedViolation = reservedScriptTagViolation(
           pins,
           row.workload,
-          live.grant,
-          selectedTagsForRow(live.grant, rowScripts)
+          grant,
+          selectedTagsOfRow(grant)
         );
       }
       if (
@@ -1400,9 +1457,10 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * The refusal while this environment holds `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` tokens that
    * may exist at Cloudflare and count against the account's 500-token cap: creations in progress,
-   * handed-over tokens until deleted, tokens whose deletion is owed, creations whose outcome is
-   * unknown recently enough that a lost token may still exist (its expiry plus the sweep's delay),
-   * and tokens the sweep found but could not delete yet.
+   * handed-over tokens until deleted, tokens whose deletion is owed, failed outcome-unknown creations
+   * without a token id whose `createdAt` is newer than now minus the mint budget, maximum token TTL,
+   * and two expiry tolerances (so any lost token could still exist), and tokens the sweep found but
+   * could not delete yet.
    */
   #accountLimit(now: number): DeployTokenMintResult | null {
     const lostSince =
@@ -1959,10 +2017,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         from: row.createdAt - DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
         to:
           Math.min(row.endedAt ?? row.expiresAt, row.expiresAt) + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
-        intended: StringListSchema.parse(JSON.parse(row.intendedScripts)),
-        routes: StringListSchema.parse(JSON.parse(row.intendedRoutes)),
+        intended: new Set(StringListSchema.parse(JSON.parse(row.intendedScripts))),
+        routes: new Set(StringListSchema.parse(JSON.parse(row.intendedRoutes))),
         routesByScript: this.#routeTuples(row),
-        zones: StringListSchema.parse(JSON.parse(row.zones)),
+        zones: new Set(StringListSchema.parse(JSON.parse(row.zones))),
       }));
   }
 
@@ -1970,7 +2028,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * A slot's stored route tuples. A value that does not parse fails closed: an empty map expects
    * no route of that token.
    */
-  #routeTuples(row: DeployTokenRow): ReadonlyMap<string, readonly string[]> | null {
+  #routeTuples(row: DeployTokenRow): ReadonlyMap<string, ReadonlySet<string>> | null {
     const stored: unknown =
       row.intendedRoutesByScript ??
       this.ctx.storage.kv.get(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${row.slot}`);
@@ -1984,7 +2042,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
     }
     const parsed = RoutesByScriptSchema.safeParse(value);
-    return new Map(parsed.success ? Object.entries(parsed.data) : []);
+    return new Map<string, ReadonlySet<string>>(
+      parsed.success
+        ? Object.entries(parsed.data).map(([script, routes]): [string, ReadonlySet<string>] => [
+            script,
+            new Set(routes),
+          ])
+        : []
+    );
   }
 
   /**
@@ -2033,7 +2098,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const batch: LiveWindow[] = [];
     const zones = new Set<string>();
     for (const window of due) {
-      const added = window.zones.filter(zone => !zones.has(zone));
+      const added = [...window.zones].filter(zone => !zones.has(zone));
       if (batch.length > 0 && zones.size + added.length > DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK) break;
       for (const zone of added) zones.add(zone);
       batch.push(window);
@@ -2245,7 +2310,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         script,
         live: windows.filter(window => inside(window, script.modifiedAt)),
       }))
-      .filter(({ script, live }) => !live.some(window => window.intended.includes(script.name)))
+      .filter(({ script, live }) => !live.some(window => window.intended.has(script.name)))
       .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
 
     const baseline = ScriptBaselineSchema.safeParse(
@@ -2257,7 +2322,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       const currentNames = new Set(scripts.map(script => script.name));
       for (const removed of names) {
         if (currentNames.has(removed)) continue;
-        if (sinceBaseline.some(window => window.intended.includes(removed))) continue;
+        if (sinceBaseline.some(window => window.intended.has(removed))) continue;
         unexpected.push({ script: { name: removed, modifiedAt: now }, live: sinceBaseline });
       }
     }
@@ -2300,7 +2365,31 @@ export class DeployTokenDO extends DurableObject<Env> {
     const live = snapshot.success
       ? windows.filter(window => window.to >= snapshot.data.listedAt)
       : windows;
-    const intended = (service: string) => live.some(window => window.intended.includes(service));
+    // Index live windows by the services they intend only when a domain actually needs
+    // checking: an unchanged list allocates nothing, and paired checks inspect one service's
+    // windows instead of every pair of services per window.
+    let windowsByIntended: Map<string, LiveWindow[]> | undefined;
+    const windowsIntending = (service: string): LiveWindow[] => {
+      let index = windowsByIntended;
+      if (index === undefined) {
+        index = new Map();
+        for (const window of live) {
+          for (const service of window.intended) {
+            let list = index.get(service);
+            if (list === undefined) {
+              list = [];
+              index.set(service, list);
+            }
+            list.push(window);
+          }
+        }
+        windowsByIntended = index;
+      }
+      return index.get(service) ?? [];
+    };
+    const intended = (service: string) => windowsIntending(service).length > 0;
+    const intendedPair = (service: string, previousService: string) =>
+      windowsIntending(service).some(window => window.intended.has(previousService));
     const unexpected: {
       hostname: string;
       service: string | null;
@@ -2314,11 +2403,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (
         previousService === null
           ? intended(domain.service)
-          : live.some(
-              window =>
-                window.intended.includes(domain.service) &&
-                window.intended.includes(previousService)
-            )
+          : intendedPair(domain.service, previousService)
       ) {
         continue;
       }
@@ -2371,19 +2456,32 @@ export class DeployTokenDO extends DurableObject<Env> {
       previousScript: string | null;
       firstListOfZone: boolean;
       since: number | undefined;
-      live: LiveWindow[];
+      tokens: ReturnType<typeof liveTokens>;
     }[] = [];
     const windowIntends = (window: LiveWindow, script: string | null, pattern: string): boolean =>
       script !== null &&
       (window.routesByScript !== null
-        ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
-        : window.intended.includes(script) && window.routes.includes(pattern));
+        ? (window.routesByScript.get(script)?.has(pattern) ?? false)
+        : window.intended.has(script) && window.routes.has(pattern));
     const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
       live.some(window => windowIntends(window, script, pattern));
+    const windowsByZone = new Map<string, LiveWindow[]>();
+    for (const window of windows) {
+      for (const zone of window.zones) {
+        let list = windowsByZone.get(zone);
+        if (list === undefined) {
+          list = [];
+          windowsByZone.set(zone, list);
+        }
+        list.push(window);
+      }
+    }
     for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
-      const live = windows.filter(
-        window => window.zones.includes(zone) && (since === undefined || window.to >= since)
+      const live = (windowsByZone.get(zone) ?? []).filter(
+        window => since === undefined || window.to >= since
       );
+      let tokens: ReturnType<typeof liveTokens> | undefined;
+      const tokensForZone = () => (tokens ??= liveTokens(live));
       for (const route of changed) {
         const before = existing.get(route.id);
         const { script } = route;
@@ -2413,7 +2511,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           previousScript: before?.script ?? null,
           firstListOfZone: since === undefined,
           since,
-          live,
+          tokens: tokensForZone(),
         });
       }
       for (const routeId of removed) {
@@ -2427,7 +2525,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           previousScript: before.script,
           firstListOfZone: since === undefined,
           since,
-          live,
+          tokens: tokensForZone(),
         });
       }
     }
@@ -2448,9 +2546,9 @@ export class DeployTokenDO extends DurableObject<Env> {
     // fixed-length SHA-256 of the full canonical tuples (zone, route, kind, pattern, script,
     // previous script, first-list flag, since and live-token attribution), never the raw
     // joined list, so KV stays far under its value limit however large the diff is.
-    const tuples = unexpected.map(entry => {
-      const live = liveTokens(entry.live);
-      return [
+    const serializedTuples = unexpected.map(entry => {
+      const { tokens } = entry;
+      return JSON.stringify([
         entry.zone,
         entry.route.id,
         entry.removed ? 'removed' : 'changed',
@@ -2459,14 +2557,14 @@ export class DeployTokenDO extends DurableObject<Env> {
         entry.previousScript,
         entry.firstListOfZone,
         entry.since ?? null,
-        [...live.tokenIds].sort(),
-        [...live.workloads].sort(),
-        [...live.runIds].sort(),
-        [...live.intendedScripts].sort(),
-      ];
+        [...tokens.tokenIds].sort(),
+        [...tokens.workloads].sort(),
+        [...tokens.runIds].sort(),
+        [...tokens.intendedScripts].sort(),
+      ]);
     });
-    tuples.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
-    const signature = await sha256Base64Url(JSON.stringify(tuples));
+    serializedTuples.sort((left, right) => left.localeCompare(right));
+    const signature = await sha256Base64Url(`[${serializedTuples.join(',')}]`);
     const cursor = RouteEvidenceCursorSchema.safeParse(
       this.ctx.storage.kv.get(ROUTE_EVIDENCE_CURSOR_KEY)
     );
@@ -2501,7 +2599,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           removed: entry.removed,
           previousScript: entry.previousScript,
           firstListOfZone: entry.firstListOfZone,
-          ...liveTokens(entry.live),
+          ...entry.tokens,
           unexpectedInCheck: unexpected.length,
         })
       );

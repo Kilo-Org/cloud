@@ -23,124 +23,141 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
   `next` and `@sentry/nextjs` instances as `apps/web`. Two instances of `next`
   break request-scoped APIs such as `headers()`.
 
+## Gateway policy changes
+
+The following tradeoffs are deliberate. **Do not reverse one without an explicit
+request to change that policy.** This applies to shared helpers, tests and review
+fixes too. Before changing a regression expectation, trace the affected routes,
+payer and failure path. If a proposed fix conflicts with the policy, explain the
+conflict and ask first. For an approved change, update the policy and its tests
+together.
+
+For input scanning, follow the [Enkrypt policy](src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md),
+including its exceptions to the general retry guidance.
+
 ## AI gateway request compatibility
 
-Accept unknown request fields by default for forward compatibility: SDKs and
-providers can add options before the gateway knows about them. Validate the
-fields the gateway relies on. On proxy paths, preserve other fields, including
-nested ones, when forwarding. For example, `src/lib/ai-gateway/provider-privacy.ts`
-validates selected `provider` options but forwards the original object with
-policy overrides so parsing does not silently strip new options.
+On proxy paths, including embeddings, forward unknown body fields even when
+nested. SDKs can add options before Kilo knows them. Validate the fields we rely
+on and exclude gateway-owned or unsupported controls individually. Do not
+rebuild the body from an allowlist. `provider-privacy.ts`, for example, validates
+selected preferences but applies policy overrides to the original object.
+Keep stricter contracts local to their use (e.g. isolated inference or bounded
+spending). Body compatibility does not imply forwarding client headers or query
+strings.
 
-Keep stricter checks local to the contract that needs them, such as isolated
-inference or bounded spending. An upstream provider may still reject a field
-the gateway accepts.
+Resolve conflicting client fields in favor of OpenRouter's documented field for
+the endpoint. For Chat Completions, prefer [`reasoning.effort`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+over `reasoning_effort`, including `none`. Routing, usage and forwarding must
+agree on the client's choice. Resolve aliases **before** custom LLM or private
+model configuration. Do not reapply client precedence after `reasoning_effort_map`,
+`remove_from_body`, `extra_body` or an explicit upstream transform.
 
 ## AI gateway database and Redis access
 
-AI gateway handlers (`src/lib/ai-gateway/**` and everything they call) also run
-in `sfo1`, but the read-write `db` from `lib/drizzle` always connects to the
-Frankfurt primary. Do not use it before the upstream inference request starts:
-each query adds an `sfo1` -> `fra1` round trip (a transaction several) and holds
-a primary pool connection that long, contributing to pool exhaustion. Async
-work, work after the upstream request starts, and exceptional paths may use it.
+Keep the ordinary pre-inference path free of synchronous `sfo1` -> `fra1`
+dependencies, including indirect calls through shared helpers. From the
+[US gateway](../../AGENTS.md#vercel-function-regions), each query through `db`,
+Redis write or call to the web app costs a transatlantic round trip. Transactions
+can hold primary connections and locks across several trips. Check both cache
+hits and misses; starting work concurrently does not remove a wait before dispatch.
 
-- Read through `readDb`, which uses the US replica in `sfo1`. Its lag is
-  acceptable for auth. Shared helpers keep their `fromDb = db` default for the
-  web app; gateway callers must pass `readDb`, since omitting it selects the
-  primary.
-- Settings that pick a request's route or payer (BYOK keys, Claude billing
-  links, ChatGPT connections and the like) are read through `readDb` too. A
-  settings change taking effect a moment late because of replica lag is an
-  accepted tradeoff. Without explicit approval, do not force the primary or add
-  a synchronous `sfo1` -> `fra1` call (web app or primary) before the upstream
-  request to avoid that lag.
+- Pass `readDb` explicitly to helpers that default to `db`. We accept replica lag
+  for authentication, balances, model eligibility, routing and payer settings
+  (including BYOK keys, Claude billing and ChatGPT connections). A recent change
+  can take effect a little later. Do not add a primary recheck to eliminate lag.
+- Keep `lib/model-stats/model-stats-cache` snapshots separate per read client.
+  `invalidateModelStatsCache` expires both. The cache reports load failures and
+  serves the last good snapshot when possible; callers may not see an error.
+- Redis reads on the shared client can wait for replication after a write. For
+  stale-tolerant reads use `getReplicaReadRedisClient`; for session routing use
+  `ai-gateway/session-cache.ts`. Defer writes with `after()` or hand them to
+  Frankfurt. `getDeferredRedisClient` changes the timeout, not when a command runs.
+- Isolate primary access needed for correctness (e.g. token refresh under lock,
+  lazy credit expiry or a benchmark checking a prior debit). Comment why that
+  path needs the primary and what triggers it. Custom router decisions, for
+  example, read the saved pool and alias pins from one primary snapshot so a
+  promotion cannot change the target after its policy check.
 - Do not put a token mint, or any call that can fail on a cold instance, on the
   path of every request when the usual answer is "nothing configured".
-- The gateway authenticates by bearer token only. Its `next.config.mjs` inlines
-  `KILO_BROWSER_SESSIONS=disabled` at build time, so `lib/user/server` never
-  reads the NextAuth session cookie there; a request without a bearer is
-  anonymous. Only `apps/web` resolves browser sessions, and with them the
-  primary `web_session_pepper` read (`readWebSessionPepper`).
-- `lib/model-stats/model-stats-cache` keeps one snapshot per read client, so the
-  gateway's replica load and the web app's primary load never answer for each
-  other; `invalidateModelStatsCache` expires both. The gateway callers that load
-  it (`providers/openrouter`, `handlers/models`, `handlers/model-validation`,
-  `organizations/organization-models`, `organizations/organization-auto-model`
-  via `auto-model/resolution`) pass `readDb`. A failed load is reported by the
-  cache itself, once per client, because it serves the last known-good snapshot
-  when it has one and its callers therefore never see the failure.
-- Usage accounting has its own transport selection; do not infer it from the
-  general write guidance below. `usageAccountingTransport` selects queue or
-  direct transport per request for `logMicrodollarUsage` and
-  `logMicrodollarUsageAndReportToBouncer`. This file owns that policy: the usage
-  wire contract in `@kilocode/usage-contracts` states only the wire invariants
-  and points here.
-- Selected usage publishes its finalized record through the selected queue
-  transport; in production that is the authenticated Cloudflare ingress, whose
-  consumer calls the existing Frankfurt `/api/internal/usage/record` writer.
-  HTTP 202 is queue acceptance, not a committed row or debit; the writer
-  persists idempotently by usage ID, so redelivery does not create a second
-  debit. Selection changes accounting transport only, not inference routing or
-  compute location.
-- Unselected accounting from `sfo1` goes to that same endpoint through
-  `recordUsageInPrimaryRegion`, which falls back to a local write when the
-  handoff is unavailable.
-- Unselected accounting from Frankfurt is written locally. Direct accounting
-  also remains for non-production deployments.
-- Selected queue usage falls back to a direct write only in the pre-publication
-  cases where nothing was sent: missing or unparseable publisher configuration
-  (including an invalid STS destination), failed
-  lifetime registration, and, in confirmed production, `not_sent` (STS
-  denied the token or gave none in time: within 1 second for a single attempt or
-  2 seconds with retries, always leaving the first request at least 1 second,
-  before any request). It does not fall back after any publication attempt,
-  including a timeout or an ambiguous failure, because the event may already be
-  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
-  and never falls back to it.
-- For other writes, defer with `after()` or forward them to `fra1` like
-  `recordUsageInPrimaryRegion` does.
-- Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
-  reads are local, but treat writes like database writes. The shared client uses
-  Read Your Writes, so after one of its writes a read waits for replication; reads
-  that tolerate staleness use `getReplicaReadRedisClient`. Per-session routing
-  memory (Auto Free stickiness, partner upstream errors) goes through
-  `ai-gateway/session-cache.ts`.
-- Where correctness needs the primary on a rare path (read-after-write, a row
-  lock, or an optimistic write such as lazy credit expiry), comment why.
-- `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so
-  that variable must stay set on the `kilocode-ai-gateway` Vercel project. To take
-  a replica out of service, list its name in `POSTGRES_REPLICAS_DISABLED` rather
-  than deleting its URL; `lib/read-replicas.ts` owns the replica list.
+  Keep [gateway authentication](../../apps/ai-gateway/AGENTS.md) bearer-only:
+  resolving browser sessions would add a primary `web_session_pepper` read.
+- Use [`POSTGRES_REPLICAS_DISABLED`](../../ENVIRONMENT.md#database) to take a
+  replica out of service. Removing a required STS secret breaks the production
+  bundle; it does not select the primary.
 
-The queue transport and rollback are documented in
-[`ENVIRONMENT.md`](../../ENVIRONMENT.md), where stopping new production queue
-selection means reverting the source and redeploying the gateway. Consumer and
-merge-gate details are in
-[`services/usage-ingest/README.md`](../../services/usage-ingest/README.md).
-Usage-accounting eligibility has no per-region or per-payer switch: any
-deployment whose labels satisfy `VERCEL_ENV=production and
-VERCEL_TARGET_ENV=production` selects the queue. There is no region term: adding a region to a production
-gateway deployment, or adding another production caller of the usage-accounting
-path, enrols that traffic automatically, so such a change needs the same review
-as this contract. The [root `AGENTS.md`](../../AGENTS.md) remains the source of
-truth for which function regions actually run those deployments.
+## Admission and billing
+
+Where `balance > 0` applies, reject a non-positive **observed** balance. This is
+an admission check, not overdraft protection. A request can cost more than the
+balance, and concurrent requests can see the same balance before asynchronous
+billing catches up. Accept that risk instead of reserving credits synchronously.
+Enkrypt checks the organization's own balance separately, even for free inference
+or BYOK. Do not weaken explicit spending caps or benchmark limits.
+
+Distinguish model price from who pays for server features:
+
+- `applyProviderSpecificLogic` strips client-supplied paid plugins, server tools
+  (including Gemini built-ins) and `web_search_options` for free models and
+  non-gateway BYOK keys. An inference key does not necessarily pay gateway fees.
+  A caller's own gateway key keeps these features on non-free models. Non-free
+  custom LLMs also keep them by default; apply the definition's overrides last.
+- Upstream `is_byok` does not establish who owns the key. Preserve reported
+  non-inference costs; custom pricing replaces inference only. Free, user BYOK
+  and delegated routes zero the Kilo debit for that request, not market cost
+  or separately billed scans. A response quote does not confirm a ledger write.
+
+Bound diagnostic capture separately from response delivery and accounting.
+Mark shortened logs with `response_truncated`. Do not stop reading a response
+or SSE event at a logging limit: final usage can arrive at the end, leaving
+Kilo liable for an upstream charge the ledger never sees.
+
+## Usage transport
+
+`processUsage.ts` selects the queue for LLM usage only when `VERCEL_ENV` and
+`VERCEL_TARGET_ENV` are both `production`. This covers every region and payer;
+review new callers and regions accordingly. Other deployments write directly.
+Enkrypt has its own publisher path. See [deployment and rollback](../../ENVIRONMENT.md#security--auth)
+and [consumer operations](../../services/usage-ingest/README.md).
+
+- HTTP 202 means acceptance, not a debit. The consumer calls the Frankfurt
+  writer, which deduplicates by usage ID. Follow the [database dual-write rules](../db/AGENTS.md#microdollar-usage-dual-writes)
+  when changing the writer or schema.
+- **Only `isNothingSentOutcome()` permits switching from queue to direct.**
+  This covers missing or invalid publisher configuration, failed request-lifetime
+  registration and `not_sent` before the first send. Never infer this from the
+  final HTTP status, even 401, 403 or 503: an earlier attempt may have succeeded.
+  We accept a possible missing record rather than send ambiguous publications
+  down a second write path during an outage. Never substitute a shared secret
+  for STS in production.
+- Once on the direct path, `recordUsageInPrimaryRegion` hands US writes to
+  `/api/internal/usage/record` to keep locks near the primary. If this handoff
+  is unavailable, the US function writes to the primary itself. Frankfurt writes
+  locally. This handoff fallback is **not** a queue publication fallback.
 
 ## Advanced gateway policies
 
-`disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
-apply only to Kilo-paid routes for enterprise organizations. A region pins Kilo's
-Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes are exempt.
-OpenRouter off also lifts the Vercel opt-out list.
+Keep requested IDs, resolved targets and served models distinct. Only the
+requested ID grants free access; `resolveAdmissionModel` rejects a free alias
+with a known paid target. A bare unavailable ID blocks all variants, including
+`:free`; a suffixed entry matches variants containing those suffixes. Use the
+shared matcher in `@kilocode/worker-utils/unavailable-model-id`, not string
+equality or unconditional suffix removal.
 
-With OpenRouter off, directly or through a region, the classifier tiers and custom routers
-deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
-unless a route the caller pays for serves them, and `kilo-auto/free` skips them
-(`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
-Auto routes, static fallbacks) are not filtered and get the refusal. Organization model lists
-(`getAvailableModelsForOrganization`) leave out the same models, except fixed virtual entries,
-and list everything while Vercel's model catalog is unavailable.
+`disable_openrouter` and `data_region` govern Kilo-paid answer routes for
+enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling
+OpenRouter also skips partners and lifts the Vercel opt-out list, but permits
+non-OpenRouter custom endpoints. A region implies OpenRouter off and admits only
+Kilo's Vercel route pinned to that region. Check classifier traffic separately:
+filtering answer candidates does not constrain where classification runs.
+
+Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
+independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
+accounting for caller-funded alternatives except in Auto Free. Fixed targets
+(`kilo-auto/small`, concrete Organization Auto routes, static fallbacks) get the
+route refusal instead. Organization model lists keep fixed virtual entries and
+skip the gateway-settings filter when Vercel's catalog is unavailable. That
+exception is for listing only; it does not authorize a route.
 
 Deliberate limitations until users ask:
 
@@ -150,29 +167,34 @@ Deliberate limitations until users ask:
 
 ## BYOK fallback to Kilo credits
 
-`byok/kilo-credits-fallback.ts` resolves the owner's setting from rows the request already
-loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
-for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
-may fall back. Routes the owner turned off do not count, and failover between the owner's own
-routes ignores the setting. Only the owner turns a route off: a terminal ChatGPT failure marks
-the connection errored and leaves `is_enabled` alone, so the setting still governs it.
+`byok/kilo-credits-fallback.ts` reads the owner's choice from already-loaded
+rows. When an enabled route configured for the request cannot serve it, **off**
+refuses a switch to Kilo credits; **on** permits it under the usual balance and
+policy checks. Auto-model requests always allow that fallback.
+Disabled routes do not count; a terminal ChatGPT failure marks the connection
+errored without changing the owner's `is_enabled` choice.
+
+- Chat can try another eligible key regardless of the setting. After a selected
+  ChatGPT or Claude billing route fails upstream, **off** stops there; **on**
+  allows eligible keys before Kilo credits. During selection, an unreadable
+  ChatGPT credential or unavailable Claude link stops routing when off, but
+  other unservable ChatGPT states can still yield to keys. See `selectProvider`.
+- Embeddings and System One can skip unusable keys during selection but do not
+  retry another route after dispatch. See `providers/non-chat-routes.ts`.
 
 ## Providers Kilo does not route to
 
-`ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
-providers Kilo never routes a model to on routes it pays for; only the caller's
-own key serves the model there. Rules match the requested chat model id by
-substring. Null means no rules. Read it only through
-the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
-
-Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
-`routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` and `catalog-visibility.ts` (model lists, validation and Auto), and
-the Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+`ai_gateway_config.byok_only_providers` restricts Kilo-paid chat routes. Use cached
+`getByokOnlyProviders` / `getByokOnlyProvidersConfig` and the shared matcher in
+`providers/byok-only-providers.ts`. Null means no rules. Match substrings of
+the routing model ID; an exclusion wins within its rule. Non-trial enterprise
+organizations get only rules with `includePaidEnterprise`. Keep routing, catalog
+visibility, validation, Auto and Providers & Models consistent.
 
 Built-in Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`.
 Missing or virtual-only provider metadata is not evidence that a route is blocked. A usable key
-or billing connection can keep a candidate available; Auto Free never uses caller credentials.
+or billing connection can keep a candidate available, except in Auto Free's
+candidate filter.
 
 Deliberate limitations:
 
@@ -207,6 +229,18 @@ Data Collection Policy maps to `data_collection`, never `zdr`. Provider
 `training` and `retainsPrompts` follow the same split. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
+
+**Deliberate decision: no organization-wide ZDR setting.** It would block too many
+models. Do not add one, or a ZDR option to the Data Collection Policy, without an
+explicit request to change this. Requests can still set `provider.zdr`. Enterprise
+organizations that need tighter control select specific models and providers.
+
+Under a stored `deny`, organization model lists on every plan hide models that may
+train on prompts, unless the organization's own provider key serves the model. An
+OpenRouter or Vercel AI Gateway key does not count, because those gateways enforce
+the denial. No key exempts free models, which Kilo refuses before routing. Auto
+candidate selection excludes these models even with a provider key, so new custom
+router pool entries reject them.
 
 ## R2 request logs and provider metadata
 

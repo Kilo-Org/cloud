@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME =
@@ -16,6 +17,85 @@ export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
  * provider page walk's own budget always fits.
  */
 export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
+
+/**
+ * The persisted `platform_integrations.repositories` row for one Bitbucket
+ * repository. Every reader of the stored cache validates against this schema.
+ */
+export const CachedBitbucketRepositorySchema = z
+  .object({
+    id: z.uuid(),
+    name: z.string().min(1),
+    full_name: z.string().min(3),
+    private: z.boolean(),
+    default_branch: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type CachedBitbucketRepository = z.infer<typeof CachedBitbucketRepositorySchema>;
+
+export const CachedBitbucketRepositoryListSchema = z
+  .array(CachedBitbucketRepositorySchema)
+  .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+/**
+ * The API shape of one Bitbucket repository returned by the token service and
+ * surfaced through web listings. Every web reader validates against this schema.
+ */
+export const BitbucketRepositorySchema = z
+  .object({
+    id: z.uuid(),
+    workspaceUuid: z.uuid(),
+    name: z.string().min(1),
+    fullName: z.string().min(3),
+    private: z.boolean(),
+    defaultBranch: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
+
+export const BitbucketRepositoryListSchema = z
+  .array(BitbucketRepositorySchema)
+  .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+/** Provider repository-list answer with every status arm the token service may emit. */
+export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      repositories: BitbucketRepositoryListSchema,
+    })
+    .strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+]);
+
+export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
+
+/** Cached/organization repository-list answer carrying the cache sync timestamp. */
+export const BitbucketCachedRepositoryListResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      repositories: BitbucketRepositoryListSchema,
+      syncedAt: z.iso.datetime(),
+    })
+    .strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.workspace_selection_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
+]);
+
+export type BitbucketCachedRepositoryListResult = z.infer<
+  typeof BitbucketCachedRepositoryListResultSchema
+>;
 
 /** Metadata keys written to `platform_integrations.metadata` for a bound workspace grant. */
 export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
@@ -64,6 +144,39 @@ export type BitbucketWorkspaceWorkflowGrantMetadata = {
   workflowGrantSubjectId: string | null;
   hasWorkflowGrantMetadata: boolean;
 };
+
+export const MAX_BITBUCKET_WORKSPACES = 500;
+
+export const BitbucketWorkspaceSchema = z
+  .object({
+    uuid: NonEmptyBitbucketMetadataStringSchema,
+    slug: NonEmptyBitbucketMetadataStringSchema,
+    name: NonEmptyBitbucketMetadataStringSchema,
+  })
+  .strict();
+
+export type BitbucketWorkspace = z.infer<typeof BitbucketWorkspaceSchema>;
+
+const PendingBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('workspace_selection_required'),
+    availableWorkspaces: z.array(BitbucketWorkspaceSchema).min(1).max(MAX_BITBUCKET_WORKSPACES),
+  })
+  .strict();
+
+const ActiveBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('active'),
+    workspace: BitbucketWorkspaceSchema,
+  })
+  .strict();
+
+export const BitbucketIntegrationMetadataSchema = z.discriminatedUnion('state', [
+  PendingBitbucketIntegrationMetadataSchema,
+  ActiveBitbucketIntegrationMetadataSchema,
+]);
+
+export type BitbucketIntegrationMetadata = z.infer<typeof BitbucketIntegrationMetadataSchema>;
 
 function hasBitbucketWorkspaceMetadataKey(metadata: unknown, key: string): boolean {
   return (
@@ -155,6 +268,75 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS = {
   pullrequest: 'Pull request Read',
   webhook: 'Webhooks Read and Write',
 } satisfies Record<BitbucketWorkspaceAccessTokenRequiredScope, string>;
+
+export const BITBUCKET_OAUTH_SCOPES = [
+  'account',
+  'repository:write',
+  'pullrequest',
+  'webhook',
+] as const;
+
+export type BitbucketOAuthScope = (typeof BITBUCKET_OAUTH_SCOPES)[number];
+
+export const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
+  'read:account:bitbucket-legacy': ['account'],
+  'read:email:bitbucket-legacy': ['email'],
+  'read:repository:bitbucket-legacy': ['repository'],
+  'write:repository:bitbucket-legacy': ['repository:write'],
+  'read:webhook:bitbucket-legacy': ['webhook'],
+  'write:webhook:bitbucket-legacy': ['webhook'],
+  'admin:webhook:bitbucket-legacy': ['webhook'],
+  pullrequest: ['pullrequest'],
+  'read:pullrequest:bitbucket-legacy': ['pullrequest'],
+  offline_access: [],
+};
+
+function expandBitbucketOAuthScopeClosure(scopes: Iterable<string>): Set<string> {
+  const closure = new Set(scopes);
+  if (closure.has('repository:write')) {
+    closure.add('repository');
+  }
+  if (closure.has('account')) {
+    closure.add('email');
+  }
+  return closure;
+}
+
+export type BitbucketOAuthScopeNormalizationResult =
+  | { status: 'valid'; scopes: string[] }
+  | {
+      status: 'invalid';
+      missingScopes: BitbucketOAuthScope[];
+      observedScopes: string[];
+    };
+
+export function normalizeBitbucketOAuthScopes(
+  scopeHeader: string
+): BitbucketOAuthScopeNormalizationResult {
+  const canonicalScopes = new Set<string>();
+  for (const rawScope of scopeHeader.split(/\s+/).filter(Boolean)) {
+    for (const canonicalScope of BITBUCKET_OAUTH_SCOPE_ALIASES[rawScope.toLowerCase()] ?? [
+      rawScope.toLowerCase(),
+    ]) {
+      canonicalScopes.add(canonicalScope);
+    }
+  }
+
+  const returnedScopes = expandBitbucketOAuthScopeClosure(canonicalScopes);
+  const observedScopes = [...returnedScopes].sort();
+  const missingScopes = BITBUCKET_OAUTH_SCOPES.filter(
+    requiredScope => !returnedScopes.has(requiredScope)
+  );
+  if (missingScopes.length > 0) {
+    return { status: 'invalid', missingScopes, observedScopes };
+  }
+
+  const allowedScopes = expandBitbucketOAuthScopeClosure(BITBUCKET_OAUTH_SCOPES);
+  return {
+    status: 'valid',
+    scopes: observedScopes.filter(scope => allowedScopes.has(scope)),
+  };
+}
 
 export const BitbucketOAuthCredentialRowSchema = z
   .object({

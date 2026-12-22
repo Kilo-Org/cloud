@@ -204,7 +204,11 @@ describe('authority hold prepare', () => {
     expect(contextSql).toMatch(/\.state = 'prepared'/);
     expect(contextSql).toMatch(/\.state = 'committed'/);
     expect(contextSql).not.toMatch(/\.state\s+in\s*\(/i);
-    expect(contextSql).toContain('web_authority_readiness');
+    // The prepare subquery reuses the canonical freshness predicate, including its
+    // table-qualified freshness condition, so hold admission cannot drift from readiness reads.
+    expect(contextSql).toMatch(
+      /"web_authority_readiness"\."environment" = \$\d+ AND (?:"\w+"\.)?"web_authority_readiness"\."fresh_until" > clock_timestamp\(\)/
+    );
     expect(contextSql).toContain('authority_hold_effects');
     expect(contextSql).toContain('subject_operations');
     expect(contextSql).toContain('last_version::text');

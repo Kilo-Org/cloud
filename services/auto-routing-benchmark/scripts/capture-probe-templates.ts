@@ -14,7 +14,14 @@ import {
   replaceStrings,
 } from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
-import { ProbeTemplatesSchema } from '../src/probe/request';
+import { catalogModelIsBenchmarkEligible } from '../src/platform-models';
+import { readProbeCliVersion } from './probe-cli-version';
+import {
+  PROBE_MODEL_PLACEHOLDER,
+  PROBE_TODAY_PLACEHOLDER,
+  PROBE_TOOLS_PLACEHOLDER,
+  ProbeTemplatesSchema,
+} from '../src/probe/request';
 
 // Regenerates the probe fixtures from the pinned CLI: builds the runner image with that CLI,
 // drives it against scripts/probe-gateway.mjs (which serves the public catalog and needs no
@@ -34,17 +41,11 @@ const CAPTURE_TASK = 'Run one command that prints two lines, then report what it
 const CAPTURE_SYSTEM_PROMPT =
   'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified.';
 
-const PLACEHOLDER = {
-  model: '{{MODEL_ID}}',
-  today: '{{TODAY}}',
-  tools: '{{TOOLS}}',
-} as const;
-
 const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),
-  cliVersion: z.string().min(1).default('7.8.27'),
+  cliVersion: z.string().min(1).default(readProbeCliVersion()),
   catalogUrl: z.string().min(1).default('https://app.kilo.ai/api/openrouter/models'),
   image: z.string().min(1).default('probe-capture'),
   out: z.string().min(1).default('src/datasets'),
@@ -118,12 +119,6 @@ type Representative = {
 // The CLI hides a catalog entry unless its `supported_parameters` list includes "tools"
 // (packages/kilo-gateway/src/api/models.ts `supportsTools`) and its output is text, so a
 // representative the CLI would not list cannot produce a request to capture.
-function servedByCli(model: CatalogModel): boolean {
-  const params = model.supported_parameters;
-  const tools = !params || params.length === 0 || params.includes('tools');
-  const image = (model.architecture?.output_modalities ?? []).includes('image');
-  return tools && !image;
-}
 
 type VariantChoice = { variant: string | null; effort: string | null; rank: number };
 
@@ -162,7 +157,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
   const unsupported: Record<string, string> = {};
   for (const [key, family] of needed) {
     const candidates = catalog.data
-      .filter(model => probeFamily(model).key === key && servedByCli(model))
+      .filter(model => probeFamily(model).key === key && catalogModelIsBenchmarkEligible(model))
       .map(model => ({ model, choice: variantChoice(model), inPool: poolModels.has(model.id) }))
       .toSorted(
         (a, b) =>
@@ -173,7 +168,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
     const best = candidates[0];
     if (!best) {
       unsupported[key] =
-        `${key}: no catalog member is served by the CLI (every entry omits "tools"), so there is no request to capture.`;
+        `${key}: no catalog member is served by the CLI (no entry supports tools and text output), so there is no request to capture.`;
       continue;
     }
     chosen.set(key, {
@@ -325,7 +320,7 @@ function main() {
   const { values } = parseArgs({
     options: {
       pool: { type: 'string' },
-      'cli-version': { type: 'string', default: '7.8.27' },
+      'cli-version': { type: 'string' },
       'catalog-url': { type: 'string', default: 'https://app.kilo.ai/api/openrouter/models' },
       image: { type: 'string', default: 'probe-capture' },
       out: { type: 'string', default: 'src/datasets' },
@@ -460,8 +455,8 @@ function main() {
       }
       Object.assign(fixed, shape.fixedParams);
       const identity = [
-        [representative.model, PLACEHOLDER.model],
-        [today, PLACEHOLDER.today],
+        [representative.model, PROBE_MODEL_PLACEHOLDER],
+        [today, PROBE_TODAY_PLACEHOLDER],
       ] as const;
       const systemPartParams = Array.isArray(systemItem?.content)
         ? Object.fromEntries(
@@ -518,8 +513,8 @@ function main() {
         body: replaceStrings(
           {
             ...body,
-            tools: PLACEHOLDER.tools,
-            model: PLACEHOLDER.model,
+            tools: PROBE_TOOLS_PLACEHOLDER,
+            model: PROBE_MODEL_PLACEHOLDER,
           },
           identity
         ),

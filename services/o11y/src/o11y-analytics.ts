@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
 import { scheduleStreamSend } from './stream-export';
+import type { ApiMetricsStreamRecord } from './stream-schemas';
 
 type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
 
@@ -17,6 +18,7 @@ type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
  *   blob5   = inferenceProvider (best-effort)
  *   blob6   = "1" if userByok, "0" otherwise
  *   blob7   = kiloUserId
+ *   blob8   = streamOutcome ("" when an older sender omits it)
  *   double1 = ttfbMs
  *   double2 = completeRequestMs
  *   double3 = statusCode
@@ -39,6 +41,7 @@ export function writeApiMetricsDataPoint(
       params.inferenceProvider,
       params.userByok ? '1' : '0',
       params.kiloUserId,
+      params.streamOutcome ?? '',
     ],
     doubles: [params.ttfbMs, params.completeRequestMs, params.statusCode],
   });
@@ -46,22 +49,18 @@ export function writeApiMetricsDataPoint(
   // Changing this schema? Stream schemas are immutable — run:
   //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
   //     o11y_api_metrics_pipeline o11y_api_metrics_sink
-  scheduleStreamSend(
-    env.API_METRICS_STREAM,
-    'api_metrics',
-    {
-      provider: params.provider,
-      resolved_model: params.resolvedModel,
-      client_name: clientName,
-      is_error: isError,
-      inference_provider: params.inferenceProvider,
-      user_byok: params.userByok,
-      kilo_user_id: params.kiloUserId,
-      ttfb_ms: params.ttfbMs,
-      complete_request_ms: params.completeRequestMs,
-      status_code: params.statusCode,
-      created_at: Date.now(),
-    },
-    waitUntil
-  );
+  const record: ApiMetricsStreamRecord = {
+    provider: params.provider,
+    resolved_model: params.resolvedModel,
+    client_name: clientName,
+    is_error: isError,
+    inference_provider: params.inferenceProvider,
+    user_byok: params.userByok,
+    kilo_user_id: params.kiloUserId,
+    ttfb_ms: params.ttfbMs,
+    complete_request_ms: params.completeRequestMs,
+    status_code: params.statusCode,
+    created_at: Date.now(),
+  };
+  scheduleStreamSend(env.API_METRICS_STREAM, 'api_metrics', record, waitUntil);
 }

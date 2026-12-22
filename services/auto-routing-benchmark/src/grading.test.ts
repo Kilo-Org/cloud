@@ -4,6 +4,8 @@ import {
   CLASSIFIER_FIELD_WEIGHTS,
   gradeClassifierOutput,
   gradeDeciderOutput,
+  MechanicalDeciderCheckSchema,
+  mechanicalCheckRubric,
   normalizeAnswer,
   runDeciderCheck,
   type ClassifierExpectation,
@@ -193,6 +195,29 @@ describe('runDeciderCheck: json_equal', () => {
   // ORDER is significant. Dataset authoring must mirror the prompted key order.
   it('is sensitive to object key order (documented behavior)', () => {
     expect(runDeciderCheck({ kind: 'json_equal', value: { a: 1, b: 2 } }, '{"b": 2, "a": 1}')).toBe(
+      false
+    );
+  });
+});
+
+describe('mechanicalCheckRubric', () => {
+  it('derives rubrics for every schema check kind', () => {
+    const checks = [
+      { kind: 'exact', value: 'YES' },
+      { kind: 'json_equal', value: { a: 1 } },
+      { kind: 'contains_all', values: ['a', 'b'] },
+      { kind: 'regex', pattern: '^42$', flags: 'm' },
+    ].map(check => MechanicalDeciderCheckSchema.parse(check));
+    expect(checks.map(mechanicalCheckRubric)).toEqual([
+      'The final answer equals "YES" after removing markdown fences, trimming whitespace and ignoring case. Accept a matching last non-empty line even if preceded by prose.',
+      'The final answer equals {"a":1} as JSON, preserving array and object key order. Ignore surrounding prose and markdown fences.',
+      'The final answer contains every string in ["a","b"], ignoring case and markdown fences.',
+      'The final answer matches the JavaScript regular expression "^42$" with flags "m".',
+    ]);
+  });
+
+  it('rejects non-mechanical check kinds', () => {
+    expect(MechanicalDeciderCheckSchema.safeParse({ kind: 'judged', rubric: 'x' }).success).toBe(
       false
     );
   });

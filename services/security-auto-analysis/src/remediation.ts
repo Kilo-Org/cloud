@@ -29,15 +29,17 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
-import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { deriveCallbackToken, type SecurityLifecycleEvent } from '@kilocode/worker-utils';
+import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   buildSecurityFindingAuditHumanActor,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditActor,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
@@ -60,7 +62,13 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { SecurityCallbackTarget } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  buildSecurityRemediationCallbackUrl,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_REMEDIATION_CALLBACK_SCOPE,
+  securityCallbackResourceParts,
+  type SecurityCallbackTarget,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { hashToken, remediationAttemptState } from './callback-attempt.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -168,16 +176,7 @@ export const RemediationAttemptQueueMessageSchema = z.object({
 
 export type RemediationAttemptQueueMessage = z.infer<typeof RemediationAttemptQueueMessageSchema>;
 
-export const SecurityRemediationCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
+export const SecurityRemediationCallbackPayloadSchema = ExecutionCallbackPayloadSchema;
 
 export type SecurityRemediationCallbackPayload = z.infer<
   typeof SecurityRemediationCallbackPayloadSchema
@@ -315,22 +314,6 @@ function ownerValues(owner: QueueOwner) {
   };
 }
 
-function toFindingAuditOwner(finding: SecurityFindingRecord): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security remediation finding has no audit owner');
-}
-
-function findingAuditOwnerKey(finding: SecurityFindingRecord): string {
-  if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security remediation finding has no audit owner');
-}
-
 function toFindingAuditRecord(finding: SecurityFindingRecord): SecurityFindingAuditEventFinding {
   return finding;
 }
@@ -357,13 +340,13 @@ async function writeRemediationFindingAuditEvent(
   }
 ): Promise<void> {
   await insertSecurityFindingAuditEvent(db, {
-    owner: toFindingAuditOwner(params.finding),
+    owner: toSecurityFindingAuditOwner(params.finding),
     finding: toFindingAuditRecord(params.finding),
     actor: params.actor,
     action: params.action,
     occurredAt: params.occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      findingAuditOwnerKey(params.finding),
+      securityFindingAuditOwnerKeyPart(params.finding),
       params.finding.id,
       params.action,
       params.attempt.id,
@@ -1337,12 +1320,12 @@ function buildRemediationCallbackTarget(
   attemptToken: string
 ): {
   url: string;
-  headers: { 'X-Callback-Token': string };
+  headers: { [SECURITY_CALLBACK_TOKEN_HEADER]: string };
 } {
   const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   return {
-    url: `${baseUrl}/internal/security-remediation-callback/${attemptId}?attempt=${encodeURIComponent(attemptToken)}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    url: buildSecurityRemediationCallbackUrl(baseUrl, attemptId, attemptToken),
+    headers: { [SECURITY_CALLBACK_TOKEN_HEADER]: callbackToken },
   };
 }
 
@@ -1405,8 +1388,8 @@ async function launchAttempt(params: {
           'CALLBACK_TOKEN_SECRET',
           params.ctx
         ),
-        scope: 'security-remediation-callback',
-        resourceParts: [params.attempt.id, attemptToken],
+        scope: SECURITY_REMEDIATION_CALLBACK_SCOPE,
+        resourceParts: securityCallbackResourceParts(params.attempt.id, attemptToken),
       }),
       attemptToken
     );
@@ -2375,19 +2358,6 @@ async function settleAdmittedLedgerRowBestEffort(params: {
 // These emit the `security_lifecycle` push after a terminal persist commits.
 // They run post-commit and best-effort: a push failure must never roll back
 // or fail the persist, so every path below catches and logs.
-
-// 1:1 map to the `security_lifecycle` event enum in
-// `packages/notifications/src/push-data.ts`. The service cannot import that
-// package, so the union is declared here.
-export type SecurityLifecycleEvent =
-  | 'analysis_completed'
-  | 'analysis_failed'
-  | 'remediation_queued'
-  | 'remediation_pr_opened'
-  | 'remediation_failed'
-  | 'remediation_blocked'
-  | 'remediation_no_changes_needed'
-  | 'remediation_cancelled';
 
 /** Maps a terminal remediation attempt status to its lifecycle push event. */
 export function remediationTerminalLifecycleEvent(status: string): SecurityLifecycleEvent | null {

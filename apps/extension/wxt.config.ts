@@ -58,7 +58,7 @@ export default defineConfig({
     name: 'Kilo Code',
     // Optional permissions never disable installs; Chrome prompts when the switch turns on.
     // `downloads` is optional on purpose: a required permission that adds a warning disables the extension for every existing user until they accept it.
-    optional_permissions: ['downloads', 'nativeMessaging'],
+    optional_permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
     permissions:
       browser === 'firefox'
         ? ['alarms', 'contextMenus', 'identity', 'scripting', 'storage', 'tabGroups', 'tabs']

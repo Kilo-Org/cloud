@@ -117,25 +117,49 @@ function deploymentFor(
 
 const reader = createKiloMcpUts();
 
+const PRM_CORS_HEADERS: Readonly<Record<string, string>> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Content-Type, Accept',
+};
+
 export function utsMetadata(request: Request, env: McpUtsEnv): Response {
-  const config = configuration(env);
-  if (config === null) return Response.json({ error: 'server_error' }, { status: 503 });
-  if (request.url !== resourceMetadataUrlOf(config.resource)) {
-    return new Response(null, { status: 404 });
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: PRM_CORS_HEADERS });
   }
-  return Response.json(
-    {
-      resource: config.resource,
-      authorization_servers: [config.issuer],
-      scopes_supported: [
-        KILO_MCP_CATALOG_READ_SCOPE,
-        KILO_MCP_CATALOG_INVOKE_SCOPE,
-        ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
-      ],
-      bearer_methods_supported: ['header'],
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method not allowed', {
+      status: 405,
+      headers: { ...PRM_CORS_HEADERS, allow: 'GET, HEAD, OPTIONS' },
+    });
+  }
+  const config = configuration(env);
+  if (config === null) {
+    return Response.json({ error: 'server_error' }, { status: 503, headers: PRM_CORS_HEADERS });
+  }
+  if (request.url !== resourceMetadataUrlOf(config.resource)) {
+    return new Response(null, { status: 404, headers: PRM_CORS_HEADERS });
+  }
+  const body = JSON.stringify({
+    resource: config.resource,
+    resource_name: 'Kilo MCP',
+    resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
+    authorization_servers: [config.issuer],
+    scopes_supported: [
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+      ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
+    ],
+    bearer_methods_supported: ['header'],
+  });
+  return new Response(request.method === 'HEAD' ? null : body, {
+    status: 200,
+    headers: {
+      ...PRM_CORS_HEADERS,
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
     },
-    { headers: { 'cache-control': 'no-store' } }
-  );
+  });
 }
 
 export async function readUtsRequest(
@@ -204,7 +228,13 @@ export function delegationRefusalResponse(
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
   const { pathname } = new URL(request.url);
+  // Keep the literal pathname on the GET guard so `apps/web`'s
+  // `trpc-parity-manifest.test.ts` static route scanner registers
+  // `GET /.well-known/oauth-protected-resource/mcp`.
   if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
+    return utsMetadata(request, env);
+  }
+  if (pathname === `${AUTH_PATHS.protectedResource}/mcp`) {
     return utsMetadata(request, env);
   }
   // UTS owns authorization: every legacy consent UI route, including the

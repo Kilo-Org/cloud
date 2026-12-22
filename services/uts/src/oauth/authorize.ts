@@ -26,7 +26,9 @@ import {
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ClientAttesters } from '../attest/client-attestation';
 import type { AttestationService } from '../attest/gate';
+import type { DpopNonceRead } from './dpop-nonce';
 import {
   browserRecoveryCodeChallenge,
   verifyBrowserRecoveryRequest,
@@ -65,10 +67,10 @@ import {
   clientServedIn,
   isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
-  isRegisteredWebRedirect,
+  resolveWebRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
-import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
+import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -150,7 +152,6 @@ const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
 const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
 const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
-const OIDC_RETRY_AFTER_SECONDS = 2;
 
 const OidcReauthStampSchema = z.strictObject({
   clientId: z.string().min(1),
@@ -372,6 +373,10 @@ export type AuthorizeDeps = {
    * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
+  /** Trusted client attesters for `attest_jwt_client_auth` on `POST /par`. */
+  clientAttesters?: () => ClientAttesters;
+  /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -466,7 +471,7 @@ function retryPage(
  */
 function pushedRefusal(error: OAuthErrorCode, description: string): Response {
   if (error === 'temporarily_unavailable') {
-    return oauthError(error, 503, description, { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) });
+    return oauthError(error, 503, description, { 'Retry-After': String(RETRY_AFTER_SECONDS) });
   }
   return oauthError(error, error === 'server_error' ? 500 : 400, description);
 }
@@ -573,7 +578,6 @@ async function authorize(
       );
     }
     const resolution = await resolvePushedRequest(
-      deps.sealKey,
       deps.grants,
       pushedClientId.value,
       requestUri.value,
@@ -597,10 +601,10 @@ async function authorize(
         ? retryPage(
             effectiveRequest,
             503,
-            OIDC_RETRY_AFTER_SECONDS,
+            RETRY_AFTER_SECONDS,
             'Sign-in is not available right now.'
           )
-        : withVary(temporarilyUnavailable(OIDC_RETRY_AFTER_SECONDS));
+        : withVary(temporarilyUnavailable(RETRY_AFTER_SECONDS));
     }
     if (resolution.status === 'failed') {
       return directError(
@@ -774,13 +778,8 @@ async function authorize(
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
-    const registered = webClient.redirectUris[deps.config.environment];
-    if (redirectParam.status === 'present') {
-      redirectUri = redirectParam.value;
-    } else if (registered.length === 1) {
-      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
-      redirectUri = registered[0];
-    } else {
+    const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
+    if (resolution.status === 'required') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -788,7 +787,7 @@ async function authorize(
         'redirect_uri is required once'
       );
     }
-    if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
+    if (resolution.status === 'unregistered') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -796,6 +795,7 @@ async function authorize(
         'redirect_uri is not registered for this client'
       );
     }
+    redirectUri = resolution.redirectUri;
     const keySet = await deps.web.keys();
     if (keySet.status === 'ready') webKeys = keySet.keys;
     else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };
@@ -839,9 +839,7 @@ async function authorize(
     if (client.kind !== 'third_party') return fail(error, description);
     const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
     const headers: Record<string, string> =
-      error === 'temporarily_unavailable'
-        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
-        : {};
+      error === 'temporarily_unavailable' ? { 'Retry-After': String(RETRY_AFTER_SECONDS) } : {};
     return directError(
       effectiveRequest,
       appOriginOf(deps.config.environment),
@@ -1260,9 +1258,7 @@ async function authorize(
     if (sameOrigin) return fail(error, description);
     const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
     const headers: Record<string, string> =
-      error === 'temporarily_unavailable'
-        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
-        : {};
+      error === 'temporarily_unavailable' ? { 'Retry-After': String(RETRY_AFTER_SECONDS) } : {};
     return directError(
       effectiveRequest,
       appOriginOf(deps.config.environment),

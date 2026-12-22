@@ -76,9 +76,10 @@ To fix padding in one file, run `pnpm check:md-table-padding --fix path/to/file.
 | Local services, ports, and fake login | `local-development` skill |
 | Cloud Agent sandbox setup, memory cap, and fake-LLM sessions | `cloud-agent-sandbox` skill and `.kilo/cloud-agent-setup.sh` |
 | Shared web environment changes | `apps/web/AGENTS.md` and `DEVELOPMENT.md` |
+| Gateway callers, model selection, request forwarding, latency and billing (including shared helpers outside the gateway) | [Gateway policies](packages/web-shared/AGENTS.md#gateway-policy-changes) |
 | PostgreSQL schema or migration work | `packages/db/AGENTS.md` and `database-migrations` skill |
 | Service, Durable Object, or Worker code | `services/AGENTS.md`, nearest owning service's `AGENTS.md`, and relevant Durable Objects or Workers skills |
-| Third-party OAuth 2.1 and external AI Gateway docs | `Kilo-Org/kilocode` (`packages/kilo-docs/pages/gateway/oauth.md`, published at `https://kilo.ai/docs/gateway/oauth`) |
+| Third-party OAuth 2.1 and external AI Gateway docs | [External OAuth documentation](#external-oauth-documentation) |
 | Domain language and ownership | `CONTEXT.md`, when its scope applies |
 | Business requirements | Relevant `.specs/*.md`, indexed by `specs` skill |
 | UI and product design | `DESIGN.md`, relevant app `AGENTS.md`; for `apps/web`, the `kilo-design-cloud` skill synced from `Kilo-Org/kilo-design` |
@@ -86,41 +87,21 @@ To fix padding in one file, run `pnpm check:md-table-padding --fix path/to/file.
 
 ## Vercel Function Regions
 
-Our functions only ever run in these regions, regardless of what request metadata
-suggests:
+Use the deployed function regions below for database and Redis latency analysis.
+Check the project's region list before changing them or `isUSRegion` in
+`packages/web-shared/src/lib/drizzle.ts`.
 
 | Vercel project | Function regions |
 |---|---|
-| `kilocode-app` | Frankfurt only |
-| `kilocode-ai-gateway` | Frankfurt and us-west (SFO) |
-| `kilocode-ai-gateway-secure-proxy` | us-west (SFO) only |
+| `kilocode-app` | Frankfurt (`fra1`) |
+| `kilocode-ai-gateway` | Frankfurt (`fra1`) and San Francisco (`sfo1`) |
+| `kilocode-ai-gateway-secure-proxy` | San Francisco (`sfo1`) |
 
-Treat this table as the source of truth for compute location, database and Redis
-round-trip latency, and replica reasoning. If an observed region is not `fra1` or
-`sfo1`, it is a proxy/edge hop, not the function. Confirm against the Vercel
-project's region list rather than inferring from a request or log field.
-
-Region fields are not interchangeable. Per Vercel's Log Drains reference:
-
-| Field | Meaning |
-|---|---|
-| `executionRegion` | Region where the request is executed |
-| `proxy.lambdaRegion` | Region where the function executed |
-| `proxy.region` | Region where the request is **processed** — the proxy/edge hop |
-
-So a `region` field on a log's proxy object is the edge, and `executionRegion` /
-`proxy.lambdaRegion` are the function. Do not quote a bare "region" from a log
-line as the compute location without checking which of these it maps to.
-
-`x-vercel-id` mixes both: Vercel documents it as "a list of Vercel regions your
-request hit, as well as the region the function was executed in". Never read its
-leading token as the compute location, especially for requests that pass through
-a rewrite to another Vercel app, where PoP hops accumulate.
-
-`VERCEL_REGION` is documented as "the ID of the Region where the app is running",
-i.e. the function region. Given the table above it should only ever be `fra1` or
-`sfo1`, which is what makes `isUSRegion` in `packages/web-shared/src/lib/drizzle.ts` behave
-correctly for the SFO half of `kilocode-ai-gateway`.
+Use `VERCEL_REGION` at runtime or `executionRegion` / `proxy.lambdaRegion` in
+Vercel Log Drains. `proxy.region` identifies an edge hop. `x-vercel-id` can
+include several hops across rewrites; neither its first token nor an unqualified
+`region` establishes where the function ran. Model inference regions are a
+separate routing policy.
 
 ## Failure UX
 
@@ -142,7 +123,7 @@ fix. State both effects in the change's verification.
 
 ## External OAuth Documentation
 
-- The canonical third-party OAuth 2.1 guide lives in `Kilo-Org/kilocode` at `packages/kilo-docs/pages/gateway/oauth.md` (published at `https://kilo.ai/docs/gateway/oauth`, advertised via RFC 8414 `service_documentation` and RFC 9728 `resource_documentation`). Whenever a change alters external OAuth flows, discovery metadata, CIMD validation, third-party scopes, token/refresh contracts, CORS, or `/api/v1/profile`, update that public guide in `Kilo-Org/kilocode` so external clients stay accurate.
+- The canonical third-party OAuth 2.1 guide lives in `Kilo-Org/kilocode` at `packages/kilo-docs/pages/gateway/oauth.md` (published at `https://kilo.ai/docs/gateway/oauth`, advertised via RFC 8414 `service_documentation` and RFC 9728 `resource_documentation`). Update it when changing external OAuth flows, discovery metadata, CIMD validation, third-party scopes, token/refresh contracts, CORS, `WWW-Authenticate`, `X-KiloCode-OrganizationId`, or `/api/v1/profile`.
 
 ## Kilobot Review Remarks
 

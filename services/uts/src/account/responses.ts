@@ -60,6 +60,13 @@ export function credentialInvalid(config: UtsConfig, description: string): Respo
   });
 }
 
+/** RFC 9449 section 7.1 DPoP challenge for a bound token or rejected DPoP proof. */
+export function dpopCredentialInvalid(config: UtsConfig, description: string): Response {
+  return accountError('invalid_token', 401, description, {
+    'WWW-Authenticate': `DPoP error="invalid_token", algs="EdDSA ES256 ES384", ${resourceMetadata(config)}`,
+  });
+}
+
 export function insufficientScope(config: UtsConfig, scope: string): Response {
   return accountError('insufficient_scope', 403, `this route needs the scope ${scope}`, {
     'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${resourceMetadata(config)}`,

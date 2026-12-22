@@ -34,7 +34,8 @@ const { configHolder, mockCreateSessionManager } = vi.hoisted(() => {
   });
   return { configHolder: holder, mockCreateSessionManager: createSessionManagerMock };
 });
-vi.mock('@kilocode/cloud-agent-sdk', () => ({
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createSessionManager: mockCreateSessionManager,
 }));
 // The stream-ticket read mints its authorization from the grant, which a Node test has none of.

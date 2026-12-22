@@ -12,6 +12,7 @@ import type {
   MicrodollarUsageContext,
 } from './processUsage.types';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
   extractPromptInfo,
@@ -48,12 +49,14 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { organizationBotUsageUserId } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   bouncer_usage_event_outbox,
   finish_reason,
   microdollar_usage,
   inference_region,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   routing_model,
   routing_variant,
   routing_table_version,
@@ -530,6 +533,8 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       expect(result.model).toBe('anthropic/claude-3-5-sonnet');
       expect(result.responseContent).toBe('Hello world');
       expect(result.hasError).toBe(true);
+      expect(result.wasAborted).toBe(true);
+      expect(result.cancelled).toBeNull();
     }
   );
 
@@ -782,6 +787,56 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
         expect.objectContaining({ code: 401, uses_user_credentials: true })
       );
     });
+
+    test.each([-32768, -1, 0, 429, 32767])(
+      'records in-stream error code %p that fits a smallint',
+      async code => {
+        const result = await parseChunks([{ error: { code, message: 'Upstream failure' } }]);
+
+        expect(result).toMatchObject({ hasError: true, status_code: code });
+      }
+    );
+
+    test.each([-32769, 32768, 2147483648, 502.5, -0.5])(
+      'skips only the status override for in-stream error code %p',
+      async code => {
+        const chunksBefore = [
+          { id: 'gen-code', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },
+        ];
+        const invalidError = { error: { code, message: 'Upstream failure' } };
+        const chunksAfter = [
+          {
+            choices: [{ delta: { content: ' world' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001, is_byok: false },
+          },
+        ];
+        const expected = {
+          messageId: 'gen-code',
+          model: 'test-model',
+          hasError: true,
+          responseContent: 'Hello world',
+          finish_reason: 'stop',
+          inputTokens: 10,
+          outputTokens: 2,
+          cost_mUsd: 1000,
+        };
+
+        expect(await parseChunks([...chunksBefore, invalidError, ...chunksAfter])).toMatchObject({
+          ...expected,
+          status_code: 200,
+        });
+        expect(console.warn).toHaveBeenCalledWith(
+          'OpenRouter error: Upstream failure',
+          expect.objectContaining({ code })
+        );
+
+        const validError = { error: { code: 502, message: 'Bad gateway' } };
+        expect(
+          await parseChunks([...chunksBefore, validError, invalidError, ...chunksAfter])
+        ).toMatchObject({ ...expected, status_code: 502 });
+        expect(captureMessage).not.toHaveBeenCalled();
+      }
+    );
 
     test('preserves partial content and usage across multiple upstream errors', async () => {
       const result = await parseChunks([
@@ -2214,8 +2269,163 @@ describe('logMicrodollarUsage', () => {
         .from(microdollar_usage)
         .where(eq(microdollar_usage.kilo_user_id, missingUserId));
       expect(sourceRows).toHaveLength(1);
+      expect(
+        await db.query.microdollar_usage_v2.findFirst({
+          where: eq(microdollar_usage_v2.id, core.id),
+        })
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: null,
+        cost: 1000,
+      });
     } finally {
       consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('keeps both attribution fields null when an organization is missing', async () => {
+    const user = await insertTestUser();
+    const { core, metadata } = await defineMicrodollarUsage();
+    const organization_id = crypto.randomUUID();
+    await insertUsageRecord({ ...core, organization_id, kilo_user_id: user.id }, metadata);
+    expect(
+      await db.query.microdollar_usage.findFirst({ where: eq(microdollar_usage.id, core.id) })
+    ).toMatchObject({ organization_id, kilo_user_id: user.id });
+    expect(
+      await db.query.microdollar_usage_v2.findFirst({ where: eq(microdollar_usage_v2.id, core.id) })
+    ).toMatchObject({
+      user_numeric_id: null,
+      organization_numeric_id: null,
+      cost: core.cost,
+    });
+  });
+
+  test('only a matching organization bot retains its payer without a user account', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Bot usage', owner.id, 10_000);
+    for (const [kilo_user_id, expectedOrgNumericId] of [
+      [organizationBotUsageUserId(org.id), org.organization_numeric_id],
+      [organizationBotUsageUserId(crypto.randomUUID()), null],
+      [`missing-${crypto.randomUUID()}`, null],
+    ] as const) {
+      const { core, metadata } = await defineMicrodollarUsage();
+      const usage = { ...core, kilo_user_id, organization_id: org.id };
+      expect(await insertUsageRecord(usage, metadata)).not.toBeNull();
+      expect(
+        await db.query.microdollar_usage_v2.findFirst({
+          where: eq(microdollar_usage_v2.id, core.id),
+        })
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: expectedOrgNumericId,
+        cost: core.cost,
+      });
+    }
+  });
+
+  test('a shadow-only collision rolls back the debit and cannot confirm a legacy redelivery', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const { core, metadata } = await defineMicrodollarUsage();
+    await db.insert(microdollar_usage_v2).values({
+      id: core.id,
+      created_at: core.created_at,
+      cost: core.cost,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+    });
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      expect(await insertUsageRecord({ ...core, kilo_user_id: user.id }, metadata)).toBeNull();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect((await findUserById(user.id))?.microdollars_used).toBe(0);
+      expect(
+        await db.query.microdollar_usage.findFirst({ where: eq(microdollar_usage.id, core.id) })
+      ).toBeUndefined();
+      expect(
+        await db.query.microdollar_usage_metadata.findFirst({
+          where: eq(microdollar_usage_metadata.id, core.id),
+        })
+      ).toBeUndefined();
+    } finally {
+      execute.mockRestore();
+      error.mockRestore();
+      await db.delete(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, core.id));
+    }
+  });
+
+  test('concurrent usage resolves shared and reversed dictionary keys and copies the legacy metadata', async () => {
+    const user = await insertTestUser();
+    const key = crypto.randomUUID();
+    const values = [`a-${key}`, `b-${key}`];
+    const ids = await Promise.all(
+      [0, 1, 2].map(async i => {
+        const { core, metadata } = await defineMicrodollarUsage();
+        const primary = values[i % 2];
+        const secondary = i === 2 ? primary : values[1 - i];
+        const usage = {
+          ...core,
+          kilo_user_id: user.id,
+          model: primary,
+          requested_model: secondary,
+          provider: primary,
+          inference_provider: secondary,
+          project_id: key,
+        };
+        const details: typeof metadata = {
+          ...metadata,
+          machine_id: key,
+          session_id: primary,
+          parent_session_id: secondary,
+          picked_model: primary,
+          task_type: 2,
+          client_request_id: key,
+          non_inference_cost: 42,
+        };
+        expect(await insertUsageRecord(usage, details)).not.toBeNull();
+        return core.id;
+      })
+    );
+    const { rows } = await db.execute(sql`
+      SELECT v.id, v.user_numeric_id, v.organization_numeric_id, v.machine_numeric_id,
+        model.usage_model AS model, requested.usage_model AS requested_model,
+        provider.usage_provider AS provider, inference.usage_provider AS inference_provider,
+        project.usage_project AS project_id, machine.machine_id, s.session_id, parent.session_id AS parent_session_id,
+        (to_jsonb(v) @> (to_jsonb(m) - ARRAY['created_at','machine_id','session_id','parent_session_id',
+          'routing_candidates','routing_candidate_count'])) AS metadata_matches
+      FROM microdollar_usage_v2 v
+      JOIN microdollar_usage u USING (id, created_at)
+      JOIN microdollar_usage_metadata m ON m.id = v.id
+      JOIN usage_model model ON model.usage_model_id = v.model_id
+      JOIN usage_model requested ON requested.usage_model_id = v.requested_model_id
+      JOIN usage_provider provider ON provider.usage_provider_id = v.provider_id
+      JOIN usage_provider inference ON inference.usage_provider_id = v.inference_provider_id
+      JOIN usage_project project ON project.usage_project_id = v.project_id
+      JOIN usage_machine machine USING (machine_numeric_id)
+      JOIN usage_session s ON s.session_numeric_id = v.session_numeric_id
+      JOIN usage_session parent ON parent.session_numeric_id = v.parent_session_numeric_id
+      WHERE v.id = ANY(${sql.param(ids)}::uuid[])
+    `);
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(row => row.machine_numeric_id)).size).toBe(1);
+    for (const [i, id] of ids.entries()) {
+      const primary = values[i % 2];
+      const secondary = i === 2 ? primary : values[1 - i];
+      expect(rows.find(row => row.id === id)).toMatchObject({
+        user_numeric_id: user.user_numeric_id,
+        organization_numeric_id: null,
+        model: primary,
+        requested_model: secondary,
+        provider: primary,
+        inference_provider: secondary,
+        project_id: key,
+        machine_id: key,
+        session_id: primary,
+        parent_session_id: secondary,
+        metadata_matches: true,
+      });
     }
   });
 
@@ -2348,6 +2558,15 @@ describe('logMicrodollarUsage', () => {
 
     expect(usageRecord).toBeTruthy();
     expect(usageRecord?.kilo_user_id).toBe('test-org-user-1');
+    expect(
+      await db.query.microdollar_usage_v2.findFirst({
+        where: eq(microdollar_usage_v2.id, metadataRecord!.id),
+      })
+    ).toMatchObject({
+      organization_numeric_id: organization.organization_numeric_id,
+      user_numeric_id: user.user_numeric_id,
+      cost: 500,
+    });
     expect(usageRecord?.organization_id).toBe(organization.id);
     expect(usageRecord?.cost).toBe(500);
 
@@ -3124,6 +3343,9 @@ describe('logMicrodollarUsage', () => {
 
     const redelivery = await insertUsageRecord(usage, metadata);
     expect(redelivery).toMatchObject({ usageId: usage.id, createdAt: usage.created_at });
+    expect(
+      await db.query.microdollar_usage_v2.findMany({ where: eq(microdollar_usage_v2.id, usage.id) })
+    ).toHaveLength(1);
 
     const rows = await db
       .select({ id: microdollar_usage.id })
@@ -3850,6 +4072,60 @@ describe('logMicrodollarUsage', () => {
       }
     }
   );
+
+  test('bills terminal usage beyond 64 MiB even while the client branch is paused', async () => {
+    const user = await insertTestUser({ id: 'test-large-stream', microdollars_used: 0 });
+    const context = createBaseUsageContext(user);
+    const encoder = new TextEncoder();
+    const largeEvent = encoder.encode(`data: ${' '.repeat(16 * 1024 * 1024)}{"choices":[]}\n\n`);
+    const sample = 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS);
+    const terminal = {
+      id: 'gen-large-stream',
+      model: context.requested_model,
+      provider: 'Anthropic',
+      choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 2,
+        total_tokens: 12,
+        cost: 0.001,
+        is_byok: false,
+      },
+    };
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < 4; i++) controller.enqueue(largeEvent);
+          controller.enqueue(
+            encoder.encode(
+              `data: {"choices":[{"index":0,"delta":{"content":"${sample}extra"}}]}\n\n`
+            )
+          );
+          // A final empty line delimited by bare CR is a valid SSE event boundary.
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\r`));
+          controller.enqueue(encoder.encode('\r'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const accounting = countAndStoreUsage(response.clone(), context, undefined);
+    const result = await accounting.usagePromise;
+    const stats = await accounting.statsPromise;
+    expect(stats?.responseContent === sample).toBe(true);
+    await response.body?.cancel();
+    assert(result);
+    const record = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    expect(record).toMatchObject({
+      cost: 1000,
+      input_tokens: 10,
+      output_tokens: 2,
+      has_error: false,
+    });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
+  }, 20_000);
 
   test('stores latency and generation_time measured from the response body', async () => {
     const user = await insertTestUser({

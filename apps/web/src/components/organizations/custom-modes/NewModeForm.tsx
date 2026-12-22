@@ -18,6 +18,7 @@ import {
   hasActiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import type { ModeToolGroup } from '@kilocode/app-shared/organizations';
 
 type NewModeFormProps = {
   organizationId: string;
@@ -101,7 +102,7 @@ export function NewModeForm({
           roleDefinition: data.roleDefinition,
           description: data.description,
           whenToUse: data.whenToUse,
-          groups: data.groups as ('read' | 'edit' | 'browser' | 'command' | 'mcp')[],
+          groups: data.groups as ModeToolGroup[],
           customInstructions: data.customInstructions,
         },
         ...(nextRouteModel === routeModel ? {} : { route_model: nextRouteModel ?? null }),

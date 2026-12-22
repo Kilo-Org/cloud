@@ -4,6 +4,7 @@ import { statSync } from 'fs';
 import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+import { ensureMonacoAssets } from './scripts/copy-monaco-assets.mjs';
 
 const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -22,6 +23,7 @@ function validateGitLfs() {
 }
 
 validateGitLfs();
+ensureMonacoAssets();
 
 const monorepoRoot = resolve(import.meta.dirname, '../..');
 

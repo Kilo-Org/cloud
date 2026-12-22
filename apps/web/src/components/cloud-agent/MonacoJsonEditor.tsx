@@ -1,10 +1,12 @@
 'use client';
 
 import { Suspense, lazy, useState, useEffect } from 'react';
-import type { EditorProps } from '@monaco-editor/react';
+import type { EditorProps } from '@/lib/monaco';
 import { Loader2 } from 'lucide-react';
 
-const Editor = lazy<React.ComponentType<EditorProps>>(() => import('@monaco-editor/react'));
+const Editor = lazy<React.ComponentType<EditorProps>>(() =>
+  import('@/lib/monaco').then(mod => ({ default: mod.Editor }))
+);
 
 type MonacoJsonEditorProps = {
   value: string;

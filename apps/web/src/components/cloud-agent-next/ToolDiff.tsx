@@ -15,7 +15,7 @@ import {
   type ToolFileChanges,
 } from './toolDiffUtils';
 
-const DiffEditor = dynamic(() => import('@monaco-editor/react').then(module => module.DiffEditor), {
+const DiffEditor = dynamic(() => import('@/lib/monaco').then(module => module.DiffEditor), {
   ssr: false,
   loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
 });

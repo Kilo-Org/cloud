@@ -4,6 +4,7 @@ import Script from 'next/script';
 import './globals.css';
 import { PostHogProvider } from '../components/PostHogProvider';
 import { Providers } from '../components/Providers';
+import { MonacoLoaderSetup } from '../components/MonacoLoaderSetup';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
@@ -113,6 +114,7 @@ export default async function RootLayout({
     >
       <head />
       <body>
+        <MonacoLoaderSetup />
         <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
           <DataLayerProvider />
           <ImpactIdentify />

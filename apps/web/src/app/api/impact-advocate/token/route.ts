@@ -1,9 +1,8 @@
-import { headers } from 'next/headers';
 import { type NextRequest, NextResponse } from 'next/server';
 
 import { referral_codes } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
@@ -40,13 +39,19 @@ function parseRequestedProduct(request: NextRequest): ImpactReferralProduct | nu
 }
 
 export async function GET(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse } = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
   if (authFailedResponse) {
     return authFailedResponse;
   }
 
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  if (user.is_bot) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
   const product = parseRequestedProduct(request);
@@ -68,12 +73,11 @@ export async function GET(request: NextRequest) {
     // SaaSquatch-issued code out of the response and persists it as
     // `participants.opaque_referral_identifier`. Idempotent across repeat
     // page loads via dedupe key.
-    const requestHeaders = await headers();
     await queueImpactAdvocateSelfRegistration({
       programKey,
       user,
-      locale: localeFromHeaders(requestHeaders),
-      countryCode: countryCodeFromHeaders(requestHeaders),
+      locale: localeFromHeaders(request.headers),
+      countryCode: countryCodeFromHeaders(request.headers),
     });
   } catch (error) {
     console.error('[impact-advocate-token] failed to prepare referral sharing identity', {
@@ -86,8 +90,11 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({
-    token,
-    widgetId: getImpactAdvocateWidgetId({ programKey }),
-  });
+  return NextResponse.json(
+    {
+      token,
+      widgetId: getImpactAdvocateWidgetId({ programKey }),
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

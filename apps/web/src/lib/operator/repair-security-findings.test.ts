@@ -169,6 +169,7 @@ describe('runRepairSecurityFindingsBatch', () => {
       owned_by_user_id: ownerUserId,
       severity_rank: 3,
       queue_status: 'queued',
+      queued_at: new Date().toISOString(),
     });
 
     const wrongProviderId = await seedFinding({

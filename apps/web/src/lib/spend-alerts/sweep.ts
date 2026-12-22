@@ -520,12 +520,23 @@ export async function runSpendAlertSweep(
   let stage = 'candidates';
   try {
     const { rows } = await database.execute<{ scope_key: string }>(sql`
-      SELECT scope_key FROM spend_alert_settings WHERE enabled
+      SELECT scope_key FROM spend_alert_settings
+      WHERE enabled
+        AND scope_key = CASE
+          WHEN scope_key ~* '^org:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN 'org:' || lower(substring(scope_key FROM 5))
+          ELSE scope_key
+        END
       UNION
       SELECT s.scope_key FROM spend_alert_rule_state state
       JOIN spend_alert_rules r ON r.id = state.rule_id
       JOIN spend_alert_settings s ON s.id = r.settings_id
       WHERE state.firing
+        AND s.scope_key = CASE
+          WHEN s.scope_key ~* '^org:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN 'org:' || lower(substring(s.scope_key FROM 5))
+          ELSE s.scope_key
+        END
       ORDER BY scope_key
     `);
     const decided = rotatedSlice(

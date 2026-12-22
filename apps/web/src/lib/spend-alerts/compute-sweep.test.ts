@@ -172,6 +172,45 @@ describe('PostgreSQL spend alert sweep', () => {
     }
   );
 
+  it('ignores stored organization keys whose UUID casing is not canonical', async () => {
+    const user = await insertTestUser();
+    const organizationId = crypto.randomUUID();
+    await db.insert(organizations).values({
+      id: organizationId,
+      name: 'Legacy scope key organization',
+      created_by_kilo_user_id: user.id,
+    });
+    const legacyScopeKey = `org:${organizationId.toUpperCase()}`;
+    const [settings] = await db
+      .insert(spend_alert_settings)
+      .values({
+        scope_key: legacyScopeKey,
+        organization_id: organizationId,
+        enabled: true,
+      })
+      .returning();
+    await db.insert(spend_alert_rules).values({
+      settings_id: settings.id,
+      kind: 'threshold',
+      threshold_microdollars: 1_000_000,
+      window_hours: 24,
+    });
+    await db.insert(compute_usage_charge).values(charge(null, organizationId, 0, 5_000_000));
+
+    const store = createSpendAlertSweepStore(db);
+    const load = jest.spyOn(store, 'loadScopeSnapshots');
+    const result = await runSpendAlertSweep(db, { store }, { now });
+
+    expect(result.candidateScopes).toBe(0);
+    expect(load).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select()
+        .from(spend_alert_deliveries)
+        .where(eq(spend_alert_deliveries.scope_key, legacyScopeKey))
+    ).toHaveLength(0);
+  });
+
   it('evaluates enabled scopes even without recent usage and skips disabled idle and unsaved scopes', async () => {
     const rule = {
       kind: 'threshold',

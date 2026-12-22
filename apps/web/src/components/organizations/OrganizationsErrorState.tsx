@@ -2,11 +2,13 @@
 
 import { AlertCircle, ExternalLink, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { OrganizationsPageHeader } from '@/components/organizations/OrganizationsPageHeader';
 import { PageLayout } from '@/components/PageLayout';
 
 export function OrganizationsErrorState({ retryable }: { retryable: boolean }) {
   return (
-    <PageLayout title="Organizations" subtitle="Manage and access your organizations">
+    <PageLayout title="Organizations">
+      <OrganizationsPageHeader />
       <div
         role="alert"
         className="border-status-destructive-border bg-status-destructive-surface text-status-destructive flex flex-col gap-4 rounded-xl border p-4 sm:p-6"

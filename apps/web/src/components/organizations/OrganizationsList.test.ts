@@ -24,17 +24,22 @@ jest.mock('@/components/PageLayout', () => {
       title,
       subtitle,
       children,
+      headerActions,
     }: {
       title?: ReactNode;
       subtitle?: ReactNode;
       children?: ReactNode;
+      headerActions?: ReactNode;
     }) =>
       ReactActual.createElement(
         'div',
-        null,
-        ReactActual.createElement('h1', null, title),
+        { 'data-testid': 'page-layout' },
+        title ? ReactActual.createElement('div', { 'data-testid': 'topbar-title' }, title) : null,
         subtitle
           ? ReactActual.createElement('div', { 'data-testid': 'page-subtitle' }, subtitle)
+          : null,
+        headerActions
+          ? ReactActual.createElement('div', { 'data-testid': 'header-actions' }, headerActions)
           : null,
         children
       ),
@@ -122,7 +127,7 @@ beforeEach(() => {
 });
 
 describe('OrganizationsList', () => {
-  it('renders responsive, wrapping cards with accessible focus and touch targets', () => {
+  it('renders only organization cards with responsive, wrapping layout and accessible targets', () => {
     const html = renderToStaticMarkup(
       createElement(OrganizationsList, { orgs: [ownerOrg, longNamedOrg] })
     );
@@ -153,14 +158,16 @@ describe('OrganizationsList', () => {
     expect(html).toContain('Owner');
     expect(html).toContain('8 members');
     expect(html).toContain('View details');
-    expect(html).toContain('Create new organization');
-    expect(html).toContain('Get started');
-    expect(html).toContain('href="/organizations/new"');
+
+    expect(html).not.toContain('Create new organization');
+    expect(html).not.toContain('Get started');
+    expect(html).not.toContain('border-dashed');
+    expect(html).not.toContain('href="/organizations/new"');
   });
 });
 
 describe('OrganizationCard', () => {
-  it('keeps identity content shrinkable and preserves the action label', () => {
+  it('keeps identity content shrinkable, uses h2, and preserves the action label', () => {
     const html = renderToStaticMarkup(createElement(OrganizationCard, { org: longNamedOrg }));
 
     expect(html).toContain('flex min-w-0 flex-1 items-start gap-3');
@@ -171,36 +178,49 @@ describe('OrganizationCard', () => {
     expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
     expect(html).toContain('min-h-11');
+    expect(html).toContain('<h2');
+    expect(html).not.toContain('<h3');
     expect(html).not.toContain('truncate');
     expect(html).not.toContain('space-x-4');
   });
 });
 
 describe('NoOrganizationsState', () => {
-  it('renders the empty state CTA and keeps the preview list inert', () => {
+  it('renders a single raised card with recessed feature tiles and no duplicate CTA', () => {
     const html = renderToStaticMarkup(createElement(NoOrganizationsState));
 
     expect(html).toContain('not part of any organizations yet');
     expect(html).toContain('Scale with Kilo Code teams');
-    expect(html).toContain('Start free trial');
-    expect(html).toContain('href="/organizations/new"');
-    expect(html).toContain('type-title');
-    expect(html).toContain('min-h-11');
+    expect(html).toContain('Organization controls');
+    expect(html).toContain('Usage insights');
+    expect(html).toContain('Consolidated billing');
+    expect(html).toContain('bg-surface-raised');
+    expect(html).toContain('bg-surface-inset');
     expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('inert');
+    expect(html).toContain('<h2');
+    expect(html).toContain('<h3');
+    expect(html).not.toContain('<h4');
+    expect(html).not.toContain('Start free trial');
+    expect(html).not.toContain('Create organization');
+    expect(html).not.toContain('href="/organizations/new"');
+    expect(html).not.toContain('Contact our support team');
     expect(html).not.toContain('from-green-50');
     expect(html).not.toContain('hover:border-primary/20');
   });
 });
 
 describe('OrganizationsLoading', () => {
-  it('announces the loading state and mirrors the responsive card layout', () => {
+  it('announces the loading state and mirrors the header and card layout', () => {
     const html = renderToStaticMarkup(createElement(OrganizationsLoading));
 
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('role="status"');
     expect(html).toContain('Loading organizations');
     expect(html).toContain('animate-pulse');
+    expect(html).toContain('<h1');
+    expect(html).toContain('Organizations');
+    expect(html).toContain('Manage and access your organizations');
     expect(html).toContain('grid min-w-0 grid-cols-1 gap-4');
     expect(html).toContain(
       'flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'
@@ -213,6 +233,9 @@ describe('OrganizationsErrorState', () => {
     const html = renderToStaticMarkup(createElement(OrganizationsErrorState, { retryable: true }));
 
     expect(html).toContain('role="alert"');
+    expect(html).toContain('<h1');
+    expect(html).toContain('Organizations');
+    expect(html).toContain('Manage and access your organizations');
     expect(html).toContain('Unable to load organizations');
     expect(html).toContain('Try again');
     expect(html).toContain('min-h-11');
@@ -225,6 +248,8 @@ describe('OrganizationsErrorState', () => {
     const html = renderToStaticMarkup(createElement(OrganizationsErrorState, { retryable: false }));
 
     expect(html).toContain('role="alert"');
+    expect(html).toContain('<h1');
+    expect(html).toContain('Organizations');
     expect(html).toContain('Organizations unavailable');
     expect(html).not.toContain('Try again');
     expect(html).toContain('href="https://kilo.ai/support"');
@@ -234,35 +259,54 @@ describe('OrganizationsErrorState', () => {
 });
 
 describe('OrganizationsPage', () => {
-  it('renders the organizations list and preserves auth redirect handling', async () => {
+  it('renders the page heading, single primary CTA, and organizations list', async () => {
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
     expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith('user-1');
+    expect(markup).toContain('<h1');
+    expect(markup).toContain('type-title');
     expect(markup).toContain('Organizations');
     expect(markup).toContain('Manage and access your organizations');
     expect(markup).toContain('href="/organizations/org-1"');
+    expect(markup).toContain('Create organization');
+    expect(markup).toContain('href="/organizations/new"');
+    expect(markup).toContain('bg-primary');
+    expect(markup).toContain('text-primary-foreground');
+    expect(markup).toContain('min-h-11');
+    expect(markup).toContain('w-full sm:w-auto');
+    expect(markup.match(/Create organization/g)).toHaveLength(1);
+    expect(markup).not.toContain('Create new organization');
+    expect(markup).not.toContain('border-dashed');
     expect(markup).not.toContain('role="alert"');
   });
 
-  it('renders the empty state when the user belongs to no organizations', async () => {
+  it('renders the page heading and single primary CTA in the empty state', async () => {
     mockGetUserOrganizationsWithSeats.mockResolvedValue([]);
 
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
+    expect(markup).toContain('<h1');
+    expect(markup).toContain('Organizations');
+    expect(markup).toContain('Manage and access your organizations');
     expect(markup).toContain('Scale with Kilo Code teams');
-    expect(markup).toContain('Start free trial');
-    expect(markup).not.toContain('Manage and access your organizations');
+    expect(markup).toContain('Create organization');
+    expect(markup).toContain('href="/organizations/new"');
+    expect(markup.match(/Create organization/g)).toHaveLength(1);
+    expect(markup.match(/href="\/organizations\/new"/g)).toHaveLength(1);
+    expect(markup).not.toContain('Start free trial');
     expect(markup).not.toContain('role="alert"');
   });
 
-  it('renders a retryable alert and reports transient load failures', async () => {
+  it('renders a retryable alert with the page heading and reports transient load failures', async () => {
     mockGetUserOrganizationsWithSeats.mockRejectedValue(
       Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' })
     );
 
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
+    expect(markup).toContain('<h1');
+    expect(markup).toContain('Organizations');
     expect(markup).toContain('role="alert"');
     expect(markup).toContain('Unable to load organizations');
     expect(markup).toContain('Try again');
@@ -275,13 +319,15 @@ describe('OrganizationsPage', () => {
     );
   });
 
-  it('renders a non-retryable alert for permanent load failures', async () => {
+  it('renders a non-retryable alert with the page heading for permanent load failures', async () => {
     mockGetUserOrganizationsWithSeats.mockRejectedValue(
       new Error('permission denied for table organizations')
     );
 
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
+    expect(markup).toContain('<h1');
+    expect(markup).toContain('Organizations');
     expect(markup).toContain('role="alert"');
     expect(markup).toContain('Organizations unavailable');
     expect(markup).toContain('Contact support');

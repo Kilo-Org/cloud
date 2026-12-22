@@ -20,6 +20,7 @@ import {
 } from '@/components/pr-review/diff/pr-diff-file-list-render';
 import { type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ParsedDiffLine, type ParsedPatch } from '@/lib/pr-review/diff/parse-patch';
+import { type SelectionState } from '@/lib/pr-review/diff-selection';
 
 // The heavy children are string hosts: this suite exercises only the props
 // `useDiffRenderItem` binds, not how the row itself renders.
@@ -44,17 +45,10 @@ vi.mock('@/components/pr-review/diff/pr-diff-side-by-side-row', () => ({
 
 type DiffLineItem = Extract<ListItem, { kind: 'diff-line' }>;
 
-type SelectionView = {
-  filePath: string;
-  side: 'LEFT' | 'RIGHT';
-  startLine: number;
-  line: number;
-} | null;
-
 type HarnessProps = {
   item: DiffLineItem;
   onLineTap: (args: LineTapArgs) => void;
-  selection: SelectionView;
+  selection: SelectionState | null;
   /** When false the row is unmounted while the hook stays mounted. */
   show?: boolean;
 };
@@ -135,7 +129,14 @@ describe('useDiffRenderItem per-line onTap identity', () => {
         createElement(Harness, {
           item,
           onLineTap,
-          selection: { filePath: 'src/a.ts', side: 'RIGHT', startLine: 2, line: 2 },
+          selection: {
+            path: 'src/a.ts',
+            side: 'RIGHT',
+            hunkKey: 'src/a.ts:0',
+            startLine: 2,
+            line: 2,
+            selectedText: 'beta',
+          },
         })
       );
     });

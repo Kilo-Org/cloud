@@ -18,7 +18,11 @@
 // unit-tested in plain Node and reused by the diff viewer if it later
 // wants to compute its own indicators from the same cache.
 
-import { REACTION_CONTENTS, type ReactionContent } from '@kilocode/app-shared/pr-review';
+import {
+  REACTION_CONTENTS,
+  type ReactionContent,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
@@ -151,7 +155,7 @@ export function selectThreadAnchorLabel(thread: ReviewThread): string {
 }
 
 /** `sideLeft` / `sideRight` label for a non-null thread diff side. */
-function sideLabel(diffSide: 'LEFT' | 'RIGHT'): string {
+function sideLabel(diffSide: ReviewSide): string {
   return i18n.t(
     diffSide === 'LEFT'
       ? 'prReview.discussion.anchor.sideLeft'

@@ -133,6 +133,17 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('https://app.kilo.ai/%61uth/verify-magic-link');
   });
 
+  it('drops query params from custom-scheme URLs targeting a sensitive path', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/auth/verify-magic-link?token=secret&email=user%40example.com&foo=bar'
+      )
+    ).toBe('vscode://kilocode.kilo-code/auth/verify-magic-link');
+    expect(
+      sanitizeAnalyticsUrlValue('custom://host/%61uth/verify-magic-link?token=secret&foo=bar#top')
+    ).toBe('custom://host/%61uth/verify-magic-link#top');
+  });
+
   it('recursively sanitizes nested callbackPath parameters', () => {
     const callbackPath = `/workspace?state=secret&callbackPath=${encodeURIComponent(
       `/drive?token=secret-token&callbackPath=${encodeURIComponent(

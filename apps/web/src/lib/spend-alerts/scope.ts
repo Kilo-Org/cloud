@@ -18,15 +18,18 @@ export function personalScopeKey(userId: string): string {
 
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Whether `value` is a hyphenated UUID that can be stored in a uuid column. */
+export function isOrganizationId(value: string): boolean {
+  return ORGANIZATION_ID_PATTERN.test(value);
+}
+
 /**
  * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
  * inputs to the same casing for map keys and lookups, so an uppercase scope id
  * does not miss rows the database returned in lowercase.
  */
 export function canonicalOrganizationId(organizationId: string): string {
-  return ORGANIZATION_ID_PATTERN.test(organizationId)
-    ? organizationId.toLowerCase()
-    : organizationId;
+  return isOrganizationId(organizationId) ? organizationId.toLowerCase() : organizationId;
 }
 
 /** `org:<organizations.id>` — the organization scope key. */

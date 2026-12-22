@@ -16,7 +16,12 @@ import {
   type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { canonicalOrganizationId, spendAlertScopeKey, type SpendAlertScope } from './scope';
+import {
+  canonicalOrganizationId,
+  isOrganizationId,
+  spendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 import { readSpendTotals } from './spend';
 
 /**
@@ -39,6 +44,7 @@ export {
   spendAlertScopeKey,
   parseSpendAlertScopeKey,
   canonicalOrganizationId,
+  isOrganizationId,
   type SpendAlertScope,
 } from './scope';
 
@@ -356,8 +362,6 @@ export async function authorizedBillingContacts(
  * rather than sent to Postgres, where one malformed uuid in an `IN` list would
  * reject the whole batch.
  */
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function authorizedBillingContactsForOrganizations(
   database: DbOrTx,
   organizationIds: string[]
@@ -371,7 +375,7 @@ export async function authorizedBillingContactsForOrganizations(
   }
 
   const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
-    ORGANIZATION_ID_PATTERN.test(organizationId)
+    isOrganizationId(organizationId)
   );
   if (validOrganizationIds.length === 0) return contactsByOrganizationId;
 

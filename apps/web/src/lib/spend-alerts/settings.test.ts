@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import * as fs from 'fs';
+import * as path from 'path';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   microdollar_usage,
@@ -29,6 +31,7 @@ import {
   type SpendAlertRuleConfig,
 } from './settings';
 import { effectivePushFor as sharedEffectivePushFor } from './push';
+import { isOrganizationId } from './scope';
 
 function ruleConfig(
   overrides: Partial<SpendAlertRuleConfig> & { kind: SpendAlertRuleConfig['kind'] }
@@ -42,6 +45,12 @@ function ruleConfig(
     pushEnabled: false,
     ...overrides,
   };
+}
+
+const TEST_ORGANIZATION_UUID = '123e4567-e89b-12d3-a456-426614174000';
+
+function testOrganizationUuid(suffix: number): string {
+  return `${TEST_ORGANIZATION_UUID.slice(0, -3)}${String(suffix).padStart(3, '0')}`;
 }
 
 function modelUsage(userId: string, hoursAgo: number, cost: number) {
@@ -68,8 +77,10 @@ describe('spend alert scope keys', () => {
   });
 
   it('canonicalizes valid organization UUID casing in scope keys', () => {
-    const uuid = '123E4567-E89B-12D3-A456-426614174000';
-    const canonical = uuid.toLowerCase();
+    const canonical = TEST_ORGANIZATION_UUID;
+    const uuid = canonical.toUpperCase();
+    expect(isOrganizationId(uuid)).toBe(true);
+    expect(isOrganizationId('org-1')).toBe(false);
     expect(canonicalOrganizationId(uuid)).toBe(canonical);
     expect(canonicalOrganizationId('org-1')).toBe('org-1');
     expect(organizationScopeKey(uuid)).toBe(`org:${canonical}`);
@@ -82,6 +93,124 @@ describe('spend alert scope keys', () => {
     expect(parseSpendAlertScopeKey('team:1')).toBeNull();
     expect(parseSpendAlertScopeKey('user:')).toBeNull();
     expect(parseSpendAlertScopeKey('')).toBeNull();
+  });
+});
+
+describe('spend alert scope key backfill migration', () => {
+  it('keeps the newest organization row, drops duplicates, and canonicalizes keys', async () => {
+    const migrationPath = path.resolve(
+      __dirname,
+      '../../../../../packages/db/src/migrations/0551_canonicalize_spend_alert_scope_keys.sql'
+    );
+    const statements = fs
+      .readFileSync(migrationPath, 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(statement => statement.length > 0);
+    expect(statements).toHaveLength(2);
+
+    const duplicatedOrganizationId = testOrganizationUuid(1);
+    const legacyOrganizationId = testOrganizationUuid(2);
+    const canonicalOrganizationIdValue = testOrganizationUuid(3);
+    const personalUserId = 'spend-alert-migration-user';
+    const canonicalKey = (organizationId: string) => `org:${organizationId.toLowerCase()}`;
+
+    await db.transaction(async tx => {
+      await tx.execute(
+        sql.raw(
+          'CREATE TEMP TABLE "spend_alert_settings" (LIKE public."spend_alert_settings" INCLUDING ALL) ON COMMIT DROP'
+        )
+      );
+      await tx.insert(spend_alert_settings).values([
+        {
+          scope_key: canonicalKey(duplicatedOrganizationId),
+          organization_id: duplicatedOrganizationId,
+          enabled: false,
+          updated_at: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          scope_key: `org:${duplicatedOrganizationId
+            .split('')
+            .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char))
+            .join('')}`,
+          organization_id: duplicatedOrganizationId,
+          enabled: false,
+          updated_at: '2026-02-01T00:00:00.000Z',
+        },
+        {
+          scope_key: `org:${duplicatedOrganizationId.toUpperCase()}`,
+          organization_id: duplicatedOrganizationId,
+          enabled: true,
+          updated_at: '2026-03-01T00:00:00.000Z',
+        },
+        {
+          scope_key: `org:${legacyOrganizationId.toUpperCase()}`,
+          organization_id: legacyOrganizationId,
+          enabled: true,
+          updated_at: '2026-01-15T00:00:00.000Z',
+        },
+        {
+          scope_key: canonicalKey(canonicalOrganizationIdValue),
+          organization_id: canonicalOrganizationIdValue,
+          enabled: true,
+          updated_at: '2026-01-20T00:00:00.000Z',
+        },
+        {
+          scope_key: personalScopeKey(personalUserId),
+          kilo_user_id: personalUserId,
+          enabled: true,
+          updated_at: '2026-01-10T00:00:00.000Z',
+        },
+      ]);
+
+      for (const statement of statements) await tx.execute(sql.raw(statement));
+
+      const rows = await tx
+        .select({
+          scopeKey: spend_alert_settings.scope_key,
+          organizationId: spend_alert_settings.organization_id,
+          kiloUserId: spend_alert_settings.kilo_user_id,
+          enabled: spend_alert_settings.enabled,
+        })
+        .from(spend_alert_settings);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          {
+            scopeKey: canonicalKey(duplicatedOrganizationId),
+            organizationId: duplicatedOrganizationId,
+            kiloUserId: null,
+            enabled: true,
+          },
+          {
+            scopeKey: canonicalKey(legacyOrganizationId),
+            organizationId: legacyOrganizationId,
+            kiloUserId: null,
+            enabled: true,
+          },
+          {
+            scopeKey: canonicalKey(canonicalOrganizationIdValue),
+            organizationId: canonicalOrganizationIdValue,
+            kiloUserId: null,
+            enabled: true,
+          },
+          {
+            scopeKey: personalScopeKey(personalUserId),
+            organizationId: null,
+            kiloUserId: personalUserId,
+            enabled: true,
+          },
+        ])
+      );
+      expect(rows).toHaveLength(4);
+
+      for (const statement of statements) await tx.execute(sql.raw(statement));
+      const rerunRows = await tx
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings);
+      expect(rerunRows.map(row => row.scopeKey).sort()).toEqual(
+        rows.map(row => row.scopeKey).sort()
+      );
+    });
   });
 });
 

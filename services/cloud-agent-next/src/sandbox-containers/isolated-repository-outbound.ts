@@ -104,9 +104,7 @@ async function forwardWithTimeout(
     clearTimeout(timer);
     if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
     void operation.then(
-      response => {
-        void response.body?.cancel().catch(() => {});
-      },
+      response => releaseLateResponse(response),
       () => {}
     );
     if (callerSignal.aborted) {
@@ -115,6 +113,23 @@ async function forwardWithTimeout(
     if (timedOut || error === timeoutError) return outboundTimeout();
     throw error;
   }
+}
+
+function releaseLateResponse(response: Response): void {
+  const socket = response.webSocket;
+  if (socket) {
+    try {
+      socket.accept();
+    } catch {
+      // The peer may already have closed it.
+    }
+    try {
+      socket.close(1000, 'Isolated outbound timed out');
+    } catch {
+      // Already closed by the peer.
+    }
+  }
+  void response.body?.cancel().catch(() => {});
 }
 
 function requiredHeaders(source: Headers, names: readonly string[]): Headers {

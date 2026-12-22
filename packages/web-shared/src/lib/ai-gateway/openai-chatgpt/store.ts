@@ -590,6 +590,33 @@ export async function clearOpenAiChatGptConnection(
   invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
+/**
+ * Deletes an organization's shared-services connection only when the recorded
+ * connector is still `createdBy`. A single conditional delete is atomic with a
+ * concurrent reconnect, so a former connector can clear their own credential
+ * without removing a row another owner has since connected.
+ */
+export async function clearOpenAiChatGptSharedServicesConnectionByConnector(
+  organizationId: string,
+  createdBy: string,
+  executor: OpenAiChatGptDatabase = db
+): Promise<boolean> {
+  const deleted = await executor
+    .delete(openai_chatgpt_connections)
+    .where(
+      and(
+        eq(openai_chatgpt_connections.organization_id, organizationId),
+        eq(openai_chatgpt_connections.is_shared_services, true),
+        eq(openai_chatgpt_connections.created_by, createdBy)
+      )
+    )
+    .returning({ id: openai_chatgpt_connections.id });
+  if (deleted.length === 0) return false;
+  invalidateOpenAiChatGptConnectionCaches(openAiChatGptSharedServicesOwner(organizationId));
+  invalidateOpenAiChatGptConnectorCache(createdBy);
+  return true;
+}
+
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
 
 /**

@@ -68,6 +68,7 @@ import {
 } from './organization-sso-policy';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import {
   classifyOrganizationEntitlement,
   getOrganizationTrialEndDate,
@@ -1186,6 +1187,7 @@ export async function updateUserRoleInOrganization(
       .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
+      invalidateOpenAiChatGptConnectorCache(userId);
       const removal = demotion(member);
       if (removal && held) held.push(...(await demotionEvents(tx, removal)));
       else if (removal) {

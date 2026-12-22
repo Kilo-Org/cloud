@@ -24,6 +24,11 @@ type CacheEntry = {
 const entries = new Map<string, CacheEntry>();
 let invalidationGeneration = 0;
 
+/** Scopes one cached result to the connector and the organization it serves. */
+function cacheKey(connectorId: string, organizationId?: string): string {
+  return `${connectorId}\0${organizationId ?? ''}`;
+}
+
 /**
  * The current invalidation generation. Callers capture it before an async
  * read and pass it to {@link writeOpenAiChatGptConnectorCache} so an
@@ -39,16 +44,18 @@ export function openAiChatGptConnectorCacheGeneration(): number {
  */
 export function readOpenAiChatGptConnectorCache(
   connectorId: string,
+  organizationId?: string,
   now: number = Date.now()
 ): boolean | null {
-  const entry = entries.get(connectorId);
+  const key = cacheKey(connectorId, organizationId);
+  const entry = entries.get(key);
   if (!entry) return null;
   if (entry.expiresAt <= now) {
-    entries.delete(connectorId);
+    entries.delete(key);
     return null;
   }
-  entries.delete(connectorId);
-  entries.set(connectorId, entry);
+  entries.delete(key);
+  entries.set(key, entry);
   return entry.gone;
 }
 
@@ -60,11 +67,13 @@ export function writeOpenAiChatGptConnectorCache(
   connectorId: string,
   gone: boolean,
   generation: number,
+  organizationId?: string,
   now: number = Date.now()
 ): void {
   if (generation !== invalidationGeneration) return;
-  entries.delete(connectorId);
-  entries.set(connectorId, {
+  const key = cacheKey(connectorId, organizationId);
+  entries.delete(key);
+  entries.set(key, {
     gone,
     expiresAt: now + OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS,
   });
@@ -81,7 +90,10 @@ export function writeOpenAiChatGptConnectorCache(
  */
 export function invalidateOpenAiChatGptConnectorCache(connectorId: string): void {
   invalidationGeneration += 1;
-  entries.delete(connectorId);
+  const prefix = `${connectorId}\0`;
+  for (const key of entries.keys()) {
+    if (key.startsWith(prefix)) entries.delete(key);
+  }
 }
 
 /** Clears all cache state between tests. */

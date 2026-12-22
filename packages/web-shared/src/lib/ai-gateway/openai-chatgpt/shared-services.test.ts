@@ -11,9 +11,15 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { useFakeByokKmsForSuite } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  addUserToOrganization,
+  updateUserRoleInOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { openAiChatGptConnectorGone } from './connector';
+import { resetOpenAiChatGptConnectorCacheForTest } from './connector-cache';
 import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptSharedServicesConnectionByConnector,
   clearOpenAiChatGptUsageLimit,
   getOpenAiChatGptStoredConnection,
   getOpenAiChatGptStoredConnectionFromPrimary,
@@ -166,7 +172,7 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
     // The credential is the deleted person's account, and nobody is left who
     // can refresh it: the row reads as gone so routing skips it and the status
     // card asks an organization owner or admin to reconnect.
-    await expect(openAiChatGptConnectorGone(stored)).resolves.toBe(true);
+    await expect(openAiChatGptConnectorGone(stored, organization.id)).resolves.toBe(true);
   });
 
   it('records a plan limit on the shared row only', async () => {
@@ -238,7 +244,7 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
 
     const abandoned = await getOpenAiChatGptStoredConnection(shared);
     if (!abandoned) throw new Error('the shared row went missing with its connector');
-    await expect(openAiChatGptConnectorGone(abandoned)).resolves.toBe(true);
+    await expect(openAiChatGptConnectorGone(abandoned, organization.id)).resolves.toBe(true);
 
     // A live person claims the organization's row: the reconnect replaces the
     // connector and the credential together, and the row serves again.
@@ -255,7 +261,7 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
       email: 'after-reconnect@example.com',
       access_token: REPLACEMENT_ACCESS_TOKEN,
     });
-    await expect(openAiChatGptConnectorGone(restored)).resolves.toBe(false);
+    await expect(openAiChatGptConnectorGone(restored, organization.id)).resolves.toBe(false);
   });
 
   it('treats a shared row whose connector is soft-deleted as needing a reconnect', async () => {
@@ -275,17 +281,62 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
     const blocked = await getOpenAiChatGptStoredConnection(shared);
     if (!blocked) throw new Error('the shared row went missing with its connector');
     expect(blocked.createdBy).toBe(erased.id);
-    await expect(openAiChatGptConnectorGone(blocked)).resolves.toBe(true);
+    await expect(openAiChatGptConnectorGone(blocked, organization.id)).resolves.toBe(true);
 
-    // The same row with a live connector keeps serving.
+    // The same row with a live organization manager connector keeps serving.
     const live = await insertTestUser({
       google_user_email: `shared-services-live-connector-${randomUUID()}@example.com`,
     });
+    await addUserToOrganization(organization.id, live.id, 'admin');
     await saveOpenAiChatGptConnection(shared, connection('live@example.com'), live.id);
 
     const served = await getOpenAiChatGptStoredConnection(shared);
     if (!served) throw new Error('the live connector did not leave a stored connection');
-    await expect(openAiChatGptConnectorGone(served)).resolves.toBe(false);
+    await expect(openAiChatGptConnectorGone(served, organization.id)).resolves.toBe(false);
+  });
+
+  it('requires a reconnect when the connector is blocked, removed, or demoted', async () => {
+    const shared = openAiChatGptSharedServicesOwner(organization.id);
+    const connector = await insertTestUser({
+      google_user_email: `shared-services-demoted-${randomUUID()}@example.com`,
+    });
+    await addUserToOrganization(organization.id, connector.id, 'owner');
+    await saveOpenAiChatGptConnection(shared, connection('demoted@example.com'), connector.id);
+
+    const connected = await getOpenAiChatGptStoredConnection(shared);
+    if (!connected) throw new Error('the shared row went missing with its connector');
+    await expect(openAiChatGptConnectorGone(connected, organization.id)).resolves.toBe(false);
+
+    await updateUserRoleInOrganization(organization.id, connector.id, 'member');
+    await expect(openAiChatGptConnectorGone(connected, organization.id)).resolves.toBe(true);
+
+    await updateUserRoleInOrganization(organization.id, connector.id, 'admin');
+    await expect(openAiChatGptConnectorGone(connected, organization.id)).resolves.toBe(false);
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, connector.id));
+    resetOpenAiChatGptConnectorCacheForTest();
+    await expect(openAiChatGptConnectorGone(connected, organization.id)).resolves.toBe(true);
+  });
+
+  it('deletes a shared row only for the recorded connector', async () => {
+    const shared = openAiChatGptSharedServicesOwner(organization.id);
+    const connector = await insertTestUser({
+      google_user_email: `shared-services-clear-${randomUUID()}@example.com`,
+    });
+    await saveOpenAiChatGptConnection(shared, connection('clear@example.com'), connector.id);
+
+    await expect(
+      clearOpenAiChatGptSharedServicesConnectionByConnector(organization.id, owner.id)
+    ).resolves.toBe(false);
+    await expect(getOpenAiChatGptStoredConnection(shared)).resolves.not.toBeNull();
+
+    await expect(
+      clearOpenAiChatGptSharedServicesConnectionByConnector(organization.id, connector.id)
+    ).resolves.toBe(true);
+    await expect(getOpenAiChatGptStoredConnection(shared)).resolves.toBeNull();
   });
 
   it('keeps a late report from a replaced credential off the reconnected row', async () => {

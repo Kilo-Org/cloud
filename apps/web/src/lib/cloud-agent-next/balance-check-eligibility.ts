@@ -172,7 +172,7 @@ function createOwnerBillingContext(params: {
         // it is usable. A row that records no connector still counts.
         if (
           chatGptOwner.scope === 'shared_services' &&
-          (await openAiChatGptConnectorGone(stored, fromDb))
+          (await openAiChatGptConnectorGone(stored, chatGptOwner.organizationId, fromDb))
         ) {
           return false;
         }

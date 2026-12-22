@@ -4,6 +4,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnectionFromPrimary: jest.fn(),
   hasEnabledOpenAiChatGptConnectionRow: jest.fn(),
   clearOpenAiChatGptConnection: jest.fn(),
+  clearOpenAiChatGptSharedServicesConnectionByConnector: jest.fn(),
   readOpenAiChatGptUsageLimit: jest.fn(),
   setOpenAiChatGptConnectionEnabled: jest.fn(),
   openAiChatGptSharedServicesOwner: (organizationId: string) => ({
@@ -27,10 +28,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
 });
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptSharedServicesConnectionByConnector,
   getOpenAiChatGptStoredConnectionFromPrimary,
   hasEnabledOpenAiChatGptConnectionRow,
   readOpenAiChatGptUsageLimit,
@@ -316,7 +319,8 @@ describe('openAiChatGpt.status', () => {
     // The connector lookup takes the primary, like the row read beside it.
     expect(connectorGone).toHaveBeenCalledTimes(1);
     expect(connectorGone.mock.calls[0]?.[0]).toMatchObject({ createdBy: 'connector-user' });
-    expect(connectorGone.mock.calls[0]?.[1]).toBe(db);
+    expect(connectorGone.mock.calls[0]?.[1]).toBe(ORG_ID);
+    expect(connectorGone.mock.calls[0]?.[2]).toBe(db);
     expect(usageLimitRead).not.toHaveBeenCalled();
   });
 
@@ -369,6 +373,13 @@ describe('openAiChatGpt.status', () => {
 });
 
 describe('openAiChatGpt.disconnect', () => {
+  beforeEach(() => {
+    jest.mocked(clearOpenAiChatGptConnection).mockReset();
+    jest.mocked(clearOpenAiChatGptSharedServicesConnectionByConnector).mockReset();
+    jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary).mockReset();
+    jest.mocked(ensureOrganizationAccess).mockReset();
+  });
+
   it('clears the connection in one call and returns the new status', async () => {
     let current: ReturnType<typeof stored> | null = stored(connectedConnection());
     jest
@@ -391,6 +402,72 @@ describe('openAiChatGpt.disconnect', () => {
     await callerFor({ id: USER_ID }).openAiChatGpt.disconnect({ organizationId: ORG_ID });
 
     expect(clearOpenAiChatGptConnection).toHaveBeenCalledWith(ORG_OWNER);
+  });
+
+  it('lets a shared-services owner or admin clear the shared row', async () => {
+    jest.mocked(ensureOrganizationAccess).mockResolvedValue('admin');
+    jest.mocked(clearOpenAiChatGptConnection).mockResolvedValue(undefined);
+    jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary).mockResolvedValue(null);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({ state: 'disconnected' });
+
+    expect(clearOpenAiChatGptConnection).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(clearOpenAiChatGptSharedServicesConnectionByConnector).not.toHaveBeenCalled();
+  });
+
+  it('lets a removed or demoted connector clear only their own shared credential', async () => {
+    jest.mocked(ensureOrganizationAccess).mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+    const byConnector = jest.mocked(clearOpenAiChatGptSharedServicesConnectionByConnector);
+    byConnector.mockResolvedValue(true);
+    jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary).mockResolvedValue(null);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({ state: 'disconnected' });
+
+    expect(byConnector).toHaveBeenCalledWith(ORG_ID, USER_ID);
+    expect(clearOpenAiChatGptConnection).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-connector member on the shared connection with FORBIDDEN', async () => {
+    jest.mocked(ensureOrganizationAccess).mockResolvedValue('member');
+    jest.mocked(clearOpenAiChatGptSharedServicesConnectionByConnector).mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(clearOpenAiChatGptConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not remove a shared row reconnected by another owner', async () => {
+    jest.mocked(ensureOrganizationAccess).mockResolvedValue('member');
+    jest.mocked(clearOpenAiChatGptSharedServicesConnectionByConnector).mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(clearOpenAiChatGptConnection).not.toHaveBeenCalled();
   });
 });
 

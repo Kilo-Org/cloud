@@ -82,6 +82,6 @@ describe('disableUserAccessForDeletion', () => {
     expect(invalidateAfterCommit).toEqual(expect.any(Function));
     invalidateAfterCommit?.();
     expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
-    await expect(openAiChatGptConnectorGone({ createdBy: user.id })).resolves.toBe(true);
+    await expect(openAiChatGptConnectorGone({ createdBy: user.id }, 'org-1')).resolves.toBe(true);
   });
 });

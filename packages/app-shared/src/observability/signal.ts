@@ -196,9 +196,9 @@ export function computeSignalFingerprint(input: {
     normalizeFingerprintPart(input.mechanism),
     normalizeFingerprintPart(input.failure),
   ].join('\u001f');
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
+  let hash = BigInt('0xcbf29ce484222325');
+  const prime = BigInt('0x100000001b3');
+  const mask = BigInt('0xffffffffffffffff');
   for (let i = 0; i < canonical.length; i++) {
     hash ^= BigInt(canonical.charCodeAt(i));
     hash = (hash * prime) & mask;

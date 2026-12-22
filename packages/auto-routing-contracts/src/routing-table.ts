@@ -8,6 +8,7 @@ import {
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
 import { addDuplicateKeyIssues } from './duplicate-keys';
+import { isVirtualAutoModelId } from './virtual-auto-model';
 import {
   POLICY_SETTINGS,
   POLICY_SETTING_VALUE_DEFAULTS,
@@ -28,7 +29,11 @@ export {
 export const MAX_POOL_ENTRIES = 10;
 
 export const PoolEntrySchema = z.object({
-  model: z.string().trim().min(1),
+  model: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(model => !isVirtualAutoModelId(model), 'Pool entry must name a concrete model'),
 });
 export type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
@@ -292,9 +297,9 @@ function stripUnknownEffortByComplexity(record: unknown): unknown {
 function stripUnknownRoutingTableEntries(value: unknown): unknown {
   if (!isPlainRecord(value)) return value;
   const result: Record<string, unknown> = { ...value };
-  if ('routes' in value) result.routes = stripUnknownTaxonomyRoutes(value.routes);
+  if ('routes' in value) result['routes'] = stripUnknownTaxonomyRoutes(value['routes']);
   if ('effortByComplexity' in value) {
-    result.effortByComplexity = stripUnknownEffortByComplexity(value.effortByComplexity);
+    result['effortByComplexity'] = stripUnknownEffortByComplexity(value['effortByComplexity']);
   }
   return result;
 }

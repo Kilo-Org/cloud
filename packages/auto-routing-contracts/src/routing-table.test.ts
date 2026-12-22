@@ -6,6 +6,8 @@ import {
   CustomRoutingTableSchema,
   EfficientModelPoolSchema,
   MAX_POOL_ENTRIES,
+  BenchmarkPairSchema,
+  PoolEntrySchema,
   benchmarkPairKey,
   rankCandidates,
   RankedCandidateSchema,
@@ -743,6 +745,48 @@ describe('EfficientModelPoolSchema', () => {
     }));
     expect(EfficientModelPoolSchema.safeParse(entries).success).toBe(true);
   });
+});
+
+describe('virtual auto-model rejection', () => {
+  const virtualModelIds = [
+    'kilo-auto/efficient',
+    'kilo-auto/custom/foo',
+    'kilo-auto/',
+    'KILO-AUTO/frontier',
+    '  kilo-auto/efficient  ',
+  ];
+
+  it.each(virtualModelIds)('rejects %j in PoolEntrySchema on the model field', model => {
+    const result = PoolEntrySchema.safeParse({ model });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(
+        result.error.issues.some(
+          issue =>
+            issue.path.join('.') === 'model' &&
+            issue.message === 'Pool entry must name a concrete model'
+        )
+      ).toBe(true);
+    }
+  });
+
+  it.each(virtualModelIds)('rejects %j in BenchmarkPairSchema', model => {
+    expect(BenchmarkPairSchema.safeParse({ model, variant: null }).success).toBe(false);
+  });
+
+  it.each(virtualModelIds)('rejects %j in EfficientModelPoolSchema', model => {
+    expect(EfficientModelPoolSchema.safeParse([{ model }]).success).toBe(false);
+  });
+
+  it.each(['provider/model', '  provider/model  ', 'kilo-auto-other/model'])(
+    'accepts concrete model %j',
+    model => {
+      expect(PoolEntrySchema.safeParse({ model }).success).toBe(true);
+      expect(BenchmarkPairSchema.safeParse({ model, variant: 'max' }).success).toBe(true);
+      expect(EfficientModelPoolSchema.safeParse([{ model }]).success).toBe(true);
+    }
+  );
 });
 
 describe('benchmarkPairKey', () => {

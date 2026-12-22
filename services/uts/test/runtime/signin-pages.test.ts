@@ -12,6 +12,7 @@ import {
   deviceMessagePage,
   emailCheckPage,
   emailLinkLandingPage,
+  ipv6LoopbackRedirectPage,
   messagePage,
   passkeyStepUpPage,
   passkeysPage,

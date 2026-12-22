@@ -4041,14 +4041,17 @@ describe('provider view switcher', () => {
 describe('busy spinner and status tones', () => {
   it('clears aria-busy on passkey-step-up terminal no_passkey and sets warning tone', async () => {
     const page = await load(
-      `<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>
-<p id="passkey-step-up-failed" hidden></p>
-<button id="passkey-step-up-button" data-passkey>Verify with your passkey</button>
-<p id="status"></p>`,
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
       {
-        page: 'passkey-step-up',
         capabilities: { relatedOrigins: true },
-        fetch: async () => ({ ok: false, data: { error: 'no_passkey' } }),
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'no_passkey' } }],
+        },
       }
     );
     await page.click('passkey-step-up-button');
@@ -4059,14 +4062,17 @@ describe('busy spinner and status tones', () => {
 
   it('clears #status without duplicating the error banner on passkey-step-up session_mismatch', async () => {
     const page = await load(
-      `<div id="passkey-step-up" data-return-to="https://app.kilo.ai/admin" data-session-id="11111111-1111-4111-8111-111111111111" hidden></div>
-<p id="passkey-step-up-failed" hidden></p>
-<button id="passkey-step-up-button" data-passkey>Verify with your passkey</button>
-<p id="status"></p>`,
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
       {
-        page: 'passkey-step-up',
         capabilities: { relatedOrigins: true },
-        fetch: async () => ({ ok: false, data: { error: 'session_mismatch' } }),
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'session_mismatch' } }],
+        },
       }
     );
     await page.click('passkey-step-up-button');
@@ -4079,20 +4085,11 @@ describe('busy spinner and status tones', () => {
   it('releases passkey-sign-in aria-busy and restores label on bfcache pageshow', async () => {
     const page = await load(signIn(), {
       capabilities: { relatedOrigins: true },
-      fetch: async url =>
-        url.includes('options')
-          ? { ok: true, data: { options: { challenge: 'AAAA', allowCredentials: [] } } }
-          : { ok: true, data: {} },
-      get: async () => ({
-        id: 'cred',
-        rawId: new Uint8Array([1]).buffer,
-        type: 'public-key',
-        response: {
-          clientDataJSON: new Uint8Array([1]).buffer,
-          authenticatorData: new Uint8Array([1]).buffer,
-          signature: new Uint8Array([1]).buffer,
-        },
-      }),
+      get: assertionCredential,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 200, data: {} }],
+      },
     });
     await page.click('passkey-sign-in');
     expect(page.element('status').getAttribute('data-tone')).toBe('success');

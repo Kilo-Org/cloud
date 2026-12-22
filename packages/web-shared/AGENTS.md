@@ -122,15 +122,19 @@ work, work after the upstream request starts, and exceptional paths may use it.
   handoff is unavailable.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
   also remains for non-production deployments.
-- Selected queue usage falls back to a direct write only in the pre-publication
-  cases where nothing was sent: missing or unparseable publisher configuration
+- For selected queue usage, use `isNothingSentOutcome()` in
+  `usage-publication-outcome.ts` as the sole test for direct fallback. Never
+  switch to a direct write after a publication attempt, even on timeout or
+  HTTP 401, 403 or 503. No HTTP status is an exception: a final rejection
+  cannot rule out an earlier attempt reaching the queue. We accept that usage
+  may go unrecorded if no attempt succeeded. Preserve this distinction in
+  `usage-accounting-integration.test.ts`.
+- The no-send cases are missing or unparseable publisher configuration
   (including an invalid STS destination), failed
   lifetime registration, and, in confirmed production, `not_sent` (STS
   denied the token or gave none in time: within 1 second for a single attempt or
   2 seconds with retries, always leaving the first request at least 1 second,
-  before any request). Never fall back to a direct write after a publication
-  attempt, even on HTTP 401, 403 or 503. A timeout or ambiguous failure can
-  mean the event is already queued. In STS mode the publisher never sends
+  before any request). In STS mode the publisher never sends
   `USAGE_INGEST_PUBLISH_SECRET` and never falls back to it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.

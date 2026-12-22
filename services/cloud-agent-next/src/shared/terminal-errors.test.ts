@@ -4,6 +4,7 @@ import {
   TERMINAL_ERROR_CODES,
   classifyTerminalErrorMessage,
   classifyTerminalLegacyError,
+  isTerminalErrorCode,
   readTerminalErrorSignal,
   readTerminalErrorTrpcCode,
   terminalErrorCause,
@@ -139,6 +140,23 @@ describe('legacy terminal error fallback', () => {
       })
     ).toBe(TERMINAL_ERROR_CODES.REQUEST_FAILED);
   });
+
+  it('maps legacy NOT_FOUND and FORBIDDEN codes regardless of message or server state', () => {
+    expect(
+      classifyTerminalLegacyError({
+        message: 'unrecognized failure',
+        trpcCode: 'NOT_FOUND',
+        answeredByServer: false,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.SESSION_NOT_FOUND);
+    expect(
+      classifyTerminalLegacyError({
+        message: 'unrecognized failure',
+        trpcCode: 'FORBIDDEN',
+        answeredByServer: false,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.ACCESS_DENIED);
+  });
 });
 
 describe('typed terminal error envelope signals', () => {
@@ -177,5 +195,116 @@ describe('typed terminal error envelope signals', () => {
         data: { error: 'lowercase_code', retryable: 'yes', clientError: { code: 42 } },
       })
     ).toEqual({});
+  });
+
+  it('falls back to shape.data when the top-level data bag is absent or not an object', () => {
+    expect(
+      readTerminalErrorTrpcCode({
+        shape: {
+          data: {
+            code: 'NOT_FOUND',
+            error: 'TERMINAL_SESSION_NOT_FOUND',
+            retryable: false,
+          },
+        },
+      })
+    ).toBe('NOT_FOUND');
+    expect(
+      readTerminalErrorSignal({
+        shape: {
+          data: {
+            code: 'NOT_FOUND',
+            error: 'TERMINAL_SESSION_NOT_FOUND',
+            retryable: false,
+          },
+        },
+      })
+    ).toEqual({ code: 'TERMINAL_SESSION_NOT_FOUND', retryable: false });
+
+    expect(
+      readTerminalErrorTrpcCode({
+        data: 'not an object',
+        shape: { data: { code: 'FORBIDDEN' } },
+      })
+    ).toBe('FORBIDDEN');
+    expect(
+      readTerminalErrorSignal({
+        data: 'not an object',
+        shape: { data: { error: 'TERMINAL_ACCESS_DENIED' } },
+      })
+    ).toEqual({ code: 'TERMINAL_ACCESS_DENIED' });
+  });
+
+  it('prefers an object top-level data bag over shape.data', () => {
+    const error = {
+      data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_UNAVAILABLE', retryable: true },
+      shape: {
+        data: { code: 'NOT_FOUND', error: 'TERMINAL_SESSION_NOT_FOUND', retryable: false },
+      },
+    };
+    expect(readTerminalErrorTrpcCode(error)).toBe('SERVICE_UNAVAILABLE');
+    expect(readTerminalErrorSignal(error)).toEqual({
+      code: 'TERMINAL_UNAVAILABLE',
+      retryable: true,
+    });
+  });
+
+  it('returns no trpc code or signal for non-object errors and non-string codes', () => {
+    expect(readTerminalErrorTrpcCode(null)).toBeUndefined();
+    expect(readTerminalErrorTrpcCode('error')).toBeUndefined();
+    expect(readTerminalErrorTrpcCode({ data: { code: 404 } })).toBeUndefined();
+    expect(readTerminalErrorTrpcCode({ shape: { data: { code: false } } })).toBeUndefined();
+    expect(readTerminalErrorSignal(null)).toEqual({});
+    expect(readTerminalErrorSignal('error')).toEqual({});
+    expect(readTerminalErrorSignal({ data: null, shape: { data: 'nope' } })).toEqual({});
+  });
+
+  it('preserves an explicit top-level retryable false over a retryable clientError', () => {
+    expect(
+      readTerminalErrorSignal({
+        data: {
+          retryable: false,
+          clientError: { code: 'TERMINAL_UNAVAILABLE', retryable: true },
+        },
+      })
+    ).toEqual({ code: 'TERMINAL_UNAVAILABLE', retryable: false });
+    expect(
+      readTerminalErrorSignal({
+        shape: {
+          data: {
+            error: 'TERMINAL_WORKSPACE_NOT_READY',
+            retryable: false,
+            clientError: { retryable: true },
+          },
+        },
+      })
+    ).toEqual({ code: 'TERMINAL_WORKSPACE_NOT_READY', retryable: false });
+  });
+
+  it('prefers a valid top-level error code and falls back to clientError when invalid', () => {
+    expect(
+      readTerminalErrorSignal({
+        data: {
+          error: 'TERMINAL_ACCESS_DENIED',
+          clientError: { code: 'TERMINAL_SESSION_NOT_FOUND' },
+        },
+      })
+    ).toEqual({ code: 'TERMINAL_ACCESS_DENIED' });
+    expect(
+      readTerminalErrorSignal({
+        data: {
+          error: 'not_a_terminal_code',
+          clientError: { code: 'TERMINAL_SESSION_NOT_FOUND' },
+        },
+      })
+    ).toEqual({ code: 'TERMINAL_SESSION_NOT_FOUND' });
+  });
+
+  it('rejects inherited Object.prototype names as terminal error codes', () => {
+    for (const inherited of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(isTerminalErrorCode(inherited)).toBe(false);
+      expect(readTerminalErrorSignal({ data: { error: inherited } })).toEqual({});
+      expect(readTerminalErrorSignal({ data: { clientError: { code: inherited } } })).toEqual({});
+    }
   });
 });

@@ -1,8 +1,10 @@
 import {
+  brokerProofFromEnv,
   createStsSourceReadMarker,
-  createWorkerBrokerProof,
   createWorkerSecretReader,
+  requireWorkerEnvironment,
   secretsSource as sharedSecretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
   type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
@@ -38,9 +40,11 @@ export type GmailPushSecretsEnv = BrokerProofEnv &
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
-export const gmailPushBrokerProof = createWorkerBrokerProof<
-  Pick<GmailPushSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
->('cloudflare-gmail-push', env => env.WORKER_ENV);
+export function gmailPushBrokerProof(
+  env: Pick<GmailPushSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
+) {
+  return brokerProofFromEnv(env, 'cloudflare-gmail-push', requireWorkerEnvironment(env.WORKER_ENV));
+}
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
@@ -72,7 +76,7 @@ export const readGmailPushSecret = createWorkerSecretReader<
   GmailPushSecretName
 >({
   source: secretsSource,
-  unsupportedSourceMessage: 'WORKER_ENV must be either "production" or "development"',
+  unsupportedSourceMessage: WORKER_ENV_ERROR_MESSAGE,
   bindingName: name => BINDINGS[name],
   brokerProof: gmailPushBrokerProof,
   onStsValue: value => stsReadMarker.record(value),

@@ -7,9 +7,12 @@ export {
   createWorkerSecretReader,
   createWorkerSecrets,
   mapSecretReadFailure,
+  parseWorkerEnvironment,
   readLegacyBinding,
+  requireWorkerEnvironment,
   secretRefusalLabel,
   secretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
   workerBrokerProofFromEnv,
   workerSecretsFor,
 } from './worker';

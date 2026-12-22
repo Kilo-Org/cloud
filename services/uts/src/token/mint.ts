@@ -222,6 +222,7 @@ export async function idTokenClaims(
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
+    ...(oidc?.sid == null ? {} : { sid: oidc.sid }),
     at_hash: atHash,
     ...(oidc?.email == null
       ? {}

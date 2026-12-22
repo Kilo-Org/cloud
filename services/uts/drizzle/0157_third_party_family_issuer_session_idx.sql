@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "third_party_grant_families_issuer_browser_session_idx" ON "uts"."third_party_grant_families" USING btree ("issuer_browser_session_id") WHERE (issuer_browser_session_id IS NOT NULL);

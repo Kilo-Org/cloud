@@ -141,6 +141,8 @@ export const SignableIdTokenClaimsSchema = z
       .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
       .optional(),
     at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    /** OIDC Back-Channel Logout 1.0 §3: session identifier matching Logout Token `sid`. */
+    sid: z.string().min(1).max(255).optional(),
     email: z.string().min(1).optional(),
     email_verified: z.boolean().optional(),
   })

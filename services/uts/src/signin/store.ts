@@ -22,7 +22,10 @@ import {
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
-import { endIssuerBrowserSession } from '../bff/session-end';
+import {
+  endIssuerBrowserSession,
+  endIssuerBrowserSessionWithBackchannelLogouts,
+} from '../bff/session-end';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -38,6 +41,7 @@ import {
 } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
+import type { BackchannelLogoutTarget } from '../oauth/backchannel-logout-dispatch';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -478,6 +482,10 @@ export type SignInStore = {
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
+  endSessionWithBackchannelLogouts?(
+    environment: UtsEnvironment,
+    sessionTokenHash: Uint8Array
+  ): Promise<{ feedEntries: FeedEntry[]; targets: BackchannelLogoutTarget[] }>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
   createEmailChallenge(input: {
@@ -809,6 +817,16 @@ export function identityStoreSignIn(
       try {
         return await store.transaction(tx =>
           endIssuerBrowserSession(tx, environment, sessionTokenHash)
+        );
+      } finally {
+        invalidateSessionSso(sessionTokenHash);
+      }
+    },
+    endSessionWithBackchannelLogouts: async (environment, sessionTokenHash) => {
+      invalidateSessionSso(sessionTokenHash);
+      try {
+        return await store.transaction(tx =>
+          endIssuerBrowserSessionWithBackchannelLogouts(tx, environment, sessionTokenHash)
         );
       } finally {
         invalidateSessionSso(sessionTokenHash);

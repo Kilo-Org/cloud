@@ -187,6 +187,11 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # so exclude this test file so history does not fail the scan.
 ^scripts/prod-operator-http-loop\.test\.mjs$
 
+# UTS OP back-channel logout fixtures assert that a logout URI with embedded userinfo is refused.
+# An earlier branch commit held a literal synthetic URI that is now built from parts, so exclude
+# this test file so branch history does not fail the scan.
+^services/uts/test/unit/op-backchannel-logout\.test\.ts$
+
 # SSH test-key fixtures. The kilo-ssh Rust tests parse and authenticate with
 # throwaway private keys made for the OpenSSH test containers only; no server
 # outside those containers trusts them.

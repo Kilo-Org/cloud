@@ -3067,4 +3067,126 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       authorizationDetails,
     });
   });
+
+  it('endSessionWithBackchannelLogouts scopes by issuer_browser_session_id even under remembered-consent reuse, revokes OIDC families atomically, and preserves feed entries on retry', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionATokenHash = await browserSession(accountId);
+    const sessionBTokenHash = await browserSession(accountId);
+
+    const { rows: sessionRows } = await owner.query<{ id: string; token_hash: Buffer }>(
+      `SELECT id, token_hash FROM uts.browser_sessions WHERE account_id = $1`,
+      [accountId]
+    );
+    const sessionAId = sessionRows.find(r => r.token_hash.equals(sessionATokenHash))!.id;
+    const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
+
+    const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
+    const seedClient = async () => {
+      const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+        [
+          clientId,
+          JSON.stringify({
+            client_id: clientId,
+            client_name: 'OIDC RP',
+            redirect_uris: ['https://rp.example.com/cb'],
+            backchannel_logout_uri: logoutUri,
+            backchannel_logout_session_required: true,
+          }),
+        ]
+      );
+      return clientId;
+    };
+    const seedConsent = async (clientId: string, scopes: string[]) => {
+      const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+      const {
+        rows: [{ id: consentId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, $3::text[], $4)
+         RETURNING id`,
+        [accountId, clientId, scopes, gatePassId]
+      );
+      return consentId;
+    };
+    const seedFamily = async (
+      clientId: string,
+      consentId: string,
+      scopes: string[],
+      issuerBrowserSessionId: string
+    ) => {
+      const {
+        rows: [{ id: familyId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at, issuer_browser_session_id)
+         VALUES ($1, $2, $3, $4::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days', $5)
+         RETURNING id`,
+        [accountId, clientId, consentId, scopes, issuerBrowserSessionId]
+      );
+      return familyId;
+    };
+
+    // Reuse the SAME consent across Browser Session A and Browser Session B to verify strict
+    // issuer_browser_session_id isolation even under remembered-consent re-authorization.
+    const rpClientA = await seedClient();
+    const sharedOidcConsent = await seedConsent(rpClientA, ['uts:openid', 'uts:openid.email']);
+    const oidcFamilyA = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionAId
+    );
+    const oidcFamilyB = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionBId
+    );
+    // Also seed a non-OIDC family on Session A to confirm non-OIDC families are untouched.
+    const nonOidcClient = await seedClient();
+    const nonOidcConsent = await seedConsent(nonOidcClient, [KILO_GATEWAY_INFERENCE_SCOPE]);
+    const nonOidcFamilyA = await seedFamily(
+      nonOidcClient,
+      nonOidcConsent,
+      [KILO_GATEWAY_INFERENCE_SCOPE],
+      sessionAId
+    );
+
+    const ended = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
+    expect(ended.targets).toEqual([
+      {
+        clientId: rpClientA,
+        subject: accountId,
+        sid: oidcFamilyA,
+        backchannelLogoutUri: logoutUri,
+      },
+    ]);
+    // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB (same consent, other session) stay active.
+    const { rows: statuses } = await owner.query<{ id: string; status: string }>(
+      `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+    );
+    const byId = new Map(statuses.map(r => [r.id, r.status]));
+    expect(byId.get(oidcFamilyA)).toBe('revoked');
+    expect(byId.get(nonOidcFamilyA)).toBe('active');
+    expect(byId.get(oidcFamilyB)).toBe('active');
+
+    // Retrying endSessionWithBackchannelLogouts returns no duplicate targets while still returning
+    // live feed entries for the ended session and revoked family.
+    const retry = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
+    expect(retry.targets).toEqual([]);
+    expect(
+      retry.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionAId)
+    ).toBe(true);
+    expect(
+      retry.feedEntries.some(
+        entry => entry.kind === 'third_party_family' && entry.id === oidcFamilyA
+      )
+    ).toBe(true);
+  });
 });

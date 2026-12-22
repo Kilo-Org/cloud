@@ -770,10 +770,20 @@ async function signIdToken(
   signed: SignedMint
 ): Promise<string | Response> {
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
+  // OIDC Back-Channel Logout 1.0 §2.4: bind `sid` to the grant family id via `minted.oidc.sid`
+  // so every ID Token (including re-signs across key rotations) carries it without adding a
+  // positional parameter to `idTokenClaims`.
+  const mintedWithSid: Minted = {
+    ...minted,
+    oidc:
+      minted.oidc === undefined
+        ? { nonce: null, email: null, sid: grantId }
+        : { ...minted.oidc, sid: grantId },
+  };
   const nowSeconds = Math.floor(signed.nowMs / 1000);
   const expectedAlg = signingAlgOfJwt(signed.tokens[0]);
   const buildClaims = (alg: 'ML-DSA-87' | 'EdDSA') =>
-    idTokenClaims(deps.config, clientId, minted, signed.tokens[0], nowSeconds, alg).catch(
+    idTokenClaims(deps.config, clientId, mintedWithSid, signed.tokens[0], nowSeconds, alg).catch(
       (error: unknown) => {
         console.error(
           JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })

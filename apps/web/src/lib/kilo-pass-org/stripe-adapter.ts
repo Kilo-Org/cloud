@@ -1128,15 +1128,21 @@ export async function createOrganizationKiloPassCheckout(input: {
         stripe: input.serviceFee?.stripe,
       });
     }
-    // A timeout can arrive after Stripe committed the add-on. Confirm the live
+    // A timeout can arrive after Stripe committed the add-on. For definite 4xx
+    // Stripe rejections, the update did not commit; otherwise confirm the live
     // provider state before ending the pending agreement.
-    let passItemMissing = false;
-    try {
-      const fresh = await stripe.subscriptions.retrieve(subscription.id);
-      passItemMissing =
-        resolveOrganizationKiloPassSubscriptionItem({ subscription: fresh }) === undefined;
-    } catch {
-      passItemMissing = false;
+    const definiteNonCommit =
+      error instanceof Stripe.errors.StripeInvalidRequestError ||
+      error instanceof Stripe.errors.StripeCardError;
+    let passItemMissing = definiteNonCommit;
+    if (!passItemMissing) {
+      try {
+        const fresh = await stripe.subscriptions.retrieve(subscription.id);
+        passItemMissing =
+          resolveOrganizationKiloPassSubscriptionItem({ subscription: fresh }) === undefined;
+      } catch {
+        passItemMissing = false;
+      }
     }
     if (passItemMissing) {
       await db
@@ -1781,12 +1787,18 @@ export async function handleOrganizationKiloPassSubscriptionEvent(
           idempotencyKey: `kpo-sync-pass-qty:${subscription.id}:${freshPassItem.id}:${freshSeatQty}`,
         }
       );
-      if (freshSeatQty < agreement.purchased_pass_capacity) {
-        await scheduleOrganizationPassCapacity({
-          organizationId: agreement.parent_organization_id,
-          paidSeatCount: freshSeatQty,
-        });
-      }
+    }
+    if (
+      !fresh.schedule &&
+      freshPassItem &&
+      typeof freshSeatQty === 'number' &&
+      freshSeatQty > 0 &&
+      freshSeatQty < agreement.purchased_pass_capacity
+    ) {
+      await scheduleOrganizationPassCapacity({
+        organizationId: agreement.parent_organization_id,
+        paidSeatCount: freshSeatQty,
+      });
     }
   }
   if (subscription.cancel_at_period_end) {

@@ -1892,7 +1892,7 @@ export class GitTokenRPCEntrypoint
   }
 
   async #redeemPinnedUserAuthorization(
-    params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
+    params: GetCloudAgentAuthForRepoParams
   ): Promise<PinnedGitHubUserAuthorization | null> {
     const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success && installation.reason === 'integration_mismatch') {

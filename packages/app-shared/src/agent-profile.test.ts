@@ -2,17 +2,67 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  BUILTIN_AGENT_MODES,
   buildProfileConfigIndicatorState,
+  CLOUD_AGENT_MODES,
+  DIRECT_CLOUD_AGENT_MODES,
+  INTERNAL_CLOUD_AGENT_MODES,
   isRedundantAgentSlug,
+  LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   mergePermissions,
+  normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
   type PermissionTool,
 } from './agent-profile';
+
+describe('agent mode contract', () => {
+  it('derives the accepted and internal modes from the built-in and legacy alias lists', () => {
+    expect(BUILTIN_AGENT_MODES).toEqual(['code', 'plan', 'debug', 'orchestrator', 'ask']);
+    expect(LEGACY_AGENT_MODE_ALIASES).toEqual({ build: 'code', architect: 'plan' });
+    expect(DIRECT_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+    ]);
+    expect(CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+      'custom',
+    ]);
+    expect(INTERNAL_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'custom',
+    ]);
+  });
+
+  it('maps legacy aliases and leaves other modes untouched', () => {
+    expect(normalizeLegacyAgentMode('build')).toBe('code');
+    expect(normalizeLegacyAgentMode('architect')).toBe('plan');
+    expect(normalizeLegacyAgentMode('code')).toBe('code');
+    expect(normalizeLegacyAgentMode('reviewer')).toBe('reviewer');
+    expect(normalizeLegacyAgentMode('')).toBe('');
+    expect(normalizeLegacyAgentMode(null)).toBe('');
+    expect(normalizeLegacyAgentMode(undefined)).toBe('');
+  });
+});
 
 describe('isRedundantAgentSlug', () => {
   it('matches a slug that repeats the name in lowercase', () => {

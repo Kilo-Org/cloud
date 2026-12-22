@@ -904,6 +904,7 @@ describe('passkey sign-in identity-store connection reuse', () => {
     poolLimit = 1;
     const assertion = await testPasskeyAssertion();
     const lazy = lazyStore(assertion);
+    // oxlint-disable-next-line eslint/prefer-const -- assigned after the resolver stub captures it
     let deps!: SignInDeps;
     const stub = await startResolverStub(async (input, _req, res) => {
       if (input.phase === 'verify') {

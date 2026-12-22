@@ -3,6 +3,7 @@ import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ import type { AuthorityPorts } from '../../src/sso-authority/ports';
 // Distinct values from the contract's current literals prove the store reads the shared
 // contract constants instead of keeping its own copies of the workload and lifetime cap.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return {
     ...actual,
     SESSION_INGEST_RUNTIME_ACTOR: 'shared-contract-actor',

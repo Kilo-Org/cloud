@@ -378,3 +378,9 @@ export {
   scheduleAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
+
+export {
+  SessionSnapshotSchema,
+  extractLastAssistantText,
+} from '@kilocode/session-ingest-contracts';
+export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';

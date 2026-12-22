@@ -1,6 +1,7 @@
 import { cn } from '@/lib/utils';
 import { useState } from 'react';
-import { normalizeProviderIconUrl, vercelProviderLogo } from './providerIconUrl';
+import { normalizeProviderIconUrl } from './providerIconUrl';
+import { isVercelLogoUrl, providerInitialsUrl } from '@/lib/providers/vercel-logo-url';
 import type { ProviderRow } from './providersAndModels.types';
 
 export function ProviderLogo({
@@ -12,17 +13,15 @@ export function ProviderLogo({
 }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const { providerIcon: icon, providerSlug } = provider;
-  const fallback = normalizeProviderIconUrl(icon?.url);
-  if (!fallback) return null;
-  const vercelLogo = fallback.startsWith('https://placehold.co/')
-    ? vercelProviderLogo(providerSlug)
-    : undefined;
-  const preferred = vercelLogo ?? normalizeProviderIconUrl(icon?.darkUrl);
-  const url = preferred && preferred !== failedUrl ? preferred : fallback;
+  const standard = normalizeProviderIconUrl(icon?.url);
+  if (!standard) return null;
+  const preferred = normalizeProviderIconUrl(icon?.darkUrl) ?? standard;
+  const fallback = isVercelLogoUrl(standard) ? providerInitialsUrl(providerSlug) : standard;
+  const url = preferred === failedUrl ? fallback : preferred;
   const mono =
     icon?.treatment === 'mono' ||
     providerSlug === 'edenai' ||
-    (url === vercelLogo && providerSlug === 'quiverai');
+    (isVercelLogoUrl(url) && providerSlug === 'quiverai');
   return (
     <img
       src={url}

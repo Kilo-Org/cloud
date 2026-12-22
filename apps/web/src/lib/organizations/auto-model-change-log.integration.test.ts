@@ -17,6 +17,7 @@ import { inheritedModelSettings } from '@/lib/organizations/model-allow-list';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
+import { providerInitialsUrl, VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
@@ -1371,6 +1372,28 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     const logs = await fetchAutoChangeLogs(enterpriseOrg.id);
     expect(logs).toHaveLength(1);
     expect(logs[0].message).toBe('Added models from provider z-ai: z-ai/glm-5.1');
+  });
+
+  test('only carries trusted Vercel logos into missing slots when publishing a new snapshot', async () => {
+    const slugs = ['retained', 'changed', 'untrusted', 'new'];
+    const old = buildSnapshot(slugs.slice(0, 3).map(slug => ({ slug, models: ['vendor/old'] })));
+    old.providers[0].icon = { url: `${VERCEL_LOGO_BASE}retained.png` };
+    old.providers[1].icon = { url: `${VERCEL_LOGO_BASE}old.png` };
+    old.providers[2].icon = { url: 'https://untrusted.invalid/icon.png' };
+    await db.insert(modelsByProvider).values({ data: old });
+
+    const next = buildSnapshot(slugs.map(slug => ({ slug, models: ['vendor/new'] })));
+    for (const provider of next.providers)
+      provider.icon = { url: providerInitialsUrl(provider.slug) };
+    next.providers[1].icon = { url: `${VERCEL_LOGO_BASE}new.png` };
+    const { data } = await applySnapshotChangesAndAudit({ providers: next });
+    expect(data.providers.map(p => p.icon?.url)).toEqual([
+      `${VERCEL_LOGO_BASE}retained.png`,
+      `${VERCEL_LOGO_BASE}new.png`,
+      providerInitialsUrl('untrusted'),
+      providerInitialsUrl('new'),
+    ]);
+    expect(data.providers[0].models[0].slug).toBe('vendor/new');
   });
 
   test('the first snapshot initializes the baseline without treating every model as new', async () => {

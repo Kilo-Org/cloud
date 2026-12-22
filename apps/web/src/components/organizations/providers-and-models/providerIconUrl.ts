@@ -1,34 +1,6 @@
+import { isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
+
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
-
-// Vercel's public AI Gateway assets. Only substitute known files for generated initials.
-const VERCEL_LOGOS = new Map(
-  Object.entries({
-    boundless: 'boundless',
-    callstack: 'callstack',
-    elorian: 'elorian',
-    humansand: 'humansand',
-    interfaze: 'interfaze',
-    meituan: 'meituan',
-    mixedbread: 'mixedbread',
-    'nace-ai': 'nace',
-    novita: 'novita',
-    piris: 'piris',
-    quiverai: 'quiverai',
-    runinfra: 'runinfra',
-    runware: 'runware',
-    'scx-ai': 'scx',
-    stealth: 'stealth',
-    subconscious: 'subconc',
-    telnyx: 'telnyx',
-    thinkingmachines: 'thinkingmachines',
-  })
-);
-
-export function vercelProviderLogo(slug: string): string | undefined {
-  const file = VERCEL_LOGOS.get(slug);
-  if (!file) return undefined;
-  return `https://7nyt0uhk7sse4zvn.public.blob.vercel-storage.com/docs-assets/static/docs/ai-gateway/logos/${file}.png`;
-}
 
 /**
  * Catalog icon hosts, taken from the provider data the sync stores: OpenRouter
@@ -51,6 +23,7 @@ const PROVIDER_ICON_HOSTNAMES: Readonly<Record<string, true>> = {
 export function normalizeProviderIconUrl(rawUrl: string | null | undefined): string | null {
   const trimmed = rawUrl?.trim();
   if (!trimmed || trimmed.startsWith('//')) return null;
+  if (isVercelLogoUrl(trimmed)) return trimmed;
 
   let url: URL;
   try {

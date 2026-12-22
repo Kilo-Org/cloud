@@ -1760,6 +1760,55 @@ async function assertPrimaryMailboxAvailable(
   }
 }
 
+type DirectoryMembershipGroup = {
+  id: string;
+  parent: string | null;
+  directoryId: string | null;
+};
+
+/**
+ * The live directory-bound sub-organization for a group, after verifying that
+ * any parent it names is the live, unparented owner of its directory.
+ *
+ * A sub-organization can be reparented by an administrator while keeping its
+ * directory binding. Trusting `parent_organization_id` alone would let one
+ * tenant's directory events write to the unrelated organization that now holds
+ * the child, so a mismatched parent is a terminal conflict instead.
+ */
+async function findDirectoryGroupForMembership(
+  directoryGroupId: string
+): Promise<DirectoryMembershipGroup | null> {
+  const [group] = await db
+    .select({
+      id: organizations.id,
+      parent: organizations.parent_organization_id,
+      directoryId: organizations.directory_id,
+    })
+    .from(organizations)
+    .where(and(eq(organizations.directory_group_id, directoryGroupId), liveOrganization))
+    .limit(1);
+  if (!group) return null;
+
+  if (group.parent !== null) {
+    const [parent] =
+      group.directoryId === null
+        ? []
+        : await db
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(and(eq(organizations.id, group.parent), directoryOwner(group.directoryId)))
+            .limit(1);
+    if (!parent) {
+      throw new DirectorySyncConflictError(
+        'sub_organization_bound_to_other_directory',
+        `Organization ${group.id} is parented to an organization that does not own its directory`
+      );
+    }
+  }
+
+  return group;
+}
+
 /**
  * Add a directory user to the sub-organization its group maps to, and to that
  * sub-organization's parent.
@@ -1775,13 +1824,7 @@ async function assertPrimaryMailboxAvailable(
 export async function addDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipResult> {
-  const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
-    .limit(1);
-
-  const group = groupRows.at(0);
+  const group = await findDirectoryGroupForMembership(input.directoryGroupId);
   if (!group) {
     throw new DirectorySyncConflictError(
       'sub_organization_not_found',
@@ -1869,13 +1912,7 @@ export async function addDirectoryMembership(
 export async function removeDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipRemovalResult> {
-  const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
-    .limit(1);
-
-  const group = groupRows.at(0);
+  const group = await findDirectoryGroupForMembership(input.directoryGroupId);
   if (!group) {
     return {
       organizationId: null,
@@ -1912,10 +1949,14 @@ export async function removeDirectoryMembership(
   let revokedParentMembership = false;
   try {
     ({ rowCount } = await removeUserFromOrganization(group.id, user.id));
-    revokedParentMembership =
-      group.parent === null
-        ? false
-        : await revokeParentWhenLastGroupLeft(group.parent, user.id, [group.id]);
+    if (group.parent !== null && group.directoryId !== null) {
+      revokedParentMembership = await revokeParentWhenLastGroupLeft(
+        group.parent,
+        group.directoryId,
+        user.id,
+        [group.id]
+      );
+    }
   } catch (error) {
     if (error instanceof OrganizationMembershipRemovalLimitError) {
       throw membershipRemovalLimitConflict();
@@ -1947,6 +1988,7 @@ export async function removeDirectoryMembership(
  */
 async function revokeParentWhenLastGroupLeft(
   parentOrganizationId: string,
+  directoryId: string,
   kiloUserId: string,
   excludeChildOrganizationIds: readonly string[]
 ): Promise<boolean> {
@@ -1960,6 +2002,7 @@ async function revokeParentWhenLastGroupLeft(
     .where(
       and(
         eq(organizations.parent_organization_id, parentOrganizationId),
+        eq(organizations.directory_id, directoryId),
         isNotNull(organizations.directory_group_id),
         liveOrganization,
         eq(organization_memberships.kilo_user_id, kiloUserId)
@@ -2045,7 +2088,7 @@ export async function revokeAllDirectoryMemberships(
   }
 
   // Select group memberships from the event's directory. A group's parent is a
-  // candidate through that relationship even when its own directory ID differs.
+  // candidate only while it is the live unparented owner of this directory.
   const readMemberships = (executor: typeof db | DrizzleTransaction) =>
     executor
       .select({
@@ -2094,10 +2137,31 @@ export async function revokeAllDirectoryMemberships(
     }
     const groups = new Set<string>();
     const candidateParents = new Set<string>();
+    const groupParentIds = [
+      ...new Set(
+        current
+          .filter(row => row.directoryGroupId !== null && row.parent !== null)
+          .map(row => row.parent as string)
+      ),
+    ];
+    const owningGroupParentIds = new Set(
+      groupParentIds.length === 0
+        ? []
+        : (
+            await tx
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(
+                and(inArray(organizations.id, groupParentIds), directoryOwner(input.directoryId))
+              )
+          ).map(row => row.id)
+    );
     for (const row of current) {
       if (row.directoryGroupId !== null) {
         groups.add(row.id);
-        if (row.parent !== null) candidateParents.add(row.parent);
+        if (row.parent !== null && owningGroupParentIds.has(row.parent)) {
+          candidateParents.add(row.parent);
+        }
       }
       if (row.parent === null) candidateParents.add(row.id);
     }

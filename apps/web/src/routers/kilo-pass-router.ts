@@ -140,12 +140,12 @@ function preservedSchedulePhaseSettings(
   const discounts: Stripe.SubscriptionScheduleUpdateParams.Phase.Discount[] = [];
   for (const entry of phase.discounts ?? []) {
     const discountId =
-      typeof entry.discount === 'string' ? entry.discount : entry.discount?.id ?? null;
+      typeof entry.discount === 'string' ? entry.discount : (entry.discount?.id ?? null);
     if (discountId) {
       discounts.push({ discount: discountId });
       continue;
     }
-    const couponId = typeof entry.coupon === 'string' ? entry.coupon : entry.coupon?.id ?? null;
+    const couponId = typeof entry.coupon === 'string' ? entry.coupon : (entry.coupon?.id ?? null);
     if (couponId) {
       discounts.push({ coupon: couponId });
       continue;
@@ -153,7 +153,7 @@ function preservedSchedulePhaseSettings(
     const promoId =
       typeof entry.promotion_code === 'string'
         ? entry.promotion_code
-        : entry.promotion_code?.id ?? null;
+        : (entry.promotion_code?.id ?? null);
     if (promoId) {
       discounts.push({ promotion_code: promoId });
     }

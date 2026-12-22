@@ -63,6 +63,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -680,16 +681,6 @@ export const baseGetMessageResultNextSchema = z.object({
   messageId: messageIdNextSchema,
 });
 
-const sessionMessageCompletionSourceNextSchema = z.enum([
-  'assistant_message_event',
-  'manual_compact_summarize',
-  'idle_reconciliation',
-  'wrapper_failure',
-  'interrupt',
-  'delivery_failure',
-  'canceled',
-]);
-
 // Mirrors the Worker's public result contract without duplicating its strict
 // validation. Non-strict here keeps a rolling deploy's reads forward
 // compatible; the Worker remains the authority for the full shape.
@@ -701,7 +692,7 @@ export const baseGetMessageResultNextOutputSchema = z.object({
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
   terminalAt: z.number().optional(),
-  completionSource: sessionMessageCompletionSourceNextSchema.optional(),
+  completionSource: SessionMessageCompletionSourceSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
   gateResult: z.enum(['pass', 'fail']).optional(),
   branch: z.string().optional(),

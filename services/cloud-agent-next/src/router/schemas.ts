@@ -42,7 +42,7 @@ import {
 import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
 import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
-import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
+import { SessionMessageCompletionSourceSchema } from '../shared/session-message-state.js';
 import {
   SAFE_FAILURE_MESSAGE_MAX_LENGTH,
   SafeFailureProjectionSchema,

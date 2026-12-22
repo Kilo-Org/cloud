@@ -5,13 +5,12 @@ import {
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
+  analyzeRoutingRequest,
   AutoRouterSchema,
   AutoRoutingPreviewRequestSchema,
   BenchmarkPairSchema,
-  estimateRoutingTokens,
   type BenchmarkPair,
   isVirtualAutoModelId,
-  normalizeClassifierInput,
 } from '@kilocode/auto-routing-contracts';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -272,9 +271,11 @@ export async function prepareAutoRoutingPreview(request: Request) {
       return { kind: 'error', response } as const;
     }
     const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
-    const input = normalizeClassifierInput('chat_completions', body);
-    if (!input) return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
-    const promptTokensEstimate = estimateRoutingTokens(body);
+    const analysis = analyzeRoutingRequest('chat_completions', body);
+    if (!analysis) {
+      return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
+    }
+    const { input, promptTokensEstimate } = analysis;
     const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER));
     const ja4Digest = request.headers.get('x-vercel-ja4-digest');
     const bouncer = signedInBouncerRequest({

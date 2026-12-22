@@ -149,6 +149,23 @@ describe('cleanPromptText equivalence with the previous pipeline', () => {
     }
   });
 
+  it('agrees on long inputs that exceed the bounded prefix window', () => {
+    const cases = [
+      `${'word'.padEnd(9)}\n`.repeat(600),
+      `${' '.repeat(5000)}x${' '.repeat(5000)}y`,
+      `${'a'.repeat(500)}<file path="x">${'b'.repeat(10_000)}</file>${'c'.repeat(1000)}`,
+      `<thinking>${'z'.repeat(6000)}</thinking>${'tail text '.repeat(300)}`,
+      `${'<file '}${'x'.repeat(5000)}`,
+      `${' '.repeat(3000)}${'a'.repeat(999)}[ERROR]${'z'.repeat(100)}`,
+      `${' '.repeat(3000)}${'a'.repeat(994)}[ERROR]${'z'.repeat(100)}`,
+    ];
+    for (const text of cases) {
+      expect(currentPrefix(text), JSON.stringify(text.slice(0, 80))).toBe(
+        prefixFrom(text, previous)
+      );
+    }
+  });
+
   it('agrees on generated tag and whitespace combinations', () => {
     let seed = 123456789;
     const random = () => {

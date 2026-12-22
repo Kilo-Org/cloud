@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeRoutingRequest,
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
@@ -1057,6 +1058,168 @@ describe('estimateRoutingTokens', () => {
     expect(estimateRoutingTokens([])).toBe(0);
     expect(estimateRoutingTokens(['x'.repeat(400)])).toBe(0);
     expect(estimateRoutingTokens({ messages: [['x'.repeat(400)]] })).toBe(0);
+  });
+});
+
+describe('analyzeRoutingRequest', () => {
+  const assertMatchesSeparate = (
+    apiKind: Parameters<typeof analyzeRoutingRequest>[0],
+    body: unknown
+  ) => {
+    const analysis = analyzeRoutingRequest(apiKind, body);
+    const input = normalizeClassifierInput(apiKind, body);
+    expect(input).not.toBeNull();
+    if (!input) throw new Error('normalization rejected the body');
+    expect(analysis).toEqual({
+      input,
+      requiredInputModalities: detectRequiredInputModalities(body),
+      promptTokensEstimate: estimateRoutingTokens(body),
+    });
+  };
+
+  it('matches the separate normalization, modality, and token helpers', () => {
+    const toolInput = {
+      path: '/tmp/a.ts',
+      content: 'line "quoted" \\ backslash\n\t\u0000\ud800',
+      nested: { list: [1, true, null, undefined] },
+    };
+    assertMatchesSeparate('chat_completions', {
+      model: '  anthropic/claude-sonnet-4  ',
+      stream: true,
+      max_tokens: 0,
+      messages: [
+        { role: 'system', content: 'You are <thinking>helpful</thinking>.' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect this ' },
+            { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 't1', name: 'write', input: toolInput }],
+        },
+      ],
+      tools: [{ type: 'function' }],
+    });
+    assertMatchesSeparate('responses', {
+      model: 'openai/gpt-5-mini',
+      instructions: 'Follow the system instructions.',
+      max_output_tokens: 128,
+      input: [
+        { role: 'user', content: 'Read the screenshot.' },
+        {
+          type: 'function_call_output',
+          call_id: 'c1',
+          output: 'command output',
+        },
+        {
+          type: 'function_call_output',
+          call_id: 'c2',
+          output: [{ type: 'input_image', image_url: 'https://example.com/b.png' }],
+        },
+        { type: 'function_call', name: 'read', arguments: '{"path":"x"}' },
+      ],
+    });
+    assertMatchesSeparate('messages', {
+      model: 'anthropic/claude-sonnet-4',
+      system: [{ type: 'text', text: 'System text' }],
+      max_tokens: 64,
+      messages: [
+        { role: 'user', content: 'Fix it' },
+        {
+          role: 'assistant',
+          content: [{ type: 'document', source: { type: 'base64', data: 'AA' } }],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 't1', content: 'tool output' },
+            { image_url: 'https://example.com/c.png' },
+          ],
+        },
+      ],
+    });
+    assertMatchesSeparate('generate_content', {
+      model: 'opencode-go/gemini-4-argon',
+      systemInstruction: { parts: [{ text: 'System instructions' }] },
+      generationConfig: { maxOutputTokens: 100 },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Look' },
+            { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+            { fileData: { mimeType: 'application/pdf', fileUri: 'gs://b/f.pdf' } },
+          ],
+        },
+        {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'read',
+                args: { path: `a"b\u0001${'\udc00'.repeat(20)}` },
+              },
+            },
+            { functionResponse: { name: 'read', response: { ok: true, values: [1, null] } } },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('matches separate helpers for nested arrays in Responses input', () => {
+    assertMatchesSeparate('responses', {
+      model: 'openai/gpt-5-mini',
+      input: [
+        'plain prompt',
+        [
+          {
+            role: 'user',
+            content: [{ type: 'input_image', image_url: 'https://example.com/a.png' }],
+          },
+          { role: 'user', content: 'nested text' },
+        ],
+      ],
+    });
+  });
+
+  it('returns null exactly when normalization rejects the body', () => {
+    expect(analyzeRoutingRequest('chat_completions', { model: 'auto' })).toBeNull();
+    expect(analyzeRoutingRequest('chat_completions', 'not an object')).toBeNull();
+    expect(analyzeRoutingRequest('messages', { model: '', messages: [] })).toBeNull();
+    expect(
+      analyzeRoutingRequest('generate_content', { model: 'm', systemInstruction: [] })
+    ).toBeNull();
+  });
+
+  it('keeps exact serialized JSON length accounting for escaped tool payloads', () => {
+    const cases: unknown[] = [
+      {
+        plain: 'a'.repeat(257),
+        quote: '"'.repeat(101),
+        slash: '\\'.repeat(103),
+        controls: '\b\t\n\f\r\u0000\u001f'.repeat(31),
+        loneHigh: '\ud800'.repeat(37),
+        loneLow: '\udc00'.repeat(41),
+        pair: '\ud83d\ude00'.repeat(29),
+        numbers: [0, -0, 1.5, 1e21, Number.NaN, Number.POSITIVE_INFINITY],
+        flags: [true, false, null, undefined, { skipped_undefined: undefined }],
+        nested: { 'key"\\': { values: ['x', undefined, ''] } },
+      },
+      '\u0000\u001f"\\\ud800\udc00\ud83d\ude00'.repeat(80),
+    ];
+
+    for (const input of cases) {
+      const expectedLength = JSON.stringify(input).length;
+      const estimated = estimateRoutingTokens({
+        model: 'm',
+        messages: [{ role: 'assistant', content: [{ type: 'tool_use', input }] }],
+      });
+      expect(estimated).toBe(Math.round(expectedLength / 4));
+    }
   });
 });
 

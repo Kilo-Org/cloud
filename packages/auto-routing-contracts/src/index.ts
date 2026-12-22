@@ -397,6 +397,7 @@ export type AutoRoutingClassifierAnalyticsResponse = z.infer<
 >;
 
 export {
+  analyzeRoutingRequest,
   normalizeClassifierInput,
   redactProviderHints,
   detectRequiredInputModalities,
@@ -406,6 +407,7 @@ export {
   type ClassifierApiKind,
   type MediaPartModality,
   type NormalizeOverrides,
+  type RoutingRequestAnalysis,
 } from './normalize';
 
 export * from './reasoning';

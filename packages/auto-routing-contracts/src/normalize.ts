@@ -1,5 +1,4 @@
 import { isCredentialKeyName } from '@kilocode/app-shared/credential-keys';
-import * as z from 'zod';
 import type { JsonValue, NormalizedClassifierInput } from './input';
 
 // Reduces a full gateway request body to the compact classifier input. Lives
@@ -66,45 +65,6 @@ function isOutputKeyedResultType(type: string): boolean {
 
 export type ClassifierApiKind = NormalizedClassifierInput['apiKind'];
 
-const modelSchema = z.string().trim().min(1);
-const messageSchema = z.looseObject({
-  role: z.string(),
-  content: z.unknown().optional(),
-});
-
-const commonBodySchema = {
-  model: modelSchema,
-  stream: z.boolean().optional(),
-  provider: z.unknown().optional(),
-  providerOptions: z.unknown().optional(),
-  tools: z.array(z.unknown()).optional(),
-};
-
-const chatCompletionBodySchema = z.looseObject({
-  ...commonBodySchema,
-  messages: z.array(messageSchema),
-});
-
-const responsesBodySchema = z.looseObject({
-  ...commonBodySchema,
-  input: z.unknown().optional(),
-  instructions: z.unknown().optional(),
-});
-
-const messagesBodySchema = z.looseObject({
-  ...commonBodySchema,
-  system: z.unknown().optional(),
-  messages: z.array(messageSchema),
-});
-
-const generateContentBodySchema = z.looseObject({
-  ...commonBodySchema,
-  tools: z.array(z.unknown()).optional(),
-  systemInstruction: z.looseObject({ parts: z.unknown().optional() }).optional(),
-  contents: z.array(z.looseObject({ role: z.string().optional(), parts: z.unknown().optional() })),
-});
-
-type Message = z.infer<typeof messageSchema>;
 type ProviderHintSource = {
   provider?: unknown;
   providerOptions?: unknown;
@@ -125,80 +85,144 @@ export type NormalizeOverrides = {
   providerHints: NormalizedClassifierInput['providerHints'];
 };
 
+function parseCommonBody(body: unknown): CommonBody | null {
+  if (!isRecord(body)) return null;
+  const model = body.model;
+  if (typeof model !== 'string') return null;
+  const trimmedModel = model.trim();
+  if (trimmedModel.length === 0) return null;
+  const stream = body.stream;
+  if (stream !== undefined && typeof stream !== 'boolean') return null;
+  const tools = body.tools;
+  if (tools !== undefined && !Array.isArray(tools)) return null;
+  return {
+    model: trimmedModel,
+    stream,
+    provider: body.provider,
+    providerOptions: body.providerOptions,
+    tools,
+  };
+}
+
+function isValidMessage(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.role === 'string';
+}
+
+function parseMessages(value: unknown): Record<string, unknown>[] | null {
+  if (!Array.isArray(value)) return null;
+  for (const message of value) {
+    if (!isValidMessage(message)) return null;
+  }
+  return value as Record<string, unknown>[];
+}
+
 export function normalizeClassifierInput(
   apiKind: ClassifierApiKind,
   body: unknown,
   overrides?: NormalizeOverrides
 ): NormalizedClassifierInput | null {
-  if (apiKind === 'chat_completions') {
-    const parsed = chatCompletionBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+  const common = parseCommonBody(body);
+  if (!common) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
+  if (apiKind === 'chat_completions') {
+    const messages = parseMessages((body as Record<string, unknown>).messages);
+    if (!messages) return null;
+
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
     return {
       apiKind,
-      systemPromptPrefix: firstPromptPrefix(parsed.data.messages, 'system'),
+      systemPromptPrefix: firstPromptPrefix(messages, 'system'),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: parsed.data.messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: messages.length,
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'responses') {
-    const parsed = responsesBodySchema.safeParse(body);
-    if (!parsed.success) return null;
-
-    const inputMessages = inputToMessages(parsed.data.input);
-    const userPrompts = firstAndLatestPromptPrefix(inputMessages, 'user');
+    const data = body as Record<string, unknown>;
+    const input = data.input;
+    const inputMessages = Array.isArray(input) ? input : [];
+    const userPrompts = firstAndLatestPromptPrefixWith(
+      inputMessages,
+      'user',
+      inputMessageRole,
+      inputMessageContent
+    );
     return {
       apiKind,
       systemPromptPrefix:
-        textPrefix(parsed.data.instructions) ?? firstPromptPrefix(inputMessages, 'system'),
-      userPromptPrefix: userPrompts.first ?? textPrefix(parsed.data.input),
+        textPrefix(data.instructions) ??
+        firstPromptPrefixWith(inputMessages, 'system', inputMessageRole, inputMessageContent),
+      userPromptPrefix: userPrompts.first ?? textPrefix(input),
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: messageCount(parsed.data.input),
-      ...commonFields(parsed.data, overrides),
+      messageCount: messageCount(input),
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'messages') {
-    const parsed = messagesBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const data = body as Record<string, unknown>;
+    const messages = parseMessages(data.messages);
+    if (!messages) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
     return {
       apiKind,
-      systemPromptPrefix:
-        textPrefix(parsed.data.system) ?? firstPromptPrefix(parsed.data.messages, 'system'),
+      systemPromptPrefix: textPrefix(data.system) ?? firstPromptPrefix(messages, 'system'),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: parsed.data.messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: messages.length,
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'generate_content') {
-    const parsed = generateContentBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const data = body as Record<string, unknown>;
+    const systemInstruction = data.systemInstruction;
+    if (systemInstruction !== undefined && !isRecord(systemInstruction)) return null;
+    const contents = parseContents(data.contents);
+    if (!contents) return null;
 
-    // Gemini names the assistant `model` and holds a turn's content in `parts`.
-    const messages = parsed.data.contents.map(content => ({
-      role: content.role === 'model' ? 'assistant' : (content.role ?? 'user'),
-      content: content.parts,
-    }));
-    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefixWith(contents, 'user', contentRole, contentParts);
     return {
       apiKind,
-      systemPromptPrefix: textPrefix(parsed.data.systemInstruction?.parts),
+      systemPromptPrefix: textPrefix(
+        isRecord(systemInstruction) ? systemInstruction.parts : undefined
+      ),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: contents.length,
+      ...commonFields(common, overrides),
     };
   }
 
   return unhandledApiKind(apiKind);
+}
+
+function parseContents(value: unknown): Record<string, unknown>[] | null {
+  if (!Array.isArray(value)) return null;
+  for (const content of value) {
+    if (!isRecord(content)) return null;
+    if (content.role !== undefined && typeof content.role !== 'string') return null;
+  }
+  return value as Record<string, unknown>[];
+}
+
+function inputMessageRole(item: unknown): string {
+  return isRecord(item) && typeof item.role === 'string' ? item.role : '';
+}
+
+function inputMessageContent(item: unknown): unknown {
+  return isRecord(item) ? item.content : undefined;
+}
+
+function contentRole(content: Record<string, unknown>): string {
+  return content.role === 'model' ? 'assistant' : ((content.role as string | undefined) ?? 'user');
+}
+
+function contentParts(content: Record<string, unknown>): unknown {
+  return content.parts;
 }
 
 // Exhaustive dispatch: a new ClassifierApiKind without a branch above is a type
@@ -230,20 +254,6 @@ export function redactProviderHints(source: ProviderHintSource): {
   };
 }
 
-function inputToMessages(input: unknown): Message[] {
-  if (!Array.isArray(input)) {
-    return [];
-  }
-
-  return input.flatMap(item => {
-    if (!isRecord(item) || typeof item.role !== 'string') {
-      return [];
-    }
-
-    return [{ role: item.role, content: item.content }];
-  });
-}
-
 function messageCount(input: unknown) {
   if (Array.isArray(input)) {
     return input.length;
@@ -259,7 +269,10 @@ function messageCount(input: unknown) {
 // Prefix extraction scans stop at the first usable message from each end:
 // running the clean-text regexes over every message of a multi-hundred-turn
 // agent conversation would dominate normalization cost for no extra signal.
-function firstPromptPrefix(messages: Message[], role: string): string | null {
+function firstPromptPrefix(
+  messages: readonly Record<string, unknown>[],
+  role: string
+): string | null {
   for (const message of messages) {
     if (message.role !== role) continue;
     const prefix = textPrefix(message.content);
@@ -268,7 +281,10 @@ function firstPromptPrefix(messages: Message[], role: string): string | null {
   return null;
 }
 
-function lastPromptPrefix(messages: Message[], role: string): string | null {
+function lastPromptPrefix(
+  messages: readonly Record<string, unknown>[],
+  role: string
+): string | null {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role !== role) continue;
@@ -279,13 +295,53 @@ function lastPromptPrefix(messages: Message[], role: string): string | null {
 }
 
 function firstAndLatestPromptPrefix(
-  messages: Message[],
+  messages: readonly Record<string, unknown>[],
   role: string
 ): { first: string | null; latest: string | null } {
   const first = firstPromptPrefix(messages, role);
   const latest = lastPromptPrefix(messages, role);
   // A latest prefix equal to the first is reported as `null`: the state only
   // carries a distinct later turn.
+  return { first, latest: latest && latest !== first ? latest : null };
+}
+
+function firstPromptPrefixWith<T>(
+  messages: readonly T[],
+  role: string,
+  getRole: (message: T) => string,
+  getContent: (message: T) => unknown
+): string | null {
+  for (const message of messages) {
+    if (getRole(message) !== role) continue;
+    const prefix = textPrefix(getContent(message));
+    if (prefix) return prefix;
+  }
+  return null;
+}
+
+function lastPromptPrefixWith<T>(
+  messages: readonly T[],
+  role: string,
+  getRole: (message: T) => string,
+  getContent: (message: T) => unknown
+): string | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (getRole(message) !== role) continue;
+    const prefix = textPrefix(getContent(message));
+    if (prefix) return prefix;
+  }
+  return null;
+}
+
+function firstAndLatestPromptPrefixWith<T>(
+  messages: readonly T[],
+  role: string,
+  getRole: (message: T) => string,
+  getContent: (message: T) => unknown
+): { first: string | null; latest: string | null } {
+  const first = firstPromptPrefixWith(messages, role, getRole, getContent);
+  const latest = lastPromptPrefixWith(messages, role, getRole, getContent);
   return { first, latest: latest && latest !== first ? latest : null };
 }
 
@@ -325,6 +381,14 @@ const TASK_OPEN = /<task>/i;
 const TASK_CLOSE = /<\/task>/gi;
 // Same character set as `\s`, and as the set `String.prototype.trim` strips.
 const WHITESPACE = /\s/;
+const LEADING_RESULT = /^\[[^\]]+\]\s+Result:\s*/i;
+// Conservative detector for a tag opener that could appear before the bounded
+// output window in any later block pass.
+const OPENER_FRAGMENT =
+  /<\/?(?:thinking|environment_details|file_content|file|read_file|search_files)/i;
+// Longest block tag literal is shorter than this, so a bounded opener search
+// can include this much lookahead without scanning the whole message.
+const OPENER_LOOKAHEAD = 32;
 
 type OpenerMatch = { start: number; end: number };
 
@@ -352,6 +416,39 @@ function nextOpener(pass: BlockPass, text: string, from: number): OpenerMatch | 
   }
 }
 
+// Bounded opener search: only openers that start before `stopBefore` can affect
+// the retained prefix. The small slice keeps a no-op pass from scanning a
+// multi-hundred-kilobyte message just to discover there is no tag at all.
+function openerBefore(
+  pass: BlockPass,
+  text: string,
+  from: number,
+  stopBefore: number
+): OpenerMatch | null {
+  if (from >= stopBefore || from >= text.length) return null;
+  const sliceEnd = Math.min(text.length, stopBefore + OPENER_LOOKAHEAD);
+  const slice = text.slice(from, sliceEnd);
+  pass.open.lastIndex = 0;
+  for (;;) {
+    const open = pass.open.exec(slice);
+    if (!open) return null;
+
+    const start = from + open.index;
+    if (start >= stopBefore) return null;
+    const end = start + open[0].length;
+    if (!pass.attributes) return { start, end };
+
+    const following = text[end];
+    if (following === '>') return { start, end: end + 1 };
+    if (following !== undefined && WHITESPACE.test(following)) {
+      const bracket = text.indexOf('>', end + 1);
+      return bracket < 0 ? null : { start, end: bracket + 1 };
+    }
+
+    pass.open.lastIndex = open.index + open[0].length;
+  }
+}
+
 // Replaces every `open ... close` block with a single space: left to right,
 // non-overlapping, nearest closer. A block whose closer is missing, and the
 // text before the first opener, are kept as they are.
@@ -373,6 +470,110 @@ function stripBlocks(text: string, pass: BlockPass): string {
   return stripped + text.slice(cursor);
 }
 
+type BoundedStrip = { text: string; truncated: boolean };
+
+// Same result as `stripBlocks` for the first `limit` output characters. Large
+// blocks are skipped by their closer without materializing the stripped body.
+function stripBlocksBounded(text: string, pass: BlockPass, limit: number): BoundedStrip {
+  const parts: string[] = [];
+  let length = 0;
+  let cursor = 0;
+  let truncated = false;
+
+  const append = (piece: string): boolean => {
+    if (piece.length === 0) return false;
+    const remaining = limit - length;
+    if (piece.length >= remaining) {
+      if (piece.length > remaining) truncated = true;
+      if (remaining > 0) parts.push(remaining === piece.length ? piece : piece.slice(0, remaining));
+      length = limit;
+      return true;
+    }
+    parts.push(piece);
+    length += piece.length;
+    return false;
+  };
+
+  for (;;) {
+    if (length >= limit) {
+      if (cursor < text.length) truncated = true;
+      break;
+    }
+    const needed = limit - length;
+    const stopBefore = cursor + needed;
+    const open = openerBefore(pass, text, cursor, stopBefore);
+    if (!open) {
+      const takeEnd = Math.min(text.length, stopBefore);
+      const piece = text.slice(cursor, takeEnd);
+      append(piece);
+      if (takeEnd < text.length) truncated = true;
+      break;
+    }
+
+    const before = text.slice(cursor, open.start);
+    if (append(before)) {
+      truncated = true;
+      break;
+    }
+    pass.close.lastIndex = open.end;
+    const close = pass.close.exec(text);
+    if (!close) {
+      const beforeLength = length;
+      const tail = text.slice(open.start);
+      if (append(tail) && open.start + (limit - beforeLength) < text.length) {
+        truncated = true;
+      }
+      return { text: parts.join(''), truncated };
+    }
+    if (append(' ')) {
+      const closeEnd = close.index + close[0].length;
+      truncated = closeEnd < text.length;
+      break;
+    }
+    cursor = close.index + close[0].length;
+  }
+
+  return { text: parts.join(''), truncated };
+}
+
+function hasRemainingOpener(text: string): boolean {
+  OPENER_FRAGMENT.lastIndex = 0;
+  if (OPENER_FRAGMENT.test(text)) return true;
+  // The retained prefix can end in the middle of a tag name, in which case the
+  // full opener only becomes visible in the unretained suffix.
+  const partialStart = Math.max(0, text.length - OPENER_LOOKAHEAD);
+  const lastAngle = text.lastIndexOf('<');
+  return lastAngle >= partialStart;
+}
+
+function applyFullBlockPasses(text: string): string {
+  let cleaned = text;
+  for (const pass of BLOCK_PASSES) {
+    cleaned = stripBlocks(cleaned, pass);
+  }
+  return cleaned;
+}
+
+function applyBoundedBlockPasses(
+  text: string,
+  limit: number
+): { text: string; truncated: boolean; conflict: boolean } {
+  let current = text;
+  let truncated = false;
+  for (let index = 0; index < BLOCK_PASSES.length; index++) {
+    const result = stripBlocksBounded(current, BLOCK_PASSES[index], limit);
+    current = result.text;
+    if (result.truncated) {
+      truncated = true;
+      if (index + 1 < BLOCK_PASSES.length && hasRemainingOpener(current)) {
+        return { text: current, truncated, conflict: true };
+      }
+      break;
+    }
+  }
+  return { text: current, truncated, conflict: false };
+}
+
 function extractTaskText(text: string): string {
   const open = TASK_OPEN.exec(text);
   if (!open) return text;
@@ -384,17 +585,85 @@ function extractTaskText(text: string): string {
   return text.slice(open.index + open[0].length, close.index).trim();
 }
 
-function cleanPromptText(text: string): string {
-  let cleaned = extractTaskText(text);
-  for (const pass of BLOCK_PASSES) {
-    cleaned = stripBlocks(cleaned, pass);
+function isWhitespaceCode(code: number): boolean {
+  if (code === 32 || (code >= 9 && code <= 13)) return true;
+  if (code < 128) return false;
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+const ERROR_TAG_CODES = [101, 114, 114, 111, 114];
+
+function isErrorTagAt(text: string, index: number): boolean {
+  if (index + 7 > text.length) return false;
+  if (text.charCodeAt(index) !== 91 || text.charCodeAt(index + 6) !== 93) return false;
+  for (let offset = 0; offset < ERROR_TAG_CODES.length; offset++) {
+    let code = text.charCodeAt(index + 1 + offset);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code !== ERROR_TAG_CODES[offset]) return false;
+  }
+  return true;
+}
+
+// Applies the trailing Result/ERROR/whitespace pipeline in one pass, retaining
+// only the first TEXT_PREFIX_MAX_LENGTH normalized characters.
+function normalizePromptPrefix(text: string, truncated = false): string {
+  let cursor = 0;
+  if (text.charCodeAt(0) === 91) {
+    const leading = LEADING_RESULT.exec(text);
+    if (leading) cursor = leading[0].length;
   }
 
-  return cleaned
-    .replace(/^\[[^\]]+\]\s+Result:\s*/i, ' ')
-    .replace(/\[ERROR\][\s\S]*/i, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let result = '';
+  let pendingSpace = false;
+  for (let index = cursor; index < text.length; index++) {
+    if (result.length >= TEXT_PREFIX_MAX_LENGTH) break;
+    // A truncated text can end inside an `[ERROR]` tag. Stop before any `[`
+    // whose tag cannot be checked in the retained text, so the caller expands
+    // the prefix window instead of emitting a partial tag.
+    if (truncated && index + 7 > text.length && text.charCodeAt(index) === 91) break;
+    if (isErrorTagAt(text, index)) break;
+    const code = text.charCodeAt(index);
+    if (isWhitespaceCode(code)) {
+      if (result.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      result += ' ';
+      pendingSpace = false;
+      if (result.length >= TEXT_PREFIX_MAX_LENGTH) break;
+    }
+    result += text[index];
+  }
+  return result;
+}
+
+function cleanPromptText(text: string): string {
+  const extracted = extractTaskText(text);
+  let limit = TEXT_PREFIX_MAX_LENGTH * 4;
+  for (;;) {
+    const bounded = applyBoundedBlockPasses(extracted, limit);
+    if (bounded.conflict) {
+      return normalizePromptPrefix(applyFullBlockPasses(extracted));
+    }
+    if (!bounded.truncated || extracted.charCodeAt(0) !== 91) {
+      const prefix = normalizePromptPrefix(bounded.text, bounded.truncated);
+      if (!bounded.truncated || prefix.length >= TEXT_PREFIX_MAX_LENGTH) return prefix;
+    }
+    if (limit >= Math.max(extracted.length, TEXT_PREFIX_MAX_LENGTH)) {
+      return normalizePromptPrefix(applyFullBlockPasses(extracted));
+    }
+    limit = Math.min(PROMPT_TEXT_MAX_LENGTH, limit * 4);
+  }
 }
 
 // Explicit-stack walk over a client-supplied content value: an array
@@ -575,6 +844,80 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Exact JSON.stringify string length for a string, without allocating the
+// quoted/escaped copy. Matches JS well-formed JSON.stringify: control
+// characters use short escapes where available, lone surrogates are escaped,
+// and valid surrogate pairs stay as two units.
+function estimateJsonStringLength(value: string): number {
+  let length = 2;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code === 34 || code === 92) {
+      length += 2;
+    } else if (code === 8 || code === 9 || code === 10 || code === 12 || code === 13) {
+      length += 2;
+    } else if (code < 0x20) {
+      length += 6;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 2;
+        index += 1;
+      } else {
+        length += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      length += 6;
+    } else {
+      length += 1;
+    }
+  }
+  return length;
+}
+
+// Serialized JSON length without materializing the JSON string. Used for
+// tool-call payloads, which can be the largest part of a request; skipping
+// the temporary copy keeps those payloads from doubling heap traffic.
+function estimateJsonLength(value: unknown, depth = 0): number {
+  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
+  if (value === null) return 4;
+  if (typeof value === 'string') return estimateJsonStringLength(value);
+  if (typeof value === 'boolean') return value ? 4 : 5;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value).length : 4;
+  }
+  if (typeof value !== 'object') return 0;
+
+  if (Array.isArray(value)) {
+    let length = 2;
+    for (let index = 0; index < value.length; index++) {
+      if (index > 0) length += 1;
+      const item: unknown = value[index];
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+        length += 4;
+      } else {
+        length += estimateJsonLength(item, depth + 1);
+      }
+    }
+    return length;
+  }
+
+  const record = value as Record<string, unknown>;
+  let length = 2;
+  let first = true;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue;
+    const property = record[key];
+    if (property === undefined || typeof property === 'function' || typeof property === 'symbol') {
+      continue;
+    }
+    if (!first) length += 1;
+    first = false;
+    length += estimateJsonStringLength(key) + 1 + estimateJsonLength(property, depth + 1);
+  }
+  return length;
+}
+
 // ---------- Capability-aware routing helpers ----------
 
 export type MediaPartModality = 'image' | 'file';
@@ -726,6 +1069,297 @@ function collectModalities(
   }
 }
 
+export type RoutingRequestAnalysis = {
+  input: NormalizedClassifierInput;
+  requiredInputModalities: MediaPartModality[];
+  promptTokensEstimate: number;
+};
+
+// Normalizes the classifier input and computes the capability hints in one
+// request analysis. The body is validated directly (without schema cloning),
+// and modalities plus token text are collected in a shared walk over the body.
+export function analyzeRoutingRequest(
+  apiKind: ClassifierApiKind,
+  body: unknown,
+  overrides?: NormalizeOverrides
+): RoutingRequestAnalysis | null {
+  const input = normalizeClassifierInput(apiKind, body, overrides);
+  if (!input) return null;
+
+  const found = new Set<MediaPartModality>();
+  const textChars = walkRoutingBody(body as Record<string, unknown>, found);
+  const reservation = readOutputReservation(body as Record<string, unknown>);
+  const raw = textChars / 4 + reservation;
+  const rounded = Math.round(raw);
+  const promptTokensEstimate = rounded <= 0 && raw > 0 ? 1 : rounded;
+
+  return {
+    input,
+    requiredInputModalities: found.size === 0 ? [] : [...found].sort(),
+    promptTokensEstimate,
+  };
+}
+
+function collectPartMedia(value: Record<string, unknown>, out: Set<MediaPartModality>): void {
+  const type = value.type;
+  if (typeof type === 'string') {
+    const modality = Object.hasOwn(MEDIA_PART_MODALITY, type)
+      ? MEDIA_PART_MODALITY[type]
+      : undefined;
+    if (modality !== undefined) out.add(modality);
+  }
+  if ('image_url' in value || 'input_image' in value) out.add('image');
+  if ('input_file' in value) out.add('file');
+
+  const inlineData = value.inlineData;
+  if (isRecord(inlineData)) {
+    out.add(
+      typeof inlineData.mimeType === 'string' && inlineData.mimeType.startsWith('image/')
+        ? 'image'
+        : 'file'
+    );
+  }
+  const fileData = value.fileData;
+  if (isRecord(fileData)) {
+    out.add(
+      typeof fileData.mimeType === 'string' && fileData.mimeType.startsWith('image/')
+        ? 'image'
+        : 'file'
+    );
+  }
+}
+
+function walkRoutingBody(body: Record<string, unknown>, out: Set<MediaPartModality>): number {
+  let total = 0;
+
+  const messages = body.messages;
+  if (Array.isArray(messages)) {
+    for (const message of messages) {
+      total += walkMessageDual(message, 2, 1, out);
+    }
+  } else if (messages !== undefined) {
+    collectModalities(messages, out, 1, 'message');
+  }
+
+  const system = body.system;
+  if (typeof system === 'string') {
+    total += system.length;
+  } else if (Array.isArray(system)) {
+    for (const part of system) {
+      total += walkPartDual(part, 2, 1, out);
+    }
+  } else if (system !== undefined) {
+    collectModalities(system, out, 1, 'part');
+  }
+
+  const contents = body.contents;
+  if (Array.isArray(contents)) {
+    for (const content of contents) {
+      total += walkMessageDual(content, 2, 1, out);
+    }
+  } else if (contents !== undefined) {
+    collectModalities(contents, out, 1, 'message');
+  }
+
+  const systemInstruction = body.systemInstruction;
+  if (isRecord(systemInstruction)) {
+    total += walkMessageDual(systemInstruction, 1, 1, out);
+  } else if (systemInstruction !== undefined) {
+    collectModalities(systemInstruction, out, 1, 'message');
+  }
+
+  if (typeof body.instructions === 'string') {
+    total += body.instructions.length;
+  }
+
+  if ('input' in body) {
+    total += walkResponsesInputDual(body.input, 1, 1, out);
+  }
+
+  return total;
+}
+
+function walkMessageDual(
+  value: unknown,
+  mDepth: number,
+  tDepth: number,
+  out: Set<MediaPartModality>
+): number {
+  if (Array.isArray(value)) {
+    if (mDepth <= PROMPT_WALK_MAX_DEPTH) {
+      collectModalities(value, out, mDepth, 'message');
+    }
+    return 0;
+  }
+  if (!isRecord(value)) return 0;
+
+  let total = 0;
+  const modalityActive = mDepth <= PROMPT_WALK_MAX_DEPTH;
+  const tokenActive = tDepth <= PROMPT_WALK_MAX_DEPTH;
+
+  const content = value.content;
+  if (typeof content === 'string') {
+    if (tokenActive) total += content.length;
+  } else if (Array.isArray(content)) {
+    if (tokenActive) {
+      for (const part of content) {
+        total += walkPartDual(part, mDepth + 2, tDepth + 1, out);
+      }
+    } else if (modalityActive) {
+      collectModalities(content, out, mDepth + 1, 'part');
+    }
+  } else if (isRecord(content)) {
+    if (tokenActive) {
+      total += walkPartDual(content, mDepth + 1, tDepth + 1, out);
+    } else if (modalityActive) {
+      collectModalities(content, out, mDepth + 1, 'part');
+    }
+  }
+
+  const parts = value.parts;
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (modalityActive) collectModalities(part, out, mDepth + 2, 'part');
+      if (tokenActive && isRecord(part)) {
+        if (typeof part.text === 'string') total += part.text.length;
+        if (isRecord(part.functionCall)) {
+          total += estimateJsonLength(part.functionCall.args ?? {});
+        }
+        if (isRecord(part.functionResponse)) {
+          total += estimateJsonLength(part.functionResponse.response ?? {});
+        }
+      }
+    }
+  } else if (parts !== undefined && modalityActive) {
+    collectModalities(parts, out, mDepth + 1, 'part');
+  }
+
+  const output = value.output;
+  if (modalityActive && Array.isArray(output)) {
+    collectModalities(output, out, mDepth + 1, 'part');
+  }
+
+  const toolCalls = value.tool_calls;
+  if (tokenActive && Array.isArray(toolCalls)) {
+    for (const toolCall of toolCalls) {
+      if (
+        isRecord(toolCall) &&
+        isRecord(toolCall.function) &&
+        typeof toolCall.function.arguments === 'string'
+      ) {
+        total += toolCall.function.arguments.length;
+      }
+    }
+  }
+
+  return total;
+}
+
+function walkPartDual(
+  value: unknown,
+  mDepth: number,
+  tDepth: number,
+  out: Set<MediaPartModality>
+): number {
+  if (typeof value === 'string') return value.length;
+  if (!isRecord(value)) {
+    if (Array.isArray(value) && mDepth <= PROMPT_WALK_MAX_DEPTH) {
+      collectModalities(value, out, mDepth, 'part');
+    }
+    return 0;
+  }
+
+  const modalityActive = mDepth <= PROMPT_WALK_MAX_DEPTH;
+  if (modalityActive) {
+    const parts = value.parts;
+    if (parts !== undefined) collectModalities(parts, out, mDepth + 1, 'part');
+    const content = value.content;
+    if (Array.isArray(content)) collectModalities(content, out, mDepth + 1, 'part');
+    collectPartMedia(value, out);
+  }
+
+  if (tDepth > PROMPT_WALK_MAX_DEPTH) return 0;
+
+  const type = value.type;
+  if (typeof type === 'string') {
+    if (Object.hasOwn(MEDIA_PART_MODALITY, type)) {
+      return 0;
+    }
+    if (type === 'text' || type === 'input_text') {
+      return typeof value.text === 'string' ? value.text.length : 0;
+    }
+    if (type === 'tool_use') {
+      return value.input !== undefined && value.input !== null
+        ? estimateJsonLength(value.input)
+        : 0;
+    }
+    if (isToolResultContentType(type)) {
+      const text = isOutputKeyedResultType(type) ? (value.output ?? value.content) : value.content;
+      if (typeof text === 'string') return text.length;
+      if (Array.isArray(text)) {
+        let total = 0;
+        for (const item of text) total += sumContentPartTextChars(item, tDepth + 1);
+        return total;
+      }
+      return 0;
+    }
+  }
+
+  if (typeof value.text === 'string') return value.text.length;
+  if (typeof value.content === 'string') return value.content.length;
+  if (Array.isArray(value.content)) {
+    let total = 0;
+    for (const item of value.content) total += sumContentPartTextChars(item, tDepth + 1);
+    return total;
+  }
+  return 0;
+}
+
+function walkResponsesInputDual(
+  input: unknown,
+  mDepth: number,
+  tDepth: number,
+  out: Set<MediaPartModality>
+): number {
+  if (typeof input === 'string') return input.length;
+  if (Array.isArray(input)) {
+    const modalityActive = mDepth <= PROMPT_WALK_MAX_DEPTH;
+    const tokenActive = tDepth <= PROMPT_WALK_MAX_DEPTH;
+    let total = 0;
+    for (const item of input) {
+      if (typeof item === 'string') {
+        if (tokenActive) total += item.length;
+        continue;
+      }
+      if (Array.isArray(item)) {
+        if (modalityActive) collectModalities(item, out, mDepth + 1, 'message');
+        continue;
+      }
+      if (!isRecord(item)) continue;
+
+      if (tokenActive) {
+        const type = item.type;
+        if (typeof type === 'string' && isOutputKeyedResultType(type)) {
+          if (modalityActive) collectModalities(item, out, mDepth + 1, 'message');
+          total += sumContentPartTextChars(item, tDepth + 1);
+          continue;
+        }
+        if (typeof type === 'string' && type === 'function_call') {
+          if (modalityActive) collectModalities(item, out, mDepth + 1, 'message');
+          if (typeof item.arguments === 'string') total += item.arguments.length;
+          continue;
+        }
+      }
+      total += walkMessageDual(item, mDepth + 1, tDepth + 1, out);
+    }
+    return total;
+  }
+  if (isRecord(input)) {
+    return walkMessageDual(input, mDepth, tDepth + 1, out);
+  }
+  return 0;
+}
+
 // Routing-only token estimator. Deliberately distinct from the gateway's
 // per-request `estimateTokenCount`, which mis-counts base64 image payloads
 // as text. This estimator is a *capability gate* — its sole job is to
@@ -823,9 +1457,11 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
     for (const part of msg.parts) {
       if (!isRecord(part)) continue;
       if (typeof part.text === 'string') total += part.text.length;
-      if (isRecord(part.functionCall)) total += JSON.stringify(part.functionCall.args ?? {}).length;
+      if (isRecord(part.functionCall)) {
+        total += estimateJsonLength(part.functionCall.args ?? {});
+      }
       if (isRecord(part.functionResponse)) {
-        total += JSON.stringify(part.functionResponse.response ?? {}).length;
+        total += estimateJsonLength(part.functionResponse.response ?? {});
       }
     }
   }
@@ -864,7 +1500,7 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
     // Anthropic tool_use: count serialized input (can dominate agentic traffic)
     if (type === 'tool_use') {
       if (part.input !== undefined && part.input !== null) {
-        return JSON.stringify(part.input).length;
+        return estimateJsonLength(part.input);
       }
       return 0;
     }

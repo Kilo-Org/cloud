@@ -403,6 +403,7 @@ export function oauthService(
           thirdParty,
           scopes,
           orgs: ports.orgs,
+          releaseStore: () => session.release(),
           ...(createServiceAccount === undefined ? {} : { createServiceAccount }),
         },
         signIn.methods
@@ -458,7 +459,10 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
-      signWithIdToken: signWithIdTokenAccess(env, config, ctx),
+      // A development or test signer hook must see every signer call: use the legacy two-call path.
+      ...(options.signer === null
+        ? { signWithIdToken: signWithIdTokenAccess(env, config, ctx) }
+        : {}),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,

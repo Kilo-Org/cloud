@@ -742,9 +742,11 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed: SignedMint | Response;
+  let signed: SignedMint | Response | undefined;
   let idToken: string | undefined;
-  if (flow === 'authorization_code' && oidcIndex !== -1 && deps.signWithIdToken !== undefined) {
+  const combinedSigner =
+    flow === 'authorization_code' && oidcIndex !== -1 ? deps.signWithIdToken : undefined;
+  if (combinedSigner !== undefined) {
     const prepared = prepareMintClaims(deps, client, grantId, current, undefined, dpopJkt);
     if (prepared instanceof Response) {
       signed = prepared;
@@ -754,18 +756,19 @@ export async function completeMint(
       if (idClaims instanceof Response) {
         signed = idClaims;
       } else {
-        const result = await deps.signWithIdToken(grantId, prepared.claims, idClaims);
-        if (result.status === 'unavailable') {
-          signed = temporarilyUnavailable();
-        } else if (result.status === 'misconfigured') {
+        const result = await combinedSigner(grantId, prepared.claims, idClaims);
+        if (result.status === 'misconfigured') {
           signed = oauthError('server_error', 500);
-        } else {
+        } else if (result.status === 'signed') {
           signed = { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs };
           idToken = result.idToken;
         }
+        // `unavailable`: a signer DO on pre-rollout code has no `signManyWithIdToken`; fall back
+        // to the legacy `signMany` + `signIdToken` path below instead of failing a spent code.
       }
     }
-  } else {
+  }
+  if (signed === undefined) {
     signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
     if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
       const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);

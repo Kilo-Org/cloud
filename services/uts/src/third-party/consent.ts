@@ -75,6 +75,8 @@ export type ConsentDeps = {
   scopes: ScopeRegistry;
   orgs?: OrgsDirectory;
   createServiceAccount?: ServiceAccountCreator;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };
@@ -545,6 +547,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       }
       let callerMembership;
       try {
+        // The org directory read leaves the Worker: release any held store connection first.
+        deps.releaseStore?.();
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
           return failed(
@@ -663,6 +667,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           }
           serviceAccountId = created.serviceAccount.kiloUserId;
         } else {
+          // The org directory read leaves the Worker: release any held store connection first.
+          deps.releaseStore?.();
           const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
           if (saMembership.kind === 'unavailable') {
             return failed(

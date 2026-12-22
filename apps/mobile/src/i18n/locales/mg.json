@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Navela",
           "denied": "Nolavina",
-          "followSetting": "Manaraka ny safidin'ny fanitarana"
+          "followSetting": "Mahazatra amin'ny Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

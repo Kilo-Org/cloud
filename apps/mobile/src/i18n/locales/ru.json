@@ -3654,7 +3654,7 @@
         "dataCollection": {
           "allowed": "Разрешено",
           "denied": "Запрещено",
-          "followSetting": "Как в настройках расширения"
+          "followSetting": "По умолчанию для Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

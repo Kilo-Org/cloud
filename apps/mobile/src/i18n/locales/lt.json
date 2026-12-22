@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Leidžiama",
           "denied": "Uždrausta",
-          "followSetting": "Pagal plėtinio nustatymą"
+          "followSetting": "Kilo numatytasis"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

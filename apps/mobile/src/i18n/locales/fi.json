@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Sallittu",
           "denied": "Kielletty",
-          "followSetting": "Noudattaa laajennuksen asetusta"
+          "followSetting": "Kilon oletus"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

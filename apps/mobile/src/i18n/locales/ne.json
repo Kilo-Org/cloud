@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "अनुमत",
           "denied": "अस्वीकृत",
-          "followSetting": "एक्सटेन्सन सेटिङ पछ्याउँछ"
+          "followSetting": "Kilo को पूर्वनिर्धारित"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

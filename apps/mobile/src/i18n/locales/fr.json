@@ -3586,7 +3586,7 @@
         "dataCollection": {
           "allowed": "Autorisée",
           "denied": "Refusée",
-          "followSetting": "Suit le paramètre de l'extension"
+          "followSetting": "Valeur par défaut de Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

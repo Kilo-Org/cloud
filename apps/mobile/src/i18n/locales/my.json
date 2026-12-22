@@ -3469,7 +3469,7 @@
         "dataCollection": {
           "allowed": "ခွင့်ပြုထား",
           "denied": "ငြင်းပယ်ထား",
-          "followSetting": "တိုးချဲ့မှု ဆက်တင်ကို လိုက်နာသည်"
+          "followSetting": "Kilo မူလသတ်မှတ်ချက်"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

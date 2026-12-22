@@ -3465,7 +3465,7 @@
         "dataCollection": {
           "allowed": "បានអនុញ្ញាត",
           "denied": "បានបដិសេធ",
-          "followSetting": "ធ្វើតាមការកំណត់របស់ផ្នែកបន្ថែម"
+          "followSetting": "លំនាំដើមរបស់ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

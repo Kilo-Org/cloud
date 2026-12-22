@@ -149,7 +149,7 @@ export async function getAvailableModelsForOrganization(
     directByokCatalogServing
   );
 
-  if (organization.plan === 'teams' && organization.settings.data_collection === 'deny') {
+  if (organization.settings.data_collection === 'deny') {
     availableModels = availableModels.filter(model => model.mayTrainOnYourPrompts !== true);
   }
 

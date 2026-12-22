@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "اجازه ورکړل شوې",
           "denied": "منع شوې",
-          "followSetting": "د توسعې تنظیم تعقیبوي"
+          "followSetting": "د Kilo اصلي ترتیب"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

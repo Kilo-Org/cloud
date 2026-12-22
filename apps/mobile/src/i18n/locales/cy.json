@@ -3798,7 +3798,7 @@
         "dataCollection": {
           "allowed": "Caniatëedig",
           "denied": "Gwaharddedig",
-          "followSetting": "Dilyn gosodiad yr estyniad"
+          "followSetting": "Rhagosodiad Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

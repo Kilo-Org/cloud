@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Otorize",
           "denied": "Refize",
-          "followSetting": "Swiv paramèt ekstansyon an"
+          "followSetting": "Pa defo Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

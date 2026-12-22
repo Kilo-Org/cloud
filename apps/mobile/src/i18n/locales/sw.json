@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Umeruhusiwa",
           "denied": "Umekataliwa",
-          "followSetting": "Unafuata mpangilio wa kiendelezi"
+          "followSetting": "Chaguo-msingi la Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

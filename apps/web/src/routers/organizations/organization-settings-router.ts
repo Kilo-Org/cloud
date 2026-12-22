@@ -198,10 +198,10 @@ function createDataCollectionMessage(
   if (dataCollection === 'deny') {
     return 'Data collection: denied';
   }
-  return 'Data collection: follow extension setting';
+  return 'Data collection: Kilo default';
 }
 
-/** The stored `allow`/`deny`/unset becomes the audit reader's own tag. */
+/** The stored `allow`/`deny`/unset becomes the audit reader's own tag; `followSetting` is unset. */
 function dataCollectionAuditMode(
   dataCollection: OrganizationSettings['data_collection']
 ): AuditDataCollectionTag {
@@ -1154,7 +1154,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           },
           tx
         );
-        // An unset value and an explicit null both follow the extension setting.
+        // An unset value and an explicit null both mean the Kilo default.
         if ((dataCollection ?? null) !== previousDataCollection) {
           await createAuditLog({
             action: 'organization.settings.change',

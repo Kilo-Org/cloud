@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Permisă",
           "denied": "Interzisă",
-          "followSetting": "Urmează setarea extensiei"
+          "followSetting": "Implicit pentru Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

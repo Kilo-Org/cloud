@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "મંજૂર",
           "denied": "નામંજૂર",
-          "followSetting": "એક્સ્ટેન્શન સેટિંગને અનુસરે છે"
+          "followSetting": "Kiloનું ડિફૉલ્ટ"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

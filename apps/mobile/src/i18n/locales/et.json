@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Lubatud",
           "denied": "Keelatud",
-          "followSetting": "Järgib laienduse seadet"
+          "followSetting": "Kilo vaikeväärtus"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

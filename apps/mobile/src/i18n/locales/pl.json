@@ -3654,7 +3654,7 @@
         "dataCollection": {
           "allowed": "Dozwolone",
           "denied": "Niedozwolone",
-          "followSetting": "Zgodnie z ustawieniem rozszerzenia"
+          "followSetting": "Domyślne Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

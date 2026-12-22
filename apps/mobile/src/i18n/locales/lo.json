@@ -3468,7 +3468,7 @@
         "dataCollection": {
           "allowed": "ອະນຸຍາດ",
           "denied": "ປະຕິເສດ",
-          "followSetting": "ອີງຕາມການຕັ້ງຄ່າຂອງສ່ວນຂະຫຍາຍ"
+          "followSetting": "ຄ່າເລີ່ມຕົ້ນຂອງ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Hayyamame",
           "denied": "Dhorkame",
-          "followSetting": "Qindaa'ina ekisteenshinii hordofa"
+          "followSetting": "Durtii Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

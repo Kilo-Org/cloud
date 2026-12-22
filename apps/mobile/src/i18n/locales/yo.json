@@ -3470,7 +3470,7 @@
         "dataCollection": {
           "allowed": "A gbà á",
           "denied": "A kọ̀ ọ́",
-          "followSetting": "Ó tẹ̀le ìṣètò àfikún"
+          "followSetting": "Ètò àìyípadà Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

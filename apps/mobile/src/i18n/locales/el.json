@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Επιτρέπεται",
           "denied": "Δεν επιτρέπεται",
-          "followSetting": "Ακολουθεί τη ρύθμιση της επέκτασης"
+          "followSetting": "Προεπιλογή Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

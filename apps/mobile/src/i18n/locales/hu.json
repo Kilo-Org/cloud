@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Engedélyezve",
           "denied": "Tiltva",
-          "followSetting": "A bővítmény beállítását követi"
+          "followSetting": "A Kilo alapértelmezése"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

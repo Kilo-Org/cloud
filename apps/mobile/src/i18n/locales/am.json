@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "የተፈቀደ",
           "denied": "የተከለከለ",
-          "followSetting": "የቅጥያውን ቅንብር ይከተላል"
+          "followSetting": "የKilo ነባሪ"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

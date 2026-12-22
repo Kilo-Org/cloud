@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Tilladt",
           "denied": "Afvist",
-          "followSetting": "Følger udvidelsesindstillingen"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

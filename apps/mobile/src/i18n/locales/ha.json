@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "An yarda",
           "denied": "An hana",
-          "followSetting": "Yana bin saitin extension"
+          "followSetting": "Na asali na Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

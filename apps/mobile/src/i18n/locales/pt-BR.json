@@ -3654,7 +3654,7 @@
         "dataCollection": {
           "allowed": "Permitida",
           "denied": "Negada",
-          "followSetting": "Segue a configuração da extensão"
+          "followSetting": "Padrão do Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

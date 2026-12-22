@@ -3518,7 +3518,7 @@
         "dataCollection": {
           "allowed": "अनुमत",
           "denied": "अस्वीकृत",
-          "followSetting": "एक्सटेंशन सेटिंग के अनुसार"
+          "followSetting": "Kilo का डिफ़ॉल्ट"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

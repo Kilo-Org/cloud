@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ಅನುಮತಿಸಲಾಗಿದೆ",
           "denied": "ನಿರಾಕರಿಸಲಾಗಿದೆ",
-          "followSetting": "ಎಕ್ಸ್ಟೆನ್ಷನ್ ಸೆಟ್ಟಿಂಗ್ ಅನ್ನು ಅನುಸರಿಸುತ್ತದೆ"
+          "followSetting": "Kilo ಪೂರ್ವನಿಯೋಜಿತ"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Dozvoljeno",
           "denied": "Zabranjeno",
-          "followSetting": "Prati postavku ekstenzije"
+          "followSetting": "Zadano za Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

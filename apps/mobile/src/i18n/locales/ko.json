@@ -3454,7 +3454,7 @@
         "dataCollection": {
           "allowed": "허용됨",
           "denied": "거부됨",
-          "followSetting": "확장 프로그램 설정을 따름"
+          "followSetting": "Kilo 기본값"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Дозволено",
           "denied": "Забрането",
-          "followSetting": "Следи ја поставката на екстензијата"
+          "followSetting": "Стандардно за Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

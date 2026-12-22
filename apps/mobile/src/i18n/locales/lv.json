@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Atļauta",
           "denied": "Aizliegta",
-          "followSetting": "Ievēro paplašinājuma iestatījumu"
+          "followSetting": "Kilo noklusējums"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

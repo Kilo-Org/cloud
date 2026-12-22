@@ -531,12 +531,20 @@ describe('organization model producer publication', () => {
     expect(mockReadRows).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['teams-allow', 'teams-deny', 'enterprise'] as const)(
-    'preserves %s visibility rules while stripping appended raw scores',
-    async mode => {
+  it.each(
+    (['teams', 'enterprise'] as const).flatMap(plan =>
+      (['allow', 'deny', null, undefined] as const).map(dataCollection => ({
+        plan,
+        dataCollection,
+      }))
+    )
+  )(
+    'hides models that may train only on deny and strips appended raw scores ($plan, $dataCollection)',
+    async ({ plan, dataCollection }) => {
       await primeAnnotatedCatalog();
-      mockContext.organization.plan = mode === 'enterprise' ? 'enterprise' : 'teams';
-      mockContext.organization.settings = mode === 'teams-deny' ? { data_collection: 'deny' } : {};
+      mockContext.organization.plan = plan;
+      mockContext.organization.settings =
+        dataCollection === undefined ? {} : { data_collection: dataCollection };
       const raw = mockCatalog.data[0].enkrypt;
       const custom = catalogModel('kilo-internal/private', {
         enkrypt: raw,
@@ -547,7 +555,7 @@ describe('organization model producer publication', () => {
       mockByok.mockResolvedValue([byok]);
       const result = await resultFor();
       expect(result.data.some(model => model.id === 'provider/training')).toBe(
-        mode !== 'teams-deny'
+        dataCollection !== 'deny'
       );
       expect(result.data.some(model => model.id === 'provider/blocked')).toBe(false);
       for (const input of [custom, byok]) {
@@ -560,18 +568,21 @@ describe('organization model producer publication', () => {
     }
   );
 
-  it('lists a private provider model with a free name for a Teams organization that denies data collection', async () => {
-    mockContext.organization.plan = 'teams';
-    mockContext.organization.settings = { data_collection: 'deny' };
-    mockByok.mockResolvedValue([
-      catalogModel('private-a1b2c3d4e5/acme/coder-free', { hasUserByokAvailable: true }),
-    ]);
+  it.each(['teams', 'enterprise'] as const)(
+    'lists a private provider model with a free name when a %s organization denies data collection',
+    async plan => {
+      mockContext.organization.plan = plan;
+      mockContext.organization.settings = { data_collection: 'deny' };
+      mockByok.mockResolvedValue([
+        catalogModel('private-a1b2c3d4e5/acme/coder-free', { hasUserByokAvailable: true }),
+      ]);
 
-    const result = await resultFor();
+      const result = await resultFor();
 
-    expect(result.data.map(model => model.id)).toContain('private-a1b2c3d4e5/acme/coder-free');
-    expect(result.data.some(model => model.id === 'provider/training')).toBe(false);
-  });
+      expect(result.data.map(model => model.id)).toContain('private-a1b2c3d4e5/acme/coder-free');
+      expect(result.data.some(model => model.id === 'provider/training')).toBe(false);
+    }
+  );
 
   it('reads the snapshot through the read client a gateway caller passes', async () => {
     const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');

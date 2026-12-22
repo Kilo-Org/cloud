@@ -278,6 +278,26 @@ export function useUpdateOrganizationSettings() {
   );
 }
 
+export function useUpdateOrganizationDataCollection() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateDataCollection.mutationOptions({
+      onSuccess: async (_, { organizationId }) => {
+        // Denying data collection also hides models, so refresh the model lists and default model.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        });
+        void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
+        void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
+        await queryClient.invalidateQueries({
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        });
+      },
+    })
+  );
+}
+
 export function useUpdateDefaultModel() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationDataAndDefaults();

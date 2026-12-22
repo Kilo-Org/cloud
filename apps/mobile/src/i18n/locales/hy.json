@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Թույլատրված",
           "denied": "Արգելված",
-          "followSetting": "Հետևում է ընդլայնման կարգավորմանը"
+          "followSetting": "Kilo-ի լռելյայն"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3790,7 +3790,7 @@
         "dataCollection": {
           "allowed": "مسموح",
           "denied": "مرفوض",
-          "followSetting": "يتبع إعداد الإضافة"
+          "followSetting": "الإعداد الافتراضي لـ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Tillåten",
           "denied": "Nekad",
-          "followSetting": "Följer tilläggets inställning"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "அனுமதிக்கப்பட்டது",
           "denied": "மறுக்கப்பட்டது",
-          "followSetting": "நீட்டிப்பு அமைப்பைப் பின்பற்றுகிறது"
+          "followSetting": "Kilo-இன் இயல்புநிலை"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Зөвшөөрөгдсөн",
           "denied": "Хориглосон",
-          "followSetting": "Өргөтгөлийн тохиргоог дагадаг"
+          "followSetting": "Kilo-ийн өгөгдмөл"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

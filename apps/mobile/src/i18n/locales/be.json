@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Дазволены",
           "denied": "Забаронены",
-          "followSetting": "Адпавядае наладам пашырэння"
+          "followSetting": "Па змаўчанні для Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

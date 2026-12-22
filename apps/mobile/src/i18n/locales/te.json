@@ -3528,7 +3528,7 @@
         "dataCollection": {
           "allowed": "అనుమతించబడింది",
           "denied": "నిరాకరించబడింది",
-          "followSetting": "ఎక్స్టెన్షన్ సెట్టింగ్‌ను అనుసరిస్తుంది"
+          "followSetting": "Kilo డిఫాల్ట్"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

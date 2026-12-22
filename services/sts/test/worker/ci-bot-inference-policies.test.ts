@@ -28,6 +28,8 @@ type Case = {
   secrets?: readonly string[];
   /** A `github-app-token` grant this policy adds beside the bot mint. */
   dynamic?: Record<string, unknown>[];
+  /** Production branches that must be protected in GitHub. */
+  requireRefProtected?: true;
 };
 
 const BENCH_INGEST_SECRETS = ['KILO_BENCH_CF_ACCESS_CLIENT_SECRET'];
@@ -103,6 +105,7 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'weekly-digest.yml',
     events: ['schedule', 'workflow_dispatch'],
+    requireRefProtected: true,
     // Reads the digest's pull requests, pushes its changelog branch and opens its pull request.
     dynamic: [
       {
@@ -121,6 +124,7 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'kilo-review.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
   },
 ];
 
@@ -146,6 +150,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
     job_workflow_ref: ref,
     workflow_ref: ref,
     run_id: '4242',
+    ref_protected: 'true',
   };
 }
 
@@ -201,6 +206,7 @@ describe.each(CASES)('$workload', c => {
       events: c.events,
       directWorkflow: true,
     });
+    expect(identity.requireRefProtected).toBe(c.requireRefProtected);
     expect(identity.legacySubject).toBe(c.legacySubject === true ? true : undefined);
     expect(identity.jobWorkflowEvents).toBeUndefined();
     expect(identity.repoContextRef).toBeUndefined();
@@ -264,6 +270,18 @@ describe.each(CASES)('$workload', c => {
     }
   });
 
+  it.skipIf(c.requireRefProtected !== true)('refuses an unprotected ref', async () => {
+    const base = claims(c);
+    const unprotected = { ...base };
+    delete unprotected.ref_protected;
+    for (const body of [unprotected, { ...base, ref_protected: 'false' }]) {
+      expect(await verify(production, body)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  });
+
   it('refuses a reusable-workflow caller', async () => {
     const laundered = {
       ...claims(c),
@@ -314,10 +332,12 @@ describe('handbook Wauzers owner sync', () => {
     environment: 'Production',
     workflow: 'sync-wauzers-owners.yml',
     events: ['push', 'workflow_dispatch'],
+    requireRefProtected: true,
   };
 
   it('can fetch only the webhook from its production bundle', () => {
-    const { policy } = policyOf(c);
+    const { policy, identity } = policyOf(c);
+    expect(identity.requireRefProtected).toBe(true);
     expect(policy).toMatchObject({
       environments: ['production'],
       secrets: ['KILO_DBT_WEBHOOK_URL'],
@@ -337,6 +357,18 @@ describe('handbook Wauzers owner sync', () => {
       status: 'verified',
       workload: c.workload,
     });
+  });
+
+  it('refuses an unprotected ref', async () => {
+    const base = claims(c);
+    const unprotected = { ...base };
+    delete unprotected.ref_protected;
+    for (const body of [unprotected, { ...base, ref_protected: 'false' }]) {
+      expect(await verify(production, body)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
   });
 
   const rejectedClaims: Record<string, string>[] = [

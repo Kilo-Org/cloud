@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.4",
-    "@types/node": "20.19.41",
+    "@types/node": "24.19.5",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:"
   }

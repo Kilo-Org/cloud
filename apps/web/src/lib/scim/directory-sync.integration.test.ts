@@ -3021,7 +3021,7 @@ describe('directory membership', () => {
   });
 
   test('refuses to add a member to a reparented directory group', async () => {
-    const ownerParentId = await seedOrganization();
+    await seedOrganization();
     const childId = await seedSubOrganization();
     const userId = await seedUser();
     const unrelatedParent = await createOrganization(`Unrelated parent ${suffix}`, null);

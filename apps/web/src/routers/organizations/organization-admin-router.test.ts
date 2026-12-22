@@ -3533,6 +3533,47 @@ describe('organization admin router', () => {
       }
     });
 
+    it('refuses to reparent a directory owner without a group binding', async () => {
+      const suffix = crypto.randomUUID();
+      const owner = await createTestOrganization(`Directory owner ${suffix}`, adminUser.id, 0);
+      const directoryId = `directory_admin_${suffix}`;
+      await db
+        .update(organizations)
+        .set({ directory_id: directoryId })
+        .where(eq(organizations.id, owner.id));
+      const otherParent = await createTestOrganization(
+        `Other directory parent ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: owner.id,
+            parentOrganizationId: otherParent.id,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        const [row] = await db
+          .select({
+            parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, owner.id));
+        expect(row).toEqual({
+          parent_organization_id: null,
+          directory_id: directoryId,
+          directory_group_id: null,
+        });
+      } finally {
+        await cleanupDirectoryChild([owner.id, otherParent.id]);
+      }
+    });
+
     it('rejects non-admin users', async () => {
       const { parent, child } = await createDirectoryChild();
       const caller = await createSessionCallerForUser(nonAdminUser.id);

@@ -443,6 +443,7 @@ export const organizationAdminRouter = createTRPCRouter({
             .select({
               id: organizations.id,
               parent_organization_id: organizations.parent_organization_id,
+              directory_id: organizations.directory_id,
               directory_group_id: organizations.directory_group_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
@@ -464,10 +465,13 @@ export const organizationAdminRouter = createTRPCRouter({
               message: 'Organization hierarchy changed; retry the operation',
             });
           }
-          if (before?.directory_group_id && input.parentOrganizationId !== currentParentId) {
+          if (
+            (before?.directory_id || before?.directory_group_id) &&
+            input.parentOrganizationId !== currentParentId
+          ) {
             throw new TRPCError({
               code: 'PRECONDITION_FAILED',
-              message: "Unbind the directory group before changing the organization's parent",
+              message: "Unbind the directory before changing the organization's parent",
             });
           }
 

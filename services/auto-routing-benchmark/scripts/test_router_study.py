@@ -44,6 +44,36 @@ def complete_grade(resolved):
     return {"resolved": resolved, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": ["test_fix"] if resolved else [], "failure": [] if resolved else ["test_fix"]}, "PASS_TO_PASS": {"success": ["test_retained"], "failure": []}}}
 
 
+class CampaignPolicySource(unittest.TestCase):
+    def test_study_policy_aliases_ledger_constants(self):
+        campaign = router_study.CAMPAIGN
+        self.assertEqual(router_study.SPEC_VERSION, campaign.MANIFEST_VERSION)
+        self.assertEqual(router_study.CAP, campaign.CAP)
+        self.assertEqual(router_study.PILOT_CAP_USD, campaign.PILOT_CAP_USD)
+        self.assertEqual(router_study.RUN_CAP_USD, campaign.RUN_CAP_USD)
+        self.assertIs(router_study.MODES, campaign.MODES)
+        self.assertEqual(router_study.MODES, ("efficient", "frontier"))
+
+    def test_ledger_validation_derives_from_single_mode_tuple(self):
+        campaign = router_study.CAMPAIGN
+        approval = {"schema": campaign.PROSPECTIVE_SCHEMA, "authorized": True, "action": "authorize-capped-exploration-router-study", "grant_id": "grant", "campaign_id": "campaign", "inventory_sha256": "inventory", "committed_upper_baseline_usd": "0", "additional_cap_usd": "10", "total_cap_usd": "250", "candidate_slots": {mode: 1 for mode in campaign.MODES}, "historical_unknown_policy": "immutable-funded-historical-commitments", "accepted_proposal": "proposal", "user_response": "yes"}
+        with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
+            campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {"efficient": 1, "frontier": 1, "extra": 1}}))
+        modes = ("efficient", "frontier", "experimental")
+        with mock.patch.object(campaign, "MODES", modes):
+            with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
+                campaign.authorize("missing.sqlite", self.write_json(approval))
+            with self.assertRaises(FileNotFoundError):
+                campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {mode: 1 for mode in modes}}))
+
+    def write_json(self, value):
+        temp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(Path(temp.name).unlink)
+        with temp:
+            json.dump(value, temp)
+        return temp.name
+
+
 class VariantResolution(unittest.TestCase):
     def test_variant_uses_frozen_catalog_and_legacy_effort_matches_gateway(self):
         catalog = {"anthropic/claude-haiku-5.5": {"max": {"reasoning": {"effort": "max"}, "verbosity": "max"}}}

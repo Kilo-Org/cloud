@@ -354,12 +354,26 @@ export async function grantBulkUserCreditsForCategoryConfig(
 
   const grantPerUser = async (targets: BulkGrantUser[]) => {
     const perUserResults = new Map<string, GrantCreditResult>();
+    if (targets.length === 0) return perUserResults;
+    const readDb = options.dbOrTx ?? db;
+    const fullUsers = await readDb
+      .select()
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          targets.map(user => user.id)
+        )
+      );
+    const fullUserById = new Map(fullUsers.map(user => [user.id, user]));
     for (const user of targets) {
       try {
+        const fullUser = fullUserById.get(user.id);
+        if (!fullUser) throw new Error(`Credit owner not found: user:${user.id}`);
         perUserResults.set(
           user.id,
           await grantCreditForCategoryConfig(
-            { organization: null, user: user as User },
+            { organization: null, user: fullUser },
             options,
             promotion
           )
@@ -525,7 +539,14 @@ export async function grantBulkUserCreditsForCategoryConfig(
     let outcome: BulkGrantChunkOutcome | undefined;
     try {
       outcome = await grantChunkInTransaction(entries);
-    } catch {
+    } catch (error: unknown) {
+      captureException(error, {
+        tags: { source: 'promotional_credits_bulk_grant_chunk' },
+        extra: {
+          credit_category: promotion.credit_category,
+          kilo_user_ids: entries.map(entry => entry.user.id),
+        },
+      });
       let existingIds: Set<string>;
       try {
         const existing = await db
@@ -553,8 +574,18 @@ export async function grantBulkUserCreditsForCategoryConfig(
       }
       if (existingIds.size > 0) {
         outcome = buildChunkOutcome(entries, existingIds);
-      } else {
+      } else if (promotion.is_idempotent) {
+        // Idempotent categories are protected by the uniqueness index, so a
+        // per-user retry cannot double-grant.
         for (const [id, result] of await grantPerUser(sortedChunk)) results.set(id, result);
+        continue;
+      } else {
+        // A zero-row probe cannot distinguish rollback from an unknown commit
+        // outcome, and non-idempotent grants have no uniqueness guard. Do not
+        // re-issue them from this catch.
+        for (const entry of entries) {
+          results.set(entry.user.id, { success: false, message: GRANT_MSG_UNEXPECTED_FAILURE });
+        }
         continue;
       }
     }

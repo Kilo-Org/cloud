@@ -21,7 +21,6 @@ import { assertNoError } from '@kilocode/web-shared/lib/maybe-result';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-
 describe('grantCreditForCategory', () => {
   const mockUser: User = defineTestUser({});
 
@@ -969,7 +968,7 @@ describe('grantBulkUserCreditsForCategoryConfig', () => {
     }
   });
 
-  it('falls back to per-user transactions after the chunk transaction rolls back', async () => {
+  it('falls back to per-user transactions for idempotent categories after rollback', async () => {
     const users = await Promise.all([insertTestUser(), insertTestUser()]);
     const before = await db
       .select({
@@ -996,7 +995,7 @@ describe('grantBulkUserCreditsForCategoryConfig', () => {
     const results = await grantBulkUserCreditsForCategoryConfig(
       users,
       { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
-      { credit_category: category, amount_usd: 5 }
+      { credit_category: category, amount_usd: 5, is_idempotent: true }
     );
 
     expect(transaction).toHaveBeenCalledTimes(users.length + 1);
@@ -1027,6 +1026,66 @@ describe('grantBulkUserCreditsForCategoryConfig', () => {
       );
     for (const row of after) {
       expect(row.total).toBe((beforeById.get(row.id) ?? 0) + toMicrodollars(5));
+    }
+  });
+
+  it('does not re-issue a non-idempotent grant after an ambiguous chunk failure', async () => {
+    const users = await Promise.all([insertTestUser(), insertTestUser()]);
+    const before = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    const beforeById = new Map(before.map(row => [row.id, row.total]));
+    const category = `BULK_AMBIGUOUS_${crypto.randomUUID()}`;
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async callback => {
+      return originalTransaction(async tx => {
+        await callback(tx);
+        throw new Error('chunk outcome unknown');
+      });
+    });
+
+    const results = await grantBulkUserCreditsForCategoryConfig(
+      users,
+      { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
+      { credit_category: category, amount_usd: 5 }
+    );
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(results.size).toBe(users.length);
+    for (const user of users) {
+      expect(results.get(user.id)).toEqual({
+        success: false,
+        message: GRANT_MSG_UNEXPECTED_FAILURE,
+      });
+    }
+    const rows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, category));
+    expect(rows).toHaveLength(0);
+    const after = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    for (const row of after) {
+      expect(row.total).toBe(beforeById.get(row.id) ?? 0);
     }
   });
 

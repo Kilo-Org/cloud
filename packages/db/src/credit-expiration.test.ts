@@ -6,6 +6,7 @@ import {
   computeExpiration,
   earliestUnexpiredExpiry,
   ORGANIZATION_CREDIT_ACTOR,
+  prepareUserCreditExpirationsBatchInTransaction,
   reconcileCreditExpirationsInTransaction,
   type DrizzleTransaction,
   type ExpiringTransaction,
@@ -629,6 +630,68 @@ describe('credit expiration reconciliation scans', () => {
     });
     expect(state.baselineUpdates).toBe(1);
     expect(result.next_credit_expiration_at).toBeNull();
+  });
+
+  it('uses the literal positive-amount predicate in the batch lot loader', async () => {
+    const entity = {
+      id: 'user-1',
+      microdollars_used: 0,
+      total_microdollars_acquired: 0,
+      next_credit_expiration_at: null,
+    };
+    const lots = [
+      makeLot({ id: 'due', amount_microdollars: 100, expiry_date: '2026-01-01T00:00:00.000Z' }),
+      makeLot({ id: 'never', amount_microdollars: 40, expiry_date: null }),
+    ];
+    const lotWheres: SQL[] = [];
+    const select = () => {
+      let isEntityQuery = false;
+      let lotWhere: SQL | undefined;
+      const query: Record<string, unknown> = {};
+      query.from = () => query;
+      query.where = (condition?: unknown) => {
+        lotWhere = condition as SQL;
+        return query;
+      };
+      query.orderBy = () => query;
+      query.for = () => {
+        isEntityQuery = true;
+        return query;
+      };
+      query.then = (
+        onFulfilled: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown
+      ) => {
+        if (isEntityQuery) return Promise.resolve([entity]).then(onFulfilled, onRejected);
+        lotWheres.push(lotWhere as SQL);
+        const whereSql = lotWhere ? new PgDialect().sqlToQuery(lotWhere).sql : '';
+        const rows = whereSql.includes('"credit_transactions"."expiry_date" is not null')
+          ? lots
+              .filter(lot => lot.expiry_date !== null)
+              .map(lot => ({ ...lot, kilo_user_id: entity.id }))
+          : whereSql.includes('"credit_transactions"."expiry_date" is null')
+            ? lots
+                .filter(lot => lot.expiry_date === null)
+                .map(lot => ({ ...lot, kilo_user_id: entity.id }))
+            : [];
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      };
+      return query;
+    };
+    const tx = {
+      select,
+      insert: () => ({ values: async () => undefined }),
+      execute: async () => undefined,
+    } as unknown as DrizzleTransaction;
+
+    await prepareUserCreditExpirationsBatchInTransaction([entity.id], tx, NOW);
+
+    expect(lotWheres).toHaveLength(2);
+    for (const lotWhere of lotWheres) {
+      const query = new PgDialect().sqlToQuery(lotWhere);
+      expect(query.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(query.params).not.toContain(0);
+    }
   });
 
   it('skips the lot scan when onlyIfDue finds no due expiration', async () => {

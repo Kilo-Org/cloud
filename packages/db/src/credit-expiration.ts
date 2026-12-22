@@ -763,7 +763,7 @@ export async function prepareUserCreditExpirationsBatchInTransaction(
         and(
           inArray(creditTransactionsTable.kilo_user_id, ids),
           isNull(creditTransactionsTable.organization_id),
-          gt(creditTransactionsTable.amount_microdollars, 0),
+          sql`${creditTransactionsTable.amount_microdollars} > 0`,
           expiryCondition,
           openLot
         )

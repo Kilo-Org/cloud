@@ -64,17 +64,12 @@ export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
   );
 }
 
-/**
- * Free models, user inference keys and public custom LLMs restrict paid plugins
- * and typed server tools. Only free models also restrict Gemini built-ins and
- * web_search_options. The upstream payer and the model's free status are distinct.
- */
+/** Keep free plugins and client-executed tools on free requests to Kilo's gateways. */
 export function removePaidServerFeatures(
   provider: Provider,
   requestedModel: string,
   requestToMutate: GatewayRequest,
-  userId: string,
-  { isFree }: { isFree: boolean }
+  userId: string
 ) {
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
   const body: {
@@ -96,7 +91,7 @@ export function removePaidServerFeatures(
 
   let removedToolCount = 0;
   if (requestToMutate.kind === 'generate_content') {
-    if (isFree && Array.isArray(tools)) {
+    if (Array.isArray(tools)) {
       const keptTools: unknown[] = [];
       for (const tool of tools) {
         const serverKeys = getGenerateContentServerToolKeys(tool);
@@ -144,7 +139,7 @@ export function removePaidServerFeatures(
   }
 
   const removedWebSearchOptions =
-    isFree && body.web_search_options !== undefined && body.web_search_options !== null;
+    body.web_search_options !== undefined && body.web_search_options !== null;
   if (removedWebSearchOptions) {
     delete body.web_search_options;
   }

@@ -111,7 +111,7 @@ export type SharedGatewayRequestProperties = {
   // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#server-side-fallback
   fallbacks?: unknown;
 
-  // OpenRouter plugins (web search, PDF parsing with OCR, ...), stripped from free requests
+  // Paid plugins are stripped on free requests using Kilo's gateway credentials.
   plugins?: OpenRouterPlugin[];
 
   // Non-standard reasoning configuration

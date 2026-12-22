@@ -1342,7 +1342,7 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
       dataRegion: null,
     });
 
-    expect(request.body).not.toMatchObject(serverFeatures);
+    expect(request.body).toMatchObject(serverFeatures);
     expect(request.body.provider).toBeUndefined();
   });
 
@@ -1635,15 +1635,18 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it('keeps web_search_options but removes paid plugins and typed server tools with inference BYOK', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it.each(['vendor/model', 'vendor/model:free'])(
+    'keeps plugins, server tools and web search on %s with an inference key',
+    async model => {
+      expect(await applyTo(model, userByok)).toMatchObject(fields);
+    }
+  );
 
-    const body = await applyTo('vendor/model', userByok);
-
-    expect(body).toHaveProperty('web_search_options', fields.web_search_options);
-    expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
-    expect(body.tools).toEqual([fields.tools[1]]);
-    warn.mockRestore();
+  it('keeps server features on a free model with a user gateway key', async () => {
+    const body = await applyTo('vendor/model:free', [
+      { providerId: 'openrouter', decryptedAPIKey: 'key' },
+    ]);
+    expect(body).toMatchObject(fields);
   });
 
   it('forwards Gemini built-ins alongside client functions on direct BYOK', async () => {
@@ -1665,26 +1668,34 @@ describe('applyProviderSpecificLogic paid server features', () => {
     expect(request.body.tools).toEqual(tools);
   });
 
-  it('removes Vercel server tools from user BYOK requests routed through Vercel', async () => {
+  it('keeps Vercel server tools and tool choice when routing user BYOK through Vercel', async () => {
+    const request = makeRequest('anthropic/claude-sonnet-4.5');
+    const serverFeatures = {
+      web_search_options: {},
+      tools: [{ type: 'vercel:perplexity_search' }, fields.tools[1]],
+      tool_choice: { type: 'vercel:perplexity_search' },
+    };
+    Object.assign(request.body, structuredClone(serverFeatures));
+
+    await applyToRequest(request, userByok, VERCEL_AI_GATEWAY);
+
+    expect(request.body).toMatchObject(serverFeatures);
+  });
+
+  it('removes Vercel server tools and their forced choice on a free Kilo gateway request', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const model = 'anthropic/claude-sonnet-4.5';
-    const request = makeRequest(model);
+    const request = makeRequest('vendor/model:free');
     Object.assign(request.body, {
       web_search_options: {},
       tools: [{ type: 'vercel:perplexity_search' }, structuredClone(fields.tools[1])],
       tool_choice: { type: 'vercel:perplexity_search' },
     });
 
-    await applyToRequest(request, userByok, VERCEL_AI_GATEWAY);
+    await applyToRequest(request, null, VERCEL_AI_GATEWAY);
 
-    expect(request.body).toHaveProperty('web_search_options', {});
     expect(request.body.tools).toEqual([fields.tools[1]]);
     expect(request.body).not.toHaveProperty('tool_choice');
-    expect(request.body).not.toHaveProperty('plugins');
-    expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features',
-      expect.objectContaining({ model, removedToolCount: 1 })
-    );
+    expect(request.body).not.toHaveProperty('web_search_options');
     warn.mockRestore();
   });
 });

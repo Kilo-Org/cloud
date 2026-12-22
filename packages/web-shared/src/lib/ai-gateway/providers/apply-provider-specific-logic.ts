@@ -282,6 +282,7 @@ export async function applyProviderSpecificLogic({
   // the two raw inputs.
   const payer: RequestPayer =
     userByok === null ? 'kilo' : usesUserGatewayKey ? 'user_gateway' : 'user_byok';
+  const usesKiloGateway = payer === 'kilo' && isGatewayBackend(provider.type);
   // The alias cache can refresh between admission and an upstream attempt, including failover.
   const {
     resolvedModel: servedModel,
@@ -291,10 +292,9 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Filter client options before a custom LLM applies its own extra_body. A user's
-  // gateway key pays for its own plugins and tools on non-free models.
-  if (isFree || payer === 'user_byok' || provider.type === 'custom-public') {
-    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId, { isFree });
+  // Custom LLMs use their admin-defined request settings, even for free model IDs.
+  if (usesKiloGateway && isFree) {
+    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 
@@ -376,7 +376,7 @@ export async function applyProviderSpecificLogic({
   }
 
   // Kilo's provider order and exclusions only shape routes Kilo pays for, never a user's own keys.
-  if (payer === 'kilo' && isGatewayBackend(provider.type)) {
+  if (usesKiloGateway) {
     const [preferredProviderOrder, byokOnlyProviders] = await Promise.all([
       readCachedWithSource(getPreferredProviderOrderConfig),
       readCachedWithSource(getByokOnlyProvidersConfig),

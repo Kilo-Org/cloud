@@ -60,7 +60,10 @@ describe('getProvider with public custom LLMs', () => {
     );
     await insertCustomLlmForTest(
       'acme/public-web-model-free',
-      publicCustomLlmDefinition(['acme'], { extra_body: { plugins: [{ id: 'web' }] } }),
+      publicCustomLlmDefinition(['acme'], {
+        remove_from_body: ['web_search_options'],
+        extra_body: { plugins: [{ id: 'web', max_results: 3 }] },
+      }),
       encryptedApiKey
     );
     await insertCustomLlmForTest(
@@ -338,7 +341,6 @@ describe('getProvider with public custom LLMs', () => {
     const result = await onlyRoute(
       await getProvider(getProviderInput({ requestedModel, user: caller, organizationId, request }))
     );
-    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     await applyProviderSpecificLogic({
       provider: result.provider,
       requestedModel,
@@ -374,72 +376,48 @@ describe('getProvider with public custom LLMs', () => {
     return request.body;
   }
 
-  test('strips paid server features from a free public custom LLM request', async () => {
-    const body = await upstreamBody(
-      'acme/public-model-free',
-      createAnonymousContext('127.0.0.1'),
-      undefined
-    );
+  test.each([
+    ['acme/public-model-free', createAnonymousContext('127.0.0.1'), undefined],
+    ['acme/priced-public-model', user, undefined],
+    ['acme/unpriced-public-model', user, undefined],
+    ['acme/private-model-free', user, ORG_ID],
+    ['acme/unpriced-private-model', user, ORG_ID],
+  ])('keeps client server features on %s by default', async (model, caller, organizationId) => {
+    const body = await upstreamBody(model, caller, organizationId);
 
-    expect(body).not.toHaveProperty('web_search_options');
-    expect(body).not.toHaveProperty('plugins');
+    expect(body).toHaveProperty('web_search_options', {});
+    expect(body.plugins).toEqual([{ id: 'web' }]);
     expect(body.tools).toEqual([
+      { type: 'openrouter:web_search' },
       { type: 'function', function: { name: 'read_file', parameters: {} } },
     ]);
   });
 
-  test.each(['acme/priced-public-model', 'acme/unpriced-public-model'])(
-    'keeps web_search_options but filters paid plugins and typed server tools on %s',
+  test.each(['acme/public-model-free', 'acme/priced-public-model'])(
+    'keeps Gemini built-ins and client declarations on %s',
     async model => {
-      const body = await upstreamBody(model, user, undefined);
+      const clientTool = { functionDeclarations: [{ name: 'lookup' }] };
+      const tools = [{ googleSearch: {} }, clientTool];
+      const request: GatewayRequest = {
+        kind: 'generate_content',
+        body: { model, contents: [], tools: structuredClone(tools) },
+      };
 
-      expect(body).toHaveProperty('web_search_options', {});
-      expect(body).not.toHaveProperty('plugins');
-      expect(body.tools).toEqual([
-        { type: 'function', function: { name: 'read_file', parameters: {} } },
-      ]);
+      await transform(request, user, undefined);
+
+      expect(request.body.tools).toEqual(tools);
     }
   );
 
-  test.each([
-    { model: 'acme/public-model-free', keepSearch: false },
-    { model: 'acme/priced-public-model', keepSearch: true },
-  ])('filters Gemini built-ins by model on $model', async ({ model, keepSearch }) => {
-    const clientTool = { functionDeclarations: [{ name: 'lookup' }] };
-    const tools = [{ googleSearch: {} }, clientTool];
-    const request: GatewayRequest = {
-      kind: 'generate_content',
-      body: { model, contents: [], tools: structuredClone(tools) },
-    };
-
-    await transform(request, user, undefined);
-
-    expect(request.body.tools).toEqual(keepSearch ? tools : [clientTool]);
-  });
-
-  test('keeps plugins that a public custom LLM definition adds itself', async () => {
+  test('applies the admin-defined removals and overrides on a free public model', async () => {
     const body = await upstreamBody(
       'acme/public-web-model-free',
       createAnonymousContext('127.0.0.1'),
       undefined
     );
 
-    expect(body.plugins).toEqual([{ id: 'web' }]);
-  });
-
-  test('strips paid server features from a free private custom LLM request', async () => {
-    const body = await upstreamBody('acme/private-model-free', user, ORG_ID);
-
-    expect(body).not.toHaveProperty('plugins');
-    expect(body.tools).toEqual([
-      { type: 'function', function: { name: 'read_file', parameters: {} } },
-    ]);
-  });
-
-  test('keeps paid server features in a private custom LLM request without a free id', async () => {
-    const body = await upstreamBody('acme/unpriced-private-model', user, ORG_ID);
-
-    expect(body.plugins).toEqual([{ id: 'web' }]);
+    expect(body).not.toHaveProperty('web_search_options');
+    expect(body.plugins).toEqual([{ id: 'web', max_results: 3 }]);
     expect(body.tools).toHaveLength(2);
   });
 });

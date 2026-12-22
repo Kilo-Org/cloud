@@ -1,7 +1,10 @@
 // Pure helpers for the review-detail screen. Kept dependency-free so they can be
 // unit-tested without mounting the screen or importing React Native / tRPC.
 
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  isCodeReviewActionRequiredReason,
+  isInFlightReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { ACTION_REQUIRED_KEYS } from '@/components/code-reviewer/action-required-keys';
 
@@ -50,14 +53,7 @@ export function reviewFailureCopy(
   errorMessage: string | null,
   terminalReason?: string | null
 ): ReviewConclusionCopy {
-  if (
-    terminalReason === 'github_installation_required' ||
-    terminalReason === 'github_ip_allow_list' ||
-    terminalReason === 'gitlab_project_access_required' ||
-    terminalReason === 'byok_invalid_key' ||
-    terminalReason === 'selected_model_unavailable' ||
-    terminalReason === 'repeated_repository_clone_timeout'
-  ) {
+  if (isCodeReviewActionRequiredReason(terminalReason)) {
     return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
   }
   if (

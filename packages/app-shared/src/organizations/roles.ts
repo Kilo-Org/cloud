@@ -5,6 +5,18 @@
 export const ORGANIZATION_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
 
+/**
+ * Organization roles whose members may access organization code/session
+ * surfaces such as Discord sessions, bot grants, factory workflows, work-grant
+ * automation, and webhook triggers. Billing managers are excluded: the role
+ * carries no code access.
+ */
+export const ORGANIZATION_SESSION_ACCESS_ROLES = [
+  'owner',
+  'admin',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+
 /** Rank of each role in the precedence below; a canonical role with no rank fails typecheck. */
 const ORGANIZATION_ROLE_RANK = {
   owner: 0,

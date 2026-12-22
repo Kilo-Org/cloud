@@ -10,6 +10,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
   FactoryWorkflowManageRequestSchema,
@@ -135,7 +136,7 @@ export async function currentRepository(
       and(
         eq(organizations.id, binding.organizationId),
         eq(kilocode_users.id, binding.userId),
-        inArray(organization_memberships.role, ['owner', 'admin', 'member']),
+        inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES),
         isNull(organizations.deleted_at)
       )
     );

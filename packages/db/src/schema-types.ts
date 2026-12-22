@@ -20,6 +20,7 @@ import {
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
@@ -2968,14 +2969,7 @@ export const DependabotAlertState = {
 
 export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
 
-export const SecuritySeverity = {
-  CRITICAL: 'critical',
-  HIGH: 'high',
-  MEDIUM: 'medium',
-  LOW: 'low',
-} as const;
-
-export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
+export { SecuritySeverity };
 
 export const SecurityFindingNotificationKind = {
   NewFinding: 'new_finding',

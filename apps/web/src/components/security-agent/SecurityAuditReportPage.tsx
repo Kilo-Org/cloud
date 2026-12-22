@@ -46,7 +46,12 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { SEVERITY_ORDER, type DismissReason } from '@kilocode/app-shared/security-agent';
+import {
+  SEVERITY_ORDER,
+  isSecuritySeverity,
+  type DismissReason,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -63,7 +68,7 @@ type DateRange = {
   endDate: string;
 };
 
-type AuditReportSeverityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
+type AuditReportSeverityFilter = 'all' | SecuritySeverity;
 type AuditReportStateFilter = 'all' | 'open' | 'fixed' | 'ignored' | 'superseded' | 'deleted';
 
 export type AuditReportFilters = {
@@ -1339,9 +1344,7 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
 }
 
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {
-  if (value === 'critical' || value === 'high' || value === 'medium' || value === 'low') {
-    return value;
-  }
+  if (value !== null && isSecuritySeverity(value)) return value;
   return 'all';
 }
 
@@ -1402,12 +1405,9 @@ export function filterSecurityAgentAuditReport(
       filters.repository === null || finding.repository === filters.repository;
     return matchesSeverity && matchesState && matchesRepository;
   });
-  const bySeverity = {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-  } satisfies SecurityAgentAuditReport['summary']['bySeverity'];
+  const bySeverity = Object.fromEntries(
+    SEVERITY_ORDER.map(severity => [severity, 0])
+  ) as SecurityAgentAuditReport['summary']['bySeverity'];
   const byAction: Record<string, number> = {};
   let activityCount = 0;
 

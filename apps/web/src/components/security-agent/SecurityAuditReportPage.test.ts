@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { TRPCClientError } from '@trpc/client';
+import { DISMISS_REASONS, SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
@@ -228,6 +229,12 @@ describe('audit report control state', () => {
 });
 
 describe('audit report filters', () => {
+  it.each(SECURITY_SEVERITIES)('accepts canonical severity filter %s', severity => {
+    expect(parseAuditReportFilters(new URLSearchParams(`severity=${severity}`)).severity).toBe(
+      severity
+    );
+  });
+
   it('parses supported URL filters and defaults unsupported values to all', () => {
     expect(
       parseAuditReportFilters(
@@ -472,6 +479,21 @@ describe('audit report event presentation', () => {
     expect(details).toEqual([
       { label: 'State', value: 'Dismissed', previousValue: 'Open' },
       { label: 'Reason', value: 'Fix started' },
+    ]);
+  });
+
+  it.each(DISMISS_REASONS)('labels canonical dismissal reason %s', reason => {
+    const details = getAuditEventDetails(
+      event({
+        action: 'security.finding.dismissed' as SecurityAgentAuditReportEvent['action'],
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: reason },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Dismissed', previousValue: 'Open' },
+      { label: 'Reason', value: expect.not.stringMatching(/^Additional details unavailable$/) },
     ]);
   });
 

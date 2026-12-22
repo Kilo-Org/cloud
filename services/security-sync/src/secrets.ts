@@ -1,6 +1,6 @@
 import {
+  createWorkerBrokerProof,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
   type SecretsSource,
 } from '@kilocode/secrets-client';
 
@@ -8,9 +8,10 @@ export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: 
 
 export type Env = CloudflareEnv & StsBrokerEnv;
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'cloudflare-security-sync', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloudflare-security-sync',
+  env => env.ENVIRONMENT
+);
 
 /**
  * What Security Sync reads. Its dispatch credential is a `web:security-notifications.dispatch`

@@ -1,13 +1,12 @@
 import {
-  SecretUnavailableError,
-  brokerProofFromEnv,
-  readLegacyBinding,
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
+  secretRefusalLabel,
   secretsSource as sharedSecretsSource,
-  workerSecretsFor,
   type BrokerProofEnv,
   type BundleBinding,
   type LegacySecretValue,
-  type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
 
@@ -59,17 +58,15 @@ export function secretsSourceLabel(
 /** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'event_service_secret_source_read';
 
-let stsReadLogged = false;
+const stsReadMarker = createStsSourceReadMarker(() =>
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' })
+);
 
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
-}
+const eventServiceBrokerProof = createWorkerBrokerProof<EventServiceSecretsEnv>('event-service');
 
 /** Test-only: re-arm the once-per-isolate marker. */
 export function resetStsReadMarkerForTest(): void {
-  stsReadLogged = false;
+  stsReadMarker.resetForTest();
 }
 
 /**
@@ -77,29 +74,16 @@ export function resetStsReadMarkerForTest(): void {
  * every caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read
  * (the Worker request): a bundle revalidation it starts runs under that invocation's `waitUntil`.
  */
-export async function readEventServiceSecret(
-  env: EventServiceSecretsEnv,
-  name: EventServiceSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error('WORKER_ENV must be either "production" or "development"');
-  }
-  if (source === 'secrets-store') return readLegacySecret(env, name);
-  const value = await workerSecretsFor(env.STS, {
-    brokerProof: brokerProofFromEnv(env, 'event-service', 'production'),
-  }).get(name, ctx);
-  logStsReadOnce(value);
-  return value;
-}
-
-async function readLegacySecret(
-  env: LegacyBindings,
-  name: EventServiceSecretName
-): Promise<string> {
-  return readLegacyBinding(env, BINDINGS[name]);
-}
+export const readEventServiceSecret = createWorkerSecretReader<
+  EventServiceSecretsEnv,
+  EventServiceSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'WORKER_ENV must be either "production" or "development"',
+  bindingName: name => BINDINGS[name],
+  brokerProof: eventServiceBrokerProof,
+  onStsValue: value => stsReadMarker.record(value),
+});
 
 /** The inbound credential checks, as fixed log labels. */
 export type GuardRoute = 'connect_ticket' | 'connect';
@@ -112,13 +96,6 @@ export type SecretRefusal =
   | 'empty'
   | 'read_failed';
 
-const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
-
 /** The fixed reason a `readEventServiceSecret` call for `name` under `env` failed with `error`. */
 export function secretRefusal(
   env: EventServiceSecretsEnv,
@@ -126,12 +103,9 @@ export function secretRefusal(
   error: unknown
 ): SecretRefusal {
   const source = secretsSource(env);
-  if (source === undefined) return 'unsupported_environment';
-  const binding = source === 'sts' ? env.STS : env[BINDINGS[name]];
-  if (binding === undefined) return 'binding_missing';
-  return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
-    ? CLIENT_REASONS[error.reason]
-    : 'read_failed';
+  const binding =
+    source === undefined ? undefined : source === 'sts' ? env.STS : env[BINDINGS[name]];
+  return secretRefusalLabel(source, binding !== undefined, error);
 }
 
 type GuardLabels = {

@@ -8,6 +8,7 @@ import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import {
   brokerProofFromEnv,
+  createStsSourceReadMarker,
   createWorkerSecrets,
   secretsSource,
   workerBrokerProofFromEnv,
@@ -221,5 +222,23 @@ describe('workerBrokerProofFromEnv', () => {
 describe('secretsSource', () => {
   it('fails closed on a selector its development deployment does not name', () => {
     expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
+  });
+});
+
+describe('createStsSourceReadMarker', () => {
+  it('logs once on the first non-empty value and never latches on an empty one', () => {
+    const log = vi.fn();
+    const marker = createStsSourceReadMarker(log);
+
+    marker.record('');
+    expect(log).not.toHaveBeenCalled();
+
+    marker.record('value');
+    marker.record('later');
+    expect(log).toHaveBeenCalledTimes(1);
+
+    marker.resetForTest();
+    marker.record('again');
+    expect(log).toHaveBeenCalledTimes(2);
   });
 });

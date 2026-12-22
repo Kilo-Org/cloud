@@ -607,6 +607,9 @@ const PROJECT_TOKEN_SETTLEMENT_ATTEMPTS = 2;
 /** Pause between settlement attempts, so a transient provider error can clear. */
 const PROJECT_TOKEN_SETTLEMENT_RETRY_DELAY_MS = 250;
 
+/** Maximum project revocations in flight at once during one settlement attempt. */
+const PROJECT_TOKEN_SETTLEMENT_CONCURRENCY = 5;
+
 /**
  * Wall-clock budget for settling one integration's project tokens inside one
  * request. A settlement that reaches it stops attempting further projects and
@@ -819,9 +822,9 @@ export async function settleStoredProjectTokens(
     };
   }
 
-  let projectIds: string[];
+  let snapshot: StoredProjectTokenSnapshot;
   try {
-    projectIds = await listProjectIdsWithStoredTokens(integration);
+    snapshot = await loadStoredProjectTokenSnapshot(integration);
   } catch (error) {
     logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
       integrationId: integration.id,
@@ -831,7 +834,7 @@ export async function settleStoredProjectTokens(
   }
 
   const signal = options.signal ?? AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS);
-  const outstandingProjectIds = new Set(projectIds);
+  const outstandingProjectIds = new Set(snapshot.projectIds);
   const attemptedProjectIds = new Set<string>();
   const retryProjectIds = new Set<string>();
   const retainedReasons = new Map<string, ProjectTokenBlocker['reason']>();
@@ -839,18 +842,61 @@ export async function settleStoredProjectTokens(
   let scrubbed = 0;
   for (let attempt = 0; attempt < PROJECT_TOKEN_SETTLEMENT_ATTEMPTS; attempt++) {
     if (attempt > 0 && retryProjectIds.size === 0) break;
+    let attemptSnapshot: StoredProjectTokenSnapshot | null = snapshot;
     if (attempt > 0) {
       if (signal.aborted) break;
       await waitForSettlementRetry();
+      if (signal.aborted) break;
+      // Reload the credential state so rows deleted or replaced by a
+      // concurrent request between attempts are observed.
+      try {
+        attemptSnapshot = await loadStoredProjectTokenSnapshot(integration);
+      } catch (error) {
+        attemptSnapshot = null;
+        logExceptInTest('[settleStoredProjectTokens] Project credential refresh unavailable', {
+          integrationId: integration.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     const attemptProjectIds = attempt === 0 ? [...outstandingProjectIds] : [...retryProjectIds];
     retryProjectIds.clear();
-    for (const projectId of attemptProjectIds) {
-      if (signal.aborted) break;
+    let nextIndex = 0;
+    const settleProject = async (projectId: string): Promise<void> => {
+      if (signal.aborted) return;
       attemptedProjectIds.add(projectId);
+      let storedCredential: StoredProjectCredential | null;
+      if (attemptSnapshot !== null) {
+        const loaded = attemptSnapshot.credentials.get(projectId);
+        if (loaded?.status === 'unreadable') {
+          retainedReasons.set(projectId, 'stored_credential_unreadable');
+          invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
+          logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
+            integrationId: integration.id,
+            projectId,
+            error: loaded.error instanceof Error ? loaded.error.message : String(loaded.error),
+          });
+          return;
+        }
+        storedCredential = loaded?.status === 'found' ? loaded.credential : null;
+      } else {
+        try {
+          storedCredential = await getStoredProjectCredential(integration.id, projectId);
+        } catch (error) {
+          retainedReasons.set(projectId, 'stored_credential_unreadable');
+          invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
+          logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
+            integrationId: integration.id,
+            projectId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+      }
       const outcome = await removeStoredProjectAccessToken(integration, projectId, {
         userToken,
         signal,
+        storedCredential,
       }).catch(error => {
         logExceptInTest('[settleStoredProjectTokens] Project token settlement failed', {
           integrationId: integration.id,
@@ -885,7 +931,18 @@ export async function settleStoredProjectTokens(
         retainedReasons.set(projectId, outcome.reason);
         if (outcome.retryable) retryProjectIds.add(projectId);
       }
-    }
+    };
+    const workerCount = Math.min(PROJECT_TOKEN_SETTLEMENT_CONCURRENCY, attemptProjectIds.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!signal.aborted) {
+          const projectId = attemptProjectIds[nextIndex];
+          nextIndex += 1;
+          if (projectId === undefined) return;
+          await settleProject(projectId);
+        }
+      })
+    );
   }
 
   const unattempted = [...outstandingProjectIds].filter(

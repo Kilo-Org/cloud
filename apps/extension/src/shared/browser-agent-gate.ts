@@ -3,7 +3,7 @@ import {
   ambiguousSelectorError,
   looksLikeBrowserRef,
   STALE_REF_ERROR,
-  hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOAuthConsentUrl,
   isOriginGranted,
   isUploadCall,
@@ -1091,7 +1091,7 @@ const evaluateResolvedPreflight = async (
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);
   const sensitiveStep = { ...sensitive, origin: sensitiveOrigin };
   const binding: StepTokenBinding = {
-    argumentHash: hashBrowserToolArguments(input.args),
+    argumentHash: await hashStepTokenArguments(input.args),
     // The refusal reports the element that probed sensitive; the runtime issues the token for that element, so the retry must bind exactly it.
     element: sensitive.element,
     origin: sensitiveOrigin,

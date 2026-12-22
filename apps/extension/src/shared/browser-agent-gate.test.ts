@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createStepTokenStore,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   SENSITIVE_REASON,
   STALE_REF_ERROR,
 } from './browser-agent-checks';
@@ -1086,7 +1087,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the token for the element the refusal reports.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1196,7 +1197,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the approval against the element and the origin the refusal reported.
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://pay.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1525,7 +1526,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-b' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1552,7 +1553,7 @@ describe('sensitive steps', () => {
   it('refuses a token issued for other arguments', async () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-c' });
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments({ target: 'e12', text: 'other' }),
+      argumentHash: await hashStepTokenArguments({ target: 'e12', text: 'other' }),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1572,6 +1573,69 @@ describe('sensitive steps', () => {
     );
 
     expect(result.ok).toBe(false);
+  });
+
+  it('refuses colliding FNV-1a arguments that redeem another argument set', async () => {
+    const tokens = createStepTokenStore({ now: () => 1000 });
+    const benign = { target: 'e12', text: '5tzlaaaa' };
+    const colliding = { target: 'e12', text: 'k3apaaaa' };
+
+    // The pair is a 32-bit FNV-1a second preimage with the same canonical length.
+    expect(hashBrowserToolArguments(benign)).toBe(hashBrowserToolArguments(colliding));
+
+    // A token bound only by the legacy FNV-1a hash must not redeem colliding arguments.
+    const legacyToken = tokens.issue({
+      argumentHash: hashBrowserToolArguments(benign),
+      element: 'e12',
+      origin: 'https://app.example.com',
+      reason: SENSITIVE_REASON.password,
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_type',
+    });
+    const forged = await run(
+      {
+        args: colliding,
+        probe: passwordProbe,
+        stepTokens: [legacyToken],
+        toolName: 'browser_type',
+      },
+      tokens
+    );
+
+    expect(forged.ok).toBe(false);
+
+    // A SHA-256-bound token redeems the approved call, and never a collision.
+    const issueShaToken = async (text: string): Promise<string> =>
+      tokens.issue({
+        argumentHash: await hashStepTokenArguments({ target: 'e12', text }),
+        element: 'e12',
+        origin: 'https://app.example.com',
+        reason: SENSITIVE_REASON.password,
+        session: 'session-1',
+        tabId: 7,
+        toolName: 'browser_type',
+      });
+    const maliciousToken = await issueShaToken(benign.text);
+    const malicious = await run(
+      {
+        args: colliding,
+        probe: passwordProbe,
+        stepTokens: [maliciousToken],
+        toolName: 'browser_type',
+      },
+      tokens
+    );
+
+    expect(malicious.ok).toBe(false);
+
+    const benignToken = await issueShaToken(benign.text);
+    const allowed = await run(
+      { args: benign, probe: passwordProbe, stepTokens: [benignToken], toolName: 'browser_type' },
+      tokens
+    );
+
+    expect(allowed).toMatchObject({ ok: true, sensitiveToken: { token: benignToken } });
   });
 
   it('classifies a submit inside a card form', async () => {
@@ -1657,7 +1721,7 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.fileUpload);
 
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1674,7 +1738,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-e' });
     const approved = { paths: ['/tmp/receipt.pdf'], target: 'e1' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(approved),
+      argumentHash: await hashStepTokenArguments(approved),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1712,7 +1776,7 @@ describe('sensitive steps', () => {
       url: 'https://app.example.com/invoice.pdf',
     };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       element: 'e12',
       need,
       origin: 'https://app.example.com',
@@ -1734,7 +1798,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-g' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.download,
@@ -1917,7 +1981,7 @@ describe('script calls', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-s' });
     const args = { function: '() => document.body.innerText' };
     const token = tokens.issue({
-      argumentHash: hashBrowserToolArguments(args),
+      argumentHash: await hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.script,
       session: 'session-1',

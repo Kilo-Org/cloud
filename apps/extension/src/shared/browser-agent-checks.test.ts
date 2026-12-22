@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAgentSnapshotLine,
   canStartDownload,
+  canonicalizeBrowserToolArguments,
   classifyFormField,
   createStepTokenStore,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOAuthConsentUrl,
   isOriginGranted,
   isUploadCall,
@@ -315,6 +317,46 @@ describe('argument hashing', () => {
 
   it('changes with a value', () => {
     expect(hashBrowserToolArguments({ first: 1 })).not.toBe(hashBrowserToolArguments({ first: 2 }));
+  });
+
+  it('canonicalizes arguments deterministically regardless of key order', () => {
+    expect(canonicalizeBrowserToolArguments({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe(
+      '{"a":[2,{"c":4,"d":3}],"b":1}'
+    );
+    expect(canonicalizeBrowserToolArguments({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe(
+      canonicalizeBrowserToolArguments({
+        a: [2, { c: 4, d: 3 }],
+        b: 1,
+      })
+    );
+    expect(canonicalizeBrowserToolArguments({ a: undefined })).toBe('{"a":null}');
+    expect(canonicalizeBrowserToolArguments(undefined)).toBe('null');
+  });
+
+  it('hashes step token arguments with SHA-256 and separates FNV-1a collisions', async () => {
+    const benign = { target: 'e12', text: '5tzlaaaa' };
+    const colliding = { target: 'e12', text: 'k3apaaaa' };
+
+    expect(hashBrowserToolArguments(benign)).toBe(hashBrowserToolArguments(colliding));
+
+    const benignDigest = await hashStepTokenArguments(benign);
+    const collidingDigest = await hashStepTokenArguments(colliding);
+
+    expect(benignDigest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(collidingDigest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(benignDigest).not.toBe(collidingDigest);
+    expect(await hashStepTokenArguments({ first: 1, second: [2] })).toBe(
+      await hashStepTokenArguments(reversedArgumentKeys())
+    );
+
+    const sample = { note: 'naïve ☃', path: ['/tmp/a', '/tmp/b'] };
+    const canonical = canonicalizeBrowserToolArguments(sample);
+    const reference = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))),
+      byte => byte.toString(16).padStart(2, '0')
+    ).join('');
+
+    expect(await hashStepTokenArguments(sample)).toBe(reference);
   });
 });
 

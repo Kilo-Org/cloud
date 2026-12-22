@@ -12,13 +12,14 @@ import {
   presenceCommandRates,
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
+import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  send,
+  sendEncoded,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
@@ -795,15 +796,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     };
     if (
       byteLength(command) > LIVE_LIMITS.messageBytes ||
-      byteLength({
-        v: 1,
-        channel: 'commands',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: ticket.userID,
-        at: now,
-        type: command.type,
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'commands',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: ticket.userID,
+            at: now,
+            type: command.type,
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       return {
         ok: false,
@@ -896,15 +900,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const body = { commandID, instanceID: route.instance_id, payload };
     if (
-      byteLength({
-        v: 1,
-        channel: 'control',
-        seq: Number.MAX_SAFE_INTEGER,
-        from: state.ticket.userID,
-        at: now,
-        type: 'reply',
-        body,
-      }) > LIVE_LIMITS.messageBytes
+      encoder.encode(
+        encodeLiveEnvelope(
+          {
+            channel: 'control',
+            seq: Number.MAX_SAFE_INTEGER,
+            from: state.ticket.userID,
+            at: now,
+            type: 'reply',
+          },
+          body
+        )
+      ).byteLength > LIVE_LIMITS.messageBytes
     ) {
       this.emit(ws, state, 'error', {
         code: 'message_too_large',
@@ -1145,15 +1152,19 @@ export class SessionPresenceDO extends DurableObject<Env> {
     state.seq++;
     this.saveAttachment(ws, state);
     if (
-      !send(ws, {
-        v: 1,
-        channel,
-        seq: state.seq,
-        from,
-        at: Date.now(),
-        type,
-        body,
-      })
+      !sendEncoded(
+        ws,
+        encodeLiveEnvelope(
+          {
+            channel,
+            seq: state.seq,
+            from,
+            at: Date.now(),
+            type,
+          },
+          body
+        )
+      )
     ) {
       this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');
       return false;

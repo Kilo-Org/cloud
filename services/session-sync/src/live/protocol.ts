@@ -58,9 +58,9 @@ export function socketTicket(request: Request): string | undefined {
   return socketProtocol(request)?.slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
 }
 
-export function send(ws: WebSocket, value: unknown): boolean {
+function sendText(ws: WebSocket, text: () => string): boolean {
   try {
-    ws.send(JSON.stringify(value));
+    ws.send(text());
     return true;
   } catch {
     try {
@@ -70,6 +70,14 @@ export function send(ws: WebSocket, value: unknown): boolean {
     }
     return false;
   }
+}
+
+export function sendEncoded(ws: WebSocket, text: string): boolean {
+  return sendText(ws, () => text);
+}
+
+export function send(ws: WebSocket, value: unknown): boolean {
+  return sendText(ws, () => JSON.stringify(value));
 }
 
 export function liveMetric(

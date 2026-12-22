@@ -11,10 +11,13 @@ export const sessionSyncTenantSchema = z.discriminatedUnion('type', [
 ]);
 export type SessionSyncTenant = z.infer<typeof sessionSyncTenantSchema>;
 
+export const LIVE_ENVELOPE_VERSION = 1 as const;
+
 export const LIVE_ENVELOPE_CHANNELS = ['events', 'commands', 'control'] as const;
+export type LiveEnvelopeChannel = (typeof LIVE_ENVELOPE_CHANNELS)[number];
 
 export const liveEnvelopeSchema = z.object({
-  v: z.literal(1),
+  v: z.literal(LIVE_ENVELOPE_VERSION),
   channel: z.enum(LIVE_ENVELOPE_CHANNELS),
   seq: z.number().int().nonnegative(),
   from: z.string(),
@@ -23,6 +26,38 @@ export const liveEnvelopeSchema = z.object({
   body: z.unknown(),
 });
 export type LiveEnvelope = z.infer<typeof liveEnvelopeSchema>;
+
+export type LiveEnvelopeHeader = {
+  channel: LiveEnvelopeChannel;
+  seq: number;
+  from: string;
+  at: number;
+  type: string;
+};
+
+/**
+ * Canonical wire encoding of a live envelope. Field order and version are defined
+ * only here so every server producer matches the client `liveEnvelopeSchema` parser.
+ */
+function encodeLiveEnvelopePrefix(header: LiveEnvelopeHeader): string {
+  return (
+    `{"v":${LIVE_ENVELOPE_VERSION},"channel":${JSON.stringify(header.channel)},"seq":${JSON.stringify(header.seq)},` +
+    `"from":${JSON.stringify(header.from)},"at":${JSON.stringify(header.at)},` +
+    `"type":${JSON.stringify(header.type)}`
+  );
+}
+
+export function encodeLiveEnvelopeWithBody(header: LiveEnvelopeHeader, bodyJSON: string): string {
+  return `${encodeLiveEnvelopePrefix(header)},"body":${bodyJSON}}`;
+}
+
+export function encodeLiveEnvelope(header: LiveEnvelopeHeader, body: unknown): string {
+  const bodyJSON = JSON.stringify(body);
+  // Match JSON.stringify's object behavior: omit `body` when it has no JSON representation.
+  return bodyJSON === undefined
+    ? `${encodeLiveEnvelopePrefix(header)}}`
+    : encodeLiveEnvelopeWithBody(header, bodyJSON);
+}
 
 export const LIVE_TICKET_SUBPROTOCOL_PREFIX = 'kilo-session-ticket.';
 

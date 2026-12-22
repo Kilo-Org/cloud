@@ -2,7 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
-import type { InterruptTarget } from '../types/tenant-roster';
+import type { ScopedInterruptCommand } from '@kilocode/session-ingest-contracts';
 
 /**
  * A heartbeat is sent at least every 10 s. Three missed beats bound how long a
@@ -250,7 +250,7 @@ export async function readInterruptFence(
   db: Pick<WorkerDb, 'select'>,
   kiloUserId: string,
   target: Pick<
-    InterruptTarget,
+    ScopedInterruptCommand,
     'organizationId' | 'worktreeId' | 'sessionId' | 'connectionId' | 'fence'
   >,
   lock = false

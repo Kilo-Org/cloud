@@ -1,16 +1,12 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { sessionIdSchema, type ScopedRosterSelection } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { claimLiveRoster, readInterruptFence, releaseLiveRoster } from '../services/live-roster';
-import {
-  rosterGrantSchema,
-  type InterruptDispatch,
-  type RosterSelection,
-} from '../types/tenant-roster';
+import { rosterGrantSchema, type InterruptDispatch } from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
 import { errorClass } from '../util/error-class';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
@@ -73,7 +69,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  private selectedSocket(sub: string, target: RosterSelection) {
+  private selectedSocket(sub: string, target: ScopedRosterSelection) {
     for (const ws of this.ctx.getWebSockets(target.connectionId)) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       const grant = attachmentSchema.parse(ws.deserializeAttachment());
@@ -93,7 +89,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
     return null;
   }
 
-  instanceForSelection(sub: string, target: RosterSelection): string | null {
+  instanceForSelection(sub: string, target: ScopedRosterSelection): string | null {
     return this.selectedSocket(sub, target)?.instanceId ?? null;
   }
 

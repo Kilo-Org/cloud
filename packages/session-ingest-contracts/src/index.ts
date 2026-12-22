@@ -46,3 +46,4 @@ export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal
 export const CONNECTION_TICKET_MAX_LENGTH = 256;
 
 export * from './session-snapshot';
+export * from './tenant-roster';

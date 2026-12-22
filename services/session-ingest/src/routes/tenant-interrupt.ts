@@ -1,4 +1,8 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import {
+  scopedInterruptCommandSchema,
+  type ScopedRosterSelection,
+} from '@kilocode/session-ingest-contracts';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { getTenantConnection } from '../dos/TenantConnectionDO';
@@ -13,21 +17,16 @@ import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { requestContext } from '../request-context';
 import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
-import { rosterSelectionSchema, type RosterSelection } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
-const interruptTicketRequestSchema = rosterSelectionSchema.extend({
-  command: z.literal('interrupt'),
-});
-const interruptSelectionSchema = interruptTicketRequestSchema;
 const interruptRequestSchema = z.strictObject({
   ticket: z.string().refine(isConnectionTicketFormat, { message: 'Invalid connection ticket' }),
 });
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;
 
-async function resolveInterruptSelection(c: InterruptContext, selection: RosterSelection) {
+async function resolveInterruptSelection(c: InterruptContext, selection: ScopedRosterSelection) {
   const session = c.get('utsSession');
   const userId = c.get('user_id');
   if (!session) return null;
@@ -66,7 +65,7 @@ tenantInterruptApi.post(ticketPath, async c => {
   c.header('cache-control', 'no-store');
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
-  const parsed = interruptTicketRequestSchema.safeParse(await c.req.json().catch(() => undefined));
+  const parsed = scopedInterruptCommandSchema.safeParse(await c.req.json().catch(() => undefined));
   if (!parsed.success) return c.json({ error: 'Invalid interrupt selection' }, 400);
   const selection = parsed.data;
   if (c.get('utsOrganizationId') !== selection.organizationId) {
@@ -104,7 +103,7 @@ tenantInterruptApi.post(dispatchPath, async c => {
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
   const raw: unknown = await c.req.json().catch(() => undefined);
-  const selectionParsed = interruptSelectionSchema.safeParse(raw);
+  const selectionParsed = scopedInterruptCommandSchema.safeParse(raw);
   const legacyParsed = selectionParsed.success ? null : interruptRequestSchema.safeParse(raw);
   if (!selectionParsed.success && !legacyParsed?.success) {
     return c.json({ error: 'Invalid interrupt request' }, 400);

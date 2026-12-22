@@ -112,6 +112,18 @@ describe('scoped interrupt dispatch', () => {
     });
   });
 
+  it('accepts a legacy stored session id', async () => {
+    const sessionId = 'legacy-session_id-123';
+    const response = await interrupt({ ...selection, sessionId });
+
+    expect(response.status).toBe(204);
+    expect(dispatchInterrupt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({ sessionId }),
+      })
+    );
+  });
+
   it('rejects a mismatched organization without reading or dispatching', async () => {
     const response = await interrupt({
       ...selection,

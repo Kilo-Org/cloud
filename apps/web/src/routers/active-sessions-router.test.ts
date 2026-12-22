@@ -2031,6 +2031,33 @@ describe('active-sessions-router', () => {
       });
     });
 
+    it('accepts a legacy stored session id in a scoped interrupt selection', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:live.command' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const caller = await utsCaller();
+      const input = {
+        organizationId: null,
+        sessionId: 'legacy-session_id-123',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+      };
+
+      await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
+        interrupted: true,
+      });
+      expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+        ...input,
+        command: 'interrupt',
+      });
+    });
+
     it.each([
       ['legacy', () => `${'a'.repeat(64)}.${randomUUID()}`],
       [

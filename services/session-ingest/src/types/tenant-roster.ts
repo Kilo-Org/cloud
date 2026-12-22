@@ -1,17 +1,7 @@
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { scopedInterruptCommandSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
-export const rosterSelectionSchema = z.strictObject({
-  organizationId: z.uuid().nullable(),
-  sessionId: sessionIdSchema,
-  worktreeId: z.string().min(1).max(255).nullable(),
-  connectionId: z.uuid(),
-  fence: z.uuid(),
-});
-export type RosterSelection = z.infer<typeof rosterSelectionSchema>;
-
-export const interruptTargetSchema = rosterSelectionSchema.extend({
-  command: z.literal('interrupt'),
+export const interruptTargetSchema = scopedInterruptCommandSchema.extend({
   instanceId: z.uuid(),
 });
 export type InterruptTarget = z.infer<typeof interruptTargetSchema>;

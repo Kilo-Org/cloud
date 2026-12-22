@@ -42,6 +42,7 @@ import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff
 import {
   CONNECTION_TICKET_MAX_LENGTH,
   gitBranchValueSchema,
+  scopedRosterSelectionSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
@@ -1136,15 +1137,7 @@ export const activeSessionsRouter = createTRPCRouter({
     }),
 
   interruptScopedSession: baseProcedure
-    .input(
-      z.strictObject({
-        organizationId: z.uuid().nullable(),
-        sessionId: z.string().min(1).max(255),
-        worktreeId: z.string().min(1).max(255).nullable(),
-        connectionId: z.uuid(),
-        fence: z.uuid(),
-      })
-    )
+    .input(scopedRosterSelectionSchema)
     .mutation(async ({ ctx, input }) => {
       if (ctx.interactiveUtsBrowser !== true) {
         throw new TRPCError({

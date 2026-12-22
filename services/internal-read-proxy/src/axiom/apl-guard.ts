@@ -49,6 +49,7 @@ const SCALAR_STAGES = {
 };
 const MAX_NESTING = 64;
 const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+const COLUMN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 function lex(apl: string): { tokens: Token[]; source: string; preview: string } | null {
   const lexer =
@@ -166,6 +167,14 @@ function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] 
     return closers.length === 0;
   }
 
+  // Only `mv-expand <column> [to typeof(string)]`: one plain column, no expression or subquery.
+  function expandArgs(): boolean {
+    const column = tokens[i++];
+    if (column?.kind !== 'syntax' || !COLUMN.test(column.text)) return false;
+    if (take('to') && !(take('typeof') && take('(') && take('string') && take(')'))) return false;
+    return i === tokens.length || peek() === '|' || peek() === ')';
+  }
+
   function source(depth: number): boolean {
     if (!take('(')) return dataset() !== null;
     return depth < MAX_NESTING && pipeline(depth + 1) !== null && take(')');
@@ -193,6 +202,8 @@ function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] 
         } else if (peek()?.toLowerCase() !== 'on' || !scalarArgs(stage)) {
           return null;
         }
+      } else if (stage === 'mv-expand') {
+        if (!expandArgs()) return null;
       } else if (
         stage === undefined ||
         !Object.hasOwn(SCALAR_STAGES, stage) ||
@@ -213,7 +224,15 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
     return { status: 'invalid_request', message: 'APL must not contain credentials' };
   }
   const lexed = lex(apl);
-  if (lexed?.tokens.some(token => token.kind === 'syntax' && BLOCKED_OPERATOR.test(token.text))) {
+  // `mv-expand` is allowed only as a pipeline stage, where `expandArgs` bounds its shape.
+  if (
+    lexed?.tokens.some(
+      ({ kind, text }, i, tokens) =>
+        kind === 'syntax' &&
+        BLOCKED_OPERATOR.test(text) &&
+        !(text === 'mv-expand' && tokens[i - 1]?.text === '|')
+    )
+  ) {
     return { status: 'invalid_request', message: 'APL contains an unsupported operator' };
   }
   if (

@@ -345,6 +345,24 @@ describe('Axiom APL query route', () => {
   );
 
   it.each([
+    "['vercel'] | extend parts = split(message, ',') | mv-expand parts to typeof(string) | summarize count() by parts",
+    "['cloudflare-logpush'] | mv-expand Logs",
+    "['vercel'] | union (['cloudflare-logpush'] | mv-expand Logs) | count",
+  ])('allows mv-expand of one plain column (case %#)', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
+      })
+    );
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rows: [[1]] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
     "['supabase-identity-store'] | count",
@@ -360,7 +378,17 @@ describe('Axiom APL query route', () => {
     "['vercel'] | count; ['supabase-production'] | count",
     `['vercel'] | count // ${TEST_TOKEN}`,
     "['vercel'] | make-series count() on _time step 1h",
-    "['vercel'] | mv-expand message",
+    "['vercel'] | mv-expand",
+    "['vercel'] | mv-expand (['supabase-production'])",
+    "['vercel'] | mv-expand ['supabase-production']",
+    "['vercel'] | mv-expand 'message'",
+    "['vercel'] | mv-expand message, id",
+    "['vercel'] | mv-expand x = split(message, ',')",
+    "['vercel'] | mv-expand split(message, ',')",
+    "['vercel'] | mv-expand message to typeof(dynamic)",
+    "['vercel'] | mv-expand message to typeof(string) limit 10",
+    "['vercel'] | mv-expand message in (['supabase-production'])",
+    "['vercel'] | extend value = mv-expand",
     "['vercel'] | extend value = toscalar(1)",
     "['vercel'] | extend value = abs(1-foo-toscalar(2))",
     "['vercel'] | extend value = abs(1-foo-make-series(2))",

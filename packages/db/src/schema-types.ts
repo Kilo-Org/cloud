@@ -1246,6 +1246,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'byok_only_providers.set',

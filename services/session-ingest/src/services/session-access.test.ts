@@ -237,4 +237,176 @@ describe('resolveAccessibleKiloSession', () => {
       expect.objectContaining({ cloudAgentSessionScopeId: 'cloud-agent-session-scope-1' })
     );
   });
+
+  it('starts the retirement read before the cache lookup resolves', async () => {
+    const getAccessDeferred = Promise.withResolvers<{
+      sessionId: string;
+      organizationId: string | null;
+      cloudAgentSessionScopeId: string | null;
+    }>();
+    sessionCache.getAccess.mockReturnValue(getAccessDeferred.promise);
+    readRetirement.mockResolvedValue(false);
+
+    const pending = resolveAccessibleKiloSession(env, {
+      kiloUserId: 'usr_member',
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    // Retirement read must already be in flight while getAccess is unresolved.
+    expect(readRetirement).toHaveBeenCalledTimes(1);
+    expect(readRetirement).toHaveBeenCalledWith(
+      env,
+      'usr_member',
+      'ses_12345678901234567890123456'
+    );
+    getAccessDeferred.resolve({
+      sessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    await expect(pending).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    expect(queryAccessibleKiloSessionWithSessionScopeMock).not.toHaveBeenCalled();
+  });
+
+  it('denies a cached admission when the overlapped retirement read reports retired', async () => {
+    sessionCache.getAccess.mockResolvedValue({
+      sessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    readRetirement.mockResolvedValue(true);
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_member',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      })
+    ).resolves.toBeNull();
+    expect(queryAccessibleKiloSessionWithSessionScopeMock).not.toHaveBeenCalled();
+  });
+
+  it('returns authoritative access on cache miss when retirement read fails', async () => {
+    sessionCache.getAccess.mockResolvedValue(null);
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_member',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+  });
+
+  it('returns authoritative access on scope mismatch when retirement read fails', async () => {
+    sessionCache.getAccess.mockResolvedValue({
+      sessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+    });
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_member',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedCloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+    });
+  });
+
+  it('returns authoritative access when cache and retirement reads both fail', async () => {
+    sessionCache.getAccess.mockRejectedValue(new Error('cache unavailable'));
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_owner',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+  });
+
+  it('propagates authoritative failure on cache miss when retirement read also fails', async () => {
+    sessionCache.getAccess.mockResolvedValue(null);
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    queryAccessibleKiloSessionWithSessionScopeMock.mockRejectedValue(
+      new Error('database unavailable')
+    );
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_member',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      })
+    ).rejects.toThrow('database unavailable');
+  });
+
+  it('stays pending on cache miss until the overlapped retirement read settles', async () => {
+    const retirementDeferred = Promise.withResolvers<boolean>();
+    sessionCache.getAccess.mockResolvedValue(null);
+    readRetirement.mockReturnValue(retirementDeferred.promise);
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+
+    const pending = resolveAccessibleKiloSession(env, {
+      kiloUserId: 'usr_member',
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    let settled = false;
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    // Flush microtasks/timers so cache miss + authoritative DB + putValidated complete.
+    await vi.waitFor(() => {
+      expect(sessionCache.putValidated).toHaveBeenCalled();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    retirementDeferred.resolve(false);
+    await expect(pending).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    expect(settled).toBe(true);
+  });
 });

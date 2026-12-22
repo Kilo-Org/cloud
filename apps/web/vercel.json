@@ -277,6 +277,11 @@
       "path": "/api/cron/maintenance-notices",
       "requestMethod": "GET"
     },
+    "microdollar-usage-backfill": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/microdollar-usage-backfill",
+      "requestMethod": "GET"
+    },
     "usage-hourly-rollup": {
       "schedule": "7,22,37,52 * * * *",
       "path": "/api/cron/usage-hourly-rollup",

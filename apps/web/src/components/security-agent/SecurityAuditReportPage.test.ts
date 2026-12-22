@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
 import type {
   SecurityAgentAuditReport,
@@ -552,6 +553,21 @@ describe('audit report event presentation', () => {
       },
       { label: 'Review state', value: 'Ready for review' },
       { label: 'Validation checks', value: '1' },
+    ]);
+  });
+
+  it('renders the withdrawn reason label on security.finding.status_change events', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: SecurityAuditLogAction.FindingStatusChange,
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'withdrawn' },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Dismissed', previousValue: 'Open' },
+      { label: 'Reason', value: 'Advisory withdrawn on GitHub' },
     ]);
   });
 });

@@ -385,7 +385,7 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   assert.notEqual(lintAfterRule, lintAfterPlugin, 'oxlint-plugin-drizzle.js edits change lint key');
 
   // Adding a root wrangler.json invalidates cloudflare-sts Worker shard test key,
-  // while repo-wide policy suites (sts node shards, uts repo-script) stay uncacheable.
+  // while repo-wide policy suites (sts node suite, uts repo-script) stay uncacheable.
   const stsBefore = run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'rest-1']));
   assert.equal(stsBefore.cacheable, 'true');
   repo.write('wrangler.json', '{}\n');
@@ -398,24 +398,14 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     'repo-wide wrangler configs invalidate STS test key'
   );
   assert.equal(
-    run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node-1'])).cacheable,
+    run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node'])).cacheable,
     'false',
-    'cloudflare-sts node-1 policy suite fails closed (uncacheable)'
+    'cloudflare-sts node policy suite fails closed (uncacheable)'
   );
   assert.equal(
-    run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node-2'])).cacheable,
+    run(repo.root, argsFor('services/sts', 'test', ['--shard', 'node'])).cacheable,
     'false',
-    'cloudflare-sts node-2 policy suite fails closed (uncacheable)'
-  );
-  assert.equal(
-    run(repo.root, argsFor('services/sts', 'test', ['--shard', 'node-1'])).cacheable,
-    'false',
-    'services/sts dir target also fails closed for node-1 policy suite'
-  );
-  assert.equal(
-    run(repo.root, argsFor('services/sts', 'test', ['--shard', 'node-2'])).cacheable,
-    'false',
-    'services/sts dir target also fails closed for node-2 policy suite'
+    'services/sts dir target also fails closed for node policy suite'
   );
   assert.equal(
     run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'shard-1'])).cacheable,

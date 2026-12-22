@@ -427,7 +427,7 @@ for (const [file, name, command, condition] of [
     const steps = workflows[file].jobs[name].steps;
     const cacheIndex = steps.findIndex(step => step.uses === pluginCacheAction);
     const installIndex = steps.findIndex(step =>
-      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+      /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
     );
     const buildIndex = steps.findIndex(
       step => step.run === command || (step.run ?? '').includes(command)
@@ -621,7 +621,7 @@ test('explorer-ios-release names its artifact object once', () => {
 // The mobile suite needs one harness SDK build, not one per job: the build
 // resolves the SDK's whole program and, on a miss, compiles the typia
 // transform. Eleven jobs did that concurrently, and actions/cache saves at the
-// end of a job, so the eight shards could not hit each other's save.
+// end of a job, so the shards could not hit each other's save.
 // `prepare-harness-sdk` builds once and every consumer downloads the result.
 const sdkDist = 'packages/harness-sdk/dist';
 const sdkArtifact = 'harness-sdk-dist';
@@ -1641,10 +1641,10 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/16"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/6"/);
 });
 
-// The four cloud-agent-next parts run one service suite, and the suite reaches
+// The cloud-agent-next parts run one service suite, and the suite reaches
 // workspaces outside this service by relative path:
 // src/telemetry/report-consumer.glanceable.test.ts reads services/notifications
 // and apps/web, test/integration/scm-broker-parity.test.ts reads
@@ -1679,36 +1679,99 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'the parts still fan out'
   );
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
-  for (const part of ['wrapper-other-1', 'wrapper-other-2', 'wrapper-other-3']) {
+  assert.match(
+    affected.run,
+    /\["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"\] as \$all/
+  );
+  for (const part of ['unit-1', 'unit-2', 'wrapper-process', 'wrapper-other', 'other']) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
-  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the single wrapper-other part is gone');
+  assert.doesNotMatch(
+    affected.run,
+    /"workers-[5-9]"|"workers-10"/,
+    'the extra worker shards are gone'
+  );
+  assert.doesNotMatch(affected.run, /"wrapper-other-\d"/, 'the partitioned wrapper parts are gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
-  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
+  assert.equal(other.if, "matrix.part == 'wrapper-other'");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
-  assert.match(other.run, /awk -v shard="\$SHARD" '\(\(NR - 1\) % 3 \+ 1\) == shard'/);
+  assert.doesNotMatch(other.run, /awk -v shard=/);
+  assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
-  for (let shard = 1; shard <= 10; shard += 1) {
+  for (let shard = 1; shard <= 4; shard += 1) {
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
-  }
-  for (const part of ['unit-1', 'unit-2']) {
-    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/10"/);
+  assert.match(workers.run, /"\$SHARD\/4"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/2"/);
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
 });
 
-test('workspace-tests defaults to the medium runner', () => {
+test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
-  assert.match(step.run, /else\s+\(\. \+ \{runner:\$med\}\)/, 'other rows get the 4vCPU runner');
+  assert.equal(
+    step.env.RUNNER_DEFAULT,
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+  assert.equal(
+    step.env.RUNNER_MEDIUM,
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
+  );
+  assert.match(
+    step.run,
+    /elif \(\$heavy \| index\(\$n\)\) != null then\s+\(\. \+ \{runner:\$med\}\)/,
+    'heavy rows get the 4vCPU runner'
+  );
+  assert.match(
+    step.run,
+    /else\s+\(\. \+ \{runner:\$default\}\)/,
+    'other rows get the 2vCPU runner'
+  );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
+    "${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+});
+
+test('workspace-tests installs the workspace closure plus the root project', () => {
+  const install = ciJobs['workspace-tests'].steps.find(
+    step => step.name === 'Install dependencies'
+  );
+  assert.equal(install.env.WORKSPACE, '${{ matrix.workspace.name }}');
+  assert.match(install.run, /args=\(--filter "\$\{WORKSPACE\}\.\.\." --filter kilocode-monorepo\)/);
+  assert.match(install.run, /pnpm install --frozen-lockfile "\$\{args\[@\]\}"/);
+  for (const filter of [
+    'auto-routing-benchmark...',
+    'cloudflare-sts...',
+    'kiloclaw-controller...',
+    '@kilocode/app-shared...',
+    '@kilocode/worker-utils...',
+    'notifications...',
+    'cloudflare-security-auto-analysis...',
+    'web...',
+    'cloudflare-uts...',
+  ]) {
+    const escaped = filter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(install.run, new RegExp(`--filter '${escaped}'`), filter);
+  }
+  assert.match(
+    install.run,
+    /cloudflare-uts\)[\s\S]*?--filter 'cloudflare-sts\.\.\.'[\s\S]*?;;/,
+    'cloudflare-uts must install cloudflare-sts for repo config tests'
+  );
+  assert.match(
+    install.run,
+    /kiloclaw\)[\s\S]*?--filter 'kiloclaw-controller\.\.\.'[\s\S]*?;;/,
+    'kiloclaw must install kiloclaw-controller for controller Vitest suites'
+  );
+  assert.match(
+    install.run,
+    /@kilocode\/uts-contracts\|@kilocode\/worker-uts-auth\)[\s\S]*?--filter '@kilocode\/app-shared\.\.\.'[\s\S]*?;;/,
+    'uts-contracts and worker-uts-auth must install app-shared'
   );
 });
 
@@ -2071,25 +2134,22 @@ test('the extension verify job installs the closure its steps read', () => {
 });
 
 // The Chrome bundle resolves the extension and the workspace packages it
-// imports, so each shard installs that closure and the root project. Fourteen
+// imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/14` command.
-test('the Chrome e2e shards install the extension closure and run fourteen shards', () => {
+// the `--shard=$SHARD/4` command.
+test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
     job.steps.find(step => step.name === 'Install dependencies').run,
     "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
     'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(
-    job.strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-    'fourteen shards run'
-  );
-  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/14)');
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards run');
+  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/4)');
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
-  assert.match(run.run, /"--shard=\$SHARD\/14"/);
+  assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
 // The account database job runs the root `drizzle` script, which executes
@@ -2344,24 +2404,15 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
 
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  // One row per mint file and two shards of the rest: every partition is a matrix row, so the
-  // parallel rows replace the single mint row that took about as long as all the others together.
-  const suites = [
-    'mint-core',
-    'mint-policy',
-    'mint-ci',
-    'mint-refusals',
-    'rest-1',
-    'rest-2',
-    'rest-3',
-    'rest-4',
-    'node-1',
-    'node-2',
-  ];
+  // The four mint files run in one row, the rest of the Workers suite runs in
+  // two shards and the node suite in one row.
+  const suites = ['mint', 'rest-1', 'rest-2', 'node'];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
-  assert.doesNotMatch(matrix.run, /suite:"mint"/, 'the single mint partition must be gone');
+  assert.doesNotMatch(matrix.run, /suite:"mint-/, 'the per-file mint partitions are gone');
+  assert.doesNotMatch(matrix.run, /suite:"rest-[34]"/, 'the extra rest shards are gone');
+  assert.doesNotMatch(matrix.run, /suite:"node-/, 'the extra node shards are gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -2376,48 +2427,44 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
   assert.equal(
     mint?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-') && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
-  assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
+  assert.equal(mint?.env, undefined);
+  assert.equal(
+    mint?.run,
+    `${workerTest} "test/worker/mint-core.test.ts" "test/worker/mint-policy.test.ts" "test/worker/mint-ci.test.ts" "test/worker/mint-refusals.test.ts"`
+  );
 
   const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
   assert.equal(
     rest?.if,
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(
-    rest?.env.SHARD,
-    "${{ matrix.workspace.suite == 'rest-1' && '1' || matrix.workspace.suite == 'rest-2' && '2' || matrix.workspace.suite == 'rest-3' && '3' || '4' }}"
-  );
+  assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-1' && '1' || '2' }}");
   assert.equal(
     rest?.run.trim(),
-    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"`
+    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"`
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"');
+  assert.equal(node?.env, undefined);
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
 });
 
-test('the kilo-chat suite runs two Vitest shards', () => {
+test('the kilo-chat suite runs as one unsharded row', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.match(
-    matrix.run,
-    /elif \$n == "kilo-chat" then\s*\(\. \+ \{suite:"shard-1", runner:\$large\}\),\s*\(\. \+ \{suite:"shard-2", runner:\$large\}\)/
-  );
+  assert.doesNotMatch(matrix.run, /elif \$n == "kilo-chat" then/);
   const workspace = ciJobs['workspace-tests'];
-  const shards = workspace.steps.find(step => step.name === 'Run kilo-chat test shards');
+  const run = workspace.steps.find(step => step.name === 'Run kilo-chat tests');
   assert.equal(
-    shards?.if,
-    "matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+    run?.if,
+    "matrix.workspace.name == 'kilo-chat' && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(shards?.env.SHARD, "${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}");
-  assert.equal(shards?.run, 'pnpm --filter kilo-chat run test --shard="$SHARD/2"');
+  assert.equal(run?.run, 'pnpm --filter kilo-chat run test');
   const manifest = JSON.parse(
     readFileSync(new URL('../services/kilo-chat/package.json', import.meta.url), 'utf8')
   );
@@ -2479,7 +2526,9 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.equal(restore.with.path, markerPath);
     assert.equal(restore.with.key, keyExpr);
     assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
-    const install = steps.find(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
+    const install = steps.find(step =>
+      /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+    );
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(

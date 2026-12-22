@@ -34,6 +34,7 @@ type FindingDismissalResult = {
 
 type GitHubDismissalResponseClassification =
   | { outcome: 'succeeded' }
+  | { outcome: 'withdrawn' }
   | { outcome: 'retryable'; reason: string }
   | { outcome: 'failed'; resultCode: string; lastErrorRedacted: string };
 
@@ -86,7 +87,11 @@ async function classifyGitHubDismissalResponse(
         'GitHub authentication failed while dismissing this Dependabot alert. Re-authorize the GitHub App, then retry.',
     };
   }
-  if (response.status === 404 || response.status === 410) {
+  if (response.status === 410) {
+    return { outcome: 'withdrawn' };
+  }
+
+  if (response.status === 404) {
     return {
       outcome: 'failed',
       resultCode: 'GITHUB_ALERT_UNAVAILABLE',
@@ -272,6 +277,8 @@ export async function processSecurityFindingDismissal(params: {
   }
 
   let resolvedIntegrationId: string | undefined;
+  let sourceWritebackOutcome: 'dismissed' | 'alert_withdrawn' | 'not_applicable' =
+    finding.source === 'dependabot' ? 'dismissed' : 'not_applicable';
   if (finding.source === 'dependabot') {
     const target = parseDependabotDismissalTarget({
       sourceId: finding.source_id,
@@ -458,12 +465,15 @@ export async function processSecurityFindingDismissal(params: {
       } catch (error) {
         if (error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError') {
           return {
-            dismissed: false,
-            findingSource: finding.source,
-            commandStatus: 'failed' as const,
-            resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
-            lastErrorRedacted:
-              'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
+            kind: 'failed' as const,
+            result: {
+              dismissed: false,
+              findingSource: finding.source,
+              commandStatus: 'failed' as const,
+              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              lastErrorRedacted:
+                'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
+            },
           };
         }
         throw error;
@@ -492,21 +502,30 @@ export async function processSecurityFindingDismissal(params: {
       );
 
       const classification = await reportGitHubDismissalResponse(response, stageContext);
-      if (classification.outcome === 'succeeded') return null;
+      if (classification.outcome === 'succeeded') {
+        return { kind: 'ok' as const, writebackOutcome: 'dismissed' as const };
+      }
+      if (classification.outcome === 'withdrawn') {
+        return { kind: 'ok' as const, writebackOutcome: 'alert_withdrawn' as const };
+      }
       if (classification.outcome === 'retryable') {
         throw new Error(
           `GitHub Dependabot dismissal failed with ${response.status} for finding ${finding.id}`
         );
       }
       return {
-        dismissed: false,
-        findingSource: finding.source,
-        commandStatus: 'failed' as const,
-        resultCode: classification.resultCode,
-        lastErrorRedacted: classification.lastErrorRedacted,
+        kind: 'failed' as const,
+        result: {
+          dismissed: false,
+          findingSource: finding.source,
+          commandStatus: 'failed' as const,
+          resultCode: classification.resultCode,
+          lastErrorRedacted: classification.lastErrorRedacted,
+        },
       };
     });
-    if (writeback) return writeback;
+    if (writeback.kind === 'failed') return writeback.result;
+    sourceWritebackOutcome = writeback.writebackOutcome;
     resolvedIntegrationId = integration.id;
   }
 
@@ -548,8 +567,7 @@ export async function processSecurityFindingDismissal(params: {
           message_id: params.message.messageId,
           trigger: 'worker_queue',
           reason_code: params.message.reason,
-          source_writeback_outcome:
-            finding.source === 'dependabot' ? 'dismissed' : 'not_applicable',
+          source_writeback_outcome: sourceWritebackOutcome,
         },
       });
     })

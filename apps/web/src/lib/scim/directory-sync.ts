@@ -19,6 +19,7 @@ import {
   membershipRemovedEvent,
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
+  type MembershipRemoval,
   type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
@@ -68,8 +69,11 @@ import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/re
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   cleanupRemovedMemberInstances,
+  closeMemberCloudAgentOrgStreams,
+  inheritedOrganizationMembershipRemovals,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
+  OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
   type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
@@ -165,6 +169,13 @@ export class DirectorySyncConflictError extends Error {
   ) {
     super(message);
   }
+}
+
+function membershipRemovalLimitConflict(): DirectorySyncConflictError {
+  return new DirectorySyncConflictError(
+    'held_membership_removal_limit_exceeded',
+    'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+  );
 }
 
 function directoryNotFound(directoryId: string): DirectorySyncConflictError {
@@ -1865,10 +1876,20 @@ export async function removeDirectoryMembership(
   // back to the removed user's own id for the group-policy revision bump, and
   // the tombstone records `removed_by` as null — which is what "not removed by
   // a Kilo user" should look like.
-  const { rowCount } = await removeUserFromOrganization(group.id, user.id);
-
-  const revokedParentMembership =
-    group.parent === null ? false : await revokeParentWhenLastGroupLeft(group.parent, user.id);
+  let rowCount: number;
+  let revokedParentMembership = false;
+  try {
+    ({ rowCount } = await removeUserFromOrganization(group.id, user.id));
+    revokedParentMembership =
+      group.parent === null
+        ? false
+        : await revokeParentWhenLastGroupLeft(group.parent, user.id, [group.id]);
+  } catch (error) {
+    if (error instanceof OrganizationMembershipRemovalLimitError) {
+      throw membershipRemovalLimitConflict();
+    }
+    throw error;
+  }
 
   return {
     organizationId: group.id,
@@ -1894,7 +1915,8 @@ export async function removeDirectoryMembership(
  */
 async function revokeParentWhenLastGroupLeft(
   parentOrganizationId: string,
-  kiloUserId: string
+  kiloUserId: string,
+  excludeChildOrganizationIds: readonly string[]
 ): Promise<boolean> {
   const remaining = await db
     .select({ id: organizations.id })
@@ -1915,7 +1937,14 @@ async function revokeParentWhenLastGroupLeft(
 
   if (remaining.length > 0) return false;
 
-  const { rowCount } = await removeUserFromOrganization(parentOrganizationId, kiloUserId);
+  const { rowCount } = await removeUserFromOrganization(
+    parentOrganizationId,
+    kiloUserId,
+    undefined,
+    undefined,
+    false,
+    { excludeChildOrganizationIds }
+  );
   return rowCount > 0;
 }
 
@@ -2078,6 +2107,7 @@ export async function revokeAllDirectoryMemberships(
     const removedInstances: Array<{
       organizationId: string;
       destroyedInstances: readonly RemovedMemberInstance[];
+      revokedOrganizationIds?: readonly string[];
     }> = [];
     const effects: UserAuthorityEvent[] = [];
 
@@ -2087,11 +2117,18 @@ export async function revokeAllDirectoryMemberships(
         user.id,
         undefined,
         txn,
-        held
+        held,
+        { excludeChildOrganizationIds: groups }
       );
       if (removal.rowCount > 0) {
         revoked.push(organizationId);
-        removedInstances.push({ organizationId, destroyedInstances: removal.destroyedInstances });
+        removedInstances.push({
+          organizationId,
+          destroyedInstances: removal.destroyedInstances,
+          ...(removal.revokedOrganizationIds
+            ? { revokedOrganizationIds: removal.revokedOrganizationIds }
+            : {}),
+        });
       }
       effects.push(...removal.effects);
     }
@@ -2109,17 +2146,51 @@ export async function revokeAllDirectoryMemberships(
           const ids = [...plan.groups, ...plan.parents];
           if (ids.length === 0) return null;
           if (ids.length > AUTHORITY_HOLD_CHUNK_SIZE) {
-            throw new DirectorySyncConflictError(
-              'held_membership_removal_limit_exceeded',
-              'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
-            );
+            throw membershipRemovalLimitConflict();
           }
           heldPlan = plan;
-          const effects: UserAuthorityEvent[] = [];
-          for (const id of ids) {
-            effects.push(
-              await membershipRemovedEvent(tx, organizationMembershipRemoval(id, user.id))
+          const membershipRoles = await tx
+            .select({
+              organizationId: organization_memberships.organization_id,
+              role: organization_memberships.role,
+            })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.kilo_user_id, user.id),
+                inArray(organization_memberships.organization_id, ids)
+              )
             );
+          const roleById = new Map(membershipRoles.map(row => [row.organizationId, row.role]));
+          const removals: MembershipRemoval[] = [];
+          for (const id of ids) {
+            const role = roleById.get(id);
+            if (!role) throw new WebAuthorityHoldUnavailable();
+            removals.push(organizationMembershipRemoval(id, user.id));
+            const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
+              tx,
+              id,
+              user.id,
+              role,
+              { excludeOrganizationIds: plan.groups }
+            );
+            for (const inherited of inheritedRemovals) {
+              removals.push(
+                organizationMembershipRemoval(
+                  inherited.organizationId,
+                  user.id,
+                  undefined,
+                  inherited.change
+                )
+              );
+            }
+          }
+          if (removals.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+            throw membershipRemovalLimitConflict();
+          }
+          const effects: UserAuthorityEvent[] = [];
+          for (const removal of removals) {
+            effects.push(await membershipRemovedEvent(tx, removal));
           }
           return {
             mutation: [
@@ -2148,8 +2219,17 @@ export async function revokeAllDirectoryMemberships(
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
   // above because a `txn` was passed.
-  for (const { organizationId, destroyedInstances } of revocation.removedInstances) {
+  for (const {
+    organizationId,
+    destroyedInstances,
+    revokedOrganizationIds: inheritedRevokedOrganizationIds,
+  } of revocation.removedInstances) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    for (const childOrganizationId of inheritedRevokedOrganizationIds ?? []) {
+      if (childOrganizationId !== organizationId) {
+        await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
+      }
+    }
     await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
   }
   if (revokedOrganizationIds.length > 0) {

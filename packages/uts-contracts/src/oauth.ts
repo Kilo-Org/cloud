@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
   AUTO_ROUTING_UTS_AUDIENCE,
@@ -132,7 +133,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     'https://git-token-service.kilosessions.ai': 'git-token-service',
-    'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
+    [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,

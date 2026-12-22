@@ -21,7 +21,6 @@ import { readAutoRoutingSecret, requestContext } from './secrets';
 // (mirrored full bodies, invalid_body statuses) that cannot be deleted from
 // Analytics Engine; it stops receiving writes and ages out of retention by
 // ~September 2026.
-const ANALYTICS_DATASET = CLASSIFIER_ANALYTICS_DATASET;
 
 const PERIODS = {
   '1h': { interval: "INTERVAL '1' HOUR" },
@@ -143,7 +142,7 @@ function buildSummaryQuery(period: AnalyticsPeriod): string {
       SUM(_sample_interval * ${costCredits}) AS total_cost_credits,
       avgIf(${durationMs}, ${durationMs} > 0) AS avg_duration_ms,
       quantileExactWeighted(0.95)(${durationMs}, _sample_interval * IF(${durationMs} > 0, 1, 0)) AS p95_duration_ms
-    FROM ${ANALYTICS_DATASET}
+    FROM ${CLASSIFIER_ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}
     FORMAT JSON
   `;
@@ -154,7 +153,7 @@ function buildStatusBreakdownQuery(period: AnalyticsPeriod): string {
     SELECT
       ${CLASSIFIER_ANALYTICS_BLOBS.status} AS status,
       SUM(_sample_interval) AS requests
-    FROM ${ANALYTICS_DATASET}
+    FROM ${CLASSIFIER_ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}
     GROUP BY status
     ORDER BY requests DESC
@@ -169,7 +168,7 @@ function buildTaskTypeBreakdownQuery(period: AnalyticsPeriod): string {
       ${CLASSIFIER_ANALYTICS_BLOBS.taskType} AS task_type,
       SUM(_sample_interval) AS requests,
       avgIf(${CLASSIFIER_ANALYTICS_DOUBLES.confidence}, ${CLASSIFIER_ANALYTICS_DOUBLES.confidence} >= 0) AS avg_confidence
-    FROM ${ANALYTICS_DATASET}
+    FROM ${CLASSIFIER_ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)} AND ${CLASSIFIER_ANALYTICS_BLOBS.taskType} != ''
     GROUP BY task_type
     ORDER BY requests DESC
@@ -185,7 +184,7 @@ function buildTaskSubtypeBreakdownQuery(period: AnalyticsPeriod): string {
       ${CLASSIFIER_ANALYTICS_BLOBS.subtaskType} AS subtask_type,
       SUM(_sample_interval) AS requests,
       avgIf(${CLASSIFIER_ANALYTICS_DOUBLES.confidence}, ${CLASSIFIER_ANALYTICS_DOUBLES.confidence} >= 0) AS avg_confidence
-    FROM ${ANALYTICS_DATASET}
+    FROM ${CLASSIFIER_ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)} AND ${CLASSIFIER_ANALYTICS_BLOBS.taskType} != '' AND ${CLASSIFIER_ANALYTICS_BLOBS.subtaskType} != ''
     GROUP BY task_type, subtask_type
     ORDER BY requests DESC
@@ -199,7 +198,7 @@ function buildClassifierModelBreakdownQuery(period: AnalyticsPeriod): string {
     SELECT
       ${CLASSIFIER_ANALYTICS_BLOBS.classifierModel} AS classifier_model,
       SUM(_sample_interval) AS requests
-    FROM ${ANALYTICS_DATASET}
+    FROM ${CLASSIFIER_ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}
     GROUP BY classifier_model
     ORDER BY requests DESC

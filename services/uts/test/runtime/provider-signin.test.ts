@@ -3742,7 +3742,9 @@ describe('email routes', () => {
     expect(style).toMatch(/\.badge \{[^}]*transform: translateY\(-50%\)/);
     expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
     // Primary buttons override the badge to a dark contrasting pill.
-    expect(style).toMatch(/:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/);
+    expect(style).toMatch(
+      /:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/
+    );
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {

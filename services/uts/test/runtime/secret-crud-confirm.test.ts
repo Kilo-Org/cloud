@@ -184,7 +184,9 @@ describe('secret-crud confirmation', () => {
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain('<span class="secret-key"><span class="sr-only">Key: </span>APP_SECRET</span>');
+    expect(html).toContain(
+      '<span class="secret-key"><span class="sr-only">Key: </span>APP_SECRET</span>'
+    );
     expect(html).toContain('<details class="disclosure">');
     expect(html).toContain(`<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`);
     expect(html).not.toContain('<dt>Requester</dt>');

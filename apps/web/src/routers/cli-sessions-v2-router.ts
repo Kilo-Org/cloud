@@ -154,6 +154,7 @@ import {
   parseGitHubPrUrl,
   samePullRequest,
   type AssociatedPrRow,
+  type ReviewDecision,
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
 import {
@@ -2961,7 +2962,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       let observations = previousObservations.success
         ? previousObservations.data
         : createEmptyPrObservations();
-      let reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null = null;
+      let reviewDecision: ReviewDecision | null = null;
       let reviewDecisionFetched = false;
       try {
         ({ observations, reviewDecision, reviewDecisionFetched } =

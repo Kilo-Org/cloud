@@ -1551,7 +1551,7 @@ describe('ChatSidebar stacked workspaces', () => {
       repository: 'kilo/repo',
       branch: 'feature/child',
     });
-    const prSession = {
+    const prSession: StoredSession = {
       ...rootSession,
       associatedPr: {
         url: 'https://github.com/kilo/repo/pull/12',
@@ -2144,7 +2144,7 @@ describe('ChatSidebar phase 4 drag ordering', () => {
     preset => {
       const folders = workspaceFolders();
       const groups = [phase4Group(0, 'a1'), phase4Group(1, 'a2')].map(group => {
-        const session = {
+        const session: StoredSession = {
           ...group.latestSession,
           sessionStatus: preset === 'needs_you' ? 'question' : 'idle',
           associatedPr:

@@ -2699,6 +2699,53 @@ describe('reaper', () => {
     expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
+  it('hashes a shared grant fingerprint once per sweep, not once per active token', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      maxActive: 4,
+      maxPerHour: 16,
+    };
+    const stub = getDeployTokenStub(env, config);
+    DeployTokenDO.policyIndexOverride = grantIndex(grant);
+    let fingerprintSources: unknown[] = [];
+    try {
+      for (let index = 0; index < 4; index += 1) {
+        const minted = await stub.mint({
+          environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
+          caller: CALLER,
+          grant,
+          requestedAt: Date.now(),
+        });
+        if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+      }
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        await runDurableObjectAlarm(stub);
+        fingerprintSources = stringify.mock.calls.filter(
+          ([value]) =>
+            Array.isArray(value) &&
+            value.length === 4 &&
+            value[1] === ACCOUNT_ID &&
+            Array.isArray(value[3])
+        );
+      } finally {
+        stringify.mockRestore();
+      }
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    // The four active rows share one grant and one selection: one fingerprint source.
+    expect(fingerprintSources).toHaveLength(1);
+    expect(cloudflare.tokens.size).toBe(4);
+  });
+
   it('reads the legacy KV identity digest when the SQLite column is null', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -4035,6 +4082,42 @@ describe('window check', () => {
     expect(after?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
   });
 
+  it('serializes each route-evidence tuple once when sorting and hashing the cursor', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const total = 60;
+    cloudflare.routes.set(
+      ZONE_ID,
+      Array.from({ length: total }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }))
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    let tupleSerializations = 0;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await alarmNow();
+      tupleSerializations = stringify.mock.calls.filter(
+        ([value]) =>
+          Array.isArray(value) &&
+          value.length === 12 &&
+          value[0] === ZONE_ID &&
+          typeof value[1] === 'string' &&
+          value[1].startsWith('stray-')
+      ).length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(await routeEvidenceCursor()).toMatchObject({
+      offset: DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+    });
+    expect(tupleSerializations).toBe(total);
+  });
+
   it('clears the route-evidence cursor when a window check fails terminally', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -4337,6 +4420,73 @@ describe('window check', () => {
       firstListOfDomains: false,
       tokenIds: [third.tokenId, fourth.tokenId],
     });
+
+    // An unchanged domain list stays quiet and keeps comparing against the same snapshot.
+    advanceClock(3600_000 + 1000);
+    const fifth = issued((await mint()).result);
+    expect((await revoke(fifth.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_domain')).toHaveLength(5);
+  });
+
+  it('builds the live-window service index only when a Custom Domain changed', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const intended = Array.from({ length: 64 }, (_, index) => `svc-${String(index)}`);
+    const grant: CloudflareDeployGrant = { ...bouncerGrant(), intendedScripts: intended };
+    DeployTokenDO.policyIndexOverride = grantIndex(grant);
+    const stub = getDeployTokenStub(env, config);
+    try {
+      const policyIdentityDigest = await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        CALLER.workload
+      );
+      cloudflare.domains.push({
+        id: 'domain-own',
+        hostname: 'bouncer.example.invalid',
+        service: intended[0],
+      });
+      const mintToken = async () => {
+        const minted = await stub.mint({
+          environment: 'development',
+          policyIdentityDigest,
+          caller: CALLER,
+          grant,
+          requestedAt: Date.now(),
+        });
+        if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+        return minted;
+      };
+      const first = await mintToken();
+      expect(
+        await stub.revoke({ environment: 'development', caller: CALLER, tokenId: first.tokenId })
+      ).toEqual({ status: 'revoked' });
+      advanceClock(3 * 60_000);
+      // The first list stores the snapshot every later list compares against.
+      await alarmNow();
+      expect(await deployTokenEvents('unexpected_domain')).toEqual([]);
+
+      const second = await mintToken();
+      expect(
+        await stub.revoke({ environment: 'development', caller: CALLER, tokenId: second.tokenId })
+      ).toEqual({ status: 'revoked' });
+      advanceClock(3 * 60_000);
+      const setAdd = vi.spyOn(Set.prototype, 'add');
+      try {
+        await alarmNow();
+        // The unchanged list scans no window: only each live window's own intended, route and
+        // zone sets are built, not the k² co-intended pairs an eager index would add.
+        expect(setAdd.mock.calls.length).toBeLessThan(1000);
+      } finally {
+        setAdd.mockRestore();
+      }
+      expect(await deployTokenEvents('unexpected_domain')).toEqual([]);
+      expect(await windowCheckOf(second.tokenId)).toMatchObject({ window_check: 'checked' });
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
   });
 
   it('audits a Worker deleted since the previous complete script list, but not from a list that dropped scripts', async () => {

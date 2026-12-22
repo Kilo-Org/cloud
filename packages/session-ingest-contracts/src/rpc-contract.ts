@@ -189,6 +189,23 @@ export function cloudAgentWorktreeProvider(
 ): CloudAgentWorktreeLocation['provider'] {
   return provider === 'aws-ec2' ? 'aws' : provider;
 }
+
+/**
+ * A `create_cloud` operation ledger's workspace allocation. Ledgers persist the
+ * raw sandbox provider (`aws-ec2` for AWS), while runtime locations store the
+ * normalized provider. One schema normalizes both readers of those ledgers so
+ * they cannot drift apart.
+ */
+export const cloudAgentWorktreeLedgerLocationSchema = z.object({
+  cloudAgentSessionId: z.string().min(1),
+  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+  sandboxProvider: z
+    .union([cloudAgentWorktreeLocationSchema.shape.provider, z.literal('aws-ec2')])
+    .transform(cloudAgentWorktreeProvider),
+});
+export type CloudAgentWorktreeLedgerLocation = z.infer<
+  typeof cloudAgentWorktreeLedgerLocationSchema
+>;
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';

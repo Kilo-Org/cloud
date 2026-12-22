@@ -75,28 +75,35 @@ const InRecoveryRowSchema = z.object({ inRecovery: z.boolean() }).strict();
  * next one.
  */
 export function createPostgresInvariantSource(connectionString: string): InvariantPostgresSource {
-  const client = new pg.Client({
-    connectionString,
-    connectionTimeoutMillis: INVARIANT_CONNECT_TIMEOUT_MS,
-  });
-  // A socket error outside an active query must reject only that query, never
-  // surface as an unhandled EventEmitter error.
-  client.on('error', () => undefined);
-  let connected: Promise<void> | null = null;
+  // The client is built lazily inside the first query so a construction or
+  // connection failure surfaces as that check's `unavailable`, never as a
+  // throw into the caller before any check ran.
+  let client: pg.Client | null = null;
+  let connected: Promise<pg.Client> | null = null;
   const connect = () => {
-    connected ??= client.connect().then(() => undefined);
+    connected ??= (async () => {
+      client = new pg.Client({
+        connectionString,
+        connectionTimeoutMillis: INVARIANT_CONNECT_TIMEOUT_MS,
+      });
+      // A socket error outside an active query must reject only that query,
+      // never surface as an unhandled EventEmitter error.
+      client.on('error', () => undefined);
+      await client.connect();
+      return client;
+    })();
     return connected;
   };
   const query = async (sql: string): Promise<unknown[]> => {
-    await connect();
-    await client.query('BEGIN TRANSACTION READ ONLY');
+    const connected = await connect();
+    await connected.query('BEGIN TRANSACTION READ ONLY');
     try {
-      await client.query(`SET LOCAL statement_timeout = ${INVARIANT_STATEMENT_TIMEOUT_MS}`);
-      await client.query('SET LOCAL lock_timeout = 2000');
-      const result = await client.query(sql);
+      await connected.query(`SET LOCAL statement_timeout = ${INVARIANT_STATEMENT_TIMEOUT_MS}`);
+      await connected.query('SET LOCAL lock_timeout = 2000');
+      const result = await connected.query(sql);
       return result.rows as unknown[];
     } finally {
-      await client.query('ROLLBACK').catch(() => undefined);
+      await connected.query('ROLLBACK').catch(() => undefined);
     }
   };
   return {
@@ -107,7 +114,7 @@ export function createPostgresInvariantSource(connectionString: string): Invaria
     },
     query,
     close: async () => {
-      await client.end().catch(() => undefined);
+      await client?.end().catch(() => undefined);
     },
   };
 }

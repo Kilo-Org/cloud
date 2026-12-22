@@ -511,11 +511,24 @@ export async function runScheduledSignals(
     }
     let committed = false;
     // Hourly runs open one replica connection for the invariant checks and
-    // close it with the evaluation; other runs never touch the binding.
-    const invariantPostgres =
-      isInvariantRunMinute(nowMs) && env.DB_REPLICA !== undefined
-        ? createPostgresInvariantSource(env.DB_REPLICA.connectionString)
-        : undefined;
+    // close it with the evaluation; other runs never touch the binding. A
+    // binding that cannot even be read leaves the Postgres checks
+    // unavailable instead of failing the whole tick.
+    let invariantPostgres: InvariantPostgresSource | undefined;
+    if (isInvariantRunMinute(nowMs)) {
+      try {
+        if (env.DB_REPLICA !== undefined) {
+          invariantPostgres = createPostgresInvariantSource(env.DB_REPLICA.connectionString);
+        }
+      } catch (error) {
+        log(
+          JSON.stringify({
+            event: 'o11y.signal.invariant_source_error',
+            errorClass: error instanceof Error ? error.name : typeof error,
+          })
+        );
+      }
+    }
     try {
       const state = await stub.loadSignalState();
       const evaluation = await evaluateSignals(

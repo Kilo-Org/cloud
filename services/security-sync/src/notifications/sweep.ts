@@ -20,7 +20,7 @@ import {
   meetsSecurityNotificationSeverityMinimumSql,
 } from '@kilocode/worker-utils';
 import {
-  SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   hasSupersededFindingIgnoredReason,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
@@ -586,7 +586,7 @@ async function materializeSlaNotifications(
         WHERE ${ownerPredicate(state.owner)}
           AND ${security_findings.status} = 'open'
           AND ${security_findings.sla_due_at} IS NOT NULL
-          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${sql.raw(SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN)}
+          AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
           AND ${meetsSecurityNotificationSeverityMinimumSql(
             security_findings.severity,
             state.policy.sla_notification_min_severity

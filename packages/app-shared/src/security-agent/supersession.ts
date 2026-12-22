@@ -1,11 +1,14 @@
 export const SECURITY_FINDING_SUPERSEDED_REASON_PREFIX = 'superseded:';
 
-export const SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN = `${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}%`;
+// Escape LIKE metacharacters so a prefix containing `%`, `_`, or `\` still
+// matches literally, keeping bound SQL LIKE guards aligned with startsWith.
+function escapeLikePrefix(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
 
-// SQL literal forms derived from the persisted marker so raw SQL guards cannot
-// drift from the TypeScript classification helpers.
-export const SECURITY_FINDING_SUPERSEDED_REASON_SQL_LITERAL = `'${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}'`;
-export const SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN = `'${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}'`;
+export const SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN = `${escapeLikePrefix(
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX
+)}%`;
 
 export function buildSecurityFindingSupersededReason(canonicalFindingId: string): string {
   return `${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}${canonicalFindingId}`;

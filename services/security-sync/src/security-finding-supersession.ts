@@ -9,7 +9,7 @@ import {
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   SECURITY_FINDING_DB_STATUSES,
-  SECURITY_FINDING_SUPERSEDED_REASON_SQL_LITERAL,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
   SECURITY_SEVERITIES,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
@@ -162,7 +162,7 @@ export function buildSupersedeDuplicateFindingsQuery(
         UPDATE ${security_findings}
         SET
           ${sql.identifier(security_findings.status.name)} = 'ignored',
-          ${sql.identifier(security_findings.ignored_reason.name)} = ${sql.raw(SECURITY_FINDING_SUPERSEDED_REASON_SQL_LITERAL)} || ranked.canonical_id,
+          ${sql.identifier(security_findings.ignored_reason.name)} = ${SECURITY_FINDING_SUPERSEDED_REASON_PREFIX}::text || ranked.canonical_id,
           ${sql.identifier(security_findings.ignored_by.name)} = 'system',
           ${sql.identifier(security_findings.updated_at.name)} = now()
         FROM ranked

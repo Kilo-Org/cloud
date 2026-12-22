@@ -2,10 +2,17 @@ import type OpenAI from 'openai';
 import type { FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { escapeClosingTag } from '@/lib/bot/platforms/shared';
 
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
 type ChatCompletionResponse = OpenAI.Chat.Completions.ChatCompletion;
 type ToolCall = OpenAI.Chat.Completions.ChatCompletionMessageToolCall;
+
+const TOOL_OUTPUT_TAG = 'tool_output';
+
+function formatToolOutput(content: string): string {
+  return `<${TOOL_OUTPUT_TAG}>\n${escapeClosingTag(TOOL_OUTPUT_TAG, content)}\n</${TOOL_OUTPUT_TAG}>`;
+}
 
 export type BotToolResult = {
   content: string;
@@ -58,6 +65,7 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
   let errorMessage: string | undefined;
   const maxIterations = input.maxIterations ?? 5;
   let iteration = 0;
+  let toolsEnabled = true;
 
   while (finalResponse === null && iteration < maxIterations) {
     iteration++;
@@ -71,7 +79,7 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
 
     if (input.tools && input.tools.length > 0) {
       body.tools = input.tools;
-      body.tool_choice = 'auto';
+      body.tool_choice = toolsEnabled ? 'auto' : 'none';
     }
 
     const result = await sendProxiedChatCompletion<ChatCompletionResponse>({
@@ -111,7 +119,7 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
       message.tool_calls?.length || 0
     );
 
-    if (message.tool_calls && message.tool_calls.length > 0) {
+    if (message.tool_calls && message.tool_calls.length > 0 && toolsEnabled) {
       console.log(`${logPrefix} Tool calls detected:`, message.tool_calls.length);
 
       messages.push({
@@ -142,8 +150,9 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
           messages.push({
             role: 'tool',
             tool_call_id: toolCall.id,
-            content: toolResult.content,
+            content: formatToolOutput(toolResult.content),
           });
+          toolsEnabled = false;
           console.log(
             `${logPrefix} Added tool result to history, total messages:`,
             messages.length
@@ -155,12 +164,17 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
           messages.push({
             role: 'tool',
             tool_call_id: toolCall.id,
-            content: `Error executing tool: ${errMsg}`,
+            content: formatToolOutput(`Error executing tool: ${errMsg}`),
           });
+          toolsEnabled = false;
         }
       }
     } else {
-      console.log(`${logPrefix} No tool calls, setting final response`);
+      if (message.tool_calls && message.tool_calls.length > 0) {
+        console.log(`${logPrefix} Ignoring tool calls after tool output entered the conversation`);
+      } else {
+        console.log(`${logPrefix} No tool calls, setting final response`);
+      }
       finalResponse = message.content ?? 'Sorry, I could not generate a response.';
     }
   }

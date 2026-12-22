@@ -809,6 +809,32 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(mockRunBot).not.toHaveBeenCalled();
   });
 
+  it('starts at most one Cloud Agent session per Discord message', async () => {
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    const toolResults: Array<{ content: string; directResponse?: string }> = [];
+    mockRunBot.mockImplementationOnce(async input => {
+      toolResults.push(await input.toolExecutor(spawnToolCall(CONNECTED_REPOSITORY)));
+      toolResults.push(await input.toolExecutor(spawnToolCall(CONNECTED_REPOSITORY)));
+      return {
+        response: toolResults.map(result => result.content).join('\n'),
+        toolCallsMade: ['spawn_cloud_agent', 'spawn_cloud_agent'],
+      };
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(mockRunSessionToCompletion).toHaveBeenCalledTimes(1);
+    expect(mockGetGitHubTokenForUser).toHaveBeenCalledTimes(1);
+    expect(toolResults[0].content).toBe('The session finished.');
+    expect(toolResults[1].content).toContain('Only one Cloud Agent session');
+    expect(result.cloudAgentSessionId).toBe('cloud-session-1');
+  });
+
   it('does not load post-authorization context when auth fails', async () => {
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);

@@ -248,6 +248,20 @@ export async function beginControlRequest(
   if (socket === null) {
     return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
   }
+  if (frame.type === 'worktree.git' && owners.wrapper.attachment(socket)?.worktreeGit !== true) {
+    return {
+      error: controlRequestFailure(
+        'wrapper_upgrade_required',
+        'This sandbox must restart with an updated runtime before using Sync or Restack.',
+        false
+      ),
+    };
+  }
+  if (owners.pending.requests() >= MAX_PENDING_CONTROL_REQUESTS) {
+    return {
+      error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
+    };
+  }
   if (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) {
     const workspace = readWorkspaceSpecState(db);
     if (workspace?.contract === 'sandbox_v1') {
@@ -264,20 +278,6 @@ export async function beginControlRequest(
     return {
       error: controlRequestFailure(refusal, 'The workspace request is no longer current', true),
     };
-  if (frame.type === 'worktree.git' && owners.wrapper.attachment(socket)?.worktreeGit !== true) {
-    return {
-      error: controlRequestFailure(
-        'wrapper_upgrade_required',
-        'This sandbox must restart with an updated runtime before using Sync or Restack.',
-        false
-      ),
-    };
-  }
-  if (owners.pending.requests() >= MAX_PENDING_CONTROL_REQUESTS) {
-    return {
-      error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
-    };
-  }
   const promise = owners.pending.register(
     frame.requestId,
     socket,
@@ -300,24 +300,22 @@ export async function beginControlRequest(
  * path (before the serial queue) so a queued request that awaits its own result cannot deadlock
  * the queue.
  */
+export type ControlReplyResolution =
+  | { status: 'not_correlated' }
+  | { status: 'invalid_correlated' }
+  | { status: 'replied'; frame: CorrelatedResultFrame };
+
 export function resolveControlReply(
   pending: PendingRequests,
   ws: WebSocket,
-  message: string | ArrayBuffer
-): void {
-  let parsed: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsed = JSON.parse(text);
-  } catch {
-    return;
-  }
+  parsed: unknown
+): ControlReplyResolution {
   if (!isCorrelatedResultFrame(parsed)) {
-    return;
+    return { status: 'not_correlated' };
   }
   const result = controlPlaneWrapperFrameSchema.safeParse(parsed);
   if (!result.success || !isCorrelatedResultFrame(result.data)) {
-    return;
+    return { status: 'invalid_correlated' };
   }
   const frame = result.data;
   pending.reply(
@@ -325,6 +323,7 @@ export function resolveControlReply(
     frame.requestId,
     frame.ok ? { ok: true, result: frame.result } : { ok: false, error: frame.error }
   );
+  return { status: 'replied', frame };
 }
 
 /**

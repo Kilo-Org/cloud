@@ -264,6 +264,8 @@ import {
   finishWrapperHello,
   handleSandboxDataFrame,
   handleWrapperFrame,
+  isWrapperDataFrame,
+  parseWrapperMessage,
   type FrameOwners,
 } from './wrapper-frames.js';
 import {
@@ -2492,20 +2494,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.inLogContext(async () => {
       await this.initialized;
       if (this.owners.status.is(ws)) return;
+      const parsed = parseWrapperMessage(message);
       // Bulk data frames never enter the serial lifecycle queue: a long stdout or
       // file transfer must not delay a heartbeat, a grant renewal or a prepare.
       // The bound socket is resolved from the durable allocation and attachment,
       // not an in-memory field that a hibernation clears.
-      if (
-        this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
-        handleSandboxDataFrame(this.db, this.allOwners, ws, message)
-      )
-        return;
+      if (parsed.ok && isWrapperDataFrame(parsed.value)) {
+        if (this.owners.wrapper.bound(await this.owners.allocation.read()) === ws) {
+          handleSandboxDataFrame(this.db, this.allOwners, ws, parsed.value);
+          return;
+        }
+      }
       // Resolve an outstanding control request before the serial queue so the
       // queued request that awaits it cannot block its own reply.
-      resolveControlReply(this.owners.pending, ws, message);
+      const reply = parsed.ok
+        ? resolveControlReply(this.owners.pending, ws, parsed.value)
+        : ({ status: 'not_correlated' } as const);
+      if (reply.status === 'invalid_correlated') return;
+      const validatedFrame = reply.status === 'replied' ? reply.frame : undefined;
       const admission = await this.enqueue(() =>
-        handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, message)
+        handleWrapperFrame(
+          this.platform,
+          this.ctx.storage,
+          this.db,
+          this.allOwners,
+          ws,
+          parsed,
+          validatedFrame
+        )
       );
       if (!admission) return;
       try {

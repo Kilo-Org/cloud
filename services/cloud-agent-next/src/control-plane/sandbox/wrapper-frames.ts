@@ -97,6 +97,26 @@ function isLegacyWrapperFrame(value: unknown): boolean {
 
 const WRAPPER_BILLING_CHECK_MS = 30_000;
 
+const wrapperMessageDecoder = new TextDecoder();
+
+export type ParsedWrapperMessage = { ok: true; value: unknown } | { ok: false };
+
+/** Decodes and parses one wrapper socket message at most once. */
+export function parseWrapperMessage(message: string | ArrayBuffer): ParsedWrapperMessage {
+  try {
+    const text = typeof message === 'string' ? message : wrapperMessageDecoder.decode(message);
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Whether a parsed message is one of the bulk data frames that bypass the serial queue. */
+export function isWrapperDataFrame(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return value.type === 'sandbox.process.output' || value.type === 'sandbox.file.data';
+}
+
 type FrameDatabase = ReturnType<typeof drizzle>;
 
 /**
@@ -139,15 +159,8 @@ export function handleSandboxDataFrame(
   db: FrameDatabase,
   owners: Pick<FrameOwners, 'io' | 'processes'>,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  parsed: unknown
 ): boolean {
-  let parsed: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsed = JSON.parse(text);
-  } catch {
-    return false;
-  }
   if (!isRecord(parsed)) return false;
   const type = parsed.type;
   if (type !== 'sandbox.process.output' && type !== 'sandbox.file.data') return false;
@@ -177,7 +190,8 @@ export async function handleWrapperFrame(
   db: FrameDatabase,
   owners: FrameOwners,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  parsed: ParsedWrapperMessage,
+  validatedFrame?: ControlPlaneWrapperFrame
 ): Promise<ProviderHelloAdmission | void> {
   if (ws.readyState !== WebSocket.OPEN) return;
   const deadline = owners.wrapper.attachment(ws)?.helloDeadlineAt;
@@ -186,13 +200,8 @@ export async function handleWrapperFrame(
     await platform.reschedule();
     return;
   }
-  let parsedMessage: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsedMessage = JSON.parse(text);
-  } catch {
-    return;
-  }
+  if (!parsed.ok) return;
+  const parsedMessage = parsed.value;
   if (isLegacyWrapperFrame(parsedMessage)) {
     ws.close(1008, 'Unsupported protocol');
     return;
@@ -206,9 +215,14 @@ export async function handleWrapperFrame(
     ws.close(1008, 'Unsupported protocol');
     return;
   }
-  const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
-  if (!result.success) return;
-  const frame = result.data;
+  let frame: ControlPlaneWrapperFrame;
+  if (validatedFrame !== undefined) {
+    frame = validatedFrame;
+  } else {
+    const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
+    if (!result.success) return;
+    frame = result.data;
+  }
   const attachment = owners.wrapper.attachment(ws);
 
   if (frame.type === 'hello') {

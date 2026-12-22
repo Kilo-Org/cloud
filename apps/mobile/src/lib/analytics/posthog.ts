@@ -1,5 +1,6 @@
 import {
   type ANALYTICS_SURFACES,
+  analyticsCarveOutKeys,
   type AnalyticsEventMap,
   isProhibitedPropertyKey,
 } from '@kilocode/app-shared/analytics';
@@ -314,16 +315,18 @@ export function captureEvent(
   if (!allowsOptional() || currentGeneration() !== clientGeneration) {
     return;
   }
-  // Redaction is a no-op for the cataloged strict-object payloads (their keys
-  // are deny-list-safe by schema); it guards the `app_startup` payload and
-  // every uncataloged dynamic payload at runtime. Filtered inline because the
-  // SDK's capture signature rejects `undefined` property values, which
-  // `redactProhibitedProperties`' `Partial` result can carry.
+  // Redaction guards the `app_startup` payload and every uncataloged dynamic
+  // payload at runtime; a cataloged event keeps only the deny-list terms its
+  // own schema declares. Filtered inline because the SDK's capture signature
+  // rejects `undefined` property values, which `redactProhibitedProperties`'
+  // `Partial` result can carry.
   const safe =
     properties === undefined
       ? undefined
       : Object.fromEntries(
-          Object.entries(properties).filter(([key]) => !isProhibitedPropertyKey(key))
+          Object.entries(properties).filter(
+            ([key]) => !isProhibitedPropertyKey(key, analyticsCarveOutKeys(name))
+          )
         );
   if (__DEV__ && properties !== undefined && safe !== undefined) {
     // A silently dropped key is invisible in production, so name the drops in

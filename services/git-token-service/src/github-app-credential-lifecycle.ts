@@ -136,6 +136,8 @@ export class GitHubAppCredentialLifecycle {
     protected readonly ctx?: SecretsExecutionContext
   ) {}
 
+  protected invalidateRepoPushPermissionCache(_authorizationId: string): void {}
+
   protected getDatabase(): WorkerDb {
     if (!this.env.HYPERDRIVE) {
       throw new EncryptionConfigurationError('GitHub authorization database is not configured');
@@ -454,9 +456,11 @@ export class GitHubAppCredentialLifecycle {
       );
       if (typeof decision !== 'object') return decision;
       const refreshed = await this.requestAuthorizationRefresh(decision.inputs);
-      return await db.transaction(tx =>
+      const result = await db.transaction(tx =>
         this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
       );
+      if (result === 'refreshed') this.invalidateRepoPushPermissionCache(candidate.id);
+      return result;
     } finally {
       writer.wipe();
     }
@@ -786,6 +790,7 @@ export class GitHubAppCredentialLifecycle {
     db: WorkerTransaction,
     authorization: AuthorizationRow
   ): Promise<void> {
+    this.invalidateRepoPushPermissionCache(authorization.id);
     const [current] = await db
       .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
       .from(user_github_app_tokens)
@@ -822,6 +827,7 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     reason: string
   ): Promise<void> {
+    this.invalidateRepoPushPermissionCache(authorization.id);
     await db.transaction(async tx => {
       const [current] = await tx
         .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })

@@ -169,11 +169,20 @@ type RouterBinding = {
   readonly exportedName: string;
 };
 
+type HelperCallSite = {
+  readonly helperName: string;
+  readonly routerArgs: ReadonlyMap<number, string>;
+};
+
 type FileRouteInfo = {
   /** Exported symbol aliases (e.g. `export const internal = createInternalRoutes()` -> `routes`). */
   readonly aliases: ReadonlyMap<string, string>;
   /** Direct HTTP registrations grouped by receiver identifier (or `*` for raw fetch handlers). */
-  readonly byReceiver: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly byReceiver: Map<string, Set<string>>;
+  /** Routes registered inside `helper(router: Hono)` keyed by helperName -> paramIndex -> routes. */
+  readonly helperParamRoutes: ReadonlyMap<string, ReadonlyMap<number, ReadonlySet<string>>>;
+  /** Call sites passing a concrete Hono router to a helper function. */
+  readonly helperCalls: readonly HelperCallSite[];
   /** `.route(prefix, childSymbol)` mounts grouped by parent receiver identifier. */
   readonly mounts: readonly {
     readonly parentReceiver: string;
@@ -821,94 +830,125 @@ function isEndpointHandlerArgument(
   return false;
 }
 
-function collectLocalMiddlewareIdents(program: Program): Set<string> {
-  const middleware = new Set<string>();
-  for (const stmt of program.body) {
-    if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.params.length >= 2) {
-      const second = stmt.params[1];
-      const nextName = second?.type === 'Identifier' ? second.name : null;
-      if (
-        nextName &&
-        stmt.body &&
-        containsCallToIdent(stmt.body, nextName) &&
-        !containsReturnWithNonNextValue(stmt.body, nextName)
-      ) {
-        middleware.add(stmt.id.name);
-      }
-      continue;
-    }
-    const varDecl =
-      stmt.type === 'VariableDeclaration'
-        ? stmt
-        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
-          ? stmt.declaration
-          : null;
-    if (!varDecl) continue;
-    for (const decl of varDecl.declarations) {
-      if (decl.id.type !== 'Identifier' || !decl.init) continue;
-      const init = unwrapExpression(decl.init);
-      if (init.type === 'CallExpression' || isPureMiddlewareFunction(init)) {
-        middleware.add(decl.id.name);
-      }
-    }
-  }
-  return middleware;
-}
-
-function updateHonoRoutersFromStatements(
-  statements: readonly (Statement | Directive)[],
-  routers: Set<string>
-): void {
-  for (const stmt of statements) {
-    if (stmt.type === 'FunctionDeclaration' && stmt.id) {
-      routers.delete(stmt.id.name);
-      continue;
-    }
-    if (stmt.type === 'ClassDeclaration' && stmt.id) {
-      routers.delete(stmt.id.name);
-      continue;
-    }
-    const varDecl =
-      stmt.type === 'VariableDeclaration'
-        ? stmt
-        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
-          ? stmt.declaration
-          : null;
-    if (!varDecl) continue;
-    for (const decl of varDecl.declarations) {
-      const bound = new Set<string>();
-      collectBindingIdents(decl.id, bound);
-      for (const name of bound) routers.delete(name);
-      if (decl.id.type === 'Identifier' && decl.init && isNewHonoExpression(decl.init)) {
-        routers.add(decl.id.name);
-      }
-    }
-  }
-}
+type HonoParamBinding = {
+  readonly helperName: string;
+  readonly paramIndex: number;
+};
 
 type LexicalScope = {
   readonly shadowed: ReadonlySet<string>;
   readonly honoRouters: ReadonlySet<string>;
+  readonly honoParams: ReadonlyMap<string, HonoParamBinding>;
+  readonly middlewareIdents: ReadonlySet<string>;
 };
+
+function updateScopeFromVariableDeclarations(
+  declarations: readonly unknown[],
+  routers: Set<string>,
+  honoParams: Map<string, HonoParamBinding>,
+  middlewareIdents: Set<string>,
+  shadowed?: Set<string>
+): void {
+  for (const decl of declarations) {
+    if (!isAstObject(decl) || !isAstObject(decl.id)) continue;
+    const bound = new Set<string>();
+    collectBindingIdents(decl.id as unknown as BindingPattern, bound);
+    for (const name of bound) {
+      shadowed?.add(name);
+      routers.delete(name);
+      honoParams.delete(name);
+      middlewareIdents.delete(name);
+    }
+    if (
+      decl.id.type === 'Identifier' &&
+      typeof decl.id.name === 'string' &&
+      isAstObject(decl.init)
+    ) {
+      const init = unwrapExpression(decl.init as unknown as Expression);
+      if (isNewHonoExpression(init)) {
+        routers.add(decl.id.name);
+      } else if (init.type === 'CallExpression' || isPureMiddlewareFunction(init)) {
+        middlewareIdents.add(decl.id.name);
+      }
+    }
+  }
+}
+
+function updateScopeFromStatements(
+  statements: readonly (Statement | Directive)[],
+  routers: Set<string>,
+  honoParams: Map<string, HonoParamBinding>,
+  middlewareIdents: Set<string>
+): void {
+  for (const stmt of statements) {
+    if (stmt.type === 'FunctionDeclaration' && stmt.id) {
+      routers.delete(stmt.id.name);
+      honoParams.delete(stmt.id.name);
+      middlewareIdents.delete(stmt.id.name);
+      if (stmt.params.length >= 2) {
+        const second = stmt.params[1];
+        const nextName = second?.type === 'Identifier' ? second.name : null;
+        if (
+          nextName &&
+          stmt.body &&
+          containsCallToIdent(stmt.body, nextName) &&
+          !containsReturnWithNonNextValue(stmt.body, nextName)
+        ) {
+          middlewareIdents.add(stmt.id.name);
+        }
+      }
+      continue;
+    }
+    if (stmt.type === 'ClassDeclaration' && stmt.id) {
+      routers.delete(stmt.id.name);
+      honoParams.delete(stmt.id.name);
+      middlewareIdents.delete(stmt.id.name);
+      continue;
+    }
+    const varDecl =
+      stmt.type === 'VariableDeclaration'
+        ? stmt
+        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+          ? stmt.declaration
+          : null;
+    if (!varDecl) continue;
+    updateScopeFromVariableDeclarations(
+      varDecl.declarations,
+      routers,
+      honoParams,
+      middlewareIdents
+    );
+  }
+}
 
 function walkAstWithLexicalScope(
   node: unknown,
   scope: LexicalScope,
-  onNode: (node: Record<string, unknown> & { type: string }, scope: LexicalScope) => void
+  onNode: (node: Record<string, unknown> & { type: string }, scope: LexicalScope) => void,
+  enclosingDeclaratorName?: string
 ): void {
   if (!isAstObject(node)) return;
   let nextScope = scope;
   if (node.type === 'Program' && Array.isArray(node.body)) {
     const routers = new Set<string>(scope.honoRouters);
-    updateHonoRoutersFromStatements(node.body as readonly (Statement | Directive)[], routers);
-    nextScope = { shadowed: scope.shadowed, honoRouters: routers };
+    const honoParams = new Map<string, HonoParamBinding>(scope.honoParams);
+    const middlewareIdents = new Set<string>(scope.middlewareIdents);
+    updateScopeFromStatements(
+      node.body as readonly (Statement | Directive)[],
+      routers,
+      honoParams,
+      middlewareIdents
+    );
+    nextScope = { shadowed: scope.shadowed, honoRouters: routers, honoParams, middlewareIdents };
   } else if (node.type === 'BlockStatement' && Array.isArray(node.body)) {
     const stmts = node.body as readonly (Statement | Directive)[];
     const shadowed = new Set<string>(scope.shadowed);
     collectBlockDeclaredIdents(stmts, shadowed);
     const routers = new Set<string>(scope.honoRouters);
-    updateHonoRoutersFromStatements(stmts, routers);
-    nextScope = { shadowed, honoRouters: routers };
+    const honoParams = new Map<string, HonoParamBinding>(scope.honoParams);
+    const middlewareIdents = new Set<string>(scope.middlewareIdents);
+    updateScopeFromStatements(stmts, routers, honoParams, middlewareIdents);
+    nextScope = { shadowed, honoRouters: routers, honoParams, middlewareIdents };
   } else if (
     (node.type === 'FunctionDeclaration' ||
       node.type === 'FunctionExpression' ||
@@ -917,33 +957,47 @@ function walkAstWithLexicalScope(
   ) {
     const shadowed = new Set<string>(scope.shadowed);
     const routers = new Set<string>(scope.honoRouters);
-    for (const param of node.params) {
+    const honoParams = new Map<string, HonoParamBinding>(scope.honoParams);
+    const middlewareIdents = new Set<string>(scope.middlewareIdents);
+    const fnName =
+      isAstObject(node.id) && node.id.type === 'Identifier' && typeof node.id.name === 'string'
+        ? node.id.name
+        : enclosingDeclaratorName;
+    for (let idx = 0; idx < node.params.length; idx++) {
+      const param = node.params[idx];
       const paramNames = new Set<string>();
       collectBindingIdents(param as BindingPattern | BindingRestElement, paramNames);
       for (const name of paramNames) {
         shadowed.add(name);
         routers.delete(name);
+        honoParams.delete(name);
+        middlewareIdents.delete(name);
       }
       if (
+        fnName &&
         isAstObject(param) &&
         param.type === 'Identifier' &&
         typeof param.name === 'string' &&
         param.typeAnnotation === 'Hono'
       ) {
-        routers.add(param.name);
+        honoParams.set(param.name, { helperName: fnName, paramIndex: idx });
       }
     }
-    nextScope = { shadowed, honoRouters: routers };
+    nextScope = { shadowed, honoRouters: routers, honoParams, middlewareIdents };
   } else if (node.type === 'CatchClause' && isAstObject(node.param)) {
     const shadowed = new Set<string>(scope.shadowed);
     const routers = new Set<string>(scope.honoRouters);
+    const honoParams = new Map<string, HonoParamBinding>(scope.honoParams);
+    const middlewareIdents = new Set<string>(scope.middlewareIdents);
     const bound = new Set<string>();
     collectBindingIdents(node.param as unknown as BindingPattern, bound);
     for (const name of bound) {
       shadowed.add(name);
       routers.delete(name);
+      honoParams.delete(name);
+      middlewareIdents.delete(name);
     }
-    nextScope = { shadowed, honoRouters: routers };
+    nextScope = { shadowed, honoRouters: routers, honoParams, middlewareIdents };
   } else if (
     (node.type === 'ForStatement' ||
       node.type === 'ForInStatement' ||
@@ -954,30 +1008,38 @@ function walkAstWithLexicalScope(
     if (initNode.type === 'VariableDeclaration' && Array.isArray(initNode.declarations)) {
       const shadowed = new Set<string>(scope.shadowed);
       const routers = new Set<string>(scope.honoRouters);
-      for (const decl of initNode.declarations) {
-        if (isAstObject(decl) && isAstObject(decl.id)) {
-          const bound = new Set<string>();
-          collectBindingIdents(decl.id as unknown as BindingPattern, bound);
-          for (const name of bound) {
-            shadowed.add(name);
-            routers.delete(name);
-          }
-        }
-      }
-      nextScope = { shadowed, honoRouters: routers };
+      const honoParams = new Map<string, HonoParamBinding>(scope.honoParams);
+      const middlewareIdents = new Set<string>(scope.middlewareIdents);
+      updateScopeFromVariableDeclarations(
+        initNode.declarations,
+        routers,
+        honoParams,
+        middlewareIdents,
+        shadowed
+      );
+      nextScope = { shadowed, honoRouters: routers, honoParams, middlewareIdents };
     }
   }
 
   onNode(node, nextScope);
 
+  const declaratorName =
+    node.type === 'VariableDeclarator' &&
+    isAstObject(node.id) &&
+    node.id.type === 'Identifier' &&
+    typeof node.id.name === 'string'
+      ? node.id.name
+      : undefined;
+
   for (const [key, value] of Object.entries(node)) {
     if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
       continue;
     }
+    const childDeclaratorName = key === 'init' ? declaratorName : undefined;
     if (Array.isArray(value)) {
       for (const item of value) walkAstWithLexicalScope(item, nextScope, onNode);
     } else if (isAstObject(value)) {
-      walkAstWithLexicalScope(value, nextScope, onNode);
+      walkAstWithLexicalScope(value, nextScope, onNode, childDeclaratorName);
     }
   }
 }
@@ -986,80 +1048,142 @@ function extractAstHonoRoutes(
   program: Program,
   scopedConstants: ObjectLiteralConstants,
   byReceiver: Map<string, Set<string>>
-): void {
-  const localMiddlewareIdents = collectLocalMiddlewareIdents(program);
-  walkAstWithLexicalScope(
-    program,
-    { shadowed: new Set(), honoRouters: new Set() },
-    (node, scope) => {
+): {
+  helperParamRoutes: Map<string, Map<number, Set<string>>>;
+  helperCalls: HelperCallSite[];
+} {
+  // Routes registered inside `function helper(router: Hono)` keyed by helperName -> paramIndex -> routes.
+  const helperParamRoutes = new Map<string, Map<number, Set<string>>>();
+  const helperCalls: HelperCallSite[] = [];
+
+  const recordHelperParamRoute = (binding: HonoParamBinding, route: string) => {
+    let byIndex = helperParamRoutes.get(binding.helperName);
+    if (!byIndex) {
+      byIndex = new Map<number, Set<string>>();
+      helperParamRoutes.set(binding.helperName, byIndex);
+    }
+    let set = byIndex.get(binding.paramIndex);
+    if (!set) {
+      set = new Set<string>();
+      byIndex.set(binding.paramIndex, set);
+    }
+    set.add(route);
+  };
+
+  const emptyScope: LexicalScope = {
+    shadowed: new Set(),
+    honoRouters: new Set(),
+    honoParams: new Map(),
+    middlewareIdents: new Set(),
+  };
+
+  walkAstWithLexicalScope(program, emptyScope, (node, scope) => {
+    if (
+      node.type !== 'CallExpression' ||
+      !isAstObject(node.callee) ||
+      !Array.isArray(node.arguments)
+    ) {
+      return;
+    }
+    const args = node.arguments as unknown as readonly Argument[];
+
+    // Record `helper(routerArg, ...)` call sites so Hono-typed helper parameter routes bind to the caller's router.
+    if (node.callee.type === 'Identifier' && typeof node.callee.name === 'string') {
+      const routerArgs = new Map<number, string>();
+      for (let idx = 0; idx < args.length; idx++) {
+        const arg = args[idx];
+        if (!arg || arg.type === 'SpreadElement') continue;
+        const unwrapped = unwrapExpression(arg);
+        if (unwrapped.type === 'Identifier' && scope.honoRouters.has(unwrapped.name)) {
+          routerArgs.set(idx, unwrapped.name);
+        }
+      }
+      if (routerArgs.size > 0) {
+        helperCalls.push({ helperName: node.callee.name, routerArgs });
+      }
+      return;
+    }
+
+    if (
+      node.callee.type !== 'MemberExpression' ||
+      node.callee.computed === true ||
+      !isAstObject(node.callee.object) ||
+      !isAstObject(node.callee.property) ||
+      node.callee.property.type !== 'Identifier' ||
+      typeof node.callee.property.name !== 'string'
+    ) {
+      return;
+    }
+    const receiverExpr = unwrapExpression(node.callee.object as unknown as Expression);
+    const methodName = node.callee.property.name;
+    if (receiverExpr.type !== 'Identifier') return;
+
+    const isDirectRouter = scope.honoRouters.has(receiverExpr.name);
+    const paramBinding = isDirectRouter ? undefined : scope.honoParams.get(receiverExpr.name);
+    if (!isDirectRouter && !paramBinding) return;
+
+    const record = (route: string) => {
+      if (isDirectRouter) addReceiverRoute(byReceiver, receiverExpr.name, route);
+      else if (paramBinding) recordHelperParamRoute(paramBinding, route);
+    };
+
+    if (methodName === 'on' && args.length >= 3) {
+      const methodsArg = args[0];
+      const pathArg = args[1];
+      const finalHandlerArg = args[args.length - 1];
       if (
-        node.type !== 'CallExpression' ||
-        !isAstObject(node.callee) ||
-        !Array.isArray(node.arguments)
+        methodsArg &&
+        methodsArg.type !== 'SpreadElement' &&
+        pathArg &&
+        pathArg.type !== 'SpreadElement' &&
+        finalHandlerArg &&
+        isEndpointHandlerArgument(finalHandlerArg, scope.middlewareIdents)
       ) {
-        return;
-      }
-      if (
-        node.callee.type !== 'MemberExpression' ||
-        node.callee.computed === true ||
-        !isAstObject(node.callee.object) ||
-        !isAstObject(node.callee.property) ||
-        node.callee.property.type !== 'Identifier' ||
-        typeof node.callee.property.name !== 'string'
-      ) {
-        return;
-      }
-      const receiverExpr = unwrapExpression(node.callee.object as unknown as Expression);
-      const methodName = node.callee.property.name;
-      if (receiverExpr.type !== 'Identifier' || !scope.honoRouters.has(receiverExpr.name)) {
-        return;
-      }
-      const receiver = receiverExpr.name;
-      const args = node.arguments as unknown as readonly Argument[];
-      if (methodName === 'on' && args.length >= 3) {
-        const methodsArg = args[0];
-        const pathArg = args[1];
-        const finalHandlerArg = args[args.length - 1];
-        if (
-          methodsArg &&
-          methodsArg.type !== 'SpreadElement' &&
-          pathArg &&
-          pathArg.type !== 'SpreadElement' &&
-          finalHandlerArg &&
-          isEndpointHandlerArgument(finalHandlerArg, localMiddlewareIdents)
-        ) {
-          const methods = resolveAstMethodsExpression(methodsArg, scopedConstants, scope.shadowed);
-          const resolvedPath = resolveAstPathExpression(
-            pathArg,
-            scopedConstants.strings,
-            scope.shadowed
-          );
-          if (methods.length > 0 && resolvedPath && resolvedPath.startsWith('/')) {
-            for (const method of methods) {
-              addReceiverRoute(byReceiver, receiver, `${method} ${resolvedPath}`);
-            }
+        const methods = resolveAstMethodsExpression(methodsArg, scopedConstants, scope.shadowed);
+        const resolvedPath = resolveAstPathExpression(
+          pathArg,
+          scopedConstants.strings,
+          scope.shadowed
+        );
+        if (methods.length > 0 && resolvedPath && resolvedPath.startsWith('/')) {
+          for (const method of methods) {
+            record(`${method} ${resolvedPath}`);
           }
         }
-      } else if (Object.hasOwn(HONO_DIRECT_METHODS, methodName) && args.length >= 2) {
-        const pathArg = args[0];
-        const finalArg = args[args.length - 1];
-        const isPureMiddleware =
-          finalArg !== undefined &&
-          finalArg.type !== 'SpreadElement' &&
-          isPureMiddlewareFunction(unwrapExpression(finalArg));
-        if (pathArg && pathArg.type !== 'SpreadElement' && !isPureMiddleware) {
-          const resolvedPath = resolveAstPathExpression(
-            pathArg,
-            scopedConstants.strings,
-            scope.shadowed
-          );
-          if (resolvedPath && resolvedPath.startsWith('/')) {
-            addReceiverRoute(byReceiver, receiver, `${methodName.toUpperCase()} ${resolvedPath}`);
-          }
+      }
+    } else if (Object.hasOwn(HONO_DIRECT_METHODS, methodName) && args.length >= 2) {
+      const pathArg = args[0];
+      const finalArg = args[args.length - 1];
+      const isPureMiddleware =
+        finalArg !== undefined &&
+        finalArg.type !== 'SpreadElement' &&
+        isPureMiddlewareFunction(unwrapExpression(finalArg));
+      if (pathArg && pathArg.type !== 'SpreadElement' && !isPureMiddleware) {
+        const resolvedPath = resolveAstPathExpression(
+          pathArg,
+          scopedConstants.strings,
+          scope.shadowed
+        );
+        if (resolvedPath && resolvedPath.startsWith('/')) {
+          record(`${methodName.toUpperCase()} ${resolvedPath}`);
         }
       }
     }
-  );
+  });
+
+  // Bind same-file helper parameter routes to the concrete Hono routers passed at live call sites.
+  for (const call of helperCalls) {
+    const byIndex = helperParamRoutes.get(call.helperName);
+    if (!byIndex) continue;
+    for (const [idx, routerName] of call.routerArgs.entries()) {
+      const routes = byIndex.get(idx);
+      if (!routes) continue;
+      for (const route of routes) {
+        addReceiverRoute(byReceiver, routerName, route);
+      }
+    }
+  }
+  return { helperParamRoutes, helperCalls };
 }
 
 function resolveTemplatePath(
@@ -1148,8 +1272,12 @@ function extractFileRouteInfo(
     }
   }
 
+  let helperParamRoutes: ReadonlyMap<string, ReadonlyMap<number, ReadonlySet<string>>> = new Map();
+  let helperCalls: readonly HelperCallSite[] = [];
   if (program) {
-    extractAstHonoRoutes(program, scopedConstants, byReceiver);
+    const astResult = extractAstHonoRoutes(program, scopedConstants, byReceiver);
+    helperParamRoutes = astResult.helperParamRoutes;
+    helperCalls = astResult.helperCalls;
   }
 
   for (const match of code.matchAll(
@@ -1208,7 +1336,7 @@ function extractFileRouteInfo(
     }
   }
 
-  return { aliases, byReceiver, mounts };
+  return { aliases, byReceiver, helperParamRoutes, helperCalls, mounts };
 }
 
 function followBarrelReexport(
@@ -1371,6 +1499,28 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
       fullPath,
       extractFileRouteInfo(stripped, scopedConstants, fileAstMap.get(fullPath))
     );
+  }
+
+  // Bind cross-file `register*Routes(router)` calls to the concrete router passed at each call site.
+  for (const [filePath, info] of fileInfoMap.entries()) {
+    const imports = fileImportsMap.get(filePath);
+    if (!imports) continue;
+    for (const call of info.helperCalls) {
+      const imported = imports.get(call.helperName);
+      if (!imported) continue;
+      const resolved = followBarrelReexport(imported.filePath, imported.exportedName, fileCodeMap);
+      const targetByIndex = fileInfoMap
+        .get(resolved.filePath)
+        ?.helperParamRoutes.get(resolved.exportedName);
+      if (!targetByIndex) continue;
+      for (const [idx, routerName] of call.routerArgs.entries()) {
+        const routes = targetByIndex.get(idx);
+        if (!routes) continue;
+        for (const route of routes) {
+          addReceiverRoute(info.byReceiver, routerName, route);
+        }
+      }
+    }
   }
 
   const canonicalReceiverOf = (filePath: string, symbolName: string): string => {
@@ -1734,11 +1884,27 @@ describe('tRPC parity manifest', () => {
     `);
     expect(protoRoutes.size).toBe(0);
 
-    // 1c. Hono-typed function parameters are recognized, while shadowed non-Hono locals/params are rejected.
+    // 1c. Hono-typed helper parameters bind only to call-site routers (uncalled helpers add nothing),
+    // shadowed non-Hono locals/params are rejected, factory-scoped middleware idents are excluded,
+    // and for-loop `new Hono()` declarators are preserved.
     const scopedRouterRoutes = parseRoutes(`
       const app = new Hono();
-      function registerHelper(router: Hono<Env>) {
-        router.on('POST', '/api/from-param', c => c.json({ ok: true }));
+      const child = new Hono();
+      function registerCalled(router: Hono<Env>) {
+        router.on('POST', '/from-called-helper', c => c.json({ ok: true }));
+      }
+      function registerUncalled(deadRouter: Hono<Env>) {
+        deadRouter.on('POST', '/from-uncalled-helper', c => c.json({ ok: true }));
+      }
+      function factoryWithLocalMiddleware() {
+        const localRouter = new Hono();
+        const passthrough = async (c: Context, next: Next) => { await next(); };
+        localRouter.on('POST', '/local-mw', passthrough);
+        localRouter.on('GET', '/local-live', c => c.text('ok'));
+        return localRouter;
+      }
+      for (const loopRouter = new Hono(); false; ) {
+        loopRouter.on('GET', '/from-loop', c => c.text('ok'));
       }
       function shadowedParam(app: StorageClient) {
         app.on('DELETE', '/api/shadowed-param', c => c.text('no'));
@@ -1747,9 +1913,14 @@ describe('tRPC parity manifest', () => {
         const app = createStorageClient();
         app.on('DELETE', '/api/shadowed-local', c => c.text('no'));
       }
+      registerCalled(child);
       app.on('GET', '/api/top-level', c => c.json({ ok: true }));
     `);
-    expect([...(scopedRouterRoutes.get('router') ?? [])]).toEqual(['POST /api/from-param']);
+    expect(scopedRouterRoutes.get('deadRouter')).toBeUndefined();
+    expect(scopedRouterRoutes.get('router')).toBeUndefined();
+    expect([...(scopedRouterRoutes.get('child') ?? [])]).toEqual(['POST /from-called-helper']);
+    expect([...(scopedRouterRoutes.get('localRouter') ?? [])]).toEqual(['GET /local-live']);
+    expect([...(scopedRouterRoutes.get('loopRouter') ?? [])]).toEqual(['GET /from-loop']);
     expect([...(scopedRouterRoutes.get('app') ?? [])]).toEqual(['GET /api/top-level']);
 
     // 2. Non-Hono receivers (`txn.put(KEYS.stack, next)`) and non-leading-slash paths are excluded.

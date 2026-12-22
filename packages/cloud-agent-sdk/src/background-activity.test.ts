@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import {
   createBackgroundActivityReader,
   selectBackgroundActivity,
@@ -6,7 +9,10 @@ import {
   serializeBackgroundActivityReads,
   type BackgroundActivityState,
 } from './background-activity';
-import type { BackgroundActivityInventory } from '@kilocode/session-ingest-contracts';
+import type {
+  BackgroundActivityInventory,
+  BackgroundJob,
+} from '@kilocode/session-ingest-contracts';
 import { cloudAgentId } from './test-helpers';
 
 const inventory: BackgroundActivityInventory = {
@@ -98,6 +104,279 @@ test('the compact summary pluralizes counts and names unknown status', () => {
   );
   expect(backgroundActivitySummary({ status: 'loading' })).toBe('Checking status');
   expect(backgroundActivitySummary({ status: 'unavailable' })).toBe('Status unavailable');
+});
+
+test('computes session ancestry once instead of walking per job and wait', () => {
+  let parentReads = 0;
+  const depth = 120;
+  const sessions = Array.from({ length: depth }, (_, index) => {
+    const id = `ses_${index}`;
+    if (index === 0) return { id };
+    const session: { id: string; title: string; parentID?: string } = {
+      id,
+      title: `Agent ${index}`,
+    };
+    Object.defineProperty(session, 'parentID', {
+      enumerable: true,
+      get() {
+        parentReads++;
+        return `ses_${index - 1}`;
+      },
+    });
+    return session;
+  });
+  const jobs: BackgroundJob[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `job_${index}`,
+    kind: 'subagent',
+    sessionID: 'ses_119',
+    childSessionID: 'ses_1',
+    agent: 'explore',
+    description: 'Inspect',
+    status: 'running',
+    time: { started: 1 },
+  }));
+  const value: BackgroundActivityInventory = {
+    sessionID: 'ses_0',
+    sessions,
+    jobs,
+    waits: Array.from({ length: 20 }, () => ({ sessionID: 'ses_119', kind: 'question' as const })),
+  };
+  const items = selectBackgroundActivity(value);
+  expect(items).toHaveLength(20);
+  expect(items.every(item => item.waiting)).toBe(true);
+  expect(parentReads).toBeLessThanOrEqual(depth);
+});
+
+test('handles session cycles, missing parents, and an omitted root session', () => {
+  const job = (id: string, sessionID: string): BackgroundJob => ({
+    id,
+    kind: 'shell',
+    sessionID,
+    shellID: `sh_${id}`,
+    command: 'sleep 1',
+    status: 'running',
+    time: { started: 1 },
+  });
+  const cyclic: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [
+      { id: 'ses_root' },
+      { id: 'ses_a', parentID: 'ses_b', title: 'A' },
+      { id: 'ses_b', parentID: 'ses_a', title: 'B' },
+      { id: 'ses_leaf', parentID: 'ses_a', title: 'Leaf' },
+      { id: 'ses_orphan', parentID: 'ses_missing', title: 'Orphan' },
+    ],
+    jobs: [job('job_leaf', 'ses_leaf'), job('job_cycle', 'ses_b'), job('job_orphan', 'ses_orphan')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(cyclic)).toEqual([]);
+  const omittedRoot: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [{ id: 'ses_child', parentID: 'ses_root', title: 'Child' }],
+    jobs: [job('job_child', 'ses_child')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(omittedRoot)).toEqual([
+    expect.objectContaining({
+      id: 'job_child',
+      descendant: true,
+      parentLabel: 'Child',
+      waiting: false,
+    }),
+  ]);
+});
+
+test('selects descendants of a cyclic session and matches waits inside the cycle', () => {
+  let parentReads = 0;
+  const session = (id: string, parentID: string, title: string) => {
+    const value: { id: string; title: string; parentID?: string } = { id, title };
+    Object.defineProperty(value, 'parentID', {
+      enumerable: true,
+      get() {
+        parentReads++;
+        return parentID;
+      },
+    });
+    return value;
+  };
+  const value: BackgroundActivityInventory = {
+    sessionID: 'ses_a',
+    sessions: [
+      session('ses_a', 'ses_b', 'Cycle A'),
+      session('ses_b', 'ses_a', 'Cycle B'),
+      session('ses_leaf', 'ses_b', 'Leaf'),
+      session('ses_deep', 'ses_leaf', 'Deep'),
+    ],
+    jobs: [
+      {
+        id: 'job_subagent',
+        kind: 'subagent',
+        sessionID: 'ses_a',
+        childSessionID: 'ses_b',
+        agent: 'explore',
+        description: 'Inspect',
+        status: 'running',
+        time: { started: 1 },
+      },
+      ...Array.from({ length: 5 }, (_, index): BackgroundJob => ({
+        id: `job_deep_${index}`,
+        kind: 'shell',
+        sessionID: 'ses_deep',
+        shellID: `sh_deep_${index}`,
+        command: 'sleep 1',
+        status: 'running',
+        time: { started: 1 },
+      })),
+      {
+        id: 'job_outside',
+        kind: 'shell',
+        sessionID: 'ses_outside',
+        shellID: 'sh_outside',
+        command: 'sleep 1',
+        status: 'running',
+        time: { started: 1 },
+      },
+    ],
+    waits: [{ sessionID: 'ses_a', kind: 'question' }],
+  };
+  const items = selectBackgroundActivity(value);
+  expect(items).toHaveLength(6);
+  expect(items.some(item => item.id === 'job_outside')).toBe(false);
+  expect(items[0]).toMatchObject({
+    id: 'job_subagent',
+    waiting: true,
+    descendant: false,
+  });
+  expect(items.slice(1).every(item => item.descendant && item.parentLabel === 'Deep')).toBe(true);
+  expect(items.slice(1).every(item => !item.waiting)).toBe(true);
+  expect(parentReads).toBe(4);
+});
+
+test('includes a job on an omitted root session and rejects an empty ancestor', () => {
+  const job = (id: string, sessionID: string): BackgroundJob => ({
+    id,
+    kind: 'shell',
+    sessionID,
+    shellID: `sh_${id}`,
+    command: 'sleep 1',
+    status: 'running',
+    time: { started: 1 },
+  });
+  const absentRoot: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [],
+    jobs: [job('job_root', 'ses_root')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(absentRoot)).toEqual([
+    expect.objectContaining({
+      id: 'job_root',
+      descendant: false,
+      waiting: false,
+    }),
+  ]);
+  const emptyRoot: BackgroundActivityInventory = {
+    sessionID: '',
+    sessions: [],
+    jobs: [job('job_empty', '')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(emptyRoot)).toEqual([]);
+  const emptySessionJob: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [{ id: 'ses_root' }, { id: '', parentID: 'ses_root' }],
+    jobs: [job('job_empty_id', '')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(emptySessionJob)).toEqual([]);
+});
+
+test('matches shell waits at their session and labels untitled descendants', () => {
+  const shell = (id: string, sessionID: string): BackgroundJob => ({
+    id,
+    kind: 'shell',
+    sessionID,
+    shellID: `sh_${id}`,
+    command: 'sleep 1',
+    status: 'running',
+    time: { started: 1 },
+  });
+  const value: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [{ id: 'ses_root' }, { id: 'ses_child', parentID: 'ses_root' }],
+    jobs: [shell('job_root', 'ses_root'), shell('job_child', 'ses_child')],
+    waits: [{ sessionID: 'ses_child', kind: 'question' }],
+  };
+  const items = selectBackgroundActivity(value);
+  expect(items).toEqual([
+    expect.objectContaining({
+      id: 'job_root',
+      waiting: false,
+      descendant: false,
+    }),
+    expect.objectContaining({
+      id: 'job_child',
+      waiting: true,
+      descendant: true,
+      parentLabel: 'Descendant agent',
+    }),
+  ]);
+  expect(backgroundActivityLabel({ status: 'current', inventory: value })).toBe(
+    'Background · 1 shell running · 1 needs input'
+  );
+  expect(backgroundActivitySummary({ status: 'current', inventory: value })).toBe(
+    '1 shell · 1 needs input'
+  );
+});
+
+test('label and summary reuse supplied items without reading the inventory again', () => {
+  let parentReads = 0;
+  const child: { id: string; title: string; parentID?: string } = {
+    id: 'ses_child',
+    title: 'Explore',
+  };
+  Object.defineProperty(child, 'parentID', {
+    enumerable: true,
+    get() {
+      parentReads++;
+      return 'ses_root';
+    },
+  });
+  const value: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [{ id: 'ses_root' }, child],
+    jobs: [
+      {
+        id: 'job_agent',
+        kind: 'subagent',
+        sessionID: 'ses_root',
+        childSessionID: 'ses_child',
+        agent: 'explore',
+        description: 'Inspect',
+        status: 'running',
+        time: { started: 1 },
+      },
+      {
+        id: 'job_shell',
+        kind: 'shell',
+        sessionID: 'ses_child',
+        shellID: 'sh_child',
+        command: 'sleep 1',
+        status: 'running',
+        time: { started: 1 },
+      },
+    ],
+    waits: [],
+  };
+  const items = selectBackgroundActivity(value);
+  expect(parentReads).toBe(1);
+  expect(backgroundActivityLabel({ status: 'current', inventory: value }, items)).toBe(
+    'Background · 1 agent running · 1 shell running'
+  );
+  expect(backgroundActivitySummary({ status: 'current', inventory: value }, items)).toBe(
+    '1 agent · 1 shell'
+  );
+  expect(parentReads).toBe(1);
 });
 
 test('switching back waits for the old request, then makes a fresh read instead of reusing its inventory', async () => {
@@ -269,5 +548,42 @@ describe('authoritative reader', () => {
     expect(publish).toHaveBeenLastCalledWith({ status: 'unavailable' });
     expect(publish.mock.calls.some(([state]) => state.status === 'current')).toBe(false);
     reader.stop();
+  });
+});
+
+test('typechecks cleanly under strict downstream consumer compiler options', () => {
+  const requireFromHere = createRequire(__filename);
+  const tsc = resolve(dirname(requireFromHere.resolve('typescript/package.json')), 'bin/tsc');
+  const entry = resolve(__dirname, 'background-activity.ts');
+  const result = spawnSync(
+    process.execPath,
+    [
+      tsc,
+      '--ignoreConfig',
+      '--noEmit',
+      '--strict',
+      '--noUncheckedIndexedAccess',
+      '--exactOptionalPropertyTypes',
+      '--noFallthroughCasesInSwitch',
+      '--noImplicitOverride',
+      '--noImplicitReturns',
+      '--noPropertyAccessFromIndexSignature',
+      '--noUnusedLocals',
+      '--noUnusedParameters',
+      '--useUnknownInCatchVariables',
+      '--module',
+      'ESNext',
+      '--moduleResolution',
+      'Bundler',
+      '--target',
+      'ESNext',
+      '--skipLibCheck',
+      entry,
+    ],
+    { encoding: 'utf8' }
+  );
+  expect({ status: result.status, output: `${result.stdout}${result.stderr}`.trim() }).toEqual({
+    status: 0,
+    output: '',
   });
 });

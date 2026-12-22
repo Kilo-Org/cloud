@@ -814,16 +814,25 @@ export const createStepTokenStore = ({
 /** Replaces a sensitive field's value wherever it leaked into tool text. */
 export const MASKED_VALUE = '[masked]';
 
-export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values
-    .toSorted((left, right) => right.length - left.length)
-    .reduce((masked, value) => {
-      if (value === '') {
-        return masked;
-      }
+const escapeRegExp = (value: string): string =>
+  value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
-      return masked.split(value).join(MASKED_VALUE);
-    }, text);
+export const maskSensitiveValues = (text: string, values: readonly string[]): string => {
+  const sortedValues = values
+    .filter(value => value !== '')
+    .toSorted((left, right) => right.length - left.length);
+
+  if (sortedValues.length === 0 || text === '') {
+    return text;
+  }
+
+  const pattern = new RegExp(sortedValues.map(value => escapeRegExp(value)).join('|'), 'g');
+
+  return text
+    .split(MASKED_VALUE)
+    .map(segment => segment.replace(pattern, MASKED_VALUE))
+    .join(MASKED_VALUE);
+};
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

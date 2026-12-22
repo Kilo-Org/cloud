@@ -1427,10 +1427,11 @@ const browserToolScreenshotArgsSchema = z.object({
   target: z.string().optional(),
   type: z.enum(['jpeg', 'png', 'webp']).optional(),
 });
+const MAX_SCRIPTING_SNAPSHOT_DEPTH = 10_000;
 const scriptingSnapshotLineSchema = z.object({
   attributes: z.string().optional(),
   box: z.string().optional(),
-  depth: z.number(),
+  depth: z.number().int().nonnegative().max(MAX_SCRIPTING_SNAPSHOT_DEPTH),
   name: z.string(),
   ref: z.string().optional(),
   role: z.string(),
@@ -1440,7 +1441,7 @@ const browserToolSnapshotResultSchema = z.object({
   frames: z
     .array(
       z.object({
-        depth: z.number(),
+        depth: z.number().int().nonnegative().max(MAX_SCRIPTING_SNAPSHOT_DEPTH),
         line: z.number(),
         owner: z.number(),
         ref: z.string().optional(),
@@ -3007,11 +3008,35 @@ export const createBrowserToolSession = ({
     return entries.filter(entry => shown.has(entry.ref));
   };
 
+  const maskRenderedScriptingLine = (
+    line: BrowserAriaSnapshotLine,
+    sensitiveValues: readonly string[]
+  ): BrowserAriaSnapshotLine => {
+    if (sensitiveValues.length === 0) {
+      return line;
+    }
+
+    const name = line.textLeaf === true ? line.name : line.name.replaceAll('"', '');
+
+    return {
+      ...line,
+      ...(line.attributes === undefined
+        ? {}
+        : { attributes: maskSensitiveValues(line.attributes, sensitiveValues) }),
+      ...(line.box === undefined ? {} : { box: maskSensitiveValues(line.box, sensitiveValues) }),
+      name: maskSensitiveValues(name, sensitiveValues),
+      role: maskSensitiveValues(line.role, sensitiveValues),
+    };
+  };
+
   const renderScriptingLines = (
     lines: readonly BrowserAriaSnapshotLine[],
-    truncated: boolean
+    truncated: boolean,
+    sensitiveValues: readonly string[] = []
   ): readonly string[] => {
-    const rendered = lines.map(line => renderBrowserAriaSnapshotLine(line));
+    const rendered = lines.map(line =>
+      renderBrowserAriaSnapshotLine(maskRenderedScriptingLine(line, sensitiveValues))
+    );
 
     if (truncated) {
       rendered.push(`... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`);
@@ -3251,15 +3276,9 @@ export const createBrowserToolSession = ({
         sensitiveValues: sensitiveValueSet,
       });
 
-      if (applied === undefined) {
-        return [];
-      }
-
-      const name = maskSensitiveValues(applied.name, probes.sensitiveValues);
-
-      return [name === line.name ? line : { ...line, name }];
+      return applied === undefined ? [] : [applied];
     });
-    const lines = renderScriptingLines(kept, spliced.truncated);
+    const lines = renderScriptingLines(kept, spliced.truncated, probes.sensitiveValues);
     const dropped = new Set(spliced.readableFrameRefs);
 
     registerRefs(

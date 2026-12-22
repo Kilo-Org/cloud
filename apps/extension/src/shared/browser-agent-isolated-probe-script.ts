@@ -691,7 +691,9 @@ export const runIsolatedAgentProbe = (
         return true;
       }
 
-      const [rect] = rects;
+      // DOMRectList is array-like without Symbol.iterator, so index access is required.
+      // eslint-disable-next-line eslint/prefer-destructuring
+      const rect = rects[0];
 
       if (rect === undefined || rect.width === 0 || rect.height === 0) {
         return true;

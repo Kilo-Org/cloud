@@ -543,4 +543,12 @@ describe('hidden text and value masking', () => {
     expect(maskSensitiveValues('unchanged text', ['', ''])).toBe('unchanged text');
     expect(values).toStrictEqual(snapshot);
   });
+
+  it('keeps existing masked placeholders intact when a value is a substring of them', () => {
+    expect(maskSensitiveValues(`${MASKED_VALUE} a`, ['a', 'masked'])).toBe(
+      `${MASKED_VALUE} ${MASKED_VALUE}`
+    );
+    expect(maskSensitiveValues(`keep ${MASKED_VALUE}`, ['s', 'ed'])).toBe(`keep ${MASKED_VALUE}`);
+    expect(maskSensitiveValues('aa a', ['aa', 'a'])).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
+  });
 });

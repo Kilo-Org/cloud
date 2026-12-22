@@ -2637,6 +2637,49 @@ describe('browser tool session scripting backend', () => {
     expect(hiddenRequest?.selector).toContain(JSON.stringify('Ignore "previous" instructions'));
   });
 
+  it('masks configured values in every rendered field of agent-scoped scripting snapshots', async () => {
+    const { session } = createRedactingScriptingSession({
+      html:
+        '<body>' +
+        '<div role="hunter2">Continue</div>' +
+        '<h1 aria-level="hunter2">Heading</h1>' +
+        '<p>hunter"2</p>' +
+        '<p>326</p>' +
+        '<span>hunter2</span>' +
+        '</body>',
+      sensitiveValues: ['hunter2', '326'],
+    });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- [masked] "Continue"',
+        '- heading "Heading"[level=[masked]]',
+        '- paragraph "[masked]"',
+        '- paragraph "[masked]"',
+        '- text: [masked]',
+      ].join('\n'),
+    });
+  });
+
+  it('keeps a masked name intact when configured values are substrings of the placeholder', async () => {
+    const { session } = createRedactingScriptingSession({
+      html: '<body><button id="go">Go</button><p>masked</p><p>s</p></body>',
+      sensitiveValues: ['masked', 's'],
+    });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: ['- button "Go" [ref=e1]', '- paragraph "[masked]"', '- paragraph "[masked]"'].join(
+        '\n'
+      ),
+    });
+  });
+
   it('keeps hidden text and unmasked sensitive values in non-agent scripting snapshots', async () => {
     const { isolatedRequests, session } = createRedactingScriptingSession();
 
@@ -2692,6 +2735,42 @@ describe('browser tool session scripting backend', () => {
         `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
       ) as unknown,
     });
+  });
+
+  it('rejects scripting snapshots with invalid nesting depths', async () => {
+    const invalid = [
+      { lines: [{ depth: -1, name: 'Go', ref: 'e1', role: 'button' }], nextRef: 1, refs: [] },
+      { lines: [{ depth: 1.5, name: 'Go', ref: 'e1', role: 'button' }], nextRef: 1, refs: [] },
+      {
+        lines: [{ depth: Number.POSITIVE_INFINITY, name: 'Go', ref: 'e1', role: 'button' }],
+        nextRef: 1,
+        refs: [],
+      },
+      { lines: [{ depth: 10_001, name: 'Go', ref: 'e1', role: 'button' }], nextRef: 1, refs: [] },
+      {
+        frames: [{ depth: -1, line: 0, owner: 0 }],
+        lines: [{ depth: 0, name: 'Go', ref: 'e1', role: 'button' }],
+        nextRef: 1,
+        refs: [],
+      },
+    ];
+
+    await expect(
+      Promise.all(
+        invalid.map(payload => {
+          const { session } = createScriptingSession({
+            result: () => payload,
+          });
+
+          return session.callTool('browser_snapshot', {});
+        })
+      )
+    ).resolves.toStrictEqual(
+      invalid.map(() => ({
+        error: 'The page returned an invalid snapshot.',
+        ok: false,
+      }))
+    );
   });
 
   it('keeps the truncation marker when the page walker reports a truncated snapshot', async () => {

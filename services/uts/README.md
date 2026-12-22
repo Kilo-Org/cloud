@@ -1882,7 +1882,7 @@ older relink still waiting to be delivered. A failed read of the connection answ
 nothing for an existing account whose relink is not stale; replays, absent subjects, and stale
 relinks answer before consulting the connection result.
 
-**Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
+**Before enabling broad migration:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in
 the interval between the Web commit and delivery. First qualify a durable authority hold that
 UTS acknowledges before the Web mutation commits: it must block import, new sign-in, and
@@ -1913,20 +1913,19 @@ account without a linked identity that verified the exact primary mailbox. Googl
 only for Gmail or when the linked credential carries a hosted-domain claim. By default only
 Google, GitHub, GitLab, Discord and verified email identities retain their existing import rules;
 an account with any other identity is refused, not partially imported.
-It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
-or background sender is granted; do not use this canary for a broader rollout or to reconcile a
-concurrent account change.
+It uses the Web user's `updated_at` in epoch milliseconds as the source version. Do not use manual
+superadmin imports for a broader rollout or to reconcile a concurrent account change.
 
 After an `imported` result, check again for the exact id before testing sign-in. Replica lag can
 briefly report `exists: false`; let it catch up instead of treating `false` as permission to import
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop new imports, remove both canary pins. This does not undo an import already committed or
-revoke a canary token. Revoke any canary credentials and
-review an existing imported account separately; do not delete or merge a conflicting account as
-part of rollback. The STS grants and UTS caller admission can be reverted independently to close
-the service paths as well.
+To stop new manual or scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`) or
+revert the `web` STS grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission.
+Stopping imports does not undo an import already committed or revoke already-issued tokens; revoke
+credentials and review an existing imported account separately rather than deleting or merging a
+conflicting account as part of rollback.
 
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
@@ -1984,7 +1983,7 @@ separately verified primary mailbox can restore eligibility without dropping the
 
 The original GitLab path remains available only while neither registration setting names GitLab.
 A `gitlab: null` attestation entry refuses that path without authorizing a new one. No setting
-bypasses the canary or bulk readiness restriction.
+bypasses the bulk readiness restriction.
 
 Pause imports before rotating registration settings, without stopping lifecycle authority
 propagation. Resume only once approved evidence and serving versions match and old in-flight
@@ -1992,8 +1991,8 @@ requests have drained. This check does not fence overlapping Worker deployments 
 provider-side changes that were not recorded as updated evidence.
 
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
-sender and precommit holds are qualified. A request outside the canary is eligible whenever the
-Web browser sign-in is served, which it always is. The `web` workload must separately receive the
+sender and precommit holds are qualified. Requests are eligible whenever the Web browser sign-in is
+served, which it always is. The `web` workload must separately receive the
 necessary STS grants. A signed, scoped
 `POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
 `{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
@@ -2008,7 +2007,8 @@ protects `POST /internal/authority/readiness/check`, which accepts only `{}` and
 The organization authority hold also keeps these two readiness routes open while the bulk
 receiver is off, so the organization hold renews the same row. The import statement checks
 expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
-imports into a required SSO domain. The pinned account read and manual import are independent.
+imports into a required SSO domain. Manual superadmin account reads and imports remain governed by
+superadmin step-up and `web` STS workload grants.
 `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
 the statement's baseline providers; add an approved UTS provider only after confirming
 registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is

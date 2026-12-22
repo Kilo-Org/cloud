@@ -190,7 +190,7 @@ async function insertUtsImportStepUpProofs(
   await db.insert(session_step_up_proofs).values(proofs);
 }
 
-it('enforces the pinned account, preserves the durable audit, and redacts both telemetry sinks', async () => {
+it('enforces superadmin access, preserves the durable audit, and redacts both telemetry sinks', async () => {
   const operator = await insertTestUser({
     is_admin: true,
     is_super_admin: true,

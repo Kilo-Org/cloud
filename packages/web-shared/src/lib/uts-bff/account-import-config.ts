@@ -4,6 +4,11 @@ import {
   utsBrowserSessionServingEnvironment,
 } from './browser-session-config';
 
+/**
+ * Drain scope for the UTS account-import outbox. Production configuration (`utsAccountImportDrain`)
+ * selects only `{ mode: 'all' }`; `{ mode: 'canary'; userId: string }` is kept strictly for
+ * single-user scoping in shared-Postgres tests.
+ */
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 
 export function webAccountCopyEnabled(

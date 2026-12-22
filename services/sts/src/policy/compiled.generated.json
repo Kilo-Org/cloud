@@ -1371,6 +1371,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/kilo-review.yml@refs/heads/main"
       ],
@@ -1398,6 +1399,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/sync-wauzers-owners.yml@refs/heads/main"
       ],
@@ -1425,6 +1427,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/weekly-digest.yml@refs/heads/main"
       ],

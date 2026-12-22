@@ -1321,6 +1321,7 @@ wait
       expect(await fs.readFile(path.join(repository, 'win.bat'), 'utf8')).toBe(
         'line1\r\nline2\r\n'
       );
+      await fs.writeFile(path.join(repository, 'win.bat'), 'line1\r\nline2\r\n');
       runtime.handle({
         type: 'sandbox.prepare',
         requestId: 'prepare-line-endings',

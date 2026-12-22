@@ -36,6 +36,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
 import { CopyableCommand } from '@/components/CopyableCommand';
+import { CloudForkCliHint } from '@/components/cloud-agent-next/CloudForkCliHint';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { PageContainer } from '@/components/layouts/PageContainer';
@@ -476,6 +477,7 @@ export function SessionsPageContent() {
                     command={`kilo --session ${selectedSession.sessionId} --cloud-fork`}
                     className="bg-muted rounded-md px-3 py-2 text-sm"
                   />
+                  <CloudForkCliHint organizationId={organizationId} />
                 </div>
               </div>
             </div>

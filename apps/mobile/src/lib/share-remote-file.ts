@@ -6,8 +6,15 @@ import * as Sharing from 'expo-sharing';
 import { registerTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { truncateUtf8, utf8ByteLength } from './utf8-utils';
+import { resolveAllowedRedirectTarget } from './url-authority';
 
 const MAX_CACHE_FILENAME_BYTES = 255;
+
+/** Default cap for one materialized remote file: 25 MiB. */
+export const SHARE_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+/** Redirect hops an allowlisted download follows before it is blocked. */
+const SHARE_MAX_REDIRECTS = 5;
 
 /**
  * How long a share's transfer may take. A phone on a bad connection still
@@ -21,7 +28,9 @@ export type ShareRemoteFileReason =
   | 'download-timeout'
   | 'download-network'
   | 'download-http-status'
-  | 'download-failed';
+  | 'download-failed'
+  | 'download-too-large'
+  | 'download-url-blocked';
 
 export class ShareRemoteFileError extends Error {
   readonly reason: ShareRemoteFileReason;
@@ -60,6 +69,9 @@ export function getShareFailureKind(error: unknown): ShareFailureKind {
   if (error.reason === 'sharing-unavailable') {
     return 'sharing-unavailable';
   }
+  if (error.reason === 'download-too-large' || error.reason === 'download-url-blocked') {
+    return 'file-unavailable';
+  }
   if (error.reason === 'download-http-status') {
     return error.httpStatus !== undefined && isTerminalStatus(error.httpStatus)
       ? 'file-unavailable'
@@ -94,22 +106,139 @@ function markLocalWrites(sink: WritableStream<Uint8Array>): WritableStream<Uint8
   });
 }
 
+/** Read one response header, tolerating minimal test doubles without `headers`. */
+function responseHeader(response: Response, name: string): string | null {
+  const headers = (response as { headers?: { get?: (name: string) => string | null } }).headers;
+  return headers?.get?.(name) ?? null;
+}
+
+/** Parse a non-negative integer Content-Length, or null when absent/malformed. */
+function declaredContentLength(response: Response): number | null {
+  const header = responseHeader(response, 'content-length');
+  if (header === null || !/^\d+$/.test(header.trim())) {
+    return null;
+  }
+  const declared = Number(header);
+  return Number.isSafeInteger(declared) ? declared : null;
+}
+
+/**
+ * Wrap `sink` so cumulative streamed bytes above `maxBytes` reject before the
+ * offending chunk is written to disk.
+ */
+function capWrites(sink: WritableStream<Uint8Array>, maxBytes: number): WritableStream<Uint8Array> {
+  const writer = sink.getWriter();
+  let total = 0;
+  return new WritableStream<Uint8Array>({
+    async write(chunk) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        const error = new ShareRemoteFileError('download-too-large');
+        // A write rejection errors this stream without calling its abort
+        // callback, leaving the inner writer (and the native file handle)
+        // locked. Release it explicitly before refusing the transfer.
+        try {
+          await writer.abort(error);
+        } catch {
+          // The transfer already failed; the cap verdict still stands.
+        }
+        throw error;
+      }
+      await writer.write(chunk);
+    },
+    close: () => writer.close(),
+    abort: reason => writer.abort(reason),
+  });
+}
+
+/**
+ * Fetch `url`, following redirects only when an allowlist is present and each
+ * hop stays allowed. A disallowed target or excessive redirect chain cancels
+ * the response body and rejects as `download-url-blocked`.
+ */
+async function fetchAllowedResponse(
+  url: string,
+  init: RequestInit,
+  isAllowedUrl: ((url: string) => boolean) | undefined,
+  hop = 0
+): Promise<Response> {
+  const response = await fetch(
+    url,
+    isAllowedUrl === undefined ? init : { ...init, redirect: 'manual' }
+  );
+  if (isAllowedUrl === undefined) {
+    return response;
+  }
+  const isRedirect =
+    response.status === 301 ||
+    response.status === 302 ||
+    response.status === 303 ||
+    response.status === 307 ||
+    response.status === 308;
+  if (!isRedirect) {
+    return response;
+  }
+  const next =
+    hop < SHARE_MAX_REDIRECTS
+      ? resolveAllowedRedirectTarget(url, responseHeader(response, 'location'), isAllowedUrl)
+      : null;
+  if (next === null || !isAllowedUrl(next)) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The redirect carries no bytes worth keeping; the block is the verdict.
+    }
+    throw new ShareRemoteFileError('download-url-blocked');
+  }
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The body is released only for cleanup; following the allowed hop still wins.
+  }
+  return fetchAllowedResponse(next, init, isAllowedUrl, hop + 1);
+}
+
 /**
  * Fetch `url` into `target`, streaming the body into the file instead of
  * buffering it. A non-2xx response writes nothing and releases the body.
  */
-async function fetchIntoFile(url: string, target: File, signal: AbortSignal): Promise<void> {
-  const response = await fetch(url, { signal });
+async function fetchIntoFile({
+  url,
+  target,
+  signal,
+  maxBytes,
+  isAllowedUrl,
+}: {
+  url: string;
+  target: File;
+  signal: AbortSignal;
+  maxBytes: number | null;
+  isAllowedUrl?: (url: string) => boolean;
+}): Promise<void> {
+  const response = await fetchAllowedResponse(url, { signal }, isAllowedUrl);
   if (!response.ok) {
     // The caller keeps no bytes from a failed status, so release the body
     // rather than leaving the connection's stream unread.
     await response.body?.cancel();
     throw new ShareRemoteFileError('download-http-status', { httpStatus: response.status });
   }
+  if (maxBytes !== null) {
+    const declared = declaredContentLength(response);
+    if (declared !== null && declared > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The failed response carries no bytes worth keeping.
+      }
+      throw new ShareRemoteFileError('download-too-large');
+    }
+  }
   try {
+    const localWrites = markLocalWrites(target.writableStream());
+    const writes = maxBytes === null ? localWrites : capWrites(localWrites, maxBytes);
     // A null body is an empty file, not an empty buffer: written empty matches
     // what the response actually carried.
-    await (response.body ?? new Blob([]).stream()).pipeTo(markLocalWrites(target.writableStream()));
+    await (response.body ?? new Blob([]).stream()).pipeTo(writes);
   } catch (error) {
     try {
       await response.body?.cancel();
@@ -143,14 +272,21 @@ export async function downloadRemoteFile({
   cacheDirectoryName,
   cacheFilename,
   deadlineMs = SHARE_DOWNLOAD_DEADLINE_MS,
+  maxBytes = SHARE_DOWNLOAD_MAX_BYTES,
+  isAllowedUrl,
   signal,
 }: {
   url: string;
   cacheDirectoryName: string;
   cacheFilename: string;
   deadlineMs?: number;
+  maxBytes?: number | null;
+  isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
 }): Promise<MaterializedRemoteFile> {
+  if (isAllowedUrl !== undefined && !isAllowedUrl(url)) {
+    throw new ShareRemoteFileError('download-url-blocked');
+  }
   const directory = new Directory(Paths.cache, cacheDirectoryName);
   const destination = new File(directory, cacheFilename);
   // The transfer writes its own file and only a completed one is moved onto the
@@ -180,7 +316,13 @@ export async function downloadRemoteFile({
     await withDeadline(
       deadlineMs,
       async deadlineSignal => {
-        await fetchIntoFile(url, attempt, deadlineSignal);
+        await fetchIntoFile({
+          url,
+          target: attempt,
+          signal: deadlineSignal,
+          maxBytes,
+          isAllowedUrl,
+        });
       },
       signal
     );
@@ -250,6 +392,8 @@ export async function shareRemoteFile({
   cacheKey,
   filename,
   deadlineMs,
+  maxBytes,
+  isAllowedUrl,
   signal,
 }: {
   url: string;
@@ -257,6 +401,8 @@ export async function shareRemoteFile({
   cacheKey: string;
   filename: string;
   deadlineMs?: number;
+  maxBytes?: number | null;
+  isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   // Every attempt keeps its own name: a second share of the same key must not
@@ -271,6 +417,8 @@ export async function shareRemoteFile({
     cacheDirectoryName,
     cacheFilename,
     deadlineMs,
+    maxBytes,
+    isAllowedUrl,
     signal,
   });
   await shareMaterializedRemoteFile(materialized);

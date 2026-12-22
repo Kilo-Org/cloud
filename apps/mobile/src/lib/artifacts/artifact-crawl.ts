@@ -13,7 +13,7 @@ import {
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { trpcClient } from '@/lib/trpc';
-import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-authority';
 
 /**
  * Reads the signed-in user's cloud-agent sessions and turns them into mirror
@@ -49,19 +49,6 @@ export const ARTIFACT_PROBE_TIMEOUT_MS = 15_000;
  * holding the cursor forever.
  */
 export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 300_000;
-
-/**
- * The only network origin family a stored artifact URL may name: R2's S3 API
- * host, which is what every Kilo presign client mints
- * (`https://<account id>.r2.cloudflarestorage.com/<bucket>/<key>`). A stored URL
- * names a hosted artifact only on that family; a URL on any other origin is
- * reported as a terminal `missing` cause, so the mirror skips it and makes no
- * request for it.
- */
-const ARTIFACT_HOST_SUFFIX = '.r2.cloudflarestorage.com';
-
-/** An R2 account id is the endpoint's only host label: 32 lowercase hex digits. */
-const R2_ACCOUNT_LABEL = /^[0-9a-f]{32}$/;
 
 /** Redirect hops a probe or a download follows before the artifact fails. */
 const MAX_ARTIFACT_REDIRECTS = 5;
@@ -343,110 +330,12 @@ async function probeContentLength(url: string): Promise<number | null> {
   }
 }
 
-/** True only for an `https` URL on the artifact storage origin family. */
-function isAllowedArtifactUrl(url: string): boolean {
-  const authority = parseHttpUrlAuthority(url);
-  if (authority?.protocol !== 'https' || authority.hasUserInfo) {
-    return false;
-  }
-  // A non-default port would reach a service this allowlist says nothing about.
-  if (authority.port !== '' && authority.port !== '443') {
-    return false;
-  }
-  if (!authority.hostname.endsWith(ARTIFACT_HOST_SUFFIX)) {
-    return false;
-  }
-  const accountLabel = authority.hostname.slice(
-    0,
-    authority.hostname.length - ARTIFACT_HOST_SUFFIX.length
-  );
-  return R2_ACCOUNT_LABEL.test(accountLabel);
-}
-
-/** The path and query of an `http(s)` URL, with the authority removed. */
-function urlPathOf(url: string): string {
-  const schemeEnd = url.indexOf('://');
-  const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
-  return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
-}
-
-/** The path of an `http(s)` URL with its query and fragment removed. */
-function basePathOf(path: string): string {
-  const queryIndex = path.search(/[?#]/);
-  return queryIndex === -1 ? path : path.slice(0, queryIndex);
-}
-
-/**
- * Resolve a relative reference against the path it answered for, per RFC 3986:
- * a leading `/` replaces the path, a leading `?` keeps it and replaces the
- * query, and anything else replaces the last segment. Dot segments resolve
- * against the origin root, so the result never climbs above it.
- */
-function resolveRelativePath(from: string, target: string): string {
-  const basePath = basePathOf(urlPathOf(from));
-  const directory = basePath.endsWith('/')
-    ? basePath
-    : basePath.slice(0, basePath.lastIndexOf('/') + 1);
-  let resolved = target;
-  if (target.startsWith('?')) {
-    resolved = `${basePath}${target}`;
-  } else if (!target.startsWith('/')) {
-    resolved = `${directory}${target}`;
-  }
-  const queryIndex = resolved.search(/[?#]/);
-  const resolvedPath = queryIndex === -1 ? resolved : resolved.slice(0, queryIndex);
-  const suffix = queryIndex === -1 ? '' : resolved.slice(queryIndex);
-  const segments: string[] = [];
-  for (const segment of resolvedPath.split('/')) {
-    if (segment === '..') {
-      segments.pop();
-    } else if (segment !== '.') {
-      segments.push(segment);
-    }
-  }
-  const path = segments.join('/');
-  return `${path.startsWith('/') ? path : `/${path}`}${suffix}`;
-}
-
-/**
- * The URL a redirect's `Location` points at, or null when it must not be
- * followed.
- *
- * An absolute target is adjudicated on its own. A relative one is resolved
- * against the URL it answered for, while the origin stays the one already
- * validated, so a hop can be followed without leaving that origin.
- */
-function allowedRedirectTarget(from: string, location: string | null): string | null {
-  if (location === null) {
-    return null;
-  }
-  const target = location.trim().replaceAll('\\', '/');
-  if (target === '') {
-    return null;
-  }
-  // A scheme-relative reference names its own host, so it is adjudicated like
-  // an absolute one.
-  if (target.startsWith('//')) {
-    const absolute = `https:${target}`;
-    return isAllowedArtifactUrl(absolute) ? absolute : null;
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
-    return isAllowedArtifactUrl(target) ? target : null;
-  }
-  const origin = parseHttpUrlAuthority(from);
-  if (origin === null) {
-    return null;
-  }
-  const authority = origin.port === '' ? origin.hostname : `${origin.hostname}:${origin.port}`;
-  return `https://${authority}${resolveRelativePath(from, target)}`;
-}
-
 /**
  * Issue a GET to the origin the artifact came from: `url` is either one
  * {@link isAllowedArtifactUrl} accepted or the signed URL the presign call just
  * returned for the caller's own message, and each redirect the response answers
- * with is adjudicated by {@link allowedRedirectTarget} before it is followed.
+ * with is adjudicated by {@link resolveAllowedRedirectTarget} before it is
+ * followed.
  * Null means the artifact is not fetched; every request in the chain then names
  * a host the allowlist covers.
  */
@@ -467,7 +356,7 @@ async function fetchAllowedArtifact(
   }
   const next =
     hop < MAX_ARTIFACT_REDIRECTS
-      ? allowedRedirectTarget(url, response.headers.get('location'))
+      ? resolveAllowedRedirectTarget(url, response.headers.get('location'))
       : null;
   await response.body?.cancel();
   return next === null ? null : fetchAllowedArtifact(next, init, hop + 1);

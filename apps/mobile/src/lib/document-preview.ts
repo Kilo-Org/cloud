@@ -8,6 +8,7 @@ import {
   type MaterializedRemoteFile,
 } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 /** Cache directory shared with the session file-part text and share copies. */
 const CACHE_DIR_NAME = 'session-file-parts';
@@ -185,6 +186,7 @@ async function materializePreviewCopy({
           url,
           cacheDirectoryName: CACHE_DIR_NAME,
           cacheFilename: previewCacheFilename({ key, filename, target }),
+          isAllowedUrl: isAllowedArtifactUrl,
         });
     return { uri: owned.uri, owned };
   } catch {

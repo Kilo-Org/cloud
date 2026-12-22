@@ -31,6 +31,7 @@ import {
   shareRemoteFile,
 } from '@/lib/share-remote-file';
 import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { ChatMarkdownText } from './chat-markdown-text';
 import { getFilePartAccessibilityLabel, getFilePartKind } from './file-part-preview';
@@ -78,6 +79,7 @@ async function resolveFileText(url: string, part: Pick<FilePart, 'id' | 'mime' |
     url,
     cacheDirectoryName: CACHE_DIR_NAME,
     cacheFilename: cacheFilenameForPart(part),
+    isAllowedUrl: isAllowedArtifactUrl,
   });
   try {
     return await new File(local.uri).text();
@@ -103,6 +105,7 @@ async function shareFilePart(url: string, part: FilePart): Promise<void> {
     cacheDirectoryName: CACHE_DIR_NAME,
     cacheKey: part.id,
     filename: part.filename ?? 'file',
+    isAllowedUrl: isAllowedArtifactUrl,
   });
 }
 

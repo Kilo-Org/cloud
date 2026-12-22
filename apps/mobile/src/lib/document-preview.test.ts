@@ -234,6 +234,7 @@ describe('previewRemoteDocument', () => {
       url: 'https://r2.example.com/report.pdf',
       cacheDirectoryName: 'session-file-parts',
       cacheFilename: 'part-3-report.pdf',
+      isAllowedUrl: expect.any(Function),
     });
     expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(registerTempFile).toHaveBeenCalledWith(copy.uri);

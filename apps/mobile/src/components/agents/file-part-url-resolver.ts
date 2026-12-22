@@ -77,6 +77,14 @@ async function presignAttachment(
     if (!isCurrent()) {
       return false;
     }
+    if (!isUsableFilePartUrl(result.signedUrl)) {
+      if (renewing) {
+        clearFilePartRenewing(partId);
+      } else {
+        markFilePartResolveFailed(partId);
+      }
+      return false;
+    }
     overwriteFilePartCacheEntry(partId, {
       url: result.signedUrl,
       mime: entry.mime,

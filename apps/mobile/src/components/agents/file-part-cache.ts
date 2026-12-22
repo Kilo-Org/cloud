@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
 import { createPartSubscriptions } from './part-subscriptions';
@@ -266,9 +267,14 @@ export function useFilePartCache(partId: string): FilePartCacheEntry | undefined
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** True only for `http:`, `https:`, and `data:` URLs. */
+/**
+ * True only for `data:` URLs and `https` URLs on the R2 attachment storage
+ * origin family. Untrusted `http(s)` URLs (arbitrary hosts, cleartext HTTP,
+ * loopback/LAN/link-local addresses, userinfo, or non-default ports) are never
+ * cached or rendered.
+ */
 export function isUsableFilePartUrl(url: string): boolean {
-  return url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:');
+  return url.startsWith('data:') || isAllowedArtifactUrl(url);
 }
 
 /**

@@ -15,6 +15,8 @@ import {
 } from './file-part-cache';
 import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
 
+const R2_URL = 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+
 type FileInstance = {
   uri: string;
   write: (content: string, options?: { encoding?: string }) => Promise<void>;
@@ -204,7 +206,7 @@ beforeEach(() => {
   safeAreaMock.useSafeAreaInsets.mockReturnValue({ top: 0, bottom: 0 });
   getAttachmentDownloadUrlMutate.mockReset();
   getAttachmentDownloadUrlMutate.mockResolvedValue({
-    signedUrl: 'https://r2.example/signed',
+    signedUrl: `${R2_URL}/signed`,
     key: 'k',
     expiresAt: '2099-01-01T00:00:00Z',
   });
@@ -409,7 +411,7 @@ describe('FilePartRenderer mounted', () => {
     'forwards $mime long-press without replacing its normal tap',
     async ({ mime, filename, label }) => {
       expoFileSystemMock.fileText.mockResolvedValue('Attachment body');
-      const url = `https://example.test/${filename}`;
+      const url = `${R2_URL}/${filename}`;
       cacheFilePart('part-1', { url, mime, filename });
       const part = makeFilePart({ id: 'part-1', mime, filename, url: '' });
       const selected: string[] = [];
@@ -441,7 +443,7 @@ describe('FilePartRenderer mounted', () => {
   );
 
   it('plays a video part inline with native controls and shares it from the caption row', async () => {
-    const url = 'https://example.test/clip.mp4';
+    const url = `${R2_URL}/clip.mp4`;
     cacheFilePart('part-1', { url, mime: 'video/mp4', filename: 'clip.mp4' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'video/mp4', filename: 'clip.mp4', url: '' })
@@ -465,7 +467,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('forwards image-error long-press without retrying until the normal tap', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const selected: string[] = [];
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' }),
@@ -485,7 +487,7 @@ describe('FilePartRenderer mounted', () => {
     expect(texts(renderer.root)).toContain('Image unavailable');
     await press(retry);
     expect(first(findByType(renderer.root, 'Image')).props.source).toEqual({
-      uri: 'https://x/a.png',
+      uri: `${R2_URL}/a.png`,
     });
     expect(selected).toEqual(['message-1']);
     await unmount(renderer);
@@ -517,14 +519,39 @@ describe('FilePartRenderer mounted', () => {
     await press(retry);
     await flushAsync();
     expect(first(findByType(renderer.root, 'Image')).props.source).toEqual({
-      uri: 'https://r2.example/signed',
+      uri: `${R2_URL}/signed`,
     });
     expect(selected).toEqual(['message-1']);
     await unmount(renderer);
   });
 
+  it('does not render untrusted or local-network FilePart URLs', async () => {
+    const hostileImage = await mount(
+      makeFilePart({
+        id: 'part-evil-image',
+        mime: 'image/png',
+        filename: 'shot.png',
+        url: 'https://outside.example/shot.png',
+      })
+    );
+    expect(findByType(hostileImage.root, 'Image')).toHaveLength(0);
+    expect(findByType(hostileImage.root, 'ImageViewer')).toHaveLength(0);
+    await unmount(hostileImage);
+
+    const hostileVideo = await mount(
+      makeFilePart({
+        id: 'part-local-video',
+        mime: 'video/mp4',
+        filename: 'clip.mp4',
+        url: 'http://127.0.0.1/clip.mp4',
+      })
+    );
+    expect(findByType(hostileVideo.root, 'VideoView')).toHaveLength(0);
+    await unmount(hostileVideo);
+  });
+
   it('opens the full-screen viewer when an image FilePart is tapped', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -539,13 +566,13 @@ describe('FilePartRenderer mounted', () => {
 
     const viewers = findByType(root, 'ImageViewer');
     expect(viewers).toHaveLength(1);
-    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: 'https://x/a.png' });
+    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: `${R2_URL}/a.png` });
 
     await unmount(renderer);
   });
 
   it('swaps the thumbnail to a retry row after the image reports an error', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -575,7 +602,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -631,7 +658,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/stale',
+      url: `${R2_URL}/stale`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -670,7 +697,7 @@ describe('FilePartRenderer mounted', () => {
     // render, so the chip disappears and the image shows the new URL.
     await act(async () => {
       renewHolder.resolve?.({
-        signedUrl: 'https://r2.example/fresh',
+        signedUrl: `${R2_URL}/fresh`,
         key: 'k',
         expiresAt: '2099-01-01T00:00:00Z',
       });
@@ -680,7 +707,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(pressableByLabel(root, 'Image unavailable, retry loading')).toHaveLength(0);
     const reRendered = findByType(root, 'Image')[0];
-    expect(reRendered?.props.source).toEqual({ uri: 'https://r2.example/fresh' });
+    expect(reRendered?.props.source).toEqual({ uri: `${R2_URL}/fresh` });
 
     await unmount(renderer);
   });
@@ -693,7 +720,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
       urlExpiresAt: Date.now() - 1000,
@@ -950,7 +977,7 @@ describe('FilePartRenderer mounted', () => {
 
   it('shares an http(s) URL via shareRemoteFile for "Open in external app"', async () => {
     cacheFilePart('part-1', {
-      url: 'https://x/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
@@ -965,10 +992,11 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       cacheDirectoryName: 'session-file-parts',
       cacheKey: 'part-1',
       filename: 'report.pdf',
+      isAllowedUrl: expect.any(Function),
     });
 
     await unmount(renderer);
@@ -1152,7 +1180,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1187,7 +1215,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1218,7 +1246,7 @@ describe('FilePartRenderer mounted', () => {
         id: 'part-1',
         mime: 'application/pdf',
         filename: 'report.pdf',
-        url: 'https://x/report.pdf',
+        url: `${R2_URL}/report.pdf`,
       })
     );
     const root = renderer.root;
@@ -1234,7 +1262,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('passes a share action to the image viewer and shares an http(s) URL via shareRemoteFile', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1255,10 +1283,11 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/a.png',
+      url: `${R2_URL}/a.png`,
       cacheDirectoryName: 'session-file-parts',
       cacheKey: 'part-1',
       filename: 'shot.png',
+      isAllowedUrl: expect.any(Function),
     });
 
     await unmount(renderer);
@@ -1330,7 +1359,7 @@ describe('FilePartRenderer mounted', () => {
   it('shares an http(s) markdown through the preview sheet via shareRemoteFile', async () => {
     expoFileSystemMock.fileText.mockResolvedValue('# Hello');
     cacheFilePart('part-1', {
-      url: 'https://x/readme.md',
+      url: `${R2_URL}/readme.md`,
       mime: 'text/markdown',
       filename: 'readme.md',
     });
@@ -1351,17 +1380,18 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareRemoteFile).toHaveBeenCalledWith({
-      url: 'https://x/readme.md',
+      url: `${R2_URL}/readme.md`,
       cacheDirectoryName: 'session-file-parts',
       cacheKey: 'part-1',
       filename: 'readme.md',
+      isAllowedUrl: expect.any(Function),
     });
 
     await unmount(renderer);
   });
 
   it('renders share failures inline in the image viewer instead of toasting', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1386,7 +1416,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('toasts a share failure that lands after the viewer closed', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1495,7 +1525,7 @@ describe('FilePartRenderer mounted', () => {
   });
 
   it('renders the retryable share error inline in the image viewer', async () => {
-    cacheFilePart('part-1', { url: 'https://x/a.png', mime: 'image/png', filename: 'shot.png' });
+    cacheFilePart('part-1', { url: `${R2_URL}/a.png`, mime: 'image/png', filename: 'shot.png' });
     const renderer = await mount(
       makeFilePart({ id: 'part-1', mime: 'image/png', filename: 'shot.png', url: '' })
     );
@@ -1615,7 +1645,7 @@ describe('FilePartRenderer mounted', () => {
 
     await act(async () => {
       presignHolder.resolve?.({
-        signedUrl: 'https://r2.example/signed',
+        signedUrl: `${R2_URL}/signed`,
         key: 'k',
         expiresAt: '2099-01-01T00:00:00Z',
       });
@@ -1682,14 +1712,14 @@ describe('FilePartRenderer mounted', () => {
     if (!image) {
       throw new Error('image not found');
     }
-    expect(image.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(image.props.source).toEqual({ uri: `${R2_URL}/signed` });
     expect(image.props.transition).toBe(0);
 
     await press(first(pressableByLabel(root, `Open ${uuid}.png full screen`)));
 
     const viewers = findByType(root, 'ImageViewer');
     expect(viewers).toHaveLength(1);
-    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: 'https://r2.example/signed' });
+    expect(viewers[0]?.props).toMatchObject({ visible: true, uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });
@@ -1755,7 +1785,7 @@ describe('FilePartRenderer mounted', () => {
     if (!image) {
       throw new Error('image not found');
     }
-    expect(image.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(image.props.source).toEqual({ uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });
@@ -1844,7 +1874,7 @@ describe('FilePartRenderer mounted', () => {
       filename: `${uuid}.png`,
     });
     overwriteFilePartCacheEntry('part-1', {
-      url: 'https://r2.example/signed',
+      url: `${R2_URL}/signed`,
       mime: 'image/png',
       filename: `${uuid}.png`,
     });
@@ -1871,7 +1901,7 @@ describe('FilePartRenderer mounted', () => {
     expect(getAttachmentDownloadUrlMutate.mock.calls.length).toBe(callsBefore + 1);
     expect(pressableByLabel(root, 'Image unavailable, retry loading')).toHaveLength(0);
     const reRendered = findByType(root, 'Image')[0];
-    expect(reRendered?.props.source).toEqual({ uri: 'https://r2.example/signed' });
+    expect(reRendered?.props.source).toEqual({ uri: `${R2_URL}/signed` });
 
     await unmount(renderer);
   });

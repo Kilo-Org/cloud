@@ -19,6 +19,7 @@ import {
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getFeedStub, getManagerAuthStub, getSignerStub } from '../../src/dos/stubs';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
+import type { SecretsEnv } from '../../src/secrets';
 import { grantEntry } from './oauth-support';
 import { claims, DO_RPC_FIXTURE_KEY, resetSigner } from './support';
 import { config, env } from './test-env';
@@ -360,6 +361,30 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     method: 'sign',
     object: signerRpcIdentity(authConfig, SIGNER),
   };
+  const ROTATED = 'do-rpc-hmac-rotated-fixture-key-0003';
+
+  /**
+   * A direct-key env whose key pair changes between reads. Each readRpcKeys call reads the primary
+   * then the previous property, so the previous getter advances the snapshot and counts one read.
+   */
+  function rotatingDirectEnv(readings: readonly { primary?: string; previous?: string }[]) {
+    let readCount = 0;
+    const current = () => readings[Math.min(readCount, readings.length - 1)]!;
+    const rotating = { ...brokerEnv } as SecretsEnv;
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY', {
+      enumerable: true,
+      get: () => current().primary,
+    });
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY_PREVIOUS', {
+      enumerable: true,
+      get: () => {
+        const previous = current().previous;
+        readCount++;
+        return previous;
+      },
+    });
+    return { env: rotating, reads: () => readCount };
+  }
 
   it('verifies a valid token and refuses a forged one when the bundle holds the key', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -502,6 +527,72 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
       )
     ).resolves.toEqual({ mode: 'verified' });
     expect(binding.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('re-reads rotated keys and verifies v2 and v1 tokens on the fresh attempt', async () => {
+    const now = midBucketNow();
+    const v2 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v2.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(v2.reads()).toBe(2);
+
+    const v1 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v1.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        tokenV1(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(v1.reads()).toBe(2);
+  });
+
+  it('refuses a v2 token when the fresh re-read returns the same key set', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([{ primary: PRIMARY }, { primary: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
+  });
+
+  it('refuses a v2 token signed with an unrelated key after a key rotation', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([
+      { primary: PRIMARY },
+      { primary: ROTATED, previous: PRIMARY },
+    ]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(WRONG, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
   });
 
   it('fails closed on a malformed direct Worker secret even when the bundle holds a valid key', async () => {

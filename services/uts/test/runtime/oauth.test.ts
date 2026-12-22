@@ -1951,6 +1951,140 @@ describe('anonymous token endpoint limits', () => {
     expect(grants.calls).toHaveLength(61);
   });
 
+  it('releases the anonymous token refusal slot for authenticated kilo-web callers, while keeping it for unauthenticated refusals', async () => {
+    const pair = await generateKeyPair('Ed25519', { extractable: true });
+    const pub = await exportJWK(pair.publicKey);
+    const kid = `${KILO_WEB_KID_PREFIX}${await calculateJwkThumbprint(pub)}`;
+    const jwksRaw = JSON.stringify({ keys: [{ ...pub, kid, alg: 'EdDSA', use: 'sig' }] });
+    const keys = await webClientKeys({ KILO_WEB_CLIENT_JWKS: jwksRaw });
+    const webAddress = '192.0.2.91';
+    const anonAddress = '192.0.2.92';
+    const verifier = randomCredential();
+    const validCode = randomCredential();
+    const signAssertion = async () => {
+      const now = Math.floor(Date.now() / 1000);
+      return await new SignJWT({
+        iss: KILO_WEB_CLIENT_ID,
+        sub: KILO_WEB_CLIENT_ID,
+        aud: config.endpoints.issuer,
+        iat: now,
+        exp: now + 60,
+        jti: `web-jti-${crypto.randomUUID()}`,
+      })
+        .setProtectedHeader({ alg: 'EdDSA', kid, typ: 'client-authentication+jwt' })
+        .sign(pair.privateKey);
+    };
+    const nowMs = Date.now();
+    const baseDeps = oauthDeps(fakeGrants().access);
+    const deps = oauthDeps(fakeGrants().access, {
+      web: {
+        ...baseDeps.web,
+        keys: async () => keys,
+        sessions: async work =>
+          await work({
+            exchangeCode: async (input: { codeHash: Uint8Array }) => {
+              if (
+                Buffer.from(input.codeHash).equals(
+                  Buffer.from(
+                    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(validCode))
+                  )
+                )
+              ) {
+                return {
+                  outcome: 'issued',
+                  subjectId: 'user-1',
+                  orgId: null,
+                  orgRole: null,
+                  authTime: new Date(nowMs),
+                  amr: ['passkey'],
+                  scopes: ['uts:browser-session.read'],
+                  tokenIds: [crypto.randomUUID()],
+                  mintTime: new Date(nowMs),
+                  session: {
+                    sessionId: crypto.randomUUID(),
+                    subject: 'user-1',
+                    authTime: new Date(nowMs),
+                    amr: ['passkey'],
+                    sso: null,
+                    issuedAt: new Date(nowMs),
+                    idleExpiresAt: new Date(nowMs + 3_600_000),
+                    expiresAt: new Date(nowMs + 86_400_000),
+                  },
+                };
+              }
+              return { outcome: 'invalid_grant' };
+            },
+          } as never),
+      },
+    });
+    for (let attempt = 0; attempt < 125; attempt++) {
+      const response = await call(
+        formRequest(
+          '/token',
+          {
+            grant_type: UTS_GRANT_TYPES.authorizationCode,
+            code: 'bogus-code',
+            code_verifier: verifier,
+            client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+            client_assertion: await signAssertion(),
+          },
+          { 'CF-Connecting-IP': webAddress }
+        ),
+        deps
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+    const succeeded = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: UTS_GRANT_TYPES.authorizationCode,
+          code: validCode,
+          code_verifier: verifier,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          client_assertion: await signAssertion(),
+        },
+        { 'CF-Connecting-IP': webAddress }
+      ),
+      deps
+    );
+    expect(succeeded.status).toBe(200);
+
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const response = await call(
+        formRequest(
+          '/token',
+          {
+            grant_type: UTS_GRANT_TYPES.authorizationCode,
+            code: 'bogus-code',
+            code_verifier: verifier,
+            client_id: 'kilo-cli',
+            redirect_uri: 'http://127.0.0.1:4100/callback',
+          },
+          { 'CF-Connecting-IP': anonAddress }
+        ),
+        deps
+      );
+      expect(response.status).toBe(400);
+    }
+    const limited = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: UTS_GRANT_TYPES.authorizationCode,
+          code: 'bogus-code',
+          code_verifier: verifier,
+          client_id: 'kilo-cli',
+          redirect_uri: 'http://127.0.0.1:4100/callback',
+        },
+        { 'CF-Connecting-IP': anonAddress }
+      ),
+      deps
+    );
+    expect(limited.status).toBe(429);
+  });
+
   it('limits /introspect before checking a first-party DPoP proof', async () => {
     const grants = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
     const deps = oauthDeps(grants.access);

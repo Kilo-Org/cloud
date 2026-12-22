@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm';
 import {
+  WORKLOAD_OIDC_CLIENT_ID,
   UTS_GITLAB_ISSUER,
   UTS_GOOGLE_ISSUER,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
@@ -18,21 +19,16 @@ import {
   accounts,
   dpopProofs,
   oidcTrustPolicies,
-  REVOKING_TOMBSTONE_OPERATIONS,
   revocations,
   subjectTombstones,
 } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { grantFeedExpiry } from '../revocation/entries';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
-
-const revokingTombstoneOperationsSql = sql.join(
-  REVOKING_TOMBSTONE_OPERATIONS.map(operation => sql.raw(`'${operation}'`)),
-  sql`, `
-);
 
 export interface StoredOidcTrustPolicy {
   id: string;
@@ -655,6 +651,15 @@ export async function touchOidcPolicyAndConsumeReplay(
     lastUsedAt?: string | null;
     dpopProof?: DpopProof;
     jtiUse?: JtiUse;
+    issuance?: {
+      environment: string;
+      grantType: string;
+      orgId: string;
+      scope: string;
+      audience: string;
+      lifetimeSeconds: number;
+      jti: string;
+    };
   }
 ): Promise<OidcPolicyReplayOutcome> {
   const now = Date.now();
@@ -670,20 +675,21 @@ export async function touchOidcPolicyAndConsumeReplay(
       select
         (${authorityFenceSql(input.botUserId, input.authorityVersion)}) as authority_fenced,
         (
-          exists (
-            select 1 from ${subjectTombstones} t
-            where t.subject = ${input.botUserId}
-              and (
-                t.reason = 'account_deleted'
-                or t.operation in (${revokingTombstoneOperationsSql})
-              )
-          )
+          ${serviceAccountRevokingTombstone(input.botUserId)}
           or exists (
             select 1 from ${revocations} r
             where r.subject_id = ${input.botUserId}
               and r.feed_expires_at > now()
               and (
-                r.kind = 'subject'
+                (
+                  r.kind = 'subject'
+                  and not exists (
+                    select 1 from ${subjectTombstones} u
+                    where u.subject = r.subject_id
+                      and u.operation = 'unblock'
+                      and u.created_at >= r.revoked_at
+                  )
+                )
                 or (
                   r.kind = 'blocked_account'
                   and not exists (
@@ -692,6 +698,12 @@ export async function touchOidcPolicyAndConsumeReplay(
                       and u.kind = 'unblocked_account'
                       and u.feed_expires_at > now()
                       and u.revoked_at >= r.revoked_at
+                  )
+                  and not exists (
+                    select 1 from ${subjectTombstones} u
+                    where u.subject = r.subject_id
+                      and u.operation = 'unblock'
+                      and u.created_at >= r.revoked_at
                   )
                 )
               )
@@ -775,6 +787,34 @@ export async function touchOidcPolicyAndConsumeReplay(
           markers
         )
       );
+    }
+    if (
+      input.issuance !== undefined &&
+      outcome.active &&
+      (input.dpopProof === undefined || outcome.dpopConsumed) &&
+      (input.jtiUse === undefined || outcome.assertionConsumed)
+    ) {
+      const { environment, grantType, orgId, scope, audience, lifetimeSeconds, jti } =
+        input.issuance;
+      await writeAuditEvent(tx, {
+        environment,
+        type: 'ai.kilo.uts.token.issued',
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'success',
+        accountId: input.botUserId,
+        attributes: {
+          grantType,
+          grantId: policyId,
+          clientId: WORKLOAD_OIDC_CLIENT_ID,
+          clientKind: 'workload_oidc',
+          org: orgId,
+          scopes: [scope],
+          audiences: [audience],
+          tokenLifetimeSeconds: [String(lifetimeSeconds)],
+          tokenRefs: [jti],
+        },
+      });
     }
     if (!outcome.active) {
       oidcPolicyTouchCache.delete(policyId);

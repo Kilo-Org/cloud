@@ -187,13 +187,10 @@ export function finishConfirmedSignOut(callbackUrl: string): void {
 /**
  * Signs this browser out, then loads `callbackUrl`.
  *
- * `nextauth`: the revocation when asked for, then the NextAuth sign-out. A revocation that
- * answers 2xx with `revoked: true` or `revoked: false` is settled, and only then does this browser
- * sign out: a `revoked: true` that already cleared the cookies completes locally without a second
- * request, and every other settled answer uses NextAuth's own sign-out. A transport failure, a
- * non-2xx answer, or a 2xx that names neither keeps every cookie so the server session is never
- * left live behind a discarded browser; a 503 or a lost reply resumes automatically only when the
- * call was bound to an account (`expectedUserId`).
+ * `nextauth`: revoke this session or every browser session before clearing the cookie. When the
+ * revocation already cleared it or settled a bound local retry, never send a second sign-out.
+ * An unconfirmed revocation keeps the cookie; a 503 or lost reply offers a retry only for a
+ * bound account (`expectedUserId`).
  *
  * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
  * only that receipt; they never choose another account from the browser's newer cookies.
@@ -204,15 +201,11 @@ export async function signOutBrowser(
 ): Promise<void> {
   if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
   if (mode === 'nextauth') {
-    if (!revokeAllBrowsers && expectedUserId === undefined) {
-      await signOut({ callbackUrl });
-      return;
-    }
     // A revocation that never answered is unfinished: the server session may still be live, so
     // this browser keeps its cookies. A bound account may repeat the same request.
     const response = await fetch(REVOKE_PATH, {
       method: 'POST',
-      ...(expectedUserId === undefined
+      ...(revokeAllBrowsers && expectedUserId === undefined
         ? {}
         : {
             headers: { 'content-type': 'application/json' },
@@ -284,7 +277,10 @@ export async function signOutBrowser(
       });
       return;
     }
-    await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
+    await signOut({
+      callbackUrl:
+        !outcome && revokeAllBrowsers ? withLocalSignOutNotice(callbackUrl) : callbackUrl,
+    });
     return;
   }
   const response = await postEnd({
@@ -311,8 +307,7 @@ export async function signOutBrowser(
  * `signOutBrowser` in this deployment's mode. Resolves true once the browser is on its way to
  * `callbackUrl`, and false when the sign-out did not finish, after a toast that says the sign-out
  * is not confirmed and offers to try again. It claims neither state: a half-finished sign-out may
- * already have revoked the session this browser holds while UTS has not confirmed its end. A
- * NextAuth sign-out never resolves false.
+ * already have revoked the session this browser holds while the server has not confirmed its end.
  *
  * Each instance admits one UTS sign-out at a time. An attempt made while one is in flight resolves
  * false before its first request, without a toast: the sign-out is neither confirmed by it nor

@@ -859,8 +859,10 @@ export async function handleDeviceSignOut(
       if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
         verifiedBinding = binding.value;
         const hash = await sha256(cookie);
-        const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
-        if ((await publish(entries)) === 'unpublished')
+        const { feedEntries } = await deps.signIn(store =>
+          store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
+        );
+        if ((await publish(feedEntries)) === 'unpublished')
           return deviceSignOutRetryPage(verifiedBinding);
         headers.set('Set-Cookie', endSessionCookie());
       }

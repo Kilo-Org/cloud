@@ -335,6 +335,9 @@ describe('OIDC policy session validation', () => {
 
     const fakeDb = {
       select(fields?: Record<string, unknown>) {
+        if (fields !== undefined && 'revoked_at' in fields) {
+          return queryBuilder('policy');
+        }
         return queryBuilder(fields === undefined ? 'policy' : 'holder');
       },
       update() {
@@ -590,7 +593,7 @@ describe('OIDC policy session validation', () => {
       policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     });
 
-    expect(result).toBe('revoked');
+    expect(result).toEqual({ outcome: 'revoked', feedEntries: [] });
     expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
     expect(fake.calls.executes).toBe(7);
@@ -611,7 +614,7 @@ describe('OIDC policy session validation', () => {
         environment: 'development',
         policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       })
-    ).toBe('invalid_session');
+    ).toEqual({ outcome: 'invalid_session', feedEntries: [] });
     expect(
       (
         await account.createOidcPolicy({
@@ -834,10 +837,11 @@ describe('OIDC policy membership authority fencing', () => {
 
   function expectForwardedAuthorityFence(
     fake: ReturnType<typeof fenceHarness>,
-    authorityVersion: number
+    authorityVersion: number,
+    expectedCount = 1
   ) {
     const fences = fake.executed.filter(query => query.sql.includes('AS fenced'));
-    expect(fences).toHaveLength(1);
+    expect(fences).toHaveLength(expectedCount);
     expect(fences[0]?.sql).toContain('uts.authority_holds');
     expect(fences[0]?.sql).toContain('uts.subject_operations');
     expect(fences[0]?.params).toContain(ACCOUNT);
@@ -892,7 +896,7 @@ describe('OIDC policy membership authority fencing', () => {
       policy: { id: POLICY_ID },
     });
 
-    expectForwardedAuthorityFence(fake, 7);
+    expectForwardedAuthorityFence(fake, 7, 2);
     expect(fake.calls).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0 });
     expect(fake.writes).toEqual(
       expect.arrayContaining(['gate_pass', 'policy_insert', 'audit', 'notice'])
@@ -902,7 +906,10 @@ describe('OIDC policy membership authority fencing', () => {
   it('revokeOidcPolicy proceeds when the forwarded authority version is current and unheld', async () => {
     const fake = fenceHarness({ authorityVersion: 7, mode: 'current' });
 
-    await expect(fake.account.revokeOidcPolicy(REVOKE_INPUT)).resolves.toBe('revoked');
+    await expect(fake.account.revokeOidcPolicy(REVOKE_INPUT)).resolves.toEqual({
+      outcome: 'revoked',
+      feedEntries: [],
+    });
 
     expectForwardedAuthorityFence(fake, 7);
     expect(fake.calls).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0, updates: 1 });

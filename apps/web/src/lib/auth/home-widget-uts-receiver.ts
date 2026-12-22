@@ -12,6 +12,7 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   resolveEffectiveOrganizationSsoPolicy,
@@ -164,6 +165,7 @@ export async function authenticateUtsHomeWidget(
     }
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
     if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    if (await isUserBlacklistedByDomain(user)) throw new TRPCError({ code: 'UNAUTHORIZED' });
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and

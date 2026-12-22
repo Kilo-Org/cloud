@@ -299,6 +299,7 @@ describe('ID-JAG JWT bearer grant', () => {
         scope: 'kilo-gateway:inference',
         expiresInSeconds: 300,
         sid: 'pol-idjag',
+        jti: expect.any(String),
       },
     ]);
   });

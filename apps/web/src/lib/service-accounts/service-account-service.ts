@@ -26,6 +26,12 @@ import {
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  enqueueUserAuthority,
+  membershipRemovedEvent,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -378,7 +384,7 @@ export async function deleteOrganizationServiceAccount(input: {
   organizationId: string;
   serviceAccountId: string;
 }): Promise<{ kiloUserId: string }> {
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const [existing] = await tx
       .select()
       .from(organization_service_accounts)
@@ -421,6 +427,21 @@ export async function deleteOrganizationServiceAccount(input: {
           eq(organization_memberships.kilo_user_id, existing.kilo_user_id)
         )
       );
+
+    const actor = 'system:service-account-deletion';
+    await enqueueUserAuthority(
+      tx,
+      existing.kilo_user_id,
+      { kind: 'revoke', body: { actor, reason: 'access_block' } },
+      webAuthorityEnabled()
+        ? await membershipRemovedEvent(tx, {
+            subject: existing.kilo_user_id,
+            organizationId: input.organizationId,
+            change: 'removed',
+            actor,
+          })
+        : undefined
+    );
 
     return { kiloUserId: existing.kilo_user_id };
   });

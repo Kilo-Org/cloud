@@ -195,6 +195,56 @@ describe('Kilo-Org/cloud deploy policies', () => {
           group.id === CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId && group.scope === 'account'
       )
     ).toBe(true);
+    expect(Object.keys(grant.permissionGroupsByScript ?? {}).sort()).toEqual(
+      [...grant.intendedScripts].sort()
+    );
+    expect(
+      deployTokenPolicies(ACCOUNT, grant, {
+        scriptTags: [tags['models-health-check']],
+        pins: CLOUDFLARE_DEPLOY_PINS,
+        script: 'models-health-check',
+      })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tags['models-health-check']}`]: '*',
+          },
+        },
+      },
+    ]);
+    expect(
+      deployTokenPolicies(ACCOUNT, grant, {
+        scriptTags: [tags['kilo-ops']],
+        pins: CLOUDFLARE_DEPLOY_PINS,
+        script: 'kilo-ops',
+      })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
+        resources: { [`com.cloudflare.api.account.${ACCOUNT}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tags['kilo-ops']}`]: '*',
+          },
+        },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+        ],
+        resources: { [`com.cloudflare.api.account.zone.${KILOAPPS_ZONE}`]: '*' },
+      },
+    ]);
   });
 
   it('deploys o11y from its own verified identity, not from the shared deploy policy', () => {

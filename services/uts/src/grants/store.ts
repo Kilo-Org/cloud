@@ -27,6 +27,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { delegatedServiceAccountMembership } from '../subjects/service-account';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
@@ -379,7 +380,7 @@ export function identityStoreGrants(
       // where the policy is optional, so the code stores a proof the exchange re-checks. The
       // approving browser session's WorkOS connection is resolved alongside it for every
       // organization-bound code, so an optional-SSO org still records the original connection.
-      const [authority, sessionSso] = await Promise.all([
+      const [authority, sessionSso, serviceAccount] = await Promise.all([
         resolveOrgAuthorityOrNull(ports, accountId, orgId, {
           requireSsoAuthority: requiresSelectedOrgProof(scopes),
         }),
@@ -392,19 +393,24 @@ export function identityStoreGrants(
                   ? null
                   : ssoAuthorityForConnection(ports.sso, session.connection)
               ),
+        delegatedServiceAccountMembership(ports.orgs, {
+          orgId,
+          serviceAccountId: input.serviceAccountId,
+        }),
       ]);
-      return store.transaction(tx => issueCode(tx, input, authority, sessionSso));
+      return store.transaction(tx => issueCode(tx, input, authority, sessionSso, serviceAccount));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
       if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      const [authority, personal, sessionSso] = await Promise.all([
+      const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
+        delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
       return store.transaction(tx =>
-        exchangeCode(tx, input, authority, personal, binding, sessionSso)
+        exchangeCode(tx, input, authority, personal, binding, sessionSso, serviceAccount)
       );
     },
     async refreshFirstParty(input) {
@@ -428,12 +434,15 @@ export function identityStoreGrants(
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
-      const [authority, personal, sessionSso] = await Promise.all([
+      const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
+        delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
-      return store.transaction(tx => refreshThirdParty(tx, input, authority, sessionSso, personal));
+      return store.transaction(tx =>
+        refreshThirdParty(tx, input, authority, sessionSso, personal, serviceAccount)
+      );
     },
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 

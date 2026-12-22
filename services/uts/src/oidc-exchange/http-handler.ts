@@ -103,6 +103,7 @@ export async function handleWorkloadOidcGrant(
 
   const result = await exchangeWorkloadOidcToken({
     withStore,
+    environment: deps.config.environment,
     utsIssuer: deps.config.endpoints.issuer,
     request: {
       subjectToken: subjectToken.value,
@@ -290,7 +291,7 @@ function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
         scope: claims.scope,
         iat: now,
         exp: now + claims.expiresInSeconds,
-        jti: crypto.randomUUID(),
+        jti: claims.jti,
         client_id: WORKLOAD_OIDC_CLIENT_ID,
         ...(claims.sid !== undefined ? { sid: claims.sid } : {}),
         amr: ['oidc'],

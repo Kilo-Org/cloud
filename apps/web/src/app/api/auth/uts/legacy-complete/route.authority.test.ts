@@ -481,6 +481,62 @@ function mockWorkosSettlement(workosProof: BrowserContinuation) {
   });
 }
 
+test.each([
+  ['apple', 403, 'blocked'],
+  ['workos', 409, 'fresh_sign_in_required'],
+] as const)(
+  'audits the %s refusal against the account first found after settlement',
+  async (provider, status, failureReason) => {
+    const blocked = {
+      ...account,
+      id: `legacy-settled-${crypto.randomUUID()}`,
+      blocked_reason: 'Fixture access block',
+    };
+    jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
+    if (provider === 'workos') {
+      const workosProof = {
+        ...workosMainProof({ organization_id: 'workos-org', connection_id: 'conn-123' }),
+        user_id: null,
+      };
+      mockWorkosSettlement(workosProof);
+      jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+      jest
+        .mocked(findUserByAuthProvider)
+        .mockResolvedValueOnce({ userId: blocked.id, user: blocked });
+    } else {
+      jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
+      jest.mocked(createOrUpdateUser).mockResolvedValue({
+        success: true,
+        user: blocked,
+        isNew: false,
+      });
+    }
+    jest
+      .mocked(recordAuthEvent)
+      .mockImplementationOnce(
+        jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+      );
+
+    const response = await complete();
+
+    expect(response.status).toBe(status);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, blocked.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: provider,
+        failure_reason: failureReason,
+        user_id: blocked.id,
+      }),
+    ]);
+  }
+);
+
 test('WorkOS completion with ids on the account settles strictly with those ids', async () => {
   const workosProof = workosMainProof({
     organization_id: 'workos-org',

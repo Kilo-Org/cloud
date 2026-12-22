@@ -50,6 +50,8 @@ export type OrgBinding = {
   ssoConnectionId?: string | null;
   /** The account's primary email, where the binding read joined the account row. */
   primaryEmail?: string | null;
+  /** The delegated service account a third-party code or grant family acts as, if any. */
+  serviceAccountId?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -63,6 +65,7 @@ export function requiresSelectedOrgProof(scopes: readonly string[]): boolean {
 const bytes = (value: Uint8Array): Buffer =>
   Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 const parentGrant = alias(workflowGrants, 'parent_grant');
+const parentWorkSource = alias(workSources, 'parent_work_source');
 
 /** The account and organization an authorization code binds. */
 export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgBinding | null> {
@@ -73,6 +76,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
       scopes: authorizationCodes.scopes,
       ssoConnectionId: authorizationCodes.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      serviceAccountId: authorizationCodes.serviceAccountId,
     })
     .from(authorizationCodes)
     .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
@@ -85,6 +89,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        serviceAccountId: row.serviceAccountId,
       };
 }
 
@@ -375,6 +380,7 @@ export async function thirdPartyBindingByToken(
       scopes: thirdPartyGrantFamilies.scopes,
       ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      serviceAccountId: thirdPartyGrantFamilies.serviceAccountId,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
@@ -391,6 +397,7 @@ export async function thirdPartyBindingByToken(
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        serviceAccountId: row.serviceAccountId,
       };
 }
 
@@ -546,23 +553,37 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
  * parent. Both authorities are read before the transaction opens; a deeper chain refuses rather
  * than reading an authority no pre-read covered.
  */
-export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBinding[]> {
+export async function workSourceChain(db: UtsDb, grantId: string) {
   const [row] = await db
     .select({
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
+      ssoConnectionId: workSources.ssoConnectionId,
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
+      parentSsoConnectionId: parentWorkSource.ssoConnectionId,
     })
     .from(workflowGrants)
     .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .leftJoin(parentGrant, eq(parentGrant.id, workSources.parentGrantId))
+    .leftJoin(parentWorkSource, eq(parentWorkSource.grantId, parentGrant.id))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   if (row === undefined) return [];
-  const self: OrgBinding = { accountId: row.accountId, orgId: row.orgId };
+  const self = {
+    accountId: row.accountId,
+    orgId: row.orgId,
+    ssoConnectionId: row.ssoConnectionId,
+  };
   return row.parentAccountId === null
     ? [self]
-    : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
+    : [
+        self,
+        {
+          accountId: row.parentAccountId,
+          orgId: row.parentOrgId,
+          ssoConnectionId: row.parentSsoConnectionId,
+        },
+      ];
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */

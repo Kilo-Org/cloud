@@ -271,7 +271,7 @@ describe('signInAccess session SSO memoization', () => {
     );
     await endAccess(async signIn => {
       await signIn.createChallenge(stepUpInput(HASH));
-      await signIn.endSession('development', HASH);
+      await signIn.endSessionWithBackchannelLogouts('development', HASH);
       await signIn.createChallenge(stepUpInput(HASH));
     });
     expect(endStore.counts.sessionTarget).toBe(2);
@@ -326,7 +326,7 @@ describe('signInAccess session SSO memoization', () => {
       expect(ssoCalls).toBe(1);
 
       useDeferred = false;
-      await signIn.endSession('development', HASH);
+      await signIn.endSessionWithBackchannelLogouts('development', HASH);
       authority.resolve(okResponse());
       await inFlight;
 
@@ -388,7 +388,7 @@ describe('signInAccess session SSO memoization', () => {
     await access(async signIn => {
       const read = signIn.readSession(HASH);
       await flush();
-      await signIn.endSession('development', HASH);
+      await signIn.endSessionWithBackchannelLogouts('development', HASH);
 
       staleTarget.resolve([{ accountId: ACCOUNT, connection: CONNECTION }]);
       await read;
@@ -421,7 +421,7 @@ describe('signInAccess session SSO memoization', () => {
     await access(async signIn => {
       const first = signIn.readSession(HASH);
       await flush();
-      await signIn.endSession('development', HASH);
+      await signIn.endSessionWithBackchannelLogouts('development', HASH);
 
       const second = signIn.readSession(HASH);
       await flush();

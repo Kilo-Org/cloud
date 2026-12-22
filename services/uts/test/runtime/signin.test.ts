@@ -2203,7 +2203,19 @@ describe('device verification page', () => {
         expiresAt: now + 60_000,
       },
     ];
-    const store = fakeSignIn({ endSession: async () => entries });
+    const familyEntry = {
+      kind: 'third_party_family' as const,
+      id: crypto.randomUUID(),
+      revokedBefore: null,
+      revokedAt: now,
+      expiresAt: now + 60_000,
+    };
+    const store = fakeSignIn({
+      endSessionWithBackchannelLogouts: async () => ({
+        feedEntries: [...entries, familyEntry],
+        targets: [],
+      }),
+    });
     const { publish, batches } = recordingPublisher();
     const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
     const response = await handleOAuthRequest(
@@ -2218,13 +2230,18 @@ describe('device verification page', () => {
       '__Host-uts_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'
     );
     expect(store.calls).toEqual([
-      { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
+      {
+        method: 'endSessionWithBackchannelLogouts',
+        input: [config.environment, await sha256(COOKIE)],
+      },
     ]);
-    expect(batches).toEqual([entries]);
+    expect(batches).toEqual([[...entries, familyEntry]]);
   });
 
   it('does not sign out a different issuer session from a stale approval page', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({
+      endSessionWithBackchannelLogouts: async () => ({ feedEntries: [], targets: [] }),
+    });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
@@ -2264,7 +2281,9 @@ describe('device verification page', () => {
   });
 
   it('does not clear the cookie when sign-out publication fails, so the user can retry', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({
+      endSessionWithBackchannelLogouts: async () => ({ feedEntries: [], targets: [] }),
+    });
     const { publish } = recordingPublisher('unpublished');
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
@@ -3381,7 +3400,9 @@ describe('switch account', () => {
     fields: Record<string, string>,
     options: { cookie?: string; origin?: string } = { cookie: COOKIE }
   ) => {
-    const store = fakeSignIn({ endSession: async () => entries });
+    const store = fakeSignIn({
+      endSessionWithBackchannelLogouts: async () => ({ feedEntries: entries, targets: [] }),
+    });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_SWITCH_ACCOUNT_PATH, fields, options),
@@ -3413,7 +3434,10 @@ describe('switch account', () => {
       '__Host-uts_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'
     );
     expect(store.calls).toEqual([
-      { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
+      {
+        method: 'endSessionWithBackchannelLogouts',
+        input: [config.environment, await sha256(COOKIE)],
+      },
     ]);
     expect(batches).toEqual([entries]);
   });
@@ -3467,7 +3491,9 @@ describe('switch account', () => {
   });
 
   it('keeps the session cookie for retry when its revocation cannot be published', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({
+      endSessionWithBackchannelLogouts: async () => ({ feedEntries: [], targets: [] }),
+    });
     const { publish } = recordingPublisher('unpublished');
     const binding = await approvalSession(COOKIE);
     const response = await handleOAuthRequest(

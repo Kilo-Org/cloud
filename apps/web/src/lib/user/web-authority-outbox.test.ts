@@ -647,4 +647,45 @@ describe('Web lifecycle authority outbox', () => {
         .where(eq(internal_read_proxy_revocations.user_id, user.id));
     }
   });
+
+  it('admits bot-sa-* revoke, unblock, and membership-removed events without creating copy markers', async () => {
+    const botId = `bot-sa-${randomUUID()}`;
+    const orgId = randomUUID();
+    fixtureIds.push(botId);
+    await seedUser({
+      id: botId,
+      google_user_email: `sa-${botId}@service.kilo.ai`,
+      normalized_email: `sa-${botId}@service.kilo.ai`,
+      email_domain: 'service.kilo.ai',
+      is_bot: true,
+    });
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        botId,
+        { kind: 'revoke', body: { actor, reason: 'access_block' } },
+        {
+          kind: 'membership-removed',
+          body: { actor, org_id: orgId, change: 'removed', notify: [] },
+        }
+      )
+    );
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, botId, {
+        kind: 'unblock',
+        body: { actor, reason: 'access_unblock' },
+      })
+    );
+    const queued = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, botId));
+    expect(queued.map(row => row.kind)).toEqual(['revoke', 'membership-removed', 'unblock']);
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, botId))
+    ).toEqual([]);
+  });
 });

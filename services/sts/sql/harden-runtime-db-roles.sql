@@ -21,8 +21,8 @@
 --   Stage 2 (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`): grants each runtime login
 --   direct privileges in `public`, `web_uts_import`, `web_uts_authority` and `web_desktop_auth`,
 --   including the owner-owned `public.microdollar_usage_view` the admin heuristic-analysis routes
---   read, removes `SET role = owner`, revokes its owner membership, and removes any `CREATE` on
---   schema `public` and the database.
+--   read, removes `SET role = owner`, revokes its owner membership, and removes `CREATE` on
+--   non-system schemas and the database.
 --
 -- STAGE 2 IS BLOCKED UNTIL EVERY OWNERSHIP-DEPENDENT JOB MOVES OUT OF `apps/web`. These production
 -- paths run as the runtime login and need the owner role; each must move to a migration or to an
@@ -908,7 +908,7 @@ ORDER BY r.rolname;
           FOR v_schema IN
             SELECT n.nspname
             FROM pg_catalog.pg_namespace n
-            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+            WHERE n.nspname NOT LIKE E'pg\\_%' ESCAPE E'\\' AND n.nspname <> 'information_schema'
           LOOP
             IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
               BEGIN
@@ -1046,7 +1046,7 @@ ORDER BY r.rolname;
           FOR v_schema IN
             SELECT n.nspname
             FROM pg_catalog.pg_namespace n
-            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+            WHERE n.nspname NOT LIKE E'pg\\_%' ESCAPE E'\\' AND n.nspname <> 'information_schema'
           LOOP
             IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
               RAISE EXCEPTION 'role % still holds CREATE on schema %', v_runtime, v_schema;

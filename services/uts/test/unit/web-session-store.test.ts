@@ -7,6 +7,7 @@ import {
   type IssueTicketInput,
   type MintInput,
   type WebCodeInput,
+  type WebSessionStore,
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
@@ -162,7 +163,7 @@ describe('webSessionAccess connection release', () => {
   };
   const releaseCases: Array<{
     name: string;
-    run: (sessions: import('../../src/bff/store').WebSessionStore) => Promise<unknown>;
+    run: (sessions: WebSessionStore) => Promise<unknown>;
   }> = [
     { name: 'exchangeCode', run: sessions => sessions.exchangeCode(codeInput) },
     { name: 'read', run: sessions => sessions.read(handleInput) },
@@ -335,6 +336,27 @@ describe('identityStoreWebSessions authority lookups', () => {
         }),
       { accountId: 'acct-1', connection: null, organization: null },
     ],
+    [
+      'endAll',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.endAll({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+        }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
+    [
+      'revokeDevice',
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.revokeDevice({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+          sid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        }),
+      { accountId: 'acct-1', connection: null, organization: null },
+    ],
   ] as const)(
     '%s keeps one connection and calls no release when no external lookup is needed',
     async (_name, run, target) => {
@@ -374,6 +396,32 @@ describe('identityStoreWebSessions authority lookups', () => {
       await run(identityStoreWebSessions(store, ports));
       expect(orgs).not.toHaveBeenCalled();
       expect(sso).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('resolves sessionSso before endAll and revokeDevice transactions when a connection is present', async () => {
+    for (const run of [
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.endAll({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+        }),
+      (sessions: ReturnType<typeof identityStoreWebSessions>) =>
+        sessions.revokeDevice({
+          environment: 'development',
+          handleHash: codeInput.handleHash,
+          assertion,
+          sid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        }),
+    ]) {
+      const { ports, orgs, sso } = portSpies();
+      const release = vi.fn();
+      const store = stubStore(vi.fn(async () => target));
+      await run(identityStoreWebSessions(store, ports, release));
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
     }
   });
 });

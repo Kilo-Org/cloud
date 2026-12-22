@@ -29,6 +29,10 @@ import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  serviceAccountDelegationAdmitted,
+  type ServiceAccountMembership,
+} from '../subjects/service-account';
+import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoLocked,
   cliOrgAuthorityIsCurrent,
@@ -87,7 +91,8 @@ export async function issueCode(
   tx: UtsDb,
   input: IssueCodeInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso: OrgAuthority | null
+  sessionSso: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   await lockSubjectShared(tx, accountId);
@@ -237,6 +242,11 @@ export async function issueCode(
 
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'access_denied' };
+  if (
+    !(await serviceAccountDelegationAdmitted(tx, delegatedServiceAccountId, role, serviceAccount))
+  ) {
+    return { outcome: 'access_denied' };
+  }
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   // The MCP consent statement above already matched this consent with the exact scope set under
   // `FOR SHARE`, which implies the broader containment read below; only other third-party scope
@@ -323,7 +333,8 @@ export async function exchangeCode(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
   prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
@@ -543,6 +554,9 @@ export async function exchangeCode(
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { active, role } = await grantAuthority(tx, code.accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (!(await serviceAccountDelegationAdmitted(tx, code.serviceAccountId, role, serviceAccount))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 

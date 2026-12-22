@@ -1,4 +1,5 @@
 import {
+  isServiceAccountUserId,
   reasonAllowed,
   UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
   UTS_REFUSAL_ACCOUNT_DELETED,
@@ -42,6 +43,11 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
 import { writeSubjectRevocationCutoff } from './revocation-cutoff';
+import {
+  revokeServiceAccountCredentials,
+  writeServiceAccountRevocations,
+  type RevokedServiceAccountCredentials,
+} from './service-account';
 import {
   beginAuthorityEffect,
   rejectAuthorityEffect,
@@ -525,6 +531,10 @@ export async function revokeEverything(
   const pats = patIds.length;
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
   const policies = await revokeCiTrustPolicies(tx, subject);
+  const serviceAccountCreds: RevokedServiceAccountCredentials | null =
+    feedMode === 'credential' && isServiceAccountUserId(subject)
+      ? await revokeServiceAccountCredentials(tx, subject, environment, reason)
+      : null;
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const signInCodes =
@@ -576,6 +586,9 @@ export async function revokeEverything(
       ${sql.join(feedParts, sql` UNION ALL `)}
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
+  if (serviceAccountCreds !== null) {
+    await writeServiceAccountRevocations(tx, serviceAccountCreds);
+  }
   const browserSessions = (await endBrowserSessionRows(tx, subject, reason)) + browserSessionGrants;
   const s = sandboxGrants;
   const sandboxes = await tx
@@ -593,7 +606,14 @@ export async function revokeEverything(
     sandboxGrants: sandboxes.rowCount,
     authorizationCodes: removed.rowCount,
     signInCodes,
-    consents,
+    consents: (consents ?? 0) + (serviceAccountCreds?.consentIds.length ?? 0),
+    ...(serviceAccountCreds === null
+      ? {}
+      : {
+          revokedBotKeys: serviceAccountCreds.revokedKeys.length,
+          revokedOidcPolicies: serviceAccountCreds.revokedPolicies.length,
+          revokedServiceAccountFamilies: serviceAccountCreds.endedFamilies.length,
+        }),
   };
 }
 
@@ -687,6 +707,45 @@ async function applyUnheld(
       .limit(1);
     if (deleted && operation === 'unblock')
       return { outcome: 'refused', error: UTS_REFUSAL_ACCOUNT_DELETED };
+    if (
+      !deleted &&
+      isServiceAccountUserId(subject) &&
+      (operation === 'revoke' || operation === 'unblock')
+    ) {
+      await tx.execute(tombstone);
+      if (operation === 'revoke') {
+        const revokeReason =
+          reason === 'access_block'
+            ? 'account_blocked'
+            : reason === 'account_reset'
+              ? 'account_reset'
+              : 'account_recovery';
+        const creds =
+          feedMode === 'credential'
+            ? await revokeServiceAccountCredentials(tx, subject, input.environment, revokeReason)
+            : null;
+        if (creds !== null) await writeServiceAccountRevocations(tx, creds);
+        await writeSubjectRevocationCutoff(tx, subject, 70);
+        if (reason === 'access_block') await blockInFeed(tx, subject, 70);
+        await audit(tx, input, 'subject.tombstoned', 3001, 99, {
+          operation: dbOperation,
+          ...(creds === null
+            ? {}
+            : {
+                revokedBotKeys: creds.revokedKeys.length,
+                revokedOidcPolicies: creds.revokedPolicies.length,
+                revokedGrants: creds.endedFamilies.length,
+                revokedConsents: creds.consentIds.length,
+              }),
+        });
+        const feedEntries = await feedEntriesOfTransaction(tx);
+        await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+        return { outcome: 'applied', feedEntries };
+      }
+      await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });
+      await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, []);
+      return { outcome: 'applied', feedEntries: [] };
+    }
     if (!deleted) {
       await tx.execute(tombstone);
       await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });

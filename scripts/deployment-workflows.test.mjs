@@ -5964,6 +5964,46 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
   }
   assert.deepEqual([...grant.zones].sort(), [...zones].sort());
   assert.deepEqual([...grant.intendedRoutes].sort(), [...intendedRoutes].sort());
+  const groupIdByName = new Map(grant.permissionGroups.map(group => [group.name, group.id]));
+  const expectedGroupsByScript = {};
+  const expectedZonesByScript = {};
+  for (const config of configs) {
+    const scriptRoutes = [
+      ...(config.routes ?? []),
+      ...(config.route === undefined ? [] : [config.route]),
+    ];
+    const groups = [groupIdByName.get('Workers Scripts Write')];
+    if ((config.containers?.length ?? 0) > 0)
+      groups.push(groupIdByName.get('Workers Containers Write'));
+    if (scriptRoutes.length > 0) {
+      groups.push(groupIdByName.get('Workers Routes Write'), groupIdByName.get('Zone Read'));
+      expectedZonesByScript[config.name] = [
+        ...new Set(scriptRoutes.map(route => ROUTE_ZONE_IDS[route.zone_name])),
+      ].sort();
+    }
+    if (
+      (config.queues?.producers?.length ?? 0) > 0 ||
+      (config.queues?.consumers?.length ?? 0) > 0
+    ) {
+      groups.push(groupIdByName.get('Queues Write'));
+    }
+    if ((config.d1_databases?.length ?? 0) > 0) groups.push(groupIdByName.get('D1 Write'));
+    if ((config.r2_buckets?.length ?? 0) > 0) {
+      groups.push(groupIdByName.get('Workers R2 Storage Write'));
+    }
+    expectedGroupsByScript[config.name] = groups.sort();
+  }
+  const actualGroupsByScript = Object.fromEntries(
+    Object.entries(grant.permissionGroupsByScript ?? {}).map(([script, ids]) => [
+      script,
+      [...ids].sort(),
+    ])
+  );
+  const actualZonesByScript = Object.fromEntries(
+    Object.entries(grant.zonesByScript ?? {}).map(([script, ids]) => [script, [...ids].sort()])
+  );
+  assert.deepEqual(actualGroupsByScript, expectedGroupsByScript);
+  assert.deepEqual(actualZonesByScript, expectedZonesByScript);
 });
 
 test('every Worker deploy path gates its upload on the built bundle hash', () => {

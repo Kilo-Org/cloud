@@ -286,7 +286,10 @@ describe('browser sessions', () => {
     };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
-    const feed = await signIn.endSession(environment, session.hash);
+    const { feedEntries: feed } = await signIn.endSessionWithBackchannelLogouts(
+      environment,
+      session.hash
+    );
     expect(feed).toEqual([
       expect.objectContaining({ kind: 'session', id: session.id, revokedBefore: null }),
     ]);
@@ -296,8 +299,12 @@ describe('browser sessions', () => {
       await signIn.decideDeviceCode({ ...entry, environment, source: 'typed', approve: true })
     ).toBe('no_session');
     expect(await signIn.readSession(other.hash)).toMatchObject({ sessionId: other.id });
-    expect(await signIn.endSession(environment, session.hash)).toEqual(feed);
-    expect(await signIn.endSession(environment, randomBytes(32))).toEqual([]);
+    expect(
+      (await signIn.endSessionWithBackchannelLogouts(environment, session.hash)).feedEntries
+    ).toEqual(feed);
+    expect(
+      (await signIn.endSessionWithBackchannelLogouts(environment, randomBytes(32))).feedEntries
+    ).toEqual([]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.session.revoked']);
   });
 });

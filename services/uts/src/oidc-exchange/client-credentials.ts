@@ -1,6 +1,7 @@
 import {
   UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
+  UTS_GRANT_TYPES,
   UTS_ID_JAG_JWT_TYPE,
   isServiceAccountUserId,
   type UtsEnvironment,
@@ -196,6 +197,8 @@ export async function exchangeClientCredentialsAssertion(
   return await mintForTrustPolicies({
     withStore: access,
     utsIssuer,
+    environment,
+    grantType: UTS_GRANT_TYPES.clientCredentials,
     token: request.clientAssertion,
     serviceAccountId,
     policies: policies.filter(

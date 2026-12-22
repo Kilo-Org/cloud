@@ -1289,8 +1289,9 @@ How a token finds its policy, in this order:
    entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
    `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A policy with
    `requireRefProtected: true` also requires `ref_protected` to be the string `"true"` (the ref has
-   branch protection or a ruleset); every production Kilo-Org/cloud policy on `refs/heads/main`
-   sets it. The flag is not part of the policy identity digest, so enabling it does not revoke
+   branch protection or a ruleset); every production policy on `Kilo-Org/cloud`,
+   `Kilo-Org/kilocode`, and `Kilo-Org/kilocode-landing` sets it. The flag is not part of the policy
+   identity digest, so enabling it does not revoke
    tokens already minted. A failure is refused
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
@@ -2133,7 +2134,7 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 36 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; per-script narrowed subset of Containers, Queues, D1, R2 Storage Write, Workers Routes Write, and Zone Read on that script's zones | 1 h, 2 runs, 12 runs/h, 36 per run |
 | `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-sts` | production | `production` | `deploy-sts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `sts`; Queues Write; Workers Routes Write and Zone Read on `kilo-sts.dev` | 30 min, 2 active, 12/h, 2 per run |
 | `ci-deploy-uts` | production | `production` | `deploy-uts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
@@ -2201,9 +2202,8 @@ workflow; changing a credential selector does not affect them.
   calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
   and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize
   Read. The general Worker deploy token has none of these permissions.
-- **Recorded for Igor, not taken:** separate grants for the Workers that need R2 Storage or D1
-  Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
-  every job.
+- Each Worker in `ci-deploy-cloud` narrows its token through `permissionGroupsByScript` and
+  `zonesByScript` to the exact permission groups and zones its production `wrangler.jsonc` uses.
 
 **Deploy an existing production Worker version.** Use **Deploy a pinned Cloudflare Worker
 version** in GitHub Actions to roll back or roll forward to a version already uploaded to
@@ -2788,7 +2788,9 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   both `kilo-audit` and `cloudflare-logpush`; absent or unreachable
   fails deletes closed); zero audit-relay R2-only fallback signals for this deployment's
   bundle streams in the same window (`audit_relay.dead_letter_axiom_owed`,
-  `audit_relay.sequence_hole`, `audit_relay.hole_check_failed` — any one means part of
+  `audit_relay.sequence_hole`, `audit_relay.hole_check_failed`,
+  `audit_relay.batch_delivery_lost`, `audit_relay.dead_letter_archived`,
+  `audit_relay.dead_letter_backup_held` — any one means part of
   the history may exist only in the R2 archive, so the delete fails closed until an
   operator verifies the archive); a fresh (≤2 h) `audit_relay.hole_sweep` whose registry
   custody counts for `sts:<env>:bundle:*` streams are all zero (parked manual-resend

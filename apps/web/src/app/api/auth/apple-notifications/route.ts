@@ -10,6 +10,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_APP_BUNDLE_ID, APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
@@ -321,7 +322,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: error.message }, { status: 400 });
       }
       captureException(error);
-      logExceptInTest(`Apple notification error: ${error}`);
+      logExceptInTest('Apple notification error', safeDbErrorLog(error));
       attempt.failureReason = 'internal_error';
       return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }

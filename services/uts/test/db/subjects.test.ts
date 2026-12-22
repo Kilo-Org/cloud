@@ -3598,3 +3598,168 @@ describe('browser-session feed entries under uts_import', () => {
     ).toBe(true);
   });
 });
+
+describe('managed service account lifecycle without a uts.accounts row', () => {
+  async function seedServiceAccountCredentials(orgId: string, serviceAccountId: string) {
+    const adminId = await insertAccount(owner);
+    const botKeyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.org_bot_keys
+           (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at, bot_user_id)
+         VALUES ($1, $2, 'sa-key', $3, 'abcd', 'kilo-gateway', 'kilo-gateway:inference', $4, now() + interval '30 days', $5)
+         RETURNING id`,
+        [
+          orgId,
+          adminId,
+          randomBytes(32),
+          await insertGatePass(owner, adminId, 'bot_key_create'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+    const policyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.oidc_trust_policies
+           (org_id, bot_user_id, name, issuer, subject_pattern, created_by, gate_pass_id)
+         VALUES ($1, $2, 'sa-oidc', 'https://idp.example.com', 'repo:acme/app', $3, $4)
+         RETURNING id`,
+        [
+          orgId,
+          serviceAccountId,
+          adminId,
+          await insertGatePass(owner, adminId, 'oidc_policy_create'),
+        ]
+      )
+    ).rows[0].id;
+    const clientId = `https://sa-client-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'SA Client', '{https://client.example.com/cb}', '{}', now(), now() + interval '1 hour')`,
+      [clientId]
+    );
+    const consentId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+         VALUES ($1, $2, $3, '{kilo-gateway:inference}', $4, $5)
+         RETURNING id`,
+        [
+          adminId,
+          clientId,
+          orgId,
+          await insertGatePass(owner, adminId, 'third_party_approve'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+    const familyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, org_id, scopes, auth_time, amr, expires_at, service_account_id)
+         VALUES ($1, $2, $3, $4, '{kilo-gateway:inference}', now(), '{oauth}', now() + interval '30 days', $5)
+         RETURNING id`,
+        [adminId, clientId, consentId, orgId, serviceAccountId]
+      )
+    ).rows[0].id;
+    await owner.query(
+      `INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, idle_expires_at)
+       VALUES ($1, $2, now() + interval '1 day')`,
+      [familyId, randomBytes(32)]
+    );
+    return { adminId, botKeyId, policyId, consentId, familyId };
+  }
+
+  it('revokes SA bot keys, OIDC policies, delegated families and consents on membership removal', async () => {
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const creds = await seedServiceAccountCredentials(orgId, serviceAccountId);
+
+    const res = await subjects.syncMembershipRemoval({
+      environment,
+      workload,
+      request: {
+        operation_id: randomUUID(),
+        subject: serviceAccountId,
+        actor: 'system:service-account-deletion',
+        source_version: 5,
+        org_id: orgId,
+        change: 'removed',
+        notify: [],
+      },
+    });
+    expect(res.outcome).toBe('applied');
+    if (res.outcome !== 'applied') throw new Error(`expected applied, got ${res.outcome}`);
+    expect(res.feedEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'bot_key', id: creds.botKeyId }),
+        expect.objectContaining({ kind: 'grant', id: creds.policyId }),
+        expect.objectContaining({ kind: 'third_party_family', id: creds.familyId }),
+      ])
+    );
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          creds.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          creds.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.third_party_grant_families WHERE id = $1', [
+          creds.familyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.third_party_consents WHERE id = $1', [
+          creds.consentId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+  });
+
+  it('revokes SA credentials and publishes subject/blocked_account feed entries on access_block without an accounts row', async () => {
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const creds = await seedServiceAccountCredentials(orgId, serviceAccountId);
+
+    const blocked = await operation('revoke', serviceAccountId, 'access_block', 10);
+    expect(blocked.outcome).toBe('applied');
+    if (blocked.outcome !== 'applied') throw new Error(`expected applied, got ${blocked.outcome}`);
+    expect(blocked.feedEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'bot_key', id: creds.botKeyId }),
+        expect.objectContaining({ kind: 'grant', id: creds.policyId }),
+        expect.objectContaining({ kind: 'third_party_family', id: creds.familyId }),
+        expect.objectContaining({ kind: 'subject', id: serviceAccountId }),
+        expect.objectContaining({ kind: 'blocked_account', id: serviceAccountId }),
+      ])
+    );
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          creds.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          creds.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect((await operation('unblock', serviceAccountId, 'access_unblock', 11)).outcome).toBe(
+      'applied'
+    );
+  });
+});

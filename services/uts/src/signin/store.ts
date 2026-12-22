@@ -22,10 +22,7 @@ import {
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
-import {
-  endIssuerBrowserSession,
-  endIssuerBrowserSessionWithBackchannelLogouts,
-} from '../bff/session-end';
+import { endIssuerBrowserSessionWithBackchannelLogouts } from '../bff/session-end';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -481,8 +478,7 @@ export type SignInStore = {
     orgId: string,
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
-  endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
-  endSessionWithBackchannelLogouts?(
+  endSessionWithBackchannelLogouts(
     environment: UtsEnvironment,
     sessionTokenHash: Uint8Array
   ): Promise<{ feedEntries: FeedEntry[]; targets: BackchannelLogoutTarget[] }>;
@@ -811,16 +807,6 @@ export function identityStoreSignIn(
               authority,
             };
       });
-    },
-    endSession: async (environment, sessionTokenHash) => {
-      invalidateSessionSso(sessionTokenHash);
-      try {
-        return await store.transaction(tx =>
-          endIssuerBrowserSession(tx, environment, sessionTokenHash)
-        );
-      } finally {
-        invalidateSessionSso(sessionTokenHash);
-      }
     },
     endSessionWithBackchannelLogouts: async (environment, sessionTokenHash) => {
       invalidateSessionSso(sessionTokenHash);

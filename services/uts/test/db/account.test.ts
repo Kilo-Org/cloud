@@ -785,6 +785,45 @@ describe('org bot keys', () => {
     ).toEqual({ outcome: 'bot_user_not_found' });
   });
 
+  it('fences bot-user create races against newer subject operations and revoking tombstones', async () => {
+    const { orgId, admin } = await organization();
+    const fencedBot = `bot-sa-${randomUUID()}`;
+    const versionedAccount = identityStoreAccount(new IdentityStore(app), {
+      orgs: async input => {
+        const base = await authorityFixture.orgs(input);
+        return base.outcome === 'ok' ? { ...base, authority_version: 5 } : base;
+      },
+      sso: authorityFixture.sso,
+    });
+    authorityFixture.member(fencedBot, orgId, 'member');
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, expires_at)
+       VALUES ($1, 'membership_sync', $2, 6, now() + interval '7 days')`,
+      [randomUUID(), fencedBot]
+    );
+    await expect(
+      versionedAccount.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId: fencedBot })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    await expect(
+      versionedAccount.createOidcPolicy(oidcPolicyInput(admin, orgId, fencedBot))
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+    const tombstonedBot = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(tombstonedBot, orgId, 'member');
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'access_block', 1, $2)`,
+      [tombstonedBot, randomUUID()]
+    );
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId: tombstonedBot }))
+        .outcome
+    ).toBe('bot_user_not_found');
+    expect(
+      (await account.createOidcPolicy(oidcPolicyInput(admin, orgId, tombstonedBot))).outcome
+    ).toBe('bot_user_not_found');
+  });
+
   function oidcPolicyInput(holder: Caller, orgId: string, botUserId: string) {
     return {
       environment,
@@ -864,12 +903,25 @@ describe('org bot keys', () => {
       },
     ]);
 
+    const firstRevoke = await account.revokeOidcPolicy({
+      environment,
+      ...admin,
+      orgId,
+      policyId: result.policy.id,
+    });
+    expect(firstRevoke).toEqual({
+      outcome: 'revoked',
+      feedEntries: [expect.objectContaining({ kind: 'grant', id: result.policy.id })],
+    });
     expect(
       await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: result.policy.id })
-    ).toBe('revoked');
+    ).toEqual({
+      outcome: 'already_revoked',
+      feedEntries: firstRevoke.feedEntries,
+    });
     expect(
-      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: result.policy.id })
-    ).toBe('not_found');
+      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: randomUUID() })
+    ).toEqual({ outcome: 'not_found', feedEntries: [] });
     const revoked = await owner.query(
       `SELECT status, revoked_by, revoked_at IS NOT NULL AS has_revoked_at
        FROM uts.oidc_trust_policies WHERE id = $1`,
@@ -1013,7 +1065,10 @@ describe('org bot keys', () => {
         orgId,
         policyId: created.policy.id,
       })
-    ).toBe('revoked');
+    ).toMatchObject({
+      outcome: 'revoked',
+      feedEntries: [expect.objectContaining({ kind: 'grant', id: created.policy.id })],
+    });
     const revoked = await owner.query(
       'SELECT status, revoked_by FROM uts.oidc_trust_policies WHERE id = $1',
       [created.policy.id]
@@ -1192,9 +1247,9 @@ describe('org bot keys', () => {
           [policyId]
         );
       }
-      expect(await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId })).toBe(
-        'revoked'
-      );
+      expect(
+        (await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId })).outcome
+      ).toBe('revoked');
       return policyId;
     };
 

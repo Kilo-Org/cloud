@@ -76,8 +76,11 @@ export async function handleSwitchAccount(
     const switchAccount = { returnTo: target, approvalSession: binding.value };
     try {
       const hash = await sha256(cookie);
-      const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
-      if ((await publish(entries)) === 'unpublished') return switchAccountRetryPage(switchAccount);
+      const { feedEntries } = await deps.signIn(store =>
+        store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
+      );
+      if ((await publish(feedEntries)) === 'unpublished')
+        return switchAccountRetryPage(switchAccount);
     } catch (error) {
       if (classifyFailure(error, 'switch_account') === 'retryable') {
         return switchAccountRetryPage(switchAccount);

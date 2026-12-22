@@ -41,6 +41,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
     userEmailDomain: 'user_email_domain',
   };
 });
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isUserBlacklistedByDomain: jest.fn(async () => false),
+}));
 jest.mock('./email-signin-eligibility', () => ({
   checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
@@ -55,6 +58,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { authenticateUtsHomeWidget } from './home-widget-uts-receiver';
 
 const userId = 'oauth/widget-user';
@@ -182,6 +186,14 @@ describe('UTS Home widget receipt', () => {
       grantExpiresAt: claims.grant_exp,
     });
     expect(mockMembershipRows).toHaveBeenCalledWith(userId, organizationId);
+  });
+
+  it('denies organization receipt when the account domain is blacklisted', async () => {
+    jest.mocked(isUserBlacklistedByDomain).mockResolvedValueOnce(true);
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
   });
 
   it('denies the receipt when the effective membership is gone', async () => {

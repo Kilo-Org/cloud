@@ -13,7 +13,14 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
 import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import {
+  gatePasses,
+  notices,
+  oidcTrustPolicies,
+  orgBotKeys,
+  personalAccessTokens,
+  revocations,
+} from '../db/schema';
 import { credentialCreatedKey } from '../notices/store';
 import {
   createOidcTrustPolicy,
@@ -27,6 +34,7 @@ import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
+import { serviceAccountUnblocked } from '../subjects/service-account';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -281,7 +289,8 @@ export async function createBotKey(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -316,6 +325,12 @@ export async function createBotKey(
     return { outcome: 'gate_required' };
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  if (input.botUserId !== undefined && input.botUserId !== null) {
+    await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+    if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+      return { outcome: 'bot_user_not_found' };
+    }
+  }
   await tx.execute(
     sql`select ${advisoryLockSql('orgBotKeys', sql`${orgId}::uuid::text`, 'exclusive')}`
   );
@@ -578,7 +593,8 @@ export async function createOidcPolicy(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateOidcPolicyResult> {
   const { accountId, orgId } = input;
   await lockOrganizationAuthorityShared(tx, orgId);
@@ -612,6 +628,10 @@ export async function createOidcPolicy(
     return { outcome: 'gate_required' };
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+  if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+    return { outcome: 'bot_user_not_found' };
+  }
   const prepared = prepareOidcTrustPolicyInput({
     orgId,
     botUserId: input.botUserId,
@@ -676,15 +696,15 @@ export async function revokeOidcPolicy(
   await lockAccount(tx, accountId, 'key share');
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return 'invalid_session';
-  if (!bffOrgAuthority(held)) return 'not_org_admin';
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
   if (
     !originalConnectionLive(sessionSso, {
       connection: held.selectedSsoConnection,
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'invalid_session';
+    return { outcome: 'invalid_session', feedEntries: [] };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -692,24 +712,32 @@ export async function revokeOidcPolicy(
       organization: held.selectedSsoOrganization,
     })
   )
-    return 'org_sso_required';
+    return { outcome: 'org_sso_required', feedEntries: [] };
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   const revoked = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
-  if (!revoked) return 'not_found';
-  await writeAuditEvent(tx, {
-    environment: input.environment,
-    type: 'ai.kilo.uts.oidc_policy.revoked',
-    classUid: 6003,
-    activityId: 4,
-    outcome: 'success',
-    accountId,
-    attributes: {
-      policyId,
-      org: orgId,
-      grantId: input.grantId,
-      clientId: await auditClientId(held.clientId),
-      reason: 'org_admin_revoke',
-    },
-  });
-  return 'revoked';
+  if (revoked) {
+    await writeAuditEvent(tx, {
+      environment: input.environment,
+      type: 'ai.kilo.uts.oidc_policy.revoked',
+      classUid: 6003,
+      activityId: 4,
+      outcome: 'success',
+      accountId,
+      attributes: {
+        policyId,
+        org: orgId,
+        grantId: input.grantId,
+        clientId: await auditClientId(held.clientId),
+        reason: 'org_admin_revoke',
+      },
+    });
+    return { outcome: 'revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) };
+  }
+  const [existing] = await tx
+    .select({ id: oidcTrustPolicies.id })
+    .from(oidcTrustPolicies)
+    .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.orgId, orgId)));
+  return existing
+    ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
+    : { outcome: 'not_found', feedEntries: [] };
 }

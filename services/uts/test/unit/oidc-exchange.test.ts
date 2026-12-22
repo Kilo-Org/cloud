@@ -1,4 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
@@ -1046,9 +1047,113 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
 
     expect(result).toMatchObject({ ok: true, policyId: 'pol-single' });
     expect(transactionCalls).toBe(1);
-    // Subject lock, post-lock fence/revocation probe, and the batched replay CTE.
-    expect(executeCalls).toBe(3);
+    // Subject lock, post-lock fence/revocation probe, batched replay CTE, and token.issued audit.
+    expect(executeCalls).toBe(4);
   });
+
+  it.each([
+    ['token_exchange', 'urn:ietf:params:oauth:grant-type:token-exchange'],
+    ['jwt_bearer', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
+    ['client_credentials', 'client_credentials'],
+  ] as const)(
+    'writes one transactional ai.kilo.uts.token.issued audit matching signed jti for %s and aborts signing if audit fails',
+    async (_label, grantType) => {
+      clearOidcJwksCache();
+      clearOidcPolicyTouchCache();
+      const issuer = `https://oidc-audit-${_label}.example.com`;
+      const { keyPair, publicJwk } = await generateSigningKey('k1');
+      const now = Math.floor(Date.now() / 1000);
+      const token = await signJwt({
+        keyPair,
+        kid: 'k1',
+        issuer,
+        subject: 'repo:acme/app:main',
+        audience: utsIssuer,
+        now,
+      });
+      const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+      const auditEnvelopes: Record<string, unknown>[] = [];
+      let signedJti: string | undefined;
+      let executeIndex = 0;
+      const makeStore = (failAudit: boolean) => {
+        executeIndex = 0;
+        const db = {
+          execute: async (query: unknown) => {
+            executeIndex++;
+            const compiled = new PgDialect().sqlToQuery(query as never);
+            const envelopeParam = compiled.params.find(
+              p =>
+                typeof p === 'string' && p.includes('ai.kilo.uts.token.issued') && p.startsWith('{')
+            );
+            if (typeof envelopeParam === 'string' || compiled.sql.includes('audit_events')) {
+              if (failAudit) throw new Error('audit insert failed');
+              if (typeof envelopeParam === 'string') {
+                auditEnvelopes.push(JSON.parse(envelopeParam) as Record<string, unknown>);
+              }
+              return { rows: [] };
+            }
+            if (executeIndex === 2) {
+              return { rows: [{ authority_fenced: false, subject_revoked: false }] };
+            }
+            return { rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }] };
+          },
+        };
+        return {
+          drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+          transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
+        } as never;
+      };
+
+      const ok = await mintForTrustPolicies({
+        store: makeStore(false),
+        utsIssuer,
+        environment: 'production',
+        grantType,
+        token,
+        serviceAccountId: botUserId,
+        policies: [makePolicy({ id: `pol-audit-${_label}`, issuer })],
+        verify: { requireIat: true },
+        signInferenceToken: async claims => {
+          signedJti = claims.jti;
+          return 'minted-jwt';
+        },
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcher,
+      });
+      expect(ok).toMatchObject({ ok: true });
+      expect(signedJti).toBeTruthy();
+      expect(auditEnvelopes).toHaveLength(1);
+      const data = auditEnvelopes[0]?.data;
+      expect(data).toMatchObject({
+        attributes: {
+          grantType,
+          tokenRefs: [signedJti],
+          grantId: `pol-audit-${_label}`,
+        },
+      });
+
+      let signCalled = false;
+      await expect(
+        mintForTrustPolicies({
+          store: makeStore(true),
+          utsIssuer,
+          environment: 'production',
+          grantType,
+          token,
+          serviceAccountId: botUserId,
+          policies: [makePolicy({ id: `pol-audit-fail-${_label}`, issuer })],
+          verify: { requireIat: true },
+          signInferenceToken: async () => {
+            signCalled = true;
+            return 'never';
+          },
+          isServiceAccountActive: async () => 'active',
+          fetchImpl: fetcher,
+        })
+      ).rejects.toThrow('audit insert failed');
+      expect(signCalled).toBe(false);
+    }
+  );
 
   it('returns authFailure when the batched policy check reports an inactive policy', async () => {
     clearOidcJwksCache();

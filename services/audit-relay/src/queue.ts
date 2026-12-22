@@ -376,6 +376,15 @@ async function preserveFinalDeadLetter(
       'application/octet-stream'
     );
     if (stored.kind === 'written' || stored.kind === 'existing') {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.dead_letter_archived',
+          queue,
+          stream: auditBatch.stream,
+          fromSeq: auditBatch.fromSeq,
+          toSeq: auditBatch.toSeq,
+        })
+      );
       message.ack();
       return;
     }

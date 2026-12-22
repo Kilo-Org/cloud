@@ -21,7 +21,9 @@ const isRefreshRead = (query: Query) =>
   query.text.includes('"third_party_grant_families"') &&
   query.text.toLowerCase().includes('for update');
 const isSubjectOperations = (query: Query) =>
-  query.text.includes('from "uts"."subject_operations"');
+  query.text.includes('from "uts"."subject_operations"') ||
+  query.text.includes('FROM uts.subject_operations');
+const isHoldProbe = (query: Query) => query.text.includes('LEFT JOIN uts.authority_holds');
 const isLock = (query: Query) => query.text.includes('pg_try_advisory_xact_lock_shared');
 const isMcpFamilySelect = (query: Query) =>
   query.text.includes('from "uts"."third_party_grant_families" "family"');
@@ -111,7 +113,7 @@ describe('third-party refresh version fence', () => {
     const { db, queries } = database(query => {
       if (isRefreshRead(query)) return refreshRow();
       if (isLock(query)) return [{ locked: true }];
-      if (isSubjectOperations(query)) return [['operation-1']];
+      if (isHoldProbe(query)) return [{ savedStatus: null, hasHold: false, versionFenced: true }];
       return undefined;
     });
     await expect(refreshThirdParty(db, input, memberAuthority)).rejects.toMatchObject({
@@ -124,6 +126,8 @@ describe('third-party refresh version fence', () => {
   it('runs no subject_operations query for an organization-free refresh', async () => {
     const { db, queries } = database(query => {
       if (isRefreshRead(query)) return refreshRow({ orgId: null });
+      if (isLock(query)) return [{ locked: true }];
+      if (isHoldProbe(query)) return [{ savedStatus: null, hasHold: false, versionFenced: false }];
       return undefined;
     });
     await expect(refreshThirdParty(db, { ...input, scopes: ['other'] }, null)).resolves.toEqual({
@@ -131,6 +135,52 @@ describe('third-party refresh version fence', () => {
       feedEntries: [],
     });
     expect(queries.filter(isSubjectOperations)).toHaveLength(0);
+    expect(queries.filter(isHoldProbe)).toHaveLength(1);
+  });
+
+  it('fails retryably with no rotation when a prepared hold masks an active account (org and personal)', async () => {
+    for (const [orgId, authority] of [
+      [ORG, memberAuthority],
+      [null, null],
+    ] as const) {
+      const { db, queries } = database(query => {
+        if (isRefreshRead(query)) return refreshRow({ orgId });
+        if (isLock(query)) return [{ locked: true }];
+        if (isHoldProbe(query))
+          return [{ savedStatus: 'active', hasHold: true, versionFenced: false }];
+        return undefined;
+      });
+      await expect(refreshThirdParty(db, input, authority)).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+      expect(
+        queries.some(q =>
+          /insert\s+into.*third_party_rotated_tokens|update.*third_party_grant_families/i.test(
+            q.text
+          )
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('returns invalid_grant with no rotation when a prepared hold masks a blocked account', async () => {
+    const { db, queries } = database(query => {
+      if (isRefreshRead(query)) return refreshRow({ orgId: null });
+      if (isLock(query)) return [{ locked: true }];
+      if (isHoldProbe(query))
+        return [{ savedStatus: 'blocked', hasHold: true, versionFenced: false }];
+      return undefined;
+    });
+    await expect(refreshThirdParty(db, input, null)).resolves.toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [],
+    });
+    expect(
+      queries.some(q =>
+        /insert\s+into.*third_party_rotated_tokens|update.*third_party_grant_families/i.test(q.text)
+      )
+    ).toBe(false);
   });
 
   it('keeps the default fence check when selectedOrgMcpGrantIsCurrent is called directly', async () => {

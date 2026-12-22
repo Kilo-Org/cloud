@@ -3,6 +3,7 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
+  UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -145,6 +146,7 @@ export type SignWorkloadInferenceToken = (claims: {
   aud: string;
   scope: string;
   expiresInSeconds: number;
+  jti: string;
   sid?: string;
 }) => Promise<string>;
 
@@ -180,6 +182,7 @@ export function storeAccessOf(params: WorkloadStoreAccessSource): WorkloadStoreA
 export async function exchangeWorkloadOidcToken(
   params: WorkloadStoreAccessSource & {
     utsIssuer: string;
+    environment?: UtsEnvironment;
     request: WorkloadOidcExchangeRequest;
     signInferenceToken: SignWorkloadInferenceToken;
     isServiceAccountActive: IsServiceAccountActive;
@@ -259,6 +262,8 @@ export async function exchangeWorkloadOidcToken(
   return await mintForTrustPolicies({
     withStore: access,
     utsIssuer,
+    environment: params.environment ?? 'production',
+    grantType: UTS_GRANT_TYPES.tokenExchange,
     token: request.subjectToken,
     serviceAccountId: request.serviceAccountId,
     policies: allPolicies.filter(p => p.issuer === unverifiedIssuer),
@@ -293,6 +298,8 @@ function isReplayMarker(value: unknown): value is JtiUse {
 export async function mintForTrustPolicies(
   params: WorkloadStoreAccessSource & {
     utsIssuer: string;
+    environment?: UtsEnvironment;
+    grantType?: (typeof UTS_GRANT_TYPES)['tokenExchange' | 'jwtBearer' | 'clientCredentials'];
     token: string;
     serviceAccountId: string;
     policies: readonly StoredOidcTrustPolicy[];
@@ -492,6 +499,8 @@ export async function mintForTrustPolicies(
     }
     jtiUse = resolved;
   }
+  const targetAudience = audienceOfScope(targetScope);
+  const jti = crypto.randomUUID();
   const access = storeAccessOf(params);
   const replay = await access(store =>
     touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
@@ -500,6 +509,15 @@ export async function mintForTrustPolicies(
       lastUsedAt: matchedPolicy.lastUsedAt,
       dpopProof,
       jtiUse,
+      issuance: {
+        environment: params.environment ?? 'production',
+        grantType: params.grantType ?? UTS_GRANT_TYPES.tokenExchange,
+        orgId: matchedPolicy.orgId,
+        scope: targetScope,
+        audience: targetAudience,
+        lifetimeSeconds: ttl,
+        jti,
+      },
     })
   );
   if (replay.authorityFenced) {
@@ -543,8 +561,8 @@ export async function mintForTrustPolicies(
     };
   }
 
-  const targetAudience = audienceOfScope(targetScope);
   const accessToken = await signInferenceToken({
+    jti,
     sub: matchedPolicy.botUserId,
     org: matchedPolicy.orgId,
     aud: targetAudience,

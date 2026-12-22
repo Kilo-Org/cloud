@@ -185,23 +185,26 @@ export function botRuntimeDelegations(
       const root = rootId === null ? undefined : bindings.get(rootId.toLowerCase());
       return root === undefined ? null : resolve(root.accountId, root.orgId);
     });
-    const sessionSso = bindings.then((resolved): Promise<OrgAuthority | null> => {
-      const connectionId = resolved.get(source.grantId.toLowerCase())?.ssoConnectionId ?? null;
-      return connectionId === null
-        ? Promise.resolve(null)
-        : ssoAuthorityForConnection(ports.sso, connectionId);
-    });
-    const [resolvedOrg, resolvedPrincipal, resolvedRoot, resolvedSessionSso] = await Promise.all([
+    const readConnection = (grantId: string) =>
+      bindings.then((resolved): Promise<OrgAuthority | null> => {
+        const connectionId = resolved.get(grantId.toLowerCase())?.ssoConnectionId ?? null;
+        return connectionId === null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, connectionId);
+      });
+    const [resolvedOrg, resolvedPrincipal, resolvedRoot, rootSso, sessionSso] = await Promise.all([
       orgAuthority,
       principal,
       rootAuthority,
-      sessionSso,
+      rootId === null ? null : readConnection(rootId),
+      readConnection(source.grantId),
     ]);
     return {
       org: resolvedOrg,
       principal: resolvedPrincipal,
       root: resolvedRoot,
-      sessionSso: resolvedSessionSso,
+      rootSso,
+      sessionSso,
     };
   }
   /** What a delegation lease rests on, read before its transaction opens. */

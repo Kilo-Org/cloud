@@ -593,35 +593,16 @@ async function botKeyRoute(
     }
     case 'oidc_policy': {
       if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-      const outcome = await deps.account(store =>
-        store.revokeOidcPolicy({
-          ...session,
-          environment: deps.config.environment,
-          policyId: route.policyId,
-        })
+      return revokeResponse(
+        await deps.account(store =>
+          store.revokeOidcPolicy({
+            ...session,
+            environment: deps.config.environment,
+            policyId: route.policyId,
+          })
+        ),
+        deps
       );
-      if (outcome === 'revoked') {
-        // Best-effort immediate publish of the `grant` sid revocation entry; the row is already
-        // committed in `uts.revocations`, so backfill covers any transient publish failure.
-        const nowMs = Date.now();
-        await deps
-          .publish([
-            {
-              kind: 'grant',
-              id: route.policyId,
-              revokedAt: nowMs,
-              expiresAt: nowMs + 20 * 60 * 1000,
-              revokedBefore: null,
-            },
-          ])
-          .catch(() => undefined);
-        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
-      }
-      if (outcome === 'invalid_session') return invalidSession(deps.config);
-      if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
-      if (outcome === 'org_sso_required') return orgSsoRequired();
-      if (outcome === 'unavailable') return dependencyUnavailable(2);
-      return notOrgAdmin();
     }
   }
 }

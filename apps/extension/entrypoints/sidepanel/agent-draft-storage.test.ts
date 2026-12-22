@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- account-scope isolation cases share the module mock and storage fixture. */
 import { describe, expect, it, vi } from 'vitest';
 
 const draftStorage = new Map<string, unknown>();
 const storageWrites: {
+  deferred?: (() => Promise<void>) | undefined;
   onReject?: (() => void) | undefined;
   rejectNext: boolean;
   values: unknown[];
@@ -33,7 +35,7 @@ vi.mock('#imports', () => ({
 
       storageWrites.values.push(value);
       draftStorage.set(key, value);
-      return Promise.resolve();
+      return storageWrites.deferred?.() ?? Promise.resolve();
     },
   },
 }));
@@ -46,11 +48,14 @@ interface DraftStorage {
   hydrateStoredDrafts: () => Promise<Record<string, string>>;
   persistDraft: (conversationId: string, text: string) => void;
   schedulePersistDraft: (conversationId: string, text: string) => void;
+  setAccountScope: (subject: string | null) => void;
 }
-const loadDraftStorage = (): Promise<DraftStorage> => {
+const loadDraftStorage = async (): Promise<DraftStorage> => {
   vi.resetModules();
+  const drafts = await import('./agent-draft-storage');
+  const { setAccountScope } = await import('@/src/shared/account-scope');
 
-  return import('./agent-draft-storage');
+  return { ...drafts, setAccountScope };
 };
 
 describe('agent draft storage', () => {
@@ -277,5 +282,127 @@ describe('agent draft storage', () => {
     storageRead.deferred = undefined;
     await expect(drafts.hydrateStoredDrafts()).resolves.toStrictEqual({});
     expect(draftStorage.has(draftStorageKey)).toBe(false);
+  });
+
+  it('drops a pending sign-out flush instead of writing prior-account drafts', async () => {
+    draftStorage.clear();
+    const drafts = await loadDraftStorage();
+    drafts.setAccountScope('account-a');
+    await drafts.hydrateStoredDrafts();
+    storageWrites.values.length = 0;
+
+    drafts.schedulePersistDraft('conversation-1', 'first account draft');
+    drafts.setAccountScope(null);
+    await drafts.flushStoredDrafts();
+
+    expect(storageWrites.values).toStrictEqual([]);
+    expect(draftStorage.has(draftStorageKey)).toBe(false);
+  });
+
+  it('drops a pending debounce timer after switching accounts', async () => {
+    vi.useFakeTimers();
+    try {
+      draftStorage.clear();
+      const drafts = await loadDraftStorage();
+      drafts.setAccountScope('account-a');
+      await drafts.hydrateStoredDrafts();
+      storageWrites.values.length = 0;
+
+      drafts.schedulePersistDraft('conversation-1', 'first account draft');
+      drafts.setAccountScope('account-b');
+      await vi.advanceTimersByTimeAsync(drafts.DRAFT_PERSIST_DEBOUNCE_MS);
+
+      expect(storageWrites.values).toStrictEqual([]);
+      expect(draftStorage.has(draftStorageKey)).toBe(false);
+      expect(draftStorage.has(`${draftStorageKey}:account-b`)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops an in-flight write loop after switching accounts', async () => {
+    draftStorage.clear();
+    const drafts = await loadDraftStorage();
+    drafts.setAccountScope('account-a');
+    await drafts.hydrateStoredDrafts();
+    storageWrites.values.length = 0;
+
+    const { promise: pendingWrite, resolve: releaseWrite } = Promise.withResolvers<void>();
+    storageWrites.deferred = () => pendingWrite;
+    drafts.persistDraft('conversation-1', 'first account draft');
+    await vi.waitFor(() => {
+      expect(storageWrites.values).toHaveLength(1);
+    });
+    drafts.persistDraft('conversation-1', 'second account draft');
+    drafts.setAccountScope('account-b');
+    storageWrites.deferred = undefined;
+    releaseWrite();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(storageWrites.values).toStrictEqual([{ 'conversation-1': 'first account draft' }]);
+    expect(draftStorage.has(draftStorageKey)).toBe(false);
+    expect(draftStorage.has(`${draftStorageKey}:account-b`)).toBe(false);
+  });
+
+  it('ignores an in-flight draft read after switching accounts', async () => {
+    draftStorage.clear();
+    draftStorage.set(`${draftStorageKey}:account-b`, { 'conversation-2': 'account-b draft' });
+    const drafts = await loadDraftStorage();
+    drafts.setAccountScope('account-a');
+    const { promise: pendingRead, resolve: releaseRead } = Promise.withResolvers<unknown>();
+    storageRead.deferred = () => pendingRead;
+
+    const hydration = drafts.hydrateStoredDrafts();
+    drafts.setAccountScope('account-b');
+    releaseRead({ 'conversation-1': 'account-a draft' });
+
+    await expect(hydration).resolves.toStrictEqual({});
+    storageRead.deferred = undefined;
+    await expect(drafts.hydrateStoredDrafts()).resolves.toStrictEqual({
+      'conversation-2': 'account-b draft',
+    });
+    expect(draftStorage.has(draftStorageKey)).toBe(false);
+  });
+
+  it('hydrates the next account scoped drafts after switching accounts', async () => {
+    draftStorage.clear();
+    draftStorage.set(`${draftStorageKey}:account-a`, { 'conversation-1': 'account-a draft' });
+    draftStorage.set(`${draftStorageKey}:account-b`, { 'conversation-2': 'account-b draft' });
+    const drafts = await loadDraftStorage();
+    drafts.setAccountScope('account-a');
+    await expect(drafts.hydrateStoredDrafts()).resolves.toStrictEqual({
+      'conversation-1': 'account-a draft',
+    });
+
+    drafts.setAccountScope('account-b');
+
+    await expect(drafts.hydrateStoredDrafts()).resolves.toStrictEqual({
+      'conversation-2': 'account-b draft',
+    });
+  });
+
+  it('drops prior-account buffered drafts when persisting under a new account scope', async () => {
+    vi.useFakeTimers();
+    try {
+      draftStorage.clear();
+      const drafts = await loadDraftStorage();
+      drafts.setAccountScope('account-a');
+      await drafts.hydrateStoredDrafts();
+
+      drafts.schedulePersistDraft('conversation-1', 'account-a draft');
+      drafts.setAccountScope('account-b');
+      drafts.persistDraft('conversation-2', 'account-b draft');
+
+      await expect(drafts.hydrateStoredDrafts()).resolves.toStrictEqual({
+        'conversation-2': 'account-b draft',
+      });
+      expect(draftStorage.get(`${draftStorageKey}:account-b`)).toStrictEqual({
+        'conversation-2': 'account-b draft',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

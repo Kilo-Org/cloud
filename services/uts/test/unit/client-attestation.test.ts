@@ -55,11 +55,11 @@ function keyOf(iss: string) {
 }
 
 function attestation(
-  overrides: { sub?: string; exp?: number; typ?: string; jwk?: JWK } = {}
+  overrides: { iss?: string; sub?: string; exp?: number; typ?: string; jwk?: JWK } = {}
 ): Promise<string> {
   return new SignJWT({ cnf: { jwk: overrides.jwk ?? instanceJwk } })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation+jwt' })
-    .setIssuer(ATTESTER)
+    .setIssuer(overrides.iss ?? ATTESTER)
     .setSubject(overrides.sub ?? CLIENT_ID)
     .setIssuedAt(NOW_S - 60)
     .setExpirationTime(overrides.exp ?? NOW_S + 3600)
@@ -73,12 +73,13 @@ function pop(
     aud?: string | string[];
     typ?: string;
     iat?: number;
+    jti?: string;
     challenge?: string;
     key?: Pair['privateKey'];
   } = {}
 ): Promise<string> {
   const jwt = new SignJWT({
-    jti: crypto.randomUUID(),
+    jti: overrides.jti ?? crypto.randomUUID(),
     ...(overrides.challenge !== undefined ? { challenge: overrides.challenge } : {}),
   })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation-pop+jwt' })
@@ -88,17 +89,31 @@ function pop(
   return jwt.sign(overrides.key ?? instance.privateKey);
 }
 
-async function verify(att: string, popJwt: string) {
+async function verify(
+  att: string,
+  popJwt: string,
+  clientId = CLIENT_ID,
+  attesterKey: Parameters<typeof verifyClientAttestation>[0]['attesterKey'] = keyOf
+) {
   return verifyClientAttestation({
     headers: new Headers({
       'OAuth-Client-Attestation': att,
       'OAuth-Client-Attestation-PoP': popJwt,
     }),
-    clientId: CLIENT_ID,
+    clientId,
     issuer: ISSUER,
-    attesterKey: keyOf,
+    attesterKey,
     now: NOW,
   });
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return hex(new Uint8Array(digest));
 }
 
 describe('verifyClientAttestation', () => {
@@ -294,6 +309,110 @@ describe('verifyClientAttestation', () => {
       now: NOW,
     });
     expect(outcome).toEqual({ status: 'invalid', reason: 'untrusted attester' });
+  });
+
+  it('derives a deterministic, domain-separated jkt and hashed jti for the same scope', async () => {
+    const expectedJkt = await sha256Hex(`client_attestation_pop:${ATTESTER}\u0000${CLIENT_ID}`);
+    const jtiA = 'raw-pop-jti-a';
+    const jtiB = 'raw-pop-jti-b';
+    const resA = await verify(await attestation(), await pop({ jti: jtiA }));
+    const resA2 = await verify(await attestation(), await pop({ jti: jtiA }));
+    const resB = await verify(await attestation(), await pop({ jti: jtiB }));
+    expect(resA.status).toBe('valid');
+    expect(resA2.status).toBe('valid');
+    expect(resB.status).toBe('valid');
+    if (resA.status !== 'valid' || resA2.status !== 'valid' || resB.status !== 'valid') return;
+    expect(resA.jtiUse.jkt).toBeInstanceOf(Uint8Array);
+    expect(resA.jtiUse.jkt).toHaveLength(32);
+    expect(hex(resA.jtiUse.jkt)).toBe(expectedJkt);
+    expect(hex(resA.jtiUse.jkt)).not.toBe(
+      await sha256Hex(`client_attestation_pop:${ATTESTER}${CLIENT_ID}`)
+    );
+    expect(hex(resA.jtiUse.jkt)).not.toBe(await sha256Hex(`${ATTESTER}\u0000${CLIENT_ID}`));
+    expect(hex(resA.jtiUse.jkt)).toBe(hex(resA2.jtiUse.jkt));
+    expect(hex(resA.jtiUse.jkt)).toBe(hex(resB.jtiUse.jkt));
+    expect(resA.jtiUse.jti).toBe(await sha256Hex(jtiA));
+    expect(resA.jtiUse.jti).toBe(resA2.jtiUse.jti);
+    expect(resA.jtiUse.jti).toMatch(/^[0-9a-f]{64}$/);
+    expect(resB.jtiUse.jti).toMatch(/^[0-9a-f]{64}$/);
+    expect(resA.jtiUse.jti).not.toBe(resB.jtiUse.jti);
+
+    const otherJwk = await exportJWK(other.publicKey);
+    const resOtherKey = await verify(
+      await attestation({ jwk: otherJwk }),
+      await pop({ key: other.privateKey, jti: jtiA })
+    );
+    expect(resOtherKey.status).toBe('valid');
+    if (resOtherKey.status !== 'valid') return;
+    expect(hex(resOtherKey.jtiUse.jkt)).toBe(expectedJkt);
+    expect(hex(resOtherKey.jtiUse.jkt)).toHaveLength(64);
+  });
+
+  it('isolates the jkt across attester issuers, clients, and concatenation boundaries', async () => {
+    const secondAttester = 'https://attester-two.example.test';
+    const boundaryIssuerA = `${ATTESTER}/a`;
+    const boundaryIssuerB = `${ATTESTER}/`;
+    const jwk = { ...(await exportJWK(attester.publicKey)), alg: 'ES256', kid: 'attester-1' };
+    const trusted = clientAttesters({
+      UTS_CLIENT_ATTESTERS: JSON.stringify({
+        [ATTESTER]: { keys: [jwk] },
+        [secondAttester]: { keys: [jwk] },
+        [boundaryIssuerA]: { keys: [jwk] },
+        [boundaryIssuerB]: { keys: [jwk] },
+      }),
+    });
+    const trustedKeyOf = (iss: string) => (trusted.status === 'ready' ? trusted.keyOf(iss) : null);
+
+    const base = await verify(await attestation(), await pop(), CLIENT_ID, trustedKeyOf);
+    const otherAttester = await verify(
+      await attestation({ iss: secondAttester }),
+      await pop(),
+      CLIENT_ID,
+      trustedKeyOf
+    );
+    const otherClient = await verify(
+      await attestation({ sub: 'other-client' }),
+      await pop({ iss: 'other-client' }),
+      'other-client',
+      trustedKeyOf
+    );
+    const boundaryA = await verify(
+      await attestation({ iss: boundaryIssuerA, sub: 'bc' }),
+      await pop({ iss: 'bc' }),
+      'bc',
+      trustedKeyOf
+    );
+    const boundaryB = await verify(
+      await attestation({ iss: boundaryIssuerB, sub: 'abc' }),
+      await pop({ iss: 'abc' }),
+      'abc',
+      trustedKeyOf
+    );
+    for (const outcome of [base, otherAttester, otherClient, boundaryA, boundaryB]) {
+      expect(outcome.status).toBe('valid');
+    }
+    if (
+      base.status !== 'valid' ||
+      otherAttester.status !== 'valid' ||
+      otherClient.status !== 'valid' ||
+      boundaryA.status !== 'valid' ||
+      boundaryB.status !== 'valid'
+    ) {
+      return;
+    }
+    const baseJkt = hex(base.jtiUse.jkt);
+    const otherAttesterJkt = hex(otherAttester.jtiUse.jkt);
+    const otherClientJkt = hex(otherClient.jtiUse.jkt);
+    const boundaryAJkt = hex(boundaryA.jtiUse.jkt);
+    const boundaryBJkt = hex(boundaryB.jtiUse.jkt);
+    expect(otherAttesterJkt).not.toBe(baseJkt);
+    expect(otherClientJkt).not.toBe(baseJkt);
+    expect(otherAttesterJkt).not.toBe(otherClientJkt);
+    expect(boundaryAJkt).not.toBe(boundaryBJkt);
+    expect(boundaryAJkt).toBe(await sha256Hex(`client_attestation_pop:${boundaryIssuerA}\u0000bc`));
+    expect(boundaryBJkt).toBe(
+      await sha256Hex(`client_attestation_pop:${boundaryIssuerB}\u0000abc`)
+    );
   });
 });
 
@@ -529,6 +648,98 @@ describe('clientAttestationRefusal', () => {
       'OAuth-Client-Attestation realm="uts", error="invalid_client"'
     );
     expect(await refused?.json()).toMatchObject({ error: 'invalid_client' });
+  });
+
+  it('keys the replay ledger by composite (jkt, jti) across attester and client scopes', async () => {
+    const secondAttester = 'https://attester-two.example.test';
+    const otherClientId = 'other-mobile';
+    const jti = 'shared-raw-pop-jti';
+    const jwk = { ...(await exportJWK(attester.publicKey)), alg: 'ES256', kid: 'attester-1' };
+    const trusted = clientAttesters({
+      UTS_CLIENT_ATTESTERS: JSON.stringify({
+        [ATTESTER]: { keys: [jwk] },
+        [secondAttester]: { keys: [jwk] },
+      }),
+    });
+    const used = new Set<string>();
+    const grants = (async (
+      work: (g: {
+        consumeJti: (u: { jkt: Uint8Array; jti: string }) => Promise<boolean>;
+      }) => unknown
+    ) =>
+      work({
+        consumeJti: async u => {
+          const key = `${hex(u.jkt)}:${u.jti}`;
+          if (used.has(key)) return false;
+          used.add(key);
+          return true;
+        },
+      })) as never;
+    const buildRequest = async (attesterIssuer: string, clientId: string) => {
+      const now = Math.floor(Date.now() / 1000);
+      const att = await new SignJWT({ cnf: { jwk: instanceJwk } })
+        .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt' })
+        .setIssuer(attesterIssuer)
+        .setSubject(clientId)
+        .setExpirationTime(now + 3600)
+        .sign(attester.privateKey);
+      const popJwt = await new SignJWT({ jti })
+        .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+        .setIssuer(clientId)
+        .setAudience(ISSUER)
+        .setIssuedAt(now)
+        .sign(instance.privateKey);
+      return new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: att,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+        },
+      });
+    };
+    const otherParams = paramsOf(new URLSearchParams({ client_id: otherClientId }));
+
+    expect(
+      await clientAttestationRefusal(
+        await buildRequest(ATTESTER, CLIENT_ID),
+        params,
+        ISSUER,
+        () => trusted,
+        { grants }
+      )
+    ).toBe(null);
+    const replay = await clientAttestationRefusal(
+      await buildRequest(ATTESTER, CLIENT_ID),
+      params,
+      ISSUER,
+      () => trusted,
+      { grants }
+    );
+    expect(replay?.status).toBe(401);
+    expect(replay?.headers.get('WWW-Authenticate')).toBe(
+      'OAuth-Client-Attestation realm="uts", error="invalid_client"'
+    );
+    expect(await replay?.json()).toMatchObject({ error: 'invalid_client' });
+
+    expect(
+      await clientAttestationRefusal(
+        await buildRequest(secondAttester, CLIENT_ID),
+        params,
+        ISSUER,
+        () => trusted,
+        { grants }
+      )
+    ).toBe(null);
+    expect(
+      await clientAttestationRefusal(
+        await buildRequest(ATTESTER, otherClientId),
+        otherParams,
+        ISSUER,
+        () => trusted,
+        { grants }
+      )
+    ).toBe(null);
+    expect(used.size).toBe(3);
   });
 
   it('accepts an omitted challenge and refuses an empty-string challenge with an active nonce key', async () => {

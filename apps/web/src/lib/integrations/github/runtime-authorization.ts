@@ -347,7 +347,10 @@ export async function assertGitHubInstallationRuntimeAuthorized(
     associations.length === 1 &&
     associations[0].integration.github_connection_role === 'agent_only' &&
     associations[0].integration.owned_by_organization_id !== null &&
-    associations[0].integration.github_installation_id !== null
+    associations[0].integration.github_installation_id !== null &&
+    typeof repositoryId === 'number' &&
+    Number.isSafeInteger(repositoryId) &&
+    repositoryId > 0
       ? await hasGitHubReviewRepositoryAssignmentForOrganization(
           associations[0].integration.github_installation_id,
           associations[0].integration.owned_by_organization_id,

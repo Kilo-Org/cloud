@@ -468,4 +468,31 @@ describe('GitHub review repository assignments', () => {
     expect(counts.execute).toBe(1);
     expect(counts.select).toBe(2);
   });
+
+  test('matches review repository full_name case-insensitively in cached and workflow lists', async () => {
+    const organization = await seedOrganization('Case review org');
+    const installation = await seedInstallation();
+    const workflow = await seedLink({
+      organizationId: organization.id,
+      installation,
+      role: 'workflow',
+    });
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [{ id: 77, name: 'Repo', full_name: 'Acme/OwnerRepo', private: false }],
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+
+    const cachedIntegration = {
+      ...workflow,
+      repositories: [{ id: 55, name: 'Cached', full_name: 'Acme/CachedRepo', private: false }],
+    };
+    await expect(
+      findGitHubRepositoryIdForReview(cachedIntegration, 'acme/cachedrepo')
+    ).resolves.toBe(55);
+    await expect(
+      findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
+    ).resolves.toBe(77);
+  });
 });

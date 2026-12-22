@@ -465,6 +465,62 @@ describe('origin grants', () => {
     });
   });
 
+  it('requires the main-frame read grant for a snapshot targeting a non-iframe child-frame ref', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://pay.example.com' }],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_snapshot',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', origin: 'https://app.example.com' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('allows a snapshot targeting a non-iframe child-frame ref when both frames are granted', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_snapshot',
+    });
+
+    expect(result).toMatchObject({ class: 'read', ok: true });
+  });
+
+  it('requires the main-frame read grant for a screenshot targeting a non-iframe child-frame ref', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://pay.example.com' }],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', origin: 'https://app.example.com' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('allows a screenshot targeting a non-iframe child-frame ref when both frames are granted', async () => {
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({ frameIdForBackendNode: () => 'f1' }),
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(result).toMatchObject({ class: 'read', ok: true });
+  });
+
   describe('a call on an iframe element', () => {
     const iframeSession = () =>
       createSession({

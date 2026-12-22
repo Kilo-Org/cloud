@@ -833,7 +833,10 @@ describe('browser_take_screenshot', () => {
     };
   };
 
-  const frameTreeWithChild = (childOrigin: string | undefined): Record<string, unknown> => ({
+  const frameTreeWithChild = (
+    childOrigin: string | undefined,
+    childUrl?: string
+  ): Record<string, unknown> => ({
     frameTree: {
       ...(childOrigin === undefined
         ? {}
@@ -844,7 +847,7 @@ describe('browser_take_screenshot', () => {
                   id: 'f1',
                   parentId: 'main',
                   securityOrigin: childOrigin,
-                  url: `${childOrigin}/widget`,
+                  url: childUrl ?? `${childOrigin}/widget`,
                 },
               },
             ],
@@ -856,6 +859,97 @@ describe('browser_take_screenshot', () => {
       },
     },
   });
+
+  const frameTreeWithMain = (origin: string, url: string): Record<string, unknown> => ({
+    frameTree: {
+      frame: {
+        id: 'main',
+        securityOrigin: origin,
+        url,
+      },
+    },
+  });
+
+  interface FieldBoxPayload {
+    readonly height: number;
+    readonly width: number;
+    readonly x: number;
+    readonly y: number;
+  }
+
+  const sessionChangingFieldsOnCapture = (
+    before: {
+      readonly fieldBoxes: Readonly<Record<string, readonly FieldBoxPayload[]>>;
+      readonly frameTree: Record<string, unknown>;
+    },
+    after: {
+      readonly fieldBoxes: Readonly<Record<string, readonly FieldBoxPayload[]>>;
+      readonly frameTree: Record<string, unknown>;
+    },
+    readableFrames = 2
+  ): BrowserToolPageSession => {
+    let afterCapture = false;
+    let preReads = 0;
+    let nextContextId = 1;
+    const preReadsDone = Promise.withResolvers<void>();
+    const contextFrames = new Map<number, string>();
+    const base = createSession({
+      boxes: { 99: { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 } },
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const current = () => (afterCapture ? after : before);
+
+    return {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'Page.getFrameTree') {
+          return current().frameTree;
+        }
+
+        if (method === 'Page.createIsolatedWorld') {
+          const executionContextId = nextContextId;
+
+          nextContextId += 1;
+          contextFrames.set(executionContextId, String(params?.['frameId'] ?? ''));
+
+          return { executionContextId };
+        }
+
+        if (
+          method === 'Runtime.evaluate' &&
+          String(params?.['expression'] ?? '').includes('field-boxes')
+        ) {
+          const frameId = contextFrames.get(Number(params?.['contextId'])) ?? '';
+          const payload = {
+            boxes: current().fieldBoxes[frameId] ?? [],
+            scrollX: 0,
+            scrollY: 0,
+          };
+
+          if (!afterCapture) {
+            preReads += 1;
+
+            if (preReads === readableFrames) {
+              preReadsDone.resolve();
+            }
+          }
+
+          return { result: { value: JSON.stringify(payload) } };
+        }
+
+        if (method === 'Page.captureScreenshot') {
+          await preReadsDone.promise;
+          afterCapture = true;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+  };
 
   const sessionChangingFramesOnCapture = (
     before: Record<string, unknown>,
@@ -893,6 +987,7 @@ describe('browser_take_screenshot', () => {
     before: Record<string, unknown>,
     after: Record<string, unknown>
   ): Promise<{
+    readonly error: string;
     readonly inputs: readonly ScreenshotMaskInput[];
     readonly ok: boolean;
   }> => {
@@ -904,7 +999,7 @@ describe('browser_take_screenshot', () => {
       maskScreenshot: mask,
     });
 
-    return { inputs, ok: result.ok };
+    return { error: result.ok ? '' : result.error, inputs, ok: result.ok };
   };
 
   it('masks a frame inserted while the screenshot is being captured', async () => {
@@ -927,6 +1022,67 @@ describe('browser_take_screenshot', () => {
     expect(ok).toBe(true);
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.boxes).toStrictEqual([{ height: 50, left: 0, top: 0, width: 100 }]);
+  });
+
+  it('masks a field introduced by a same-origin frame navigation during capture', async () => {
+    const session = sessionChangingFieldsOnCapture(
+      {
+        fieldBoxes: {},
+        frameTree: frameTreeWithChild('https://app.example.com', 'https://app.example.com/step-1'),
+      },
+      {
+        fieldBoxes: { f1: [{ height: 40, width: 120, x: 10, y: 20 }] },
+        frameTree: frameTreeWithChild('https://app.example.com', 'https://app.example.com/step-2'),
+      }
+    );
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 40, left: 50, top: 140, width: 120 }]);
+  });
+
+  it('keeps covering a field that moves while the screenshot is being captured', async () => {
+    const frameTree = frameTreeWithChild('https://app.example.com');
+    const session = sessionChangingFieldsOnCapture(
+      {
+        fieldBoxes: { f1: [{ height: 40, width: 120, x: 10, y: 20 }] },
+        frameTree,
+      },
+      {
+        fieldBoxes: { f1: [{ height: 40, width: 120, x: 70, y: 90 }] },
+        frameTree,
+      }
+    );
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([
+      { height: 40, left: 50, top: 140, width: 120 },
+      { height: 40, left: 110, top: 210, width: 120 },
+    ]);
+  });
+
+  it('fails closed when the main frame navigates outside the read scope during capture', async () => {
+    const { error, inputs, ok } = await captureAcrossFrameChange(
+      frameTreeWithMain('https://app.example.com', 'https://app.example.com/dashboard'),
+      frameTreeWithMain('https://pay.example.com', 'https://pay.example.com/checkout')
+    );
+
+    expect(ok).toBe(false);
+    expect(error).toContain('no screenshot was returned');
+    expect(inputs).toStrictEqual([]);
   });
 
   it('starts mask-box probes while the screenshot capture is still pending', async () => {
@@ -1146,11 +1302,12 @@ describe('browser_take_screenshot', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(
-      commands
-        .filter(command => command.method === 'DOM.getFrameOwner')
-        .map(command => command.params?.['frameId'])
-    ).toStrictEqual(['f1']);
+    const ownerReads = commands
+      .filter(command => command.method === 'DOM.getFrameOwner')
+      .map(command => command.params?.['frameId']);
+
+    expect(ownerReads.length).toBeGreaterThan(0);
+    expect(ownerReads.every(frameId => frameId === 'f1')).toBe(true);
   });
 
   it('masks the forced frame with the viewport geometry, in the image the mask is applied to', async () => {

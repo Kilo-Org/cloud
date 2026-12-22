@@ -18,7 +18,7 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError } from './browser-agent-checks';
+import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { EvalTabResult } from './tab-debugger';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
@@ -34,6 +34,7 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  mainFrameOf,
   readAgentFrames,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
@@ -714,6 +715,15 @@ interface AgentMaskBoxes {
 
 const FRAME_LIST_UNREADABLE_ERROR =
   'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const MAIN_FRAME_UNREADABLE_ERROR =
+  'The tab’s page is not one this agent may read, so no screenshot was returned.';
+const MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskProbeOptions {
+  /** Whether the image includes the tab’s own document, which no withheld-frame box covers. */
+  readonly requireReadableMainFrame: boolean;
+}
 
 /**
  * The boxes to mask for one frame inventory: the withheld frames and the
@@ -723,7 +733,8 @@ const FRAME_LIST_UNREADABLE_ERROR =
  */
 const maskBoxesForInventory = async (
   deps: BrowserReadActionDeps,
-  inventory: AgentFrameInventory
+  inventory: AgentFrameInventory,
+  options: MaskProbeOptions
 ): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
     return { boxes: [] };
@@ -735,6 +746,18 @@ const maskBoxesForInventory = async (
   }
 
   const { frames } = inventory;
+
+  if (options.requireReadableMainFrame) {
+    const main = mainFrameOf(frames);
+
+    if (
+      main === undefined ||
+      !deps.agentScope.readableOrigins.some(pattern => originPatternMatches(pattern, main.origin))
+    ) {
+      return { error: MAIN_FRAME_UNREADABLE_ERROR };
+    }
+  }
+
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
   const [maskedRegions, fields] = await Promise.all([
     readWithheldFrameBoxes(deps.session, frames, withheld),
@@ -759,44 +782,13 @@ interface AgentMaskProbe {
   readonly probes: AgentMaskBoxes | { readonly error: string };
 }
 
-const readAgentMaskProbe = async (deps: BrowserReadActionDeps): Promise<AgentMaskProbe> => {
+const readAgentMaskProbe = async (
+  deps: BrowserReadActionDeps,
+  options: MaskProbeOptions
+): Promise<AgentMaskProbe> => {
   const inventory = await readAgentFrames(deps.session);
 
-  return { inventory, probes: await maskBoxesForInventory(deps, inventory) };
-};
-
-const sameAgentFrameInventory = (
-  first: AgentFrameInventory,
-  second: AgentFrameInventory
-): boolean => {
-  if (
-    first.complete !== second.complete ||
-    first.frames.length !== second.frames.length ||
-    first.childSessions.size !== second.childSessions.size
-  ) {
-    return false;
-  }
-
-  for (const [index, frame] of first.frames.entries()) {
-    const other = second.frames[index];
-
-    if (
-      other === undefined ||
-      other.id !== frame.id ||
-      other.origin !== frame.origin ||
-      other.parentId !== frame.parentId
-    ) {
-      return false;
-    }
-  }
-
-  for (const [frameId, sessionId] of first.childSessions) {
-    if (second.childSessions.get(frameId) !== sessionId) {
-      return false;
-    }
-  }
-
-  return true;
+  return { inventory, probes: await maskBoxesForInventory(deps, inventory, options) };
 };
 
 /** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
@@ -1157,6 +1149,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
   const { filename, fullPage, scale, target } = parsed.data;
   const type = inferScreenshotType(parsed.data.type, filename);
+  const requireReadableMainFrame = target === undefined || target === '';
 
   if (fullPage === true && target !== undefined && target !== '') {
     return fail(
@@ -1169,7 +1162,10 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     | { readonly error: unknown; readonly ok: false }
   > => {
     try {
-      return { ok: true, probe: await readAgentMaskProbe(deps) };
+      return {
+        ok: true,
+        probe: await readAgentMaskProbe(deps, { requireReadableMainFrame }),
+      };
     } catch (error: unknown) {
       return { error, ok: false };
     }
@@ -1207,19 +1203,15 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     return { clip, clipScale, data, geometry, requestedScale };
   })();
 
-  // A frame can appear or change origin while the capture is in flight. Re-read the frame
-  // Tree once the pixels exist, and re-measure the mask from it whenever it differs from the probed list.
+  // A frame or a field can appear, move, or navigate while the capture is in flight. Re-read the
+  // Frame list and re-measure the mask once the pixels exist, whatever the frame metadata says.
   const verificationPromise =
     deps.agentScope === undefined
       ? Promise.resolve()
       : (async () => {
           await capturePromise;
 
-          try {
-            return { inventory: await readAgentFrames(deps.session), ok: true as const };
-          } catch (error: unknown) {
-            return { error, ok: false as const };
-          }
+          return probeMaskBoxes();
         })();
 
   const [capture, probeSettled, verified] = await Promise.all([
@@ -1249,17 +1241,27 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
     if ('error' in preProbeBoxes) {
       probes = preProbeBoxes;
-    } else if (
-      verified !== undefined &&
-      !sameAgentFrameInventory(preProbe.inventory, verified.inventory)
-    ) {
-      const postProbes = await maskBoxesForInventory(deps, verified.inventory);
+    } else if (verified !== undefined && verified.ok) {
+      const { probe: postProbe } = verified;
+      const { probes: postProbeBoxes } = postProbe;
 
-      if ('error' in postProbes) {
-        return fail(postProbes.error);
+      if ('error' in postProbeBoxes) {
+        return fail(postProbeBoxes.error);
       }
 
-      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbes.boxes) };
+      const preMain = mainFrameOf(preProbe.inventory.frames);
+      const postMain = mainFrameOf(postProbe.inventory.frames);
+
+      if (
+        preMain === undefined ||
+        postMain === undefined ||
+        preMain.id !== postMain.id ||
+        preMain.origin !== postMain.origin
+      ) {
+        return fail(MAIN_FRAME_CHANGED_ERROR);
+      }
+
+      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes) };
     } else {
       probes = preProbeBoxes;
     }

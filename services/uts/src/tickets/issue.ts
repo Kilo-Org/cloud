@@ -1,20 +1,30 @@
 import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
-import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
+import {
+  accounts,
+  deviceSessions,
+  refreshGrants as refreshGrantsTable,
+  tickets,
+} from '../db/schema';
 import { personalGrantSsoDecision, type PersonalGrantSso } from '../grants/personal-sso';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityAnswerVersion,
   authorityForBoundRow,
-  lockSelectedOrgAuthority,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
+  preparedHoldAccountMaskSql,
   selectedOrgAuthorityIsCurrent,
+  subjectHoldState,
 } from '../subjects/selected-sso';
-import { liveRefreshGrant, scopedTicketTargetAllowed } from './predicates';
+import { claimDeniedAudit } from '../token/denied-audit';
+import { refreshGrantLive, scopedTicketTargetAllowed } from './predicates';
 import type {
   IssueTicketInput,
   IssueScopeTicketInput,
@@ -26,6 +36,13 @@ const issued = z.object({ expires_at: z.string() });
 
 /** The one ticket lifetime in SQL. */
 export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
+
+/**
+ * PostgreSQL requires an unqualified relation name in a locking clause's `OF` list, while the
+ * grant SELECT reads the schema-qualified table. An alias carrying the relation's own name emits
+ * that bare identifier for `FOR SHARE OF refresh_grants` without changing the FROM clause.
+ */
+const refreshGrants = alias(refreshGrantsTable, 'refresh_grants');
 
 export { scopedTicketTargetAllowed };
 
@@ -73,19 +90,22 @@ async function issue(
   }
   const [row] = await tx
     .select({
-      grant: refreshGrants,
+      grant: refreshGrantsTable,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
     })
-    .from(refreshGrants)
-    .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
-    .innerJoin(accounts, eq(refreshGrants.accountId, accounts.id))
+    .from(refreshGrantsTable)
+    .innerJoin(deviceSessions, eq(refreshGrantsTable.deviceSessionId, deviceSessions.id))
+    .innerJoin(accounts, eq(refreshGrantsTable.accountId, accounts.id))
     .where(
       and(
-        eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
-        eq(refreshGrants.id, input.grantId),
-        eq(refreshGrants.clientId, input.clientId),
-        liveRefreshGrant
+        eq(refreshGrantsTable.tokenHash, byteaParameter(input.tokenHash)),
+        eq(refreshGrantsTable.id, input.grantId),
+        eq(refreshGrantsTable.clientId, input.clientId),
+        refreshGrantLive
       )
-    );
+    )
+    .for('share', { of: refreshGrants });
   if (!row) return { outcome: 'invalid_grant' };
   const { grant } = row;
   const proof = {
@@ -101,20 +121,15 @@ async function issue(
     return { outcome: 'invalid_grant' };
   }
   if (!grant.dpopJkt.equals(byteaParameter(input.proof.jkt))) {
-    const [audited] = await tx
-      .update(refreshGrants)
-      .set({ deniedAuditedAt: sql`now()` })
-      .where(
-        and(
-          eq(refreshGrants.id, grant.id),
-          or(
-            isNull(refreshGrants.deniedAuditedAt),
-            lte(refreshGrants.deniedAuditedAt, sql`now() - interval '1 minute'`)
-          )
-        )
-      )
-      .returning({ id: refreshGrants.id });
-    if (audited)
+    // Upgrading a shared lock while others hold FOR SHARE can deadlock (40P01). Probe with a
+    // non-blocking upgrade first; when another holder contests it, skip the throttle update but
+    // still record the denial audit event.
+    const [upgrade] = await tx
+      .select({ id: refreshGrantsTable.id })
+      .from(refreshGrantsTable)
+      .where(eq(refreshGrantsTable.id, grant.id))
+      .for('no key update', { skipLocked: true });
+    if (upgrade === undefined || (await claimDeniedAudit(tx, 'first_party', grant.id))) {
       await writeSessionAudit(tx, {
         environment: input.environment,
         type: 'ai.kilo.uts.ticket.denied',
@@ -123,23 +138,31 @@ async function issue(
         detail: 'dpop key mismatch',
         attributes: { clientId: grant.clientId, grantId: grant.id },
       });
+    }
     return { outcome: 'dpop_mismatch' };
   }
+  const requestedOrgId = scoped?.orgId?.toLowerCase() ?? null;
+  const boundOrgId = grant.orgId ?? requestedOrgId;
+  // A grant whose account is masked by an active-began prepared hold or an in-flight exclusive
+  // subject lock clears on its own: answer retryable without consuming the caller's proof. A
+  // revoked, expired, non-root, blocked or held-saved grant stays terminal before this point.
+  if (row.accountHeld) return { outcome: 'temporarily_unavailable' };
+  const hold = await subjectHoldState(
+    tx,
+    grant.accountId,
+    boundOrgId === null ? undefined : authorityAnswerVersion(authority)
+  );
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held' || !row.accountActive) return { outcome: 'invalid_grant' };
+  if (hold === 'fenced') orgAuthorityUnavailable();
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   let orgId = grant.orgId;
   if (scoped) {
     if (!grant.allowedScopes.includes(scoped.scope)) return { outcome: 'invalid_target' };
-    const requestedOrgId = scoped.orgId?.toLowerCase() ?? null;
-    if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId)
+    if (grant.orgId !== null && requestedOrgId !== null && requestedOrgId !== grant.orgId)
       return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
-    if (orgId !== null) {
-      authorityForBoundRow(orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
-    } else {
-      // Personal scoped ticket: the subject-wide prepared-hold fence still applies.
-      await lockSelectedOrgAuthority(tx, grant.accountId);
-    }
+    if (orgId !== null) authorityForBoundRow(orgId, authority);
     if (
       !selectedOrgAuthorityIsCurrent(authority, proof) ||
       !roleAllowsScopes([scoped.scope], orgAuthorityRole(authority))
@@ -148,12 +171,7 @@ async function issue(
   } else {
     if (grant.orgId !== null) {
       authorityForBoundRow(grant.orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
-    } else {
-      // Personal ticket: the grant/account snapshot above is unlocked, so run the subject-wide
-      // prepared-hold fence (shared subject lock) before the insert, as redeem does.
-      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };

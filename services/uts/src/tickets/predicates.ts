@@ -1,18 +1,37 @@
 import { UTS_TICKET_SCOPE_MAPPING, type UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
+import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
 
 /**
- * The one refresh-grant liveness predicate: an active grant whose device session and account are
- * active, whose absolute and idle deadlines have not passed, and which is a root grant.
+ * Grant-level liveness: the grant and device session are active, the absolute and idle deadlines
+ * have not passed, and the grant is a root grant. It says nothing about the account, so callers
+ * can tell a temporary prepared-hold mask from a terminal account state.
  */
-export const liveRefreshGrant = sql`
+export const refreshGrantLive = sql`
   ${refreshGrants.status} = 'active'
   AND ${deviceSessions.status} = 'active'
-  AND ${accounts.status} = 'active'
   AND ${refreshGrants.expiresAt} > now()
   AND ${refreshGrants.idleExpiresAt} > now()
   AND ${refreshGrants.parentGrantId} IS NULL
+`;
+
+/**
+ * The one refresh-grant liveness predicate: a live grant whose account is active.
+ */
+export const liveRefreshGrant = sql`
+  ${refreshGrantLive}
+  AND ${accounts.status} = 'active'
+`;
+
+/**
+ * Ticket issuance pre-read liveness: a live grant whose account is active or is masked by a
+ * prepared authority hold that began on an active account. A genuinely blocked account, a hold
+ * that began blocked, and a dead or non-root grant still short-circuit before any transaction.
+ */
+export const issuableRefreshGrant = sql`
+  ${refreshGrantLive}
+  AND (${accounts.status} = 'active' OR ${preparedHoldAccountMaskSql(accounts.status, accounts.id)})
 `;
 
 export type TicketEligibility =

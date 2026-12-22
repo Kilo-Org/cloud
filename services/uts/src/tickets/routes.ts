@@ -172,6 +172,7 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
         : store.issueForScope({ ...input, scope: grantScope, orgId: org?.data ?? null })
     );
     if (result.outcome === 'dpop_replay') return replayedDpopProof();
+    if (result.outcome === 'temporarily_unavailable') return temporarilyUnavailable();
     if (result.outcome === 'org_denied') {
       return oauthError('access_denied', 403, 'the organization does not allow this ticket');
     }

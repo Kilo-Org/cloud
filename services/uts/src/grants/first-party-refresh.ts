@@ -12,10 +12,8 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
-import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
-  authorityVersionFenceSql,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
@@ -24,6 +22,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
+  subjectHoldState,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -117,42 +116,6 @@ function grantAuthorityState(
     cliPolicy,
     cliCurrent: cliPolicy ? cliOrgAuthorityIsCurrent(authority, proof) : false,
   };
-}
-
-/**
- * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
- * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
- * other prepared hold, which still makes the subject's grants not current; `fenced` when the
- * caller's `authorityVersion` has been superseded by a newer subject operation; `null` when clear.
- * The lock is a separate statement so the hold and version probes take a fresh `READ COMMITTED`
- * snapshot strictly after it, and both probes run in the one query. A `temporary` hold clears
- * without the account being blocked, so a caller answers a retryable 503 instead of the terminal
- * refusal that would make a client delete its credentials.
- */
-async function subjectHoldState(
-  tx: UtsDb,
-  subject: string,
-  authorityVersion?: number
-): Promise<'temporary' | 'held' | 'fenced' | null> {
-  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
-  const versionFenced = authorityVersionFenceSql(subject, authorityVersion);
-  const { rows } = await tx.execute<{
-    savedStatus: string | null;
-    hasHold: boolean;
-    versionFenced: boolean;
-  }>(sql`
-    SELECT
-      h.saved_status AS "savedStatus",
-      (h.intent_id IS NOT NULL) AS "hasHold",
-      ${versionFenced} AS "versionFenced"
-    FROM (SELECT 1) AS probe
-    LEFT JOIN uts.authority_holds AS h
-      ON h.subject = ${subject} AND h.state = 'prepared'
-  `);
-  const row = rows[0];
-  if (row === undefined) return null;
-  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
-  return row.versionFenced ? 'fenced' : null;
 }
 
 /**

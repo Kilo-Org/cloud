@@ -161,8 +161,8 @@ import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
   addPriorAttempt,
   type AttemptUsage,
-  BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
+  BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
@@ -2426,16 +2426,6 @@ const LANE_FAILURE_CLASS_BY_WAIT_REASON = {
 export const PROFILE_MODEL_UNAVAILABLE_FAILURE_REASON =
   'Exact benchmark model or variant is unavailable to the benchmark CLI; retry after availability is restored.';
 
-/**
- * The trusted Worker stop a container may post back. Declared here because zod drops unknown
- * keys: without it the posted stop never reaches `parseContainerRunResponse`, the callback gate
- * is dead code, and a pre-admission stop would be persisted as gradeable pending output.
- */
-const ContainerStopSchema = z.object({
-  reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
-  status: z.number().int(),
-});
-
 const ContainerCaseResultSchema = z.object({
   execution: z.object({
     runId: z.string(),
@@ -2467,7 +2457,7 @@ const ContainerCaseResultSchema = z.object({
         stderrTail: z.string(),
         timedOut: z.boolean().optional(),
         inferenceAttempted: z.boolean().optional(),
-        stop: ContainerStopSchema.optional(),
+        stop: BenchmarkCaseStopSchema.optional(),
       }),
     }),
     z.object({ kind: z.literal('not_started') }),
@@ -2485,7 +2475,7 @@ const ContainerCaseResultSchema = z.object({
           stderrTail: z.string(),
           timedOut: z.boolean().optional(),
           inferenceAttempted: z.boolean().optional(),
-          stop: ContainerStopSchema.optional(),
+          stop: BenchmarkCaseStopSchema.optional(),
         })
         .optional(),
     }),

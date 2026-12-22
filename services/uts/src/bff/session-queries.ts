@@ -4,7 +4,6 @@ import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
-  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { advisoryLockSql, advisoryTryLockSharedSql } from '../db/advisory-locks';
@@ -24,9 +23,7 @@ export const browserSessionIdleInterval = sql`make_interval(days => ${UTS_BROWSE
 export const browserSessionAbsoluteInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86_400})`;
 /** How stale a browser session must be before a read renews it, in SQL. */
 export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})`;
-/** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
-export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
-/** The Tier B recent-sign-in window, in SQL. */
+/** The Tier B recent-sign-in window, in SQL; also the staff-mint step-up window. */
 export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
 
 /**
@@ -159,7 +156,7 @@ const sessionStateColumnsSql = sql`
   now()::text AS at,
   ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
   (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-    AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
+    AND (bs.handle_auth_time > now() - ${recentSignInInterval}) IS TRUE)) AS fresh_passkey
 `;
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };

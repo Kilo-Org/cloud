@@ -42,6 +42,35 @@ const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
 /** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
 export const SETUP_OUTPUT_EVENT_LIMIT = 8_192;
+/** Coalescing window for streamed setup output. */
+export const SETUP_OUTPUT_FLUSH_INTERVAL_MS = 250;
+/** Per-command character budget for live-streamed setup output, including the final tail. */
+export const SETUP_OUTPUT_COMMAND_MAX_CHARS = 64 * 1024;
+/** Per-command event budget for live-streamed setup output, including the final tail. */
+export const SETUP_OUTPUT_COMMAND_MAX_EVENTS = 64;
+const SETUP_OUTPUT_TRUNCATION_NOTICE = '[setup output truncated]\n';
+
+function appendBoundedSetupOutput(pending: string, chunk: string): string {
+  const combined = `${pending}${chunk}`;
+  if (combined.length <= SETUP_OUTPUT_EVENT_LIMIT) return combined;
+  const tailLength = SETUP_OUTPUT_EVENT_LIMIT - SETUP_OUTPUT_TRUNCATION_NOTICE.length;
+  return `${SETUP_OUTPUT_TRUNCATION_NOTICE}${combined.slice(-tailLength)}`;
+}
+
+function boundedSetupOutputEvent(output: string, withNotice: boolean): string {
+  const needsNotice = withNotice && !output.startsWith(SETUP_OUTPUT_TRUNCATION_NOTICE);
+  if (needsNotice || output.length > SETUP_OUTPUT_EVENT_LIMIT) {
+    const tailLength = SETUP_OUTPUT_EVENT_LIMIT - SETUP_OUTPUT_TRUNCATION_NOTICE.length;
+    output = `${SETUP_OUTPUT_TRUNCATION_NOTICE}${output.slice(-tailLength)}`;
+  }
+  if (!output.endsWith('\n')) {
+    output =
+      output.length < SETUP_OUTPUT_EVENT_LIMIT
+        ? `${output}\n`
+        : `${output.slice(0, SETUP_OUTPUT_EVENT_LIMIT - 1)}\n`;
+  }
+  return output;
+}
 
 export type RepositoryGit = NonNullable<ControlPlaneRouteSpec['git']>;
 
@@ -165,6 +194,8 @@ export type RepositoryPreparationDeps = {
   mkdir: (directory: string) => Promise<void>;
   hasGit: (directory: string) => Promise<boolean>;
   log: (message: string) => void;
+  /** Coalescing cadence for setup output; defaults to SETUP_OUTPUT_FLUSH_INTERVAL_MS. */
+  setupOutputFlushIntervalMs?: number;
   /**
    * The subtype a timed-out `headCommit` reports. The session preparation
    * selects it from the launch gate; the environment builder omits it and keeps
@@ -257,6 +288,8 @@ export function createRepositoryPreparation(
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
+  const setupOutputFlushIntervalMs =
+    deps.setupOutputFlushIntervalMs ?? SETUP_OUTPUT_FLUSH_INTERVAL_MS;
 
   /**
    * The only evidence that a transient remote refusal recovered is the retry
@@ -500,6 +533,80 @@ export function createRepositoryPreparation(
       });
       let outputTail = '';
       let outputLogged = false;
+      let pendingOutput = '';
+      let emittedOutputChars = 0;
+      let emittedOutputEvents = 0;
+      let outputStreamCapped = false;
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const clearFlushTimer = (): void => {
+        if (flushTimer === undefined) return;
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      };
+
+      const emitOutput = (outputText: string): void => {
+        if (signal.aborted || outputText.length === 0) return;
+        onEvent({
+          type: CONTROL_PLANE_SETUP_EVENTS.output,
+          properties: {
+            command: commandNumber,
+            kind,
+            output: outputText,
+          },
+        });
+      };
+
+      const flushPendingOutput = (): void => {
+        clearFlushTimer();
+        if (signal.aborted) {
+          pendingOutput = '';
+          return;
+        }
+        if (pendingOutput === '' || outputStreamCapped) return;
+        const outputText = boundedSetupOutputEvent(pendingOutput, false);
+        const nextChars = emittedOutputChars + outputText.length;
+        const nextEvents = emittedOutputEvents + 1;
+        // Reserve one event and SETUP_OUTPUT_EVENT_LIMIT characters for the final tail.
+        if (
+          nextChars > SETUP_OUTPUT_COMMAND_MAX_CHARS - SETUP_OUTPUT_EVENT_LIMIT ||
+          nextEvents > SETUP_OUTPUT_COMMAND_MAX_EVENTS - 1
+        ) {
+          outputStreamCapped = true;
+          return;
+        }
+        pendingOutput = '';
+        emittedOutputChars = nextChars;
+        emittedOutputEvents = nextEvents;
+        emitOutput(outputText);
+      };
+
+      const flushFinalOutput = (): void => {
+        clearFlushTimer();
+        if (signal.aborted) {
+          pendingOutput = '';
+          return;
+        }
+        if (pendingOutput === '') return;
+        const outputText = boundedSetupOutputEvent(pendingOutput, outputStreamCapped);
+        pendingOutput = '';
+        emitOutput(outputText);
+      };
+
+      const scheduleFlush = (): void => {
+        if (flushTimer !== undefined || signal.aborted || outputStreamCapped) return;
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined;
+          flushPendingOutput();
+        }, setupOutputFlushIntervalMs);
+      };
+
+      const onAbort = (): void => {
+        clearFlushTimer();
+        pendingOutput = '';
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
       const output = createOutputRedactor(
         text => redact(cleanTerminalOutput(text)),
         text => {
@@ -514,65 +621,67 @@ export function createRepositoryPreparation(
           outputTail = `${outputTail}${chunk}`.slice(
             -CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH
           );
+          pendingOutput = appendBoundedSetupOutput(pendingOutput, chunk);
+          if (!outputStreamCapped) scheduleFlush();
+        }
+      );
+      try {
+        const startedAt = Date.now();
+        const result = await execute(command, directory, env, output.onOutput, signal);
+        signal.throwIfAborted();
+        output.flush();
+        signal.throwIfAborted();
+        flushFinalOutput();
+        const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
+        if (result.exitCode !== 0) {
+          const timedOut = result.terminationReason !== undefined;
+          log(
+            `control-plane ${kind} command failed ${logContext} index=${commandNumber} count=${commands.length} exitCode=${result.exitCode} terminationReason=${result.terminationReason ?? 'nonzero'} elapsedMs=${elapsedMs} inactivityTimeoutMs=${SETUP_COMMAND_INACTIVITY_TIMEOUT_MS} hardTimeoutMs=${SETUP_COMMAND_HARD_TIMEOUT_MS}`
+          );
+          const message = `${label} ${commandNumber} ${timedOut ? 'timed out' : 'failed'}`;
           onEvent({
-            type: CONTROL_PLANE_SETUP_EVENTS.output,
+            type: CONTROL_PLANE_SETUP_EVENTS.finished,
             properties: {
               command: commandNumber,
               kind,
-              output: chunk,
+              exitCode: result.exitCode,
+              ...(result.terminationReason === undefined
+                ? {}
+                : { terminationReason: result.terminationReason }),
+              safeError: message,
             },
           });
-        }
-      );
-      const startedAt = Date.now();
-      const result = await execute(command, directory, env, output.onOutput, signal);
-      signal.throwIfAborted();
-      output.flush();
-      const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
-      if (result.exitCode !== 0) {
-        const timedOut = result.terminationReason !== undefined;
-        log(
-          `control-plane ${kind} command failed ${logContext} index=${commandNumber} count=${commands.length} exitCode=${result.exitCode} terminationReason=${result.terminationReason ?? 'nonzero'} elapsedMs=${elapsedMs} inactivityTimeoutMs=${SETUP_COMMAND_INACTIVITY_TIMEOUT_MS} hardTimeoutMs=${SETUP_COMMAND_HARD_TIMEOUT_MS}`
-        );
-        const message = `${label} ${commandNumber} ${timedOut ? 'timed out' : 'failed'}`;
-        onEvent({
-          type: CONTROL_PLANE_SETUP_EVENTS.finished,
-          properties: {
-            command: commandNumber,
+          const failure: ControlPlaneCommandFailure = {
             kind,
+            index: commandNumber,
+            commandText,
             exitCode: result.exitCode,
             ...(result.terminationReason === undefined
               ? {}
               : { terminationReason: result.terminationReason }),
-            safeError: message,
-          },
-        });
-        const failure: ControlPlaneCommandFailure = {
-          kind,
-          index: commandNumber,
-          commandText,
-          exitCode: result.exitCode,
-          ...(result.terminationReason === undefined
-            ? {}
-            : { terminationReason: result.terminationReason }),
-          elapsedMs,
-          ...(outputTail === '' ? {} : { outputTail }),
-        };
-        if (input.continueOnFailure === true) {
-          failures.push(failure);
-          continue;
+            elapsedMs,
+            ...(outputTail === '' ? {} : { outputTail }),
+          };
+          if (input.continueOnFailure === true) {
+            failures.push(failure);
+            continue;
+          }
+          throw new WrapperBootstrapError({
+            code: 'WORKSPACE_SETUP_FAILED',
+            subtype: timedOut ? 'setup_command_timeout' : 'setup_command_failed',
+            message,
+            retryable: true,
+          });
         }
-        throw new WrapperBootstrapError({
-          code: 'WORKSPACE_SETUP_FAILED',
-          subtype: timedOut ? 'setup_command_timeout' : 'setup_command_failed',
-          message,
-          retryable: true,
+        onEvent({
+          type: CONTROL_PLANE_SETUP_EVENTS.finished,
+          properties: { command: commandNumber, kind, exitCode: 0 },
         });
+      } finally {
+        clearFlushTimer();
+        pendingOutput = '';
+        signal.removeEventListener('abort', onAbort);
       }
-      onEvent({
-        type: CONTROL_PLANE_SETUP_EVENTS.finished,
-        properties: { command: commandNumber, kind, exitCode: 0 },
-      });
     }
     return failures;
   }

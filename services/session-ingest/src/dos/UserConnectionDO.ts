@@ -3732,12 +3732,34 @@ export class UserConnectionDO extends DurableObject<Env> {
       parsed.type === 'cloud.sandbox.status'
         ? parsed.data.organizationId
         : null;
-    return this.broadcastWebMessages(
-      [msg, ...rootStatusEvents],
+    const accept =
       liveStateOrganizationId === null
         ? undefined
-        : attachment => attachment.replaced !== 'subscription'
-    );
+        : (attachment: WebAttachment) => attachment.replaced !== 'subscription';
+    const organizationId =
+      liveStateOrganizationId ??
+      ('session' in parsed.data
+        ? parsed.data.session.organizationId
+        : parsed.type === 'session.deleted'
+          ? parsed.data.organizationId
+          : null);
+    if (organizationId !== null) {
+      const hasEligibleWebSocket = this.activeWebSockets().some(ws => {
+        if (accept === undefined) return true;
+        const attachment = this.readAttachment(ws);
+        return attachment?.role === 'web' && accept(attachment);
+      });
+      if (!hasEligibleWebSocket) return { delivered: 0 };
+      if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+      const kiloUserId = this.ctx.id.name;
+      if (!kiloUserId) return { delivered: 0 };
+      const allowed = await hasEffectiveOrganizationAccess(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        { kiloUserId, organizationId }
+      );
+      if (!allowed) return { delivered: 0 };
+    }
+    return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
   }
 
   async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {

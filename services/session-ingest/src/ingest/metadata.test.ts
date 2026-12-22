@@ -79,6 +79,10 @@ function createTransactionDb(options: {
   /** After the conditional update, status read-back (simulates concurrent overwrite). */
   persistedStatus?: string | null;
   rowMissing?: boolean;
+  /** Organization stored on the row. Defaults to a personal session. */
+  organizationId?: string | null;
+  /** Whether the user still has effective access to the stored organization. */
+  organizationMember?: boolean;
 }) {
   const updateWhere = vi.fn(async () => undefined);
   const updateSet = vi.fn(() => ({ where: updateWhere }));
@@ -117,7 +121,7 @@ function createTransactionDb(options: {
         updated_at: '2026-01-01T00:00:01.000Z',
         title: 'T',
         created_on_platform: 'cli',
-        organization_id: null,
+        organization_id: options.organizationId ?? null,
         git_url: null,
         git_branch: null,
         parent_session_id: null,
@@ -136,12 +140,23 @@ function createTransactionDb(options: {
     });
   }
 
+  const membershipRows = options.organizationMember
+    ? [{ directRole: 'owner', inheritedRole: null }]
+    : [{ directRole: null, inheritedRole: null }];
   const select = vi.fn(() => ({
-    from: vi.fn(() => ({
-      where: vi.fn(() => ({
-        limit: vi.fn(() => limitResult()),
-      })),
-    })),
+    from: vi.fn(() => {
+      let isMembership = false;
+      const chain = {
+        leftJoin: vi.fn(() => {
+          isMembership = true;
+          return chain;
+        }),
+        where: vi.fn(() => ({
+          limit: vi.fn(() => (isMembership ? Promise.resolve(membershipRows) : limitResult())),
+        })),
+      };
+      return chain;
+    }),
   }));
 
   const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -152,8 +167,10 @@ function createTransactionDb(options: {
 }
 
 type ApplyMetadataDbOptions = {
-  /** Membership join row count (0 = unauthorized / missing / soft-deleted). */
+  /** Membership join row count for direct-match queries (0 = unauthorized / missing / soft-deleted). */
   membershipRows?: number;
+  /** Effective-membership rows for notification gating (defaults to membershipRows). */
+  effectiveMembershipRows?: number;
   /** When set, the next non-lock session select is treated as a parent lookup. */
   parentExists?: boolean;
   parentCloudAgentScopeId?: string;
@@ -308,6 +325,18 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
     return thenable;
   }
 
+  const effectiveMembershipChain = {
+    leftJoin: vi.fn(() => effectiveMembershipChain),
+    where: vi.fn(() => ({
+      limit: vi.fn(async () => {
+        queryLog.push('membership');
+        const count = options.effectiveMembershipRows ?? options.membershipRows ?? 0;
+        return count > 0
+          ? [{ directRole: 'owner', inheritedRole: null }]
+          : [{ directRole: null, inheritedRole: null }];
+      }),
+    })),
+  };
   const select = vi.fn(() => ({
     from: vi.fn(() => ({
       innerJoin: vi.fn(() => ({
@@ -319,6 +348,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
           }),
         })),
       })),
+      leftJoin: effectiveMembershipChain.leftJoin,
       where: vi.fn((condition: SQL) => {
         lastCondition = condition;
         return { limit: vi.fn(() => sessionLimitResult()) };
@@ -517,6 +547,60 @@ describe('resetAttentionStatusOnCliDisconnect', () => {
     // A question is not an approval: it keeps counting as needs-input after the
     // clear, so no wake is worth spending the window on.
     expect(refreshParams).toEqual([]);
+  });
+
+  it('clears a removed organization member attention status without notifying or refreshing', async () => {
+    const db = createTransactionDb({
+      initialStatus: 'permission',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      organizationMember: false,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const refresh = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await resetAttentionStatusOnCliDisconnect(env, 'usr_1', 'ses_1');
+
+    expect(db.applyUpdate).toHaveBeenCalled();
+    expect(db.updateSet).toHaveBeenCalledWith({
+      status: CLI_DISCONNECT_ATTENTION_RESET_STATUS,
+      status_updated_at: expect.any(String),
+    });
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('notifies and refreshes an active organization member on attention reset', async () => {
+    const db = createTransactionDb({
+      initialStatus: 'permission',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      organizationMember: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const refresh = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await resetAttentionStatusOnCliDisconnect(env, 'usr_1', 'ses_1');
+
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({
+        type: 'session.status.updated',
+        data: expect.objectContaining({
+          previousStatus: 'permission',
+          status: CLI_DISCONNECT_ATTENTION_RESET_STATUS,
+        }),
+      }),
+      undefined
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('clears a busy row whose owning CLI is gone and emits session.status.updated', async () => {
@@ -1294,6 +1378,7 @@ describe('applyMetadataChanges', () => {
         const db = createApplyMetadataDb({
           initialOrganizationId: organizationId,
           membershipRows: 0,
+          effectiveMembershipRows: organizationId === null ? 0 : 1,
         });
         vi.mocked(getWorkerDb).mockReturnValue(db as never);
         const delivery = metadataDelivery(db);
@@ -1448,6 +1533,60 @@ describe('applyMetadataChanges', () => {
       expect.objectContaining({ type: 'session.updated' }),
       undefined
     );
+  });
+
+  it('suppresses metadata events and glanceable refreshes for a removed organization member', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialOrganizationId: '11111111-1111-4111-8111-111111111111',
+      effectiveMembershipRows: 0,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const delivery = metadataDelivery(db);
+
+    await applyMetadataChanges(
+      delivery.env as never,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'permission']]),
+      delivery.ctx
+    );
+    await Promise.all(delivery.tasks);
+
+    expect(db.updateSets[0]).toMatchObject({ status: 'permission' });
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(delivery.refreshParams).toEqual([]);
+  });
+
+  it('emits metadata events and glanceable refreshes for an active organization member', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialOrganizationId: '11111111-1111-4111-8111-111111111111',
+      effectiveMembershipRows: 1,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const delivery = metadataDelivery(db);
+
+    await applyMetadataChanges(
+      delivery.env as never,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'permission']]),
+      delivery.ctx
+    );
+    await Promise.all(delivery.tasks);
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      delivery.env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.status.updated' }),
+      delivery.ctx
+    );
+    expect(delivery.refreshParams).toEqual([
+      { userId: 'usr_1', cliSessionIds: ['ses_1'], approvalChangedSessionIds: ['ses_1'] },
+    ]);
   });
 
   it('preserves the worktree ID when broadcasting metadata updates', async () => {

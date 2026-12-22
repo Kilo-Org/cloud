@@ -2389,6 +2389,9 @@ const PendingDeciderOutputSchema = z.object({
       .default(null),
     timedOut: z.boolean(),
     unavailableModelId: z.string().min(1).optional(),
+    // Preserved so a recovered output that already reached inference cannot be classified
+    // as a CLI catalog load failure from its untrusted stderr tail.
+    inferenceAttempted: z.boolean().optional(),
     // The Worker-origin stop that ended this case, carried through the durable output so a
     // late or recovered delivery classifies exactly like the live one. Absent means normal.
     stop: z.object({ reason: z.string().min(1), status: z.number().int() }).optional(),

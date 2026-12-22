@@ -2466,6 +2466,7 @@ const ContainerCaseResultSchema = z.object({
         stdoutLines: z.array(z.string()),
         stderrTail: z.string(),
         timedOut: z.boolean().optional(),
+        inferenceAttempted: z.boolean().optional(),
         stop: ContainerStopSchema.optional(),
       }),
     }),
@@ -2483,6 +2484,7 @@ const ContainerCaseResultSchema = z.object({
           stdoutLines: z.array(z.string()),
           stderrTail: z.string(),
           timedOut: z.boolean().optional(),
+          inferenceAttempted: z.boolean().optional(),
           stop: ContainerStopSchema.optional(),
         })
         .optional(),

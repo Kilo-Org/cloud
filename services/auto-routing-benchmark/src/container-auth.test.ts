@@ -142,6 +142,7 @@ type ContainerResponse = {
     stderrTail?: string;
     stdoutLines?: string[];
     timedOut?: boolean;
+    inferenceAttempted?: boolean;
     error?: string;
     stop?: { reason: string; status: number };
   };
@@ -1996,6 +1997,60 @@ it.each(['', 'not-a-number', '0', '-1'])(
     await running.done;
   }
 );
+
+it('marks inferenceAttempted on proxied inference responses and callbacks', async () => {
+  const fetch = vi.fn(async (url: unknown, _init: RequestInit) =>
+    String(url).startsWith('https://worker.test/case-inference')
+      ? new Response('{}', { status: 200 })
+      : new Response(null, { status: 204 })
+  );
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: caseInferenceProxy,
+    resultCallback,
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  mocks.children[0].emit('close', 0);
+  const result = await running.done;
+
+  expect(result.body.inferenceAttempted).toBe(true);
+  expect(JSON.parse(fetch.mock.calls[1][1].body as string)).toMatchObject({
+    outcome: { kind: 'completed', response: { inferenceAttempted: true } },
+  });
+});
+
+it('omits inferenceAttempted when a proxied run only reads the catalog', async () => {
+  const fetch = vi.fn(
+    async (_url: unknown, _init: RequestInit) => new Response('{}', { status: 200 })
+  );
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: caseInferenceProxy,
+    resultCallback,
+  });
+  await flushServer();
+
+  expect(await proxyRequest('GET', '/api/gateway/v1/models')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  mocks.children[0].emit('close', 0);
+  const result = await running.done;
+
+  expect(result.body).not.toHaveProperty('inferenceAttempted');
+  expect(JSON.parse(fetch.mock.calls[1][1].body as string)).toMatchObject({
+    outcome: { kind: 'completed', response: {} },
+  });
+});
 
 it('sends inference to the worker case route with the capability and never the CLI token', async () => {
   const fetch = vi.fn(async () => new Response('{}', { status: 200 }));

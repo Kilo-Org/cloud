@@ -2512,6 +2512,32 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     }
   );
 
+  it('treats upstream catalog text as a model throttle, not a catalog cooldown', async () => {
+    const claim = mockClaim();
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        'HTTP 500 {"error":{"message":"Failed to load the Kilo model catalog (network). No models are currently available."}}',
+      inferenceAttempted: true,
+    });
+
+    await processJob(env, deciderMessage());
+
+    expect(releasedUnbilledGeneration()).toBe(true);
+    expect(cooldownCatalog).not.toHaveBeenCalled();
+    expect(deferCatalogChunk).not.toHaveBeenCalled();
+    expect(cooldownModel).toHaveBeenCalledWith(env.BENCH_DB, claim.model, expect.any(Number));
+    expect(deferThrottledChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      claim.id,
+      claim.token,
+      expect.any(Number)
+    );
+  });
+
   it('fails the lane as catalog_load once the catalog deferral budget and attempts are spent', async () => {
     const catalogFailure = {
       ...successfulCliResult,

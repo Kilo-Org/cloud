@@ -323,6 +323,52 @@ describe('CLI catalog load failures', () => {
     ).toBe(true);
   });
 
+  it.each([
+    'HTTP 500 {"error":{"message":"Failed to load the Kilo model catalog (network)."}}',
+    'provider error: No models are currently available.',
+    'HTTP 500 Failed to load the Kilo model catalog (HTTP 500).',
+  ])('never classifies wrapped upstream error text as a catalog failure: %j', stderrTail => {
+    expect(isCatalogLoadFailureResult({ ...emptyResult, stderrTail })).toBe(false);
+    expect(catalogLoadFailureDetail({ stderrTail })).toBeNull();
+  });
+
+  it('rejects a catalog diagnostic once inference was attempted', () => {
+    expect(
+      isCatalogLoadFailureResult({
+        ...emptyResult,
+        costUsd: 0,
+        stderrTail: diagnostic,
+        inferenceAttempted: true,
+      })
+    ).toBe(false);
+    expect(
+      catalogLoadFailureDetail({ stderrTail: diagnostic, inferenceAttempted: true })
+    ).toBeNull();
+    expect(
+      catalogLoadFailureDetail({
+        stderrTail: 'No models are currently available.',
+        inferenceAttempted: true,
+      })
+    ).toBeNull();
+  });
+
+  it('parses inferenceAttempted from a container response and keeps it trusted', () => {
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 0,
+        durationMs: 12,
+        stdoutLines: [],
+        stderrTail: diagnostic,
+        inferenceAttempted: true,
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result.inferenceAttempted).toBe(true);
+    expect(isCatalogLoadFailureResult(result)).toBe(false);
+    expect(catalogLoadFailureDetail(result)).toBeNull();
+  });
+
   it('treats an empty catalog as a transient catalog failure', () => {
     const empty = {
       ...emptyResult,

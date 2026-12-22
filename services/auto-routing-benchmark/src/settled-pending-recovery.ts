@@ -23,8 +23,11 @@ export function settledPendingRecoveryCutoffIso(now: number): string {
 export function recoverablePendingOutputPayloadSql(alias: string): string {
   return `(
     json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
-    OR lower(json_extract(${alias}.payload, '$.result.stderrTail'))
-      LIKE '%failed to load%model catalog%'
+    OR (
+      json_extract(${alias}.payload, '$.result.inferenceAttempted') IS NOT 1
+      AND lower(json_extract(${alias}.payload, '$.result.stderrTail'))
+        LIKE '%failed to load%model catalog%'
+    )
   )`;
 }
 

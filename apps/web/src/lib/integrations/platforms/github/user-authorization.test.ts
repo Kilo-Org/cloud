@@ -28,7 +28,8 @@ import { mintGitForgeToken } from '../git-forge-grants';
 const mockGetAuthenticated = jest.fn();
 const mockServingEnvironment = jest.fn();
 const mockEncryptKeyedEnvelope = jest.fn(
-  (value: string, _scheme: string, _key: unknown, aad: string) => `envelope:${value}:${aad}`
+  (value: string, _scheme: string, _key: unknown, aad: string): string | Promise<string> =>
+    `envelope:${value}:${aad}`
 );
 const mockDisconnectStoredGitHubUserAuthorization = jest.mocked(
   disconnectStoredGitHubUserAuthorization

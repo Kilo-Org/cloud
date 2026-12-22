@@ -5278,4 +5278,432 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(subRow?.current_streak_months).toBe(4);
     });
   });
+
+  describe('yearly scheduled upgrade cron race prevention and 12-month cap anchor', () => {
+    test('hourly cron defers during Stripe draft window, invoice.paid grants remaining + one_year Month 1, and all 12 Pro months issue before capping at 12', async () => {
+      const { handleKiloPassInvoicePaid } =
+        await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+      const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+      const stripeSubId = `sub_yearly_race_${crypto.randomUUID()}`;
+      const stripeScheduleId = `sched_yearly_race_${crypto.randomUUID()}`;
+      const scheduledChangeId = randomUUID();
+      const priorYearlyInvoiceId = `in_prior_starter_${crypto.randomUUID()}`;
+
+      const priorPeriodStartSeconds = Math.floor(Date.parse('2026-10-10T08:50:43.000Z') / 1000);
+      const priorPeriodEndSeconds = Math.floor(Date.parse('2027-10-10T08:50:43.000Z') / 1000);
+      const effectiveAtIso = '2026-12-10T08:50:43.000Z';
+      const upgradePaidSeconds = Math.floor(Date.parse('2026-12-10T09:51:00.000Z') / 1000);
+
+      // Seed active yearly subscription already switched by Stripe's customer.subscription.updated
+      // at 08:51Z while the $588 Pro Annual invoice is still sitting in Stripe's ~1h draft window.
+      const [sub] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          cancel_at_period_end: false,
+          started_at: '2026-10-10T08:50:43.000Z',
+          ended_at: null,
+          current_streak_months: 0,
+          next_yearly_issue_at: effectiveAtIso,
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+      if (!sub) throw new Error('Failed to insert subscription');
+
+      // Prior pre-Oct-27 Starter Annual Month 1 (legacy policy) + Month 2 (cron).
+      const [priorCredit] = await db
+        .insert(credit_transactions)
+        .values({
+          kilo_user_id: user.id,
+          amount_microdollars: 19_000_000,
+          is_free: false,
+          credit_source: 'pass',
+          paid_credit_policy: 'legacy',
+          stripe_payment_id: priorYearlyInvoiceId,
+          description: 'Kilo Pass base credits (tier_19, yearly)',
+        })
+        .returning({ id: credit_transactions.id });
+      const [octIssuance] = await db
+        .insert(kilo_pass_issuances)
+        .values({
+          kilo_pass_subscription_id: sub.id,
+          issue_month: '2026-10-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: priorYearlyInvoiceId,
+        })
+        .returning({ id: kilo_pass_issuances.id });
+      await db.insert(kilo_pass_issuance_items).values({
+        kilo_pass_issuance_id: octIssuance!.id,
+        kind: KiloPassIssuanceItemKind.Base,
+        credit_transaction_id: priorCredit!.id,
+        amount_usd: 19,
+      });
+      await db.insert(kilo_pass_issuances).values({
+        kilo_pass_subscription_id: sub.id,
+        issue_month: '2026-11-01',
+        source: KiloPassIssuanceSource.Cron,
+        stripe_invoice_id: null,
+      });
+
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: stripeScheduleId,
+        effective_at: effectiveAtIso,
+        status: KiloPassScheduledChangeStatus.Active,
+        deleted_at: null,
+      });
+
+      // Step 1: Hourly cron ticks at 09:00Z during Stripe's draft-invoice window — MUST defer.
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2026-12-10T09:00:00.000Z') });
+
+      const decIssuanceDuringDraft = await db.query.kilo_pass_issuances.findFirst({
+        where: and(
+          eq(kilo_pass_issuances.kilo_pass_subscription_id, sub.id),
+          eq(kilo_pass_issuances.issue_month, '2026-12-01')
+        ),
+      });
+      expect(decIssuanceDuringDraft).toBeUndefined();
+
+      // Step 2: Stripe finalizes & pays the $588 Pro Annual invoice at 09:51Z.
+      const meta = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: scheduledChangeId,
+      });
+      const subscription = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: priorPeriodStartSeconds,
+        metadata: meta,
+      });
+      const retrieve = jest.fn(async () => subscription);
+      const release = jest.fn(async (_scheduleId: string) => ({}));
+      const list = jest.fn(async () => ({
+        data: [
+          {
+            id: priorYearlyInvoiceId,
+            lines: {
+              data: [
+                {
+                  period: {
+                    start: priorPeriodStartSeconds,
+                    end: priorPeriodEndSeconds,
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }));
+      const stripe = {
+        subscriptions: { retrieve },
+        subscriptionSchedules: { release },
+        invoices: { list },
+      };
+
+      const proYearlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+      });
+      const upgradeInvoiceId = `in_pro_upgrade_${crypto.randomUUID()}`;
+      const upgradeInvoice = makeStripeInvoice({
+        id: upgradeInvoiceId,
+        amount_paid_cents: 58_800,
+        period_start_seconds: upgradePaidSeconds,
+        created_seconds: upgradePaidSeconds,
+        paid_seconds: upgradePaidSeconds,
+        priceId: proYearlyPriceId,
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: meta,
+      });
+
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_pro_upgrade_${crypto.randomUUID()}`,
+        invoice: upgradeInvoice,
+        stripe: stripe as unknown as Stripe,
+      });
+
+      // Remaining Starter credits: 10 months × $19 = $190, preserving pre-Oct-27 legacy terms.
+      const remainingTx = await db.query.credit_transactions.findFirst({
+        where: eq(
+          credit_transactions.stripe_payment_id,
+          `kilo-pass-yearly-remaining:${scheduledChangeId}`
+        ),
+      });
+      expect(remainingTx?.amount_microdollars).toBe(190_000_000);
+      expect(remainingTx?.paid_credit_policy).toBe('legacy');
+
+      // Upgrade month issuance header is anchored to StripeInvoice and Month 1 Pro is one_year.
+      const decIssuance = await db.query.kilo_pass_issuances.findFirst({
+        where: and(
+          eq(kilo_pass_issuances.kilo_pass_subscription_id, sub.id),
+          eq(kilo_pass_issuances.issue_month, '2026-12-01')
+        ),
+      });
+      expect(decIssuance?.source).toBe(KiloPassIssuanceSource.StripeInvoice);
+      expect(decIssuance?.stripe_invoice_id).toBe(upgradeInvoiceId);
+
+      const month1ProTx = await db.query.credit_transactions.findFirst({
+        where: eq(credit_transactions.stripe_payment_id, upgradeInvoiceId),
+      });
+      expect(month1ProTx?.amount_microdollars).toBe(49_000_000);
+      expect(month1ProTx?.paid_credit_policy).toBe('one_year');
+      expect(new Date(month1ProTx!.expiry_date!).toISOString()).toBe('2027-12-10T09:51:00.000Z');
+
+      // Step 3: Run monthly cron through the entire next 12 months (Months 2–12 + Month 13 cap).
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-12-10T10:00:00.000Z') });
+
+      const proYearIssuances = await db
+        .select({
+          issueMonth: kilo_pass_issuances.issue_month,
+          source: kilo_pass_issuances.source,
+        })
+        .from(kilo_pass_issuances)
+        .where(
+          and(
+            eq(kilo_pass_issuances.kilo_pass_subscription_id, sub.id),
+            sql`${kilo_pass_issuances.issue_month} >= '2026-12-01'`
+          )
+        );
+      // Exactly 12 Pro months issued (Dec 2026 through Nov 2027); Dec 2027 (Month 13) capped!
+      expect(proYearIssuances).toHaveLength(12);
+      expect(proYearIssuances.map(r => r.issueMonth).sort()).toEqual([
+        '2026-12-01',
+        '2027-01-01',
+        '2027-02-01',
+        '2027-03-01',
+        '2027-04-01',
+        '2027-05-01',
+        '2027-06-01',
+        '2027-07-01',
+        '2027-08-01',
+        '2027-09-01',
+        '2027-10-01',
+        '2027-11-01',
+      ]);
+
+      const proBaseTxs = await db
+        .select({
+          amount: credit_transactions.amount_microdollars,
+          policy: credit_transactions.paid_credit_policy,
+        })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, user.id),
+            eq(credit_transactions.amount_microdollars, 49_000_000)
+          )
+        );
+      expect(proBaseTxs).toHaveLength(12);
+      expect(proBaseTxs.every(tx => tx.policy === 'one_year')).toBe(true);
+    });
+
+    test('failed yearly upgrade payment (draft -> past_due -> canceled) grants zero unpaid credits', async () => {
+      const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+      const stripeSubId = `sub_failed_upgrade_${crypto.randomUUID()}`;
+      const effectiveAtIso = '2026-11-09T19:44:45.000Z';
+
+      const [sub] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          started_at: '2026-10-09T19:44:45.000Z',
+          ended_at: null,
+          current_streak_months: 0,
+          next_yearly_issue_at: effectiveAtIso,
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+
+      await db.insert(kilo_pass_issuances).values({
+        kilo_pass_subscription_id: sub!.id,
+        issue_month: '2026-10-01',
+        source: KiloPassIssuanceSource.StripeInvoice,
+        stripe_invoice_id: `in_oct_${crypto.randomUUID()}`,
+      });
+
+      await db.insert(kilo_pass_scheduled_changes).values({
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: `sched_failed_${crypto.randomUUID()}`,
+        effective_at: effectiveAtIso,
+        status: KiloPassScheduledChangeStatus.Active,
+        deleted_at: null,
+      });
+
+      // Draft window cron run: must NOT grant unpaid $49 credits.
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2026-11-09T20:00:00.000Z') });
+
+      // Payment fails → past_due → canceled.
+      await db
+        .update(kilo_pass_subscriptions)
+        .set({ status: 'past_due' })
+        .where(eq(kilo_pass_subscriptions.id, sub!.id));
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2026-11-09T21:00:00.000Z') });
+
+      await db
+        .update(kilo_pass_subscriptions)
+        .set({ status: 'canceled', ended_at: '2026-11-12T19:51:01.000Z' })
+        .where(eq(kilo_pass_subscriptions.id, sub!.id));
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2026-11-12T20:00:00.000Z') });
+
+      const unpaidCredits = await db
+        .select({ id: credit_transactions.id })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, user.id));
+      expect(unpaidCredits).toHaveLength(0);
+    });
+
+    test('invoice.paid promotes a pre-existing cron issuance header so the 12-month cap resets to the upgrade month', async () => {
+      const { handleKiloPassInvoicePaid } =
+        await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+      const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+      const stripeSubId = `sub_promote_e2e_${crypto.randomUUID()}`;
+      const stripeScheduleId = `sched_promote_e2e_${crypto.randomUUID()}`;
+      const scheduledChangeId = randomUUID();
+      const priorYearlyInvoiceId = `in_mar_${crypto.randomUUID()}`;
+      const priorStartSeconds = Math.floor(Date.parse('2026-03-17T08:50:28.000Z') / 1000);
+      const priorEndSeconds = Math.floor(Date.parse('2027-03-17T08:50:28.000Z') / 1000);
+      const upgradePaidSeconds = Math.floor(Date.parse('2026-11-17T09:51:26.000Z') / 1000);
+
+      const [sub] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          started_at: '2026-03-17T08:50:28.000Z',
+          ended_at: null,
+          current_streak_months: 0,
+          next_yearly_issue_at: '2026-12-17T08:50:28.000Z',
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+
+      // Seed 8 prior months + a pre-existing raced cron header for the Nov upgrade month.
+      await db.insert(kilo_pass_issuances).values([
+        {
+          kilo_pass_subscription_id: sub!.id,
+          issue_month: '2026-03-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: priorYearlyInvoiceId,
+        },
+        ...['04', '05', '06', '07', '08', '09', '10', '11'].map(m => ({
+          kilo_pass_subscription_id: sub!.id,
+          issue_month: `2026-${m}-01`,
+          source: KiloPassIssuanceSource.Cron,
+          stripe_invoice_id: null,
+        })),
+      ]);
+
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: stripeScheduleId,
+        effective_at: '2026-11-17T08:50:28.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+        deleted_at: null,
+      });
+
+      const meta = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: scheduledChangeId,
+      });
+      const subscription = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: priorStartSeconds,
+        metadata: meta,
+      });
+      const stripe = {
+        subscriptions: { retrieve: jest.fn(async () => subscription) },
+        subscriptionSchedules: { release: jest.fn(async () => ({})) },
+        invoices: {
+          list: jest.fn(async () => ({
+            data: [
+              {
+                id: priorYearlyInvoiceId,
+                lines: {
+                  data: [{ period: { start: priorStartSeconds, end: priorEndSeconds } }],
+                },
+              },
+            ],
+          })),
+        },
+      };
+
+      const proYearlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+      });
+      const upgradeInvoiceId = `in_nov_promote_${crypto.randomUUID()}`;
+      const upgradeInvoice = makeStripeInvoice({
+        id: upgradeInvoiceId,
+        amount_paid_cents: 58_800,
+        period_start_seconds: upgradePaidSeconds,
+        created_seconds: upgradePaidSeconds,
+        paid_seconds: upgradePaidSeconds,
+        priceId: proYearlyPriceId,
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: meta,
+      });
+
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_nov_promote_${crypto.randomUUID()}`,
+        invoice: upgradeInvoice,
+        stripe: stripe as unknown as Stripe,
+      });
+
+      const novIssuance = await db.query.kilo_pass_issuances.findFirst({
+        where: and(
+          eq(kilo_pass_issuances.kilo_pass_subscription_id, sub!.id),
+          eq(kilo_pass_issuances.issue_month, '2026-11-01')
+        ),
+      });
+      expect(novIssuance?.source).toBe(KiloPassIssuanceSource.StripeInvoice);
+      expect(novIssuance?.stripe_invoice_id).toBe(upgradeInvoiceId);
+
+      // Run cron through Oct 2027 (Months 2–12 of the upgraded year) — must NOT stop in March 2027!
+      await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-10-17T11:00:00.000Z') });
+
+      const newYearIssuances = await db
+        .select({ issueMonth: kilo_pass_issuances.issue_month })
+        .from(kilo_pass_issuances)
+        .where(
+          and(
+            eq(kilo_pass_issuances.kilo_pass_subscription_id, sub!.id),
+            sql`${kilo_pass_issuances.issue_month} >= '2026-11-01'`
+          )
+        );
+      expect(newYearIssuances).toHaveLength(12);
+    });
+  });
 });

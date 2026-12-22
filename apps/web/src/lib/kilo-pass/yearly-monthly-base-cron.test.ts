@@ -3,14 +3,19 @@ import { describe, test, expect } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
+  kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
   kilocode_users,
 } from '@kilocode/db/schema';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassIssuanceItemKind,
   KiloPassCadence,
+  KiloPassScheduledChangeStatus,
   KiloPassTier,
   KiloPassIssuanceSource,
   KiloPassPaymentProvider,
@@ -316,5 +321,175 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
       .from(kilo_pass_issuances)
       .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
     expect(issuanceCount[0]?.count).toBe(12);
+  });
+
+  test('defers issuing during an active scheduled change draft window and resumes if the schedule is canceled', async () => {
+    const effectiveAtIso = '2027-01-10T08:50:43.000Z';
+    const nowDuringDraftWindow = new Date('2027-01-10T09:00:00.000Z');
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subIds = stripeSubscriptionFields();
+
+    const [inserted] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        ...subIds,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        started_at: '2026-12-10T08:50:43.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: effectiveAtIso,
+      })
+      .returning({ subscriptionId: kilo_pass_subscriptions.id });
+    const subscriptionId = inserted!.subscriptionId;
+
+    await db.insert(kilo_pass_issuances).values({
+      kilo_pass_subscription_id: subscriptionId,
+      issue_month: '2026-12-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripe_invoice_id: `in_initial_${crypto.randomUUID()}`,
+    });
+
+    const [scheduledChange] = await db
+      .insert(kilo_pass_scheduled_changes)
+      .values({
+        kilo_user_id: user.id,
+        stripe_subscription_id: subIds.stripe_subscription_id,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: `sub_sched_${crypto.randomUUID()}`,
+        effective_at: effectiveAtIso,
+        status: KiloPassScheduledChangeStatus.Active,
+        deleted_at: null,
+      })
+      .returning({ id: kilo_pass_scheduled_changes.id });
+
+    await runKiloPassYearlyMonthlyBaseCron(db, { now: nowDuringDraftWindow });
+
+    // Must NOT issue unpaid credits or create a cron header for the upgrade month.
+    const janIssuance = await db.query.kilo_pass_issuances.findFirst({
+      where: and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.issue_month, '2027-01-01')
+      ),
+    });
+    expect(janIssuance).toBeUndefined();
+
+    const creditsDuringDraft = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, user.id));
+    expect(creditsDuringDraft).toHaveLength(0);
+
+    // Cursor stays at effectiveAtIso so releasing/canceling the schedule resumes issuance.
+    const subAfterDefer = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.id, subscriptionId),
+    });
+    expect(new Date(subAfterDefer!.next_yearly_issue_at!).toISOString()).toBe(effectiveAtIso);
+
+    const deferredAudit = await db.query.kilo_pass_audit_log.findFirst({
+      where: and(
+        eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.YearlyMonthlyBaseCronCompleted),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.SkippedIdempotent)
+      ),
+    });
+    expect(deferredAudit?.payload_json).toMatchObject({
+      reason: 'pending_scheduled_change',
+      scheduledChangeId: scheduledChange!.id,
+      issueMonth: '2027-01-01',
+    });
+
+    // If the scheduled change is canceled/released and tier reverts, the next cron run issues normally.
+    await db
+      .update(kilo_pass_scheduled_changes)
+      .set({
+        status: KiloPassScheduledChangeStatus.Released,
+        deleted_at: '2027-01-10T09:05:00.000Z',
+      })
+      .where(eq(kilo_pass_scheduled_changes.id, scheduledChange!.id));
+    await db
+      .update(kilo_pass_subscriptions)
+      .set({ tier: KiloPassTier.Tier19 })
+      .where(eq(kilo_pass_subscriptions.id, subscriptionId));
+
+    await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-01-10T10:00:00.000Z') });
+
+    const creditsAfterRelease = await db
+      .select({ amount: credit_transactions.amount_microdollars })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, user.id));
+    expect(creditsAfterRelease).toEqual([
+      { amount: toMicrodollars(KILO_PASS_TIER_CONFIG.tier_19.monthlyPriceUsd) },
+    ]);
+  });
+
+  test('catches up prior unpaid months using from_tier and stops at the scheduled change month (including month-end drift)', async () => {
+    // Jan 31 subscriber whose monthly cursor drifted to the 28th, with a scheduled change effective Jan 31.
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subIds = stripeSubscriptionFields();
+
+    const [inserted] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        ...subIds,
+        // Stripe subscription.updated already wrote the new tier after effective_at.
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        started_at: '2026-01-31T08:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: '2026-12-28T08:00:00.000Z',
+      })
+      .returning({ subscriptionId: kilo_pass_subscriptions.id });
+    const subscriptionId = inserted!.subscriptionId;
+
+    await db.insert(kilo_pass_issuances).values({
+      kilo_pass_subscription_id: subscriptionId,
+      issue_month: '2026-01-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripe_invoice_id: `in_jan31_${crypto.randomUUID()}`,
+    });
+
+    await db.insert(kilo_pass_scheduled_changes).values({
+      kilo_user_id: user.id,
+      stripe_subscription_id: subIds.stripe_subscription_id,
+      from_tier: KiloPassTier.Tier19,
+      from_cadence: KiloPassCadence.Yearly,
+      to_tier: KiloPassTier.Tier49,
+      to_cadence: KiloPassCadence.Yearly,
+      stripe_schedule_id: `sub_sched_${crypto.randomUUID()}`,
+      effective_at: '2027-01-31T08:00:00.000Z',
+      status: KiloPassScheduledChangeStatus.Active,
+      deleted_at: null,
+    });
+
+    await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-01-31T08:30:00.000Z') });
+
+    // December caught up with from_tier ($19), while January (same month as Jan 31 effective_at) deferred.
+    const issuances = await db
+      .select({ issueMonth: kilo_pass_issuances.issue_month, source: kilo_pass_issuances.source })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
+    expect(issuances.map(r => r.issueMonth).sort()).toEqual(['2026-01-01', '2026-12-01']);
+
+    const credits = await db
+      .select({ amount: credit_transactions.amount_microdollars })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, user.id));
+    expect(credits).toEqual([
+      { amount: toMicrodollars(KILO_PASS_TIER_CONFIG.tier_19.monthlyPriceUsd) },
+    ]);
+
+    const sub = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.id, subscriptionId),
+    });
+    expect(new Date(sub!.next_yearly_issue_at!).toISOString()).toBe('2027-01-28T08:00:00.000Z');
   });
 });

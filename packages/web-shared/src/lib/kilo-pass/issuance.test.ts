@@ -11,6 +11,7 @@ import {
   impact_referral_rewards,
   kilo_pass_audit_log,
   kilo_pass_issuance_items,
+  kilo_pass_issuances,
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
 import { KiloPassAuditLogResult } from './enums';
@@ -349,6 +350,91 @@ test('createOrGetIssuanceHeader throws if the same stripeInvoiceId is reused for
     })
   ).rejects.toThrow(
     `createOrGetIssuanceHeader: stripeInvoiceId=${stripeInvoiceId} already exists for subscriptionId=`
+  );
+});
+
+test('createOrGetIssuanceHeader promotes an existing cron header to stripe_invoice and preserves conflict checks', async () => {
+  const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+  });
+  const { subscriptionId: otherSubscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+  });
+
+  const issueMonth = '2026-12-01';
+  const invoiceId = `in_promote_${crypto.randomUUID()}`;
+  const secondInvoiceId = `in_second_${crypto.randomUUID()}`;
+
+  const cronHeader = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+  });
+  expect(cronHeader.wasCreated).toBe(true);
+
+  // Promoting with a Stripe invoice updates source and stripe_invoice_id in place.
+  const promoted = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: invoiceId,
+    });
+  });
+  expect(promoted).toEqual({ issuanceId: cronHeader.issuanceId, wasCreated: false });
+
+  const afterPromote = await db.query.kilo_pass_issuances.findFirst({
+    where: eq(kilo_pass_issuances.id, cronHeader.issuanceId),
+  });
+  expect(afterPromote?.source).toBe(KiloPassIssuanceSource.StripeInvoice);
+  expect(afterPromote?.stripe_invoice_id).toBe(invoiceId);
+
+  // Once promoted, another invoice for the same (subscription, month) does not overwrite it.
+  const replayWithOtherInvoice = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: secondInvoiceId,
+    });
+  });
+  expect(replayWithOtherInvoice).toEqual({ issuanceId: cronHeader.issuanceId, wasCreated: false });
+
+  const afterReplay = await db.query.kilo_pass_issuances.findFirst({
+    where: eq(kilo_pass_issuances.id, cronHeader.issuanceId),
+  });
+  expect(afterReplay?.stripe_invoice_id).toBe(invoiceId);
+
+  // Reusing an invoice ID bound to another subscription must still throw even when
+  // the target (subscription, month) already has a cron header.
+  await db.transaction(async tx => {
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: otherSubscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+  });
+
+  await expect(
+    db.transaction(async tx => {
+      return await createOrGetIssuanceHeader(tx, {
+        subscriptionId: otherSubscriptionId,
+        issueMonth,
+        source: KiloPassIssuanceSource.StripeInvoice,
+        stripeInvoiceId: invoiceId,
+      });
+    })
+  ).rejects.toThrow(
+    `createOrGetIssuanceHeader: stripeInvoiceId=${invoiceId} already exists for subscriptionId=${subscriptionId}`
   );
 });
 

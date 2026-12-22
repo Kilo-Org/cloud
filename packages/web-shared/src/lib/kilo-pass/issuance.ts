@@ -193,22 +193,6 @@ export async function createOrGetIssuanceHeader(
     return { issuanceId: insertedIssuanceId, wasCreated: true };
   }
 
-  const bySubscriptionMonth = await tx
-    .select({ issuanceId: kilo_pass_issuances.id })
-    .from(kilo_pass_issuances)
-    .where(
-      and(
-        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
-        eq(kilo_pass_issuances.issue_month, issueMonth)
-      )
-    )
-    .limit(1);
-
-  const existingIssuanceId = bySubscriptionMonth[0]?.issuanceId;
-  if (existingIssuanceId) {
-    return { issuanceId: existingIssuanceId, wasCreated: false };
-  }
-
   if (stripeInvoiceId) {
     const byInvoice = await tx
       .select({
@@ -230,6 +214,48 @@ export async function createOrGetIssuanceHeader(
 
       return { issuanceId: existing.issuanceId, wasCreated: false };
     }
+  }
+
+  const bySubscriptionMonth = await tx
+    .select({
+      issuanceId: kilo_pass_issuances.id,
+      source: kilo_pass_issuances.source,
+      stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id,
+    })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.issue_month, issueMonth)
+      )
+    )
+    .for('update')
+    .limit(1);
+
+  const existingBySubMonth = bySubscriptionMonth[0];
+  if (existingBySubMonth) {
+    if (
+      source === KiloPassIssuanceSource.StripeInvoice &&
+      stripeInvoiceId &&
+      existingBySubMonth.source === KiloPassIssuanceSource.Cron &&
+      existingBySubMonth.stripeInvoiceId === null
+    ) {
+      await tx
+        .update(kilo_pass_issuances)
+        .set({
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: stripeInvoiceId,
+        })
+        .where(
+          and(
+            eq(kilo_pass_issuances.id, existingBySubMonth.issuanceId),
+            eq(kilo_pass_issuances.source, KiloPassIssuanceSource.Cron),
+            isNull(kilo_pass_issuances.stripe_invoice_id)
+          )
+        );
+    }
+
+    return { issuanceId: existingBySubMonth.issuanceId, wasCreated: false };
   }
 
   throw new Error(

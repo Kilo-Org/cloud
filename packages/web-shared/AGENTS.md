@@ -155,8 +155,9 @@ Apply [organization model access](../../apps/web/AGENTS.md#organization-model-ac
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
 accounting for caller-funded alternatives except in Auto Free. Fixed targets
 (`kilo-auto/small`, concrete Organization Auto routes, static fallbacks) get the
-route refusal instead. Organization catalogs keep fixed virtual entries. If
-Vercel's catalog is unavailable, skip only the filter that depends on it.
+route refusal instead. Organization model lists keep fixed virtual entries and
+skip the gateway-settings filter when Vercel's catalog is unavailable. That
+exception is for listing only; it does not authorize a route.
 
 Deliberate limitations until users ask:
 
@@ -167,8 +168,9 @@ Deliberate limitations until users ask:
 ## BYOK fallback to Kilo credits
 
 `byok/kilo-credits-fallback.ts` reads the owner's choice from already-loaded
-rows. An enabled route configured for the request but unable to serve it must
-not silently switch to Kilo credits. Auto-model requests allow that fallback.
+rows. When an enabled route configured for the request cannot serve it, **off**
+refuses a switch to Kilo credits; **on** permits it under the usual balance and
+policy checks. Auto-model requests always allow that fallback.
 Disabled routes do not count; a terminal ChatGPT failure marks the connection
 errored without changing the owner's `is_enabled` choice.
 
@@ -182,7 +184,7 @@ errored without changing the owner's `is_enabled` choice.
 
 ## Providers Kilo does not route to
 
-`ai_gateway_config.byok_only_providers` restricts Kilo-paid routes. Use cached
+`ai_gateway_config.byok_only_providers` restricts Kilo-paid chat routes. Use cached
 `getByokOnlyProviders` / `getByokOnlyProvidersConfig` and the shared matcher in
 `providers/byok-only-providers.ts`. Null means no rules. Match substrings of
 the routing model ID; an exclusion wins within its rule. Non-trial enterprise
@@ -191,7 +193,8 @@ visibility, validation, Auto and Providers & Models consistent.
 
 Built-in Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`.
 Missing or virtual-only provider metadata is not evidence that a route is blocked. A usable key
-or billing connection can keep a candidate available.
+or billing connection can keep a candidate available, except in Auto Free's
+candidate filter.
 
 Deliberate limitations:
 

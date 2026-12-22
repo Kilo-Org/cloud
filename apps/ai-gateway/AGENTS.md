@@ -12,8 +12,9 @@ even when changing only a route or its dependencies.
 - `apps/web/ai-gateway-rewrites.mjs` owns the legacy paths, including `/api/gateway`,
   `/api/openrouter`, organization model routes and System One. These rewrite to
   `/api/v1`, never `/api/v1beta`. Keep `ai-gateway-rewrites.test.mjs` checking
-  reachability and shadowing. Production targets the production gateway; otherwise
-  use `AI_GATEWAY_URL` or the local `dev:start` port.
+  reachability and shadowing. `AI_GATEWAY_URL` overrides the default. Without it,
+  production uses the production gateway, other Vercel targets fail the build and
+  local development uses the `dev:start` port. The retired staging target always fails.
 - Preserve `maxDuration` and `withRestTiming` with this app's route patterns.
 - Tests live next to the routes and run in the `apps/web` Jest suite, which
   includes this app as a root. Import from this app and `@kilocode/web-shared`

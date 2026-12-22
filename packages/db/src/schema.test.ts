@@ -8,7 +8,10 @@ import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
 import { computeDatabaseUrl } from './database-url';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassTier,
   UserDeletionCloudSubjectResolution,
@@ -3891,26 +3894,26 @@ describe('manual request label partitions', () => {
     ).rejects.toBe(rollback);
   });
 
-  it('migration 0552 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+  it('migration 0553 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
     const migration = fs.readFileSync(
-      path.join(__dirname, 'migrations/0552_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      path.join(__dirname, 'migrations/0553_backfill_raced_yearly_upgrade_issuance_source.sql'),
       'utf-8'
     );
-    const rollback = new Error('rollback migration 0552 execution test');
+    const rollback = new Error('rollback migration 0553 execution test');
 
     await expect(
       schemaTestDb.db.transaction(async tx => {
-        const userId = `kp-m0552-${crypto.randomUUID()}`;
+        const userId = `kp-m0553-${crypto.randomUUID()}`;
         await tx.insert(schema.kilocode_users).values({
           id: userId,
           google_user_email: `${userId}@example.com`,
-          google_user_name: 'Migration 0552 test',
+          google_user_name: 'Migration 0553 test',
           google_user_image_url: '',
           stripe_customer_id: `cus_${crypto.randomUUID()}`,
         });
 
-        const subId1 = `sub_m0552_1_${crypto.randomUUID()}`;
-        const subId2 = `sub_m0552_2_${crypto.randomUUID()}`;
+        const subId1 = `sub_m0553_1_${crypto.randomUUID()}`;
+        const subId2 = `sub_m0553_2_${crypto.randomUUID()}`;
         const [sub1, sub2] = await tx
           .insert(schema.kilo_pass_subscriptions)
           .values([
@@ -3935,52 +3938,57 @@ describe('manual request label partitions', () => {
           ])
           .returning({ id: schema.kilo_pass_subscriptions.id });
 
-        const alreadyBoundInvoice = `in_m0552_existing_${crypto.randomUUID()}`;
-        const racedInvoiceEarly = `in_m0552_raced_${crypto.randomUUID()}`;
-        const racedInvoiceLater = `in_m0552_raced_dup_${crypto.randomUUID()}`;
-        const failedInvoice = `in_m0552_failed_${crypto.randomUUID()}`;
+        const alreadyBoundInvoice = `in_m0553_existing_${crypto.randomUUID()}`;
+        const racedInvoiceEarly = `in_m0553_raced_${crypto.randomUUID()}`;
+        const racedInvoiceLater = `in_m0553_raced_dup_${crypto.randomUUID()}`;
+        const failedInvoice = `in_m0553_failed_${crypto.randomUUID()}`;
 
-        const [racedIssuance, normalCronIssuance, failedAuditIssuance, conflictingIssuance, existingInvoiceIssuance] =
-          await tx
-            .insert(schema.kilo_pass_issuances)
-            .values([
-              {
-                kilo_pass_subscription_id: sub1!.id,
-                issue_month: '2026-11-01',
-                source: 'cron',
-                stripe_invoice_id: null,
-              },
-              {
-                kilo_pass_subscription_id: sub1!.id,
-                issue_month: '2026-12-01',
-                source: 'cron',
-                stripe_invoice_id: null,
-              },
-              {
-                kilo_pass_subscription_id: sub1!.id,
-                issue_month: '2026-10-01',
-                source: 'cron',
-                stripe_invoice_id: null,
-              },
-              {
-                kilo_pass_subscription_id: sub2!.id,
-                issue_month: '2026-11-01',
-                source: 'cron',
-                stripe_invoice_id: null,
-              },
-              {
-                kilo_pass_subscription_id: sub2!.id,
-                issue_month: '2026-10-01',
-                source: 'stripe_invoice',
-                stripe_invoice_id: alreadyBoundInvoice,
-              },
-            ])
-            .returning({ id: schema.kilo_pass_issuances.id });
+        const [
+          racedIssuance,
+          normalCronIssuance,
+          failedAuditIssuance,
+          conflictingIssuance,
+          existingInvoiceIssuance,
+        ] = await tx
+          .insert(schema.kilo_pass_issuances)
+          .values([
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-12-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.StripeInvoice,
+              stripe_invoice_id: alreadyBoundInvoice,
+            },
+          ])
+          .returning({ id: schema.kilo_pass_issuances.id });
 
         await tx.insert(schema.kilo_pass_audit_log).values([
           {
-            action: 'kilo_pass_invoice_paid_handled',
-            result: 'success',
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
             kilo_user_id: userId,
             kilo_pass_subscription_id: sub1!.id,
             stripe_invoice_id: racedInvoiceEarly,
@@ -3988,8 +3996,8 @@ describe('manual request label partitions', () => {
             created_at: '2026-11-17T09:51:34.000Z',
           },
           {
-            action: 'kilo_pass_invoice_paid_handled',
-            result: 'success',
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
             kilo_user_id: userId,
             kilo_pass_subscription_id: sub1!.id,
             stripe_invoice_id: racedInvoiceLater,
@@ -3997,8 +4005,8 @@ describe('manual request label partitions', () => {
             created_at: '2026-11-17T09:55:00.000Z',
           },
           {
-            action: 'kilo_pass_invoice_paid_handled',
-            result: 'failed',
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Failed,
             kilo_user_id: userId,
             kilo_pass_subscription_id: sub1!.id,
             stripe_invoice_id: failedInvoice,
@@ -4006,8 +4014,8 @@ describe('manual request label partitions', () => {
             created_at: '2026-10-17T09:51:34.000Z',
           },
           {
-            action: 'kilo_pass_invoice_paid_handled',
-            result: 'success',
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
             kilo_user_id: userId,
             kilo_pass_subscription_id: sub2!.id,
             stripe_invoice_id: alreadyBoundInvoice,

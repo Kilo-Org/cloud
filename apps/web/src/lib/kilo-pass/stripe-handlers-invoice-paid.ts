@@ -15,7 +15,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
@@ -27,6 +27,8 @@ import {
   createOrGetIssuanceHeader,
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { computeMonthlyKiloPassBonusDecision } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
@@ -605,6 +607,9 @@ export async function handleKiloPassInvoicePaid(params: {
         payload: { type: 'invoice.paid' },
       });
 
+      const subscriptionLockKey = `kilo-pass:subscription:${subscription.id}`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionLockKey}, 0))`);
+
       const isEligibleDuplicateCardAttempt =
         invoice.amount_paid > 0 && invoice.billing_reason === 'subscription_create';
       if (isEligibleDuplicateCardAttempt) {
@@ -1115,4 +1120,108 @@ export async function handleKiloPassInvoicePaid(params: {
   if (didMutateBalance && kiloUserIdForCache !== null) {
     await forceImmediateExpirationRecomputation(kiloUserIdForCache);
   }
+}
+
+/**
+ * Release an active personal Kilo Pass scheduled change when its invoice becomes
+ * permanently terminal (`invoice.voided` or `invoice.marked_uncollectible`), such as
+ * when a subscription is paused with `pause_collection.behavior = 'void'`.
+ * Releasing the row unblocks the yearly cron to resume `from_tier` issuance under the
+ * prior paid term's 12-month cap without ever granting unpaid `to_tier` credits.
+ */
+export async function handleKiloPassTerminalScheduledChangeInvoice(params: {
+  eventId: string;
+  eventType: 'invoice.voided' | 'invoice.marked_uncollectible';
+  invoice: Stripe.Invoice;
+  stripe?: Stripe;
+}): Promise<{ released: boolean }> {
+  const { eventId, eventType, invoice } = params;
+  const metadata =
+    getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) ??
+    getKiloPassMetadataFromStripeMetadata(invoice.metadata);
+  const scheduledChangeId = metadata?.kiloPassScheduledChangeId;
+  if (!scheduledChangeId) {
+    return { released: false };
+  }
+
+  const stripeSubscriptionRef = invoice.parent?.subscription_details?.subscription;
+  const stripeSubscriptionId =
+    typeof stripeSubscriptionRef === 'string'
+      ? stripeSubscriptionRef
+      : (stripeSubscriptionRef?.id ?? null);
+  if (!stripeSubscriptionId) {
+    return { released: false };
+  }
+
+  const stripe = params.stripe ?? (await getStripeClient());
+
+  return await db.transaction(async tx => {
+    const lockKey = `kilo-pass:subscription:${stripeSubscriptionId}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+
+    const activeScheduledChange = await tx.query.kilo_pass_scheduled_changes.findFirst({
+      columns: {
+        id: true,
+        kilo_user_id: true,
+        stripe_subscription_id: true,
+        stripe_schedule_id: true,
+        effective_at: true,
+      },
+      where: and(
+        eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+        eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+        isNull(kilo_pass_scheduled_changes.deleted_at)
+      ),
+    });
+    if (!activeScheduledChange) {
+      return { released: false };
+    }
+
+    const subscriptionRow = await tx.query.kilo_pass_subscriptions.findFirst({
+      columns: { id: true },
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+    });
+    if (subscriptionRow) {
+      const effectiveMonth = computeIssueMonth(dayjs(activeScheduledChange.effective_at).utc());
+      const paidIssuance = await tx.query.kilo_pass_issuances.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionRow.id),
+          eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+          gte(kilo_pass_issuances.issue_month, effectiveMonth)
+        ),
+      });
+      if (paidIssuance) {
+        return { released: false };
+      }
+    }
+
+    await releaseScheduledChangeForSubscription({
+      dbOrTx: tx,
+      stripe,
+      stripeEventId: eventId,
+      stripeSubscriptionId,
+      stripeScheduleIdIfMissingRow: activeScheduledChange.stripe_schedule_id,
+      kiloUserIdIfMissingRow: activeScheduledChange.kilo_user_id,
+      reason: 'invoice_terminal',
+    });
+
+    await appendKiloPassAuditLog(tx, {
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kiloUserId: activeScheduledChange.kilo_user_id,
+      kiloPassSubscriptionId: subscriptionRow?.id ?? null,
+      stripeEventId: eventId,
+      stripeInvoiceId: invoice.id,
+      stripeSubscriptionId,
+      payload: {
+        scope: 'kilo_pass_scheduled_change',
+        type: eventType,
+        scheduledChangeId: activeScheduledChange.id,
+        action: 'released_unpaid_scheduled_change',
+      },
+    });
+
+    return { released: true };
+  });
 }

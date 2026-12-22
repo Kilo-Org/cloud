@@ -121,6 +121,7 @@ export async function releaseScheduledChangeForSubscription(params: {
     | 'cancel_scheduled_change'
     | 'schedule_change_replace'
     | 'invoice_paid'
+    | 'invoice_terminal'
     | 'issue_yearly_remaining_credits'
     | 'schedule_change_creation_failed';
 }): Promise<void> {

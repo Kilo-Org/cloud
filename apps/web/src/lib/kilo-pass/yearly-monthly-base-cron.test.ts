@@ -404,7 +404,11 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
       issueMonth: '2027-01-01',
     });
 
-    // If the scheduled change is canceled/released and tier reverts, the next cron run issues normally.
+    // If the user cancels during the draft window (e.g. cancelSubscription releases the schedule,
+    // abandons the draft invoice, and sets cancel_at_period_end=true), Stripe does NOT revert
+    // `tier` back to Tier19 — the DB row stays at Tier49 with status='active'.
+    // The cron must issue only prepaid `from_tier` ($19), never unpaid `to_tier` ($49),
+    // and stay bounded by the prior paid term's 12-month cap.
     await db
       .update(kilo_pass_scheduled_changes)
       .set({
@@ -414,18 +418,84 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
       .where(eq(kilo_pass_scheduled_changes.id, scheduledChange!.id));
     await db
       .update(kilo_pass_subscriptions)
-      .set({ tier: KiloPassTier.Tier19 })
+      .set({ cancel_at_period_end: true })
       .where(eq(kilo_pass_subscriptions.id, subscriptionId));
 
     await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-01-10T10:00:00.000Z') });
 
-    const creditsAfterRelease = await db
+    const creditsAfterDraftCancel = await db
       .select({ amount: credit_transactions.amount_microdollars })
       .from(credit_transactions)
       .where(eq(credit_transactions.kilo_user_id, user.id));
-    expect(creditsAfterRelease).toEqual([
+    expect(creditsAfterDraftCancel).toEqual([
       { amount: toMicrodollars(KILO_PASS_TIER_CONFIG.tier_19.monthlyPriceUsd) },
     ]);
+  });
+
+  test('blocks unpaid Tier199 credits across the remaining year when cancelSubscription fires during the draft window', async () => {
+    const effectiveAtIso = '2026-12-10T08:50:43.000Z';
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subIds = stripeSubscriptionFields();
+
+    const [inserted] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        ...subIds,
+        // Stripe phase flipped to Tier199 and cancelSubscription abandoned the draft invoice
+        // while keeping status='active' and cancel_at_period_end=true.
+        tier: KiloPassTier.Tier199,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        cancel_at_period_end: true,
+        started_at: '2026-10-10T08:50:43.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: effectiveAtIso,
+      })
+      .returning({ subscriptionId: kilo_pass_subscriptions.id });
+    const subscriptionId = inserted!.subscriptionId;
+
+    await db.insert(kilo_pass_issuances).values([
+      {
+        kilo_pass_subscription_id: subscriptionId,
+        issue_month: '2026-10-01',
+        source: KiloPassIssuanceSource.StripeInvoice,
+        stripe_invoice_id: `in_oct_starter_${crypto.randomUUID()}`,
+      },
+      {
+        kilo_pass_subscription_id: subscriptionId,
+        issue_month: '2026-11-01',
+        source: KiloPassIssuanceSource.Cron,
+        stripe_invoice_id: null,
+      },
+    ]);
+
+    await db.insert(kilo_pass_scheduled_changes).values({
+      kilo_user_id: user.id,
+      stripe_subscription_id: subIds.stripe_subscription_id,
+      from_tier: KiloPassTier.Tier19,
+      from_cadence: KiloPassCadence.Yearly,
+      to_tier: KiloPassTier.Tier199,
+      to_cadence: KiloPassCadence.Yearly,
+      stripe_schedule_id: `sub_sched_${crypto.randomUUID()}`,
+      effective_at: effectiveAtIso,
+      status: KiloPassScheduledChangeStatus.Released,
+      deleted_at: '2026-12-10T08:55:00.000Z',
+    });
+
+    // Advance across the remaining 11 months of the year (10 remaining prepaid Starter months + cap).
+    await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2027-10-10T10:00:00.000Z') });
+
+    const credits = await db
+      .select({ amount: credit_transactions.amount_microdollars })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, user.id));
+    // Must grant exactly 10 remaining prepaid Starter ($19) months — NEVER $199!
+    expect(credits).toHaveLength(10);
+    expect(
+      credits.every(c => c.amount === toMicrodollars(KILO_PASS_TIER_CONFIG.tier_19.monthlyPriceUsd))
+    ).toBe(true);
   });
 
   test('catches up prior unpaid months using from_tier and stops at the scheduled change month (including month-end drift)', async () => {

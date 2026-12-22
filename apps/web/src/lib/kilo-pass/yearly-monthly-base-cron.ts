@@ -14,7 +14,7 @@ import {
   type KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq, inArray, isNotNull, isNull, lte, not, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, sql } from 'drizzle-orm';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import {
   appendKiloPassAuditLog,
@@ -293,11 +293,51 @@ export async function runKiloPassYearlyMonthlyBaseCron(
           where: and(
             eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
             isNull(kilo_pass_scheduled_changes.deleted_at),
-            not(
-              inArray(kilo_pass_scheduled_changes.status, KILO_PASS_TERMINAL_SCHEDULE_STATUSES)
-            )
+            not(inArray(kilo_pass_scheduled_changes.status, KILO_PASS_TERMINAL_SCHEDULE_STATUSES))
           ),
         });
+
+        // If a scheduled change was released at or after its effective time (e.g.
+        // cancelSubscription, cancelScheduledChange, or a voided/uncollectible invoice)
+        // without a paid Stripe invoice at/after its effective month, Stripe already
+        // flipped the subscription phase to `to_tier` while leaving it active. Fall back
+        // to the earliest unpaid effective change's `from_tier` (still bounded by the
+        // prior paid term's 12-month cap) so unpaid upgraded-tier credits are never issued.
+        const [latestPaidIssuance] = await tx
+          .select({ issueMonth: kilo_pass_issuances.issue_month })
+          .from(kilo_pass_issuances)
+          .where(
+            and(
+              eq(kilo_pass_issuances.kilo_pass_subscription_id, currentSubscription.id),
+              eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice)
+            )
+          )
+          .orderBy(desc(kilo_pass_issuances.issue_month))
+          .limit(1);
+        const latestPaidIssueMonth = latestPaidIssuance?.issueMonth ?? null;
+
+        const effectiveReleasedChanges = await tx
+          .select({
+            id: kilo_pass_scheduled_changes.id,
+            fromTier: kilo_pass_scheduled_changes.from_tier,
+            effectiveAt: kilo_pass_scheduled_changes.effective_at,
+          })
+          .from(kilo_pass_scheduled_changes)
+          .where(
+            and(
+              eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+              isNotNull(kilo_pass_scheduled_changes.deleted_at),
+              lte(kilo_pass_scheduled_changes.effective_at, nowIso),
+              sql`${kilo_pass_scheduled_changes.deleted_at} >= ${kilo_pass_scheduled_changes.effective_at} - interval '5 minutes'`
+            )
+          )
+          .orderBy(asc(kilo_pass_scheduled_changes.effective_at));
+
+        const earliestUnpaidReleasedChange =
+          effectiveReleasedChanges.find(change => {
+            const changeEffectiveMonth = computeIssueMonth(dayjs(change.effectiveAt).utc());
+            return latestPaidIssueMonth === null || changeEffectiveMonth > latestPaidIssueMonth;
+          }) ?? null;
 
         const scheduledChangeEffectiveUtc = activeScheduledChange
           ? dayjs(activeScheduledChange.effective_at).utc()
@@ -337,10 +377,11 @@ export async function runKiloPassYearlyMonthlyBaseCron(
           }
 
           failedDueAt = dueAt;
-          const stepTier =
-            activeScheduledChange &&
-            scheduledChangeEffectiveUtc &&
-            nowUtcMs >= scheduledChangeEffectiveUtc.valueOf()
+          const stepTier = earliestUnpaidReleasedChange
+            ? earliestUnpaidReleasedChange.fromTier
+            : activeScheduledChange &&
+                scheduledChangeEffectiveUtc &&
+                nowUtcMs >= scheduledChangeEffectiveUtc.valueOf()
               ? activeScheduledChange.from_tier
               : currentSubscription.tier;
 

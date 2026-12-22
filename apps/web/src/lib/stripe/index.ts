@@ -89,6 +89,7 @@ import {
 import {
   handleKiloPassInvoicePaid,
   handleKiloPassSubscriptionEvent,
+  handleKiloPassTerminalScheduledChangeInvoice,
 } from '@/lib/kilo-pass/stripe-handlers';
 import {
   KiloPassAuditLogAction,
@@ -1456,6 +1457,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       if (invoiceLooksLikeOrganizationKiloPass(invoice)) {
         await endPendingOrganizationKiloPassForTerminalInvoice(invoice);
       }
+      await handleKiloPassTerminalScheduledChangeInvoice({
+        eventId: event.id,
+        eventType: event.type,
+        invoice,
+      });
       await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;
     }

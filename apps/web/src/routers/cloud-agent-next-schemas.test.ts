@@ -474,6 +474,28 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([
+    'text/html',
+    'TEXT/HTML',
+    'application/xml',
+    'text/xml',
+    'text/xsl',
+    'image/svg',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'multipart/related',
+    'message/rfc822',
+  ])('rejects active markup contentType %s when extension is provided', contentType => {
+    const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType,
+      contentLength: 4096,
+      extension: 'kilo',
+    });
+    expect(result.success).toBe(false);
+  });
+
   it('rejects a malformed contentType even when extension is provided', () => {
     const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
       messageUuid: MESSAGE_UUID,

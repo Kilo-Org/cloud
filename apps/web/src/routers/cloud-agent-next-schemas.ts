@@ -53,6 +53,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
+  isActiveAttachmentContentType,
 } from '@/lib/cloud-agent/constants';
 import {
   AttachmentsSchema,
@@ -137,6 +138,12 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
           code: 'custom',
           path: ['contentType'],
           message: 'contentType must match type/subtype',
+        });
+      } else if (isActiveAttachmentContentType(data.contentType)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['contentType'],
+          message: 'contentType must not be an active markup type',
         });
       }
     } else if (

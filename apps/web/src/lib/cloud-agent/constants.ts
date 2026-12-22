@@ -91,6 +91,31 @@ export const CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX = /^[\w.+-]+\/[\w
 export const CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH = 128;
 
 /**
+ * MIME types that browsers may execute or render as active markup. These are
+ * rejected on upload even on the relaxed extension-based path so attachments
+ * can never be stored with an executable Content-Type.
+ */
+export const CLOUD_AGENT_ATTACHMENT_ACTIVE_CONTENT_TYPES = [
+  'text/html',
+  'application/xml',
+  'text/xml',
+  'text/xsl',
+  'image/svg',
+  'multipart/related',
+  'message/rfc822',
+] as const;
+
+export function isActiveAttachmentContentType(contentType: string): boolean {
+  const normalized = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (!normalized) return false;
+  if ((CLOUD_AGENT_ATTACHMENT_ACTIVE_CONTENT_TYPES as readonly string[]).includes(normalized)) {
+    return true;
+  }
+  // Any XML-based subtype (e.g. image/svg+xml, application/xhtml+xml).
+  return normalized.endsWith('+xml');
+}
+
+/**
  * Canonical extension → MIME map. The STORED extension is the single source
  * of MIME truth for the worker (which derives the prompt MIME from the
  * filename suffix). A new extension without a mapping falls back to

@@ -780,6 +780,10 @@ const sameDocumentOrigin = (previous: string | undefined, next: string | undefin
   previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
 const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
   origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+interface ScriptingTabNavigationResolution {
+  readonly clearConsole: boolean;
+  readonly nextOrigin: string | undefined;
+}
 /**
  * The main-document origin after one scripting tab update. A pending
  * destination URL names the document that has not committed yet, so it wins
@@ -789,7 +793,7 @@ const normalizeDocumentOrigin = (origin: string | undefined): string | undefined
 export const resolveScriptingTabNavigation = (
   previousOrigin: string | undefined,
   changeInfo: { readonly pendingUrl?: string; readonly url?: string }
-): { readonly clearConsole: boolean; readonly nextOrigin: string | undefined } => {
+): ScriptingTabNavigationResolution => {
   const nextOrigin = toBrowserOrigin(changeInfo.pendingUrl ?? changeInfo.url);
 
   return {

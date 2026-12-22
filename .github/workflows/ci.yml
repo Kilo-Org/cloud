@@ -201,7 +201,7 @@ jobs:
             excludes+=(--exclude packages/harness-sdk)
           fi
           matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
-          matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg large "$RUNNER_LARGE" '
+          matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg large "$RUNNER_LARGE" --argjson affected "$AFFECTED" '
             [
               "cloudflare-usage-ingest",
               "cloudflare-session-sync",
@@ -255,7 +255,20 @@ jobs:
               else
                 (. + {runner:$med})
               end
-            ]' <<< "$matrix")
+            ] | map(select(
+              if .name == "cloudflare-sts"
+                and ((($affected.dirs // []) | index("services/sts")) == null)
+                and ((($affected.test_only_dirs // []) | index("services/sts")) != null)
+                and ((($affected.test_only_files // []) | map(select(startswith("services/sts/test/repo/"))) | length) > 0)
+              then (.suite == "node-1" or .suite == "node-2")
+              elif .name == "cloudflare-uts"
+                and ((($affected.dirs // []) | index("services/uts")) == null)
+                and ((($affected.test_only_dirs // []) | index("services/uts")) != null)
+                and ((($affected.test_only_files // []) | map(select(startswith("services/uts/test/repo/"))) | length) > 0)
+              then .suite == "repo-script"
+              else true
+              end
+            ))' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The workflow wiring suites and the checks that read the workflows. No job

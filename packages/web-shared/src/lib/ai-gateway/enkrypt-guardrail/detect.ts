@@ -112,10 +112,9 @@ export function scanLogFields(scan: EnkryptScanContext) {
 
 /**
  * `skip`: no scan gates the request, because the organization has no guardrail or its detectors
- * only log. `fail_open`: Enkrypt failed transiently, so the content was let through unscanned; see
- * `failureVerdict`. `unavailable`: the guardrail could not scan for a reason that fails closed,
- * such as an invalid configuration, a missing API key, a request Enkrypt rejected, or its rate
- * limit, so the content was rejected.
+ * only log. `fail_open`: Enkrypt failed, so the content was let through unscanned; see
+ * `failureVerdict`. `unavailable`: the guardrail could not run for a reason of Kilo's own, such as
+ * an invalid configuration or a missing API key, so the content was rejected.
  */
 export type EnkryptGuardrailVerdict =
   | { action: 'skip' }
@@ -188,29 +187,19 @@ type DetectAttempt =
   | { kind: 'failed'; error: DetectError; creditsCost: number | null };
 
 /**
- * A transient failure of Enkrypt itself, or of reaching it in time, rather than a client
- * disconnect, a rejection of Kilo's own input or configuration, a detector error, or a 4xx
- * response other than the transient 408 and 429. Enkrypt rejecting the request with any other 4xx,
- * including 401 and 403, must not silently turn the guardrail off. The rate limit is handled
- * separately and also fails closed.
+ * A failure of Enkrypt itself, or of reaching it in time, rather than a client disconnect or a
+ * fault of Kilo's own. Enkrypt rejecting the API key (401 or 403) is Kilo's fault: a revoked or
+ * wrong `ENKRYPT_API_KEY` must not silently turn the guardrail off.
  */
 function isEnkryptFailure(error: ScanError): boolean {
-  if (
-    error === 'client_aborted' ||
-    error === 'invalid_config' ||
-    error === 'missing_api_key' ||
-    error === 'request_too_large' ||
-    error === 'rate_limited' ||
-    error.startsWith('detector_error:')
-  ) {
-    return false;
-  }
-  const httpStatus = /^http_(\d+)$/.exec(error);
-  if (httpStatus) {
-    const status = Number(httpStatus[1]);
-    return status < 400 || status >= 500 || status === 408 || status === 429;
-  }
-  return true;
+  return (
+    error !== 'client_aborted' &&
+    error !== 'invalid_config' &&
+    error !== 'missing_api_key' &&
+    error !== 'request_too_large' &&
+    error !== 'http_401' &&
+    error !== 'http_403'
+  );
 }
 
 function hasFired(value: unknown): boolean {
@@ -446,7 +435,7 @@ function attemptDecision(
 /**
  * Scans the text with one Enkrypt call, without retrying, and maps the result to a verdict. Never
  * throws. Returns a usage record for the call, including a call that failed, so a blocked or failed
- * request is still accounted for. When Enkrypt fails transiently, a blocking scan fails open; see
+ * request is still accounted for. When Enkrypt fails, a blocking scan fails open; see
  * `failureVerdict`. A log-only scan always allows.
  */
 export async function scanRequest(
@@ -531,9 +520,8 @@ export async function scanRequest(
       }
     : undefined;
   // A failed call is deliberately not retried, even when the failure looks transient. Retrying
-  // within the request multiplies the load on Enkrypt exactly when it is struggling; content
-  // whose scan failed transiently fails open instead and is rescanned once its short-lived cached
-  // verdict expires.
+  // within the request multiplies the load on Enkrypt exactly when it is struggling; the failed
+  // content fails open instead and is rescanned once its short-lived cached verdict expires.
   const attempt = await detectOnce(body, signal, { ...deps, apiKey }, requestLog);
   const latencyMs = Math.round(performance.now() - startedAt);
   if (attempt.kind === 'failed' && attempt.error === 'timeout') warnedTimeout(deps.deadline);
@@ -717,19 +705,15 @@ function failureDecision(kind: EnkryptScanKind, error: ScanError): EnkryptScanRe
 }
 
 /**
- * A blocking scan that Enkrypt fails transiently, by a timeout, a network failure, a 408, a 429, a
- * 5xx response, or an invalid response, fails open: the content goes through unscanned. This is a
- * deliberate tradeoff. Failing closed rejects every request of every member of the organization
- * for as long as Enkrypt is degraded, which is unreasonable disruption for legitimate use. The
- * failed content's verdict is cached as an allow for only `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS`,
- * so it is rescanned soon anyway, without every step of an agent's conversation adding load to an
- * Enkrypt that is already failing.
+ * A blocking scan that Enkrypt fails, by an error response, a timeout, or a network failure, fails
+ * open, as does a call the shared rate limit refuses: the content goes through unscanned. Failing
+ * closed would reject every request of every member of the organization while Enkrypt is degraded.
+ * A failed call's verdict is cached as an allow for only `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS`
+ * to avoid adding load on every step of an agent's conversation. A refused call is not cached.
  *
- * Failures of Kilo's own, a 4xx rejection of the request, a detector error, an invalid
- * configuration or a missing API key, fail closed, since they would otherwise silently turn the
- * guardrail off; so does content too large to scan. A call refused by the rate limit fails closed
- * as transient rather than unavailable, since the same request may succeed once the minute rolls
- * over.
+ * Failures of Kilo's own, an invalid configuration or a missing or rejected API key, still fail
+ * closed, since they would otherwise silently turn the guardrail off; so does content too large to
+ * scan.
  */
 function failureVerdict(
   kind: EnkryptScanKind,
@@ -737,7 +721,6 @@ function failureVerdict(
 ): EnkryptGuardrailVerdict {
   if (kind === 'log_only') return { action: 'allow' };
   if (isEnkryptFailure(failure.error)) return { action: 'fail_open' };
-  if (failure.error === 'rate_limited') return { action: 'unavailable', reason: 'transient' };
   return failure.closedVerdict ?? { action: 'unavailable', reason: 'failed' };
 }
 

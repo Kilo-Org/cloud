@@ -422,7 +422,7 @@ describe('scanRequest', () => {
         'detector_error:topic_detector,policy_violation',
       ],
     ])(
-      'fails closed without retrying when it is reported %s',
+      'fails open without retrying when it is reported %s',
       async (_name, summary, expectedError) => {
         const dependencies = deps(async () =>
           detectResponse(
@@ -444,7 +444,7 @@ describe('scanRequest', () => {
         const result = await scanRequest(makeScan({ config: policyConfig }), dependencies);
 
         expect(dependencies.fetch).toHaveBeenCalledTimes(1);
-        expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+        expect(result.verdict).toEqual({ action: 'fail_open' });
         expect(result.usageRecords).toEqual([
           expect.objectContaining({ decision: 'error', creditsCost: 4 }),
         ]);
@@ -452,7 +452,7 @@ describe('scanRequest', () => {
           '[enkrypt-guardrail] decision',
           expect.objectContaining({
             scan: 'blocking',
-            decision: 'error_fail_closed',
+            decision: 'error_fail_open',
             error: expectedError,
             attempts: 1,
             credits_cost: 4,
@@ -486,15 +486,15 @@ describe('scanRequest', () => {
       ]);
     });
 
-    it('fails closed and reports a log-only detector that fired next to the detector that failed', async () => {
+    it('fails open and reports a log-only detector that fired next to the detector that failed', async () => {
       const result = await scanRequest(
         makeScan({ config: { ...policyConfig, blockingDetectors: ['policy_violation'] } }),
         deps(async () => detectResponse({ summary: { injection_attack: 1, policy_violation: -1 } }))
       );
 
-      expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(result.verdict).toEqual({ action: 'fail_open' });
       expect(result.report).toMatchObject({
-        decision: 'error_fail_closed',
+        decision: 'error_fail_open',
         error: 'detector_error:policy_violation',
         detectors_fired: ['injection_attack'],
       });
@@ -715,7 +715,7 @@ describe('scanRequest', () => {
     expect(dependencies.fetch).not.toHaveBeenCalled();
   });
 
-  it('fails closed as transient without a call when the rate limit refuses it', async () => {
+  it('fails open without a call when the rate limit refuses it', async () => {
     const admitCall = jest.fn(() => false);
     const dependencies = deps(async () => detectResponse({ summary: {} }), {
       admitCall,
@@ -725,10 +725,10 @@ describe('scanRequest', () => {
 
     expect(admitCall).toHaveBeenCalledTimes(1);
     expect(dependencies.fetch).not.toHaveBeenCalled();
-    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'transient' });
+    expect(result.verdict).toEqual({ action: 'fail_open' });
     expect(result.usageRecords).toEqual([]);
     expect(result.report).toMatchObject({
-      decision: 'error_fail_closed',
+      decision: 'error_fail_open',
       error: 'rate_limited',
       scanned_characters: 0,
       attempts: 0,
@@ -812,10 +812,7 @@ describe('scanRequest', () => {
     expect(result.report).toMatchObject({ decision: 'error_fail_open', attempts: 1 });
   });
 
-  it.each([
-    [402, 'unavailable'],
-    [503, 'fail_open'],
-  ] as const)('does not wait for a slow HTTP %i body before deciding', async (status, action) => {
+  it.each([402, 503])('does not wait for a slow HTTP %i body before deciding', async status => {
     const body = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
     const response = new Response(
       new ReadableStream<Uint8Array>({
@@ -838,7 +835,7 @@ describe('scanRequest', () => {
     try {
       const result = await scanRequest(makeScan(), dependencies);
 
-      expect(result.verdict.action).toBe(action);
+      expect(result.verdict.action).toBe('fail_open');
       expect(dependencies.fetch).toHaveBeenCalledTimes(1);
       let captured = false;
       void calls[0].then(() => {
@@ -952,7 +949,7 @@ describe('scanRequest', () => {
         })
       );
 
-      expect(result.verdict.action).toBe('unavailable');
+      expect(result.verdict.action).toBe('fail_open');
       await jest.advanceTimersByTimeAsync(1_000);
       expect((await Promise.all(calls))[0]).toMatchObject({
         response: 'partial body',
@@ -988,7 +985,7 @@ describe('scanRequest', () => {
         })
       );
 
-      expect(result.verdict.action).toBe('unavailable');
+      expect(result.verdict.action).toBe('fail_open');
       expect(pull).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
       if (reason === 'discard') captureResponse.resolve(false);
@@ -1169,12 +1166,8 @@ describe('scanRequest', () => {
         'http_503',
       ],
       ['a rate limit', async () => detectResponse({ summary: {} }, { status: 429 }), 'http_429'],
-      [
-        'a request timeout',
-        async () => detectResponse({ summary: {} }, { status: 408 }),
-        'http_408',
-      ],
       ['a network error', async () => Promise.reject(new TypeError('fetch failed')), 'network'],
+      ['a client error', async () => detectResponse({ summary: {} }, { status: 402 }), 'http_402'],
       [
         'an invalid response',
         async () => new Response('not json', { headers: { 'content-type': 'application/json' } }),
@@ -1190,8 +1183,8 @@ describe('scanRequest', () => {
       expect(result.usageRecords.every(usageRecord => usageRecord.decision === 'error')).toBe(true);
     });
 
-    it.each([400, 401, 402, 403, 413, 422])(
-      'fails closed when Enkrypt rejects the request with HTTP %i',
+    it.each([401, 403])(
+      'fails closed when Enkrypt rejects the API key with HTTP %i',
       async status => {
         const result = await scanRequest(
           makeScan(),

@@ -340,7 +340,7 @@ function legacyCallItems(scan: EnkryptInputScanReport): DetailItem[] {
       ? [
           {
             label: 'Calls not sent',
-            hint: "No time was left before the deadline, Kilo's limit on calls to Enkrypt for this organization was reached, or the client disconnected.",
+            hint: "No time was left before the deadline, Kilo's limit on calls to Enkrypt was reached, or the client disconnected.",
             value: formatCount(notSent),
           },
         ]
@@ -378,7 +378,7 @@ function timeoutMessage(
 }
 
 const RATE_LIMITED_REASON =
-  "Kilo's limit on calls to Enkrypt for this organization, shared across the gateway, was reached for this minute.";
+  "Kilo's limit on calls to Enkrypt, shared by all requests, was reached for this minute.";
 
 /** What a rate-limited scan did not send, and why. */
 function rateLimitedMessage(scan: Scan): string {
@@ -460,24 +460,19 @@ function scanItems(scan: Scan): DetailItem[] {
   }
 }
 
-/** Older reports recorded a rate-limited scan as allowed unscanned; keep displaying them. */
 const RATE_LIMITED_FAIL_OPEN = {
   label: 'Rate limited, allowed unscanned',
   tone: 'deferred',
 } as const;
 
-const RATE_LIMITED_FAIL_CLOSED = {
-  label: 'Rate limited, request blocked',
-  tone: 'rejected',
-} as const;
-
 function scanDecision(scan: Scan): { label: string; tone: StepTone } {
   if (isSkipped(scan)) return SKIPPED;
-  if (scan.error === 'rate_limited') {
-    if (scan.decision === 'error_fail_closed') return RATE_LIMITED_FAIL_CLOSED;
-    if (scan.decision === 'error_fail_open' && !isPartlyFailed(scan)) {
-      return RATE_LIMITED_FAIL_OPEN;
-    }
+  if (
+    scan.error === 'rate_limited' &&
+    scan.decision === 'error_fail_open' &&
+    !isPartlyFailed(scan)
+  ) {
+    return RATE_LIMITED_FAIL_OPEN;
   }
   return (
     (isPartlyFailed(scan) && PARTLY_FAILED_DECISIONS[scan.decision]) || DECISIONS[scan.decision]
@@ -512,11 +507,8 @@ function ScanCard({
           {part && <span className="text-muted-foreground font-normal"> · {part}</span>}
         </span>
         <ToneBadge tone={decision.tone}>{decision.label}</ToneBadge>
-        <span
-          className="text-muted-foreground ml-auto text-xs tabular-nums"
-          title="Total time in Enkrypt calls; concurrency can make it exceed the elapsed scan time."
-        >
-          Total call time {formatDurationMs(scan.latency_ms)}
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+          {formatDurationMs(scan.latency_ms)}
         </span>
       </div>
       <DetailGrid
@@ -572,9 +564,8 @@ type GuardrailReportBodyProps = {
 };
 
 /**
- * Whether an older report's fail-open verdict came from the rate limit alone: only the blocking
- * scans gate the request, so the verdict is theirs, and every one of them that failed was refused
- * by the limit.
+ * Whether the fail-open verdict came from the rate limit alone: only the blocking scans gate the
+ * request, so the verdict is theirs, and every one of them that failed was refused by the limit.
  */
 function failedOpenOnRateLimit(scans: Scan[]): boolean {
   const failed = scans.filter(scan => scan.scan === 'blocking' && scan.error !== null);
@@ -619,10 +610,8 @@ function GuardrailReportBody({
       />
       {report.verdict === 'fail_open' && report.added_latency_ms !== null && (
         <p className="text-status-warning text-xs">
-          {rateLimited
-            ? "Kilo's limit on calls to Enkrypt for this organization was reached, so the guardrail failed open: "
-            : 'Enkrypt failed, so the guardrail failed open: '}
-          {failOpenNotice}
+          {rateLimited ? "Kilo's limit on calls to Enkrypt was reached" : 'Enkrypt failed'}, so the
+          guardrail failed open: {failOpenNotice}
           {!rateLimited && failedContentNote && ` ${failedContentNote}`}
         </p>
       )}

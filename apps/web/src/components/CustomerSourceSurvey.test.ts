@@ -41,6 +41,11 @@ describe('shouldShowCustomerSourceSurvey', () => {
     ).toBe(false);
   });
 
+  it('does not cover the organizations list surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/organizations')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/organizations/')).toBe(false);
+  });
+
   it('shows on routes adjacent to product setup flows', () => {
     expect(
       shouldShowCustomerSourceSurvey(

@@ -1,22 +1,28 @@
-import { Crown, User } from 'lucide-react';
+import { Crown, ShieldCheck, User, Wallet } from 'lucide-react';
 
 export const getRoleIcon = (role: string) => {
   switch (role) {
     case 'owner':
-      return <Crown className="h-4 w-4 text-yellow-600" />;
+      return <Crown className="text-status-warning-icon size-3 shrink-0" aria-hidden="true" />;
+    case 'admin':
+      return <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />;
+    case 'billing_manager':
+      return <Wallet className="text-status-neutral-icon size-3 shrink-0" aria-hidden="true" />;
     case 'member':
-      return <User className="text-muted-foreground h-4 w-4" />;
     default:
-      return <User className="text-muted-foreground h-4 w-4" />;
+      return <User className="text-status-neutral-icon size-3 shrink-0" aria-hidden="true" />;
   }
 };
 
 export const getRoleBadgeVariant = (role: string) => {
   switch (role) {
     case 'owner':
+      return 'warning' as const;
+    case 'admin':
       return 'secondary-outline' as const;
+    case 'billing_manager':
+      return 'secondary' as const;
     case 'member':
-      return 'outline' as const;
     default:
       return 'outline' as const;
   }

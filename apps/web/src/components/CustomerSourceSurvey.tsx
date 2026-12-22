@@ -20,6 +20,9 @@ const USAGE_PATH = /^\/usage(?:\/|$)/;
 // The BYOK page keeps keys, connections, and fallback controls in content cards;
 // a floating survey would cover their copy, badges, and primary actions.
 const BYOK_PATH = /^(?:\/byok|\/organizations\/[0-9a-f-]{36}\/byok)(?:\/|$)/;
+// The organizations list is action-dense; a floating survey would cover the
+// workspace actions and onboarding preview on both desktop and mobile.
+const ORGANIZATIONS_LIST_PATH = /^\/organizations\/?$/;
 
 export function shouldShowCustomerSourceSurvey(
   customerSource: string | null | undefined,
@@ -30,7 +33,8 @@ export function shouldShowCustomerSourceSurvey(
     !ORGANIZATION_WELCOME_PATH.test(pathname) &&
     !CREDITS_PATH.test(pathname) &&
     !USAGE_PATH.test(pathname) &&
-    !BYOK_PATH.test(pathname)
+    !BYOK_PATH.test(pathname) &&
+    !ORGANIZATIONS_LIST_PATH.test(pathname)
   );
 }
 

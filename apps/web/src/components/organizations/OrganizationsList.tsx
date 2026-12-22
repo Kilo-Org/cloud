@@ -14,10 +14,12 @@ type OrganizationsListProps = {
 
 export function OrganizationsList({ orgs }: OrganizationsListProps) {
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-4">
+    <ul className="bg-surface-raised border-border min-w-0 divide-y divide-border rounded-xl border">
       {orgs.map(org => (
-        <OrganizationCard key={org.organizationId} org={org} />
+        <li key={org.organizationId} className="min-w-0">
+          <OrganizationCard org={org} />
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }

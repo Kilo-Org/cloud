@@ -6,7 +6,11 @@ import {
   sessionLiveSummarySchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
+import {
+  hasEffectiveOrganizationAccess,
+  hasOrganizationAccess,
+  normalizeGitUrl,
+} from '@kilocode/worker-utils';
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -237,15 +241,28 @@ export async function applyMetadataChanges(
   /** True only when a PR link/head-field write was actually applied (not rejected as a repo mismatch). */
   let prLinkWriteApplied = false;
 
+  /** Organization access already verified on this transaction, so it need not be queried twice. */
+  let verifiedOrganizationId: string | null = null;
+
+  /** True only when the persisted session is personal or its owner still has live organization access. */
+  let notificationsAllowed = false;
+
   /** The checkout a Cloud Agent workspace chat reported, recorded on its workspace after commit. */
   let workspaceCheckout: { worktreeId: string; gitUrl: string; gitBranch: string } | null = null;
 
   const notification = await db.transaction(async tx => {
-    if (
-      expectedOrganizationId !== undefined &&
-      !(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))
-    )
-      return null;
+    if (expectedOrganizationId !== undefined) {
+      const access = await lockScopedUploadAccess(
+        tx,
+        kiloUserId,
+        sessionId,
+        expectedOrganizationId
+      );
+      if (!access) return null;
+      if (typeof expectedOrganizationId === 'string') {
+        verifiedOrganizationId = expectedOrganizationId;
+      }
+    }
     if (mergedChanges.has('orgId') || parentSessionId !== undefined) {
       const retirement = await sessionRetirementForCreation(tx, {
         kiloUserId,
@@ -426,6 +443,7 @@ export async function applyMetadataChanges(
           delete updates.organization_id;
         } else {
           organizationIdWriteApplied = true;
+          verifiedOrganizationId = organizationId;
         }
       } else {
         organizationIdWriteApplied = true;
@@ -642,9 +660,20 @@ export async function applyMetadataChanges(
       prLinkWriteApplied ||
       parentSessionIdWriteApplied;
 
-    if (!changedNonStatus && !statusChange.changed) return null;
-
     if (!persistedRow) return null;
+    if (!changedNonStatus && !statusChange.changed && !liveSummaryWriteApplied) return null;
+
+    const organizationId = persistedRow.organization_id;
+    if (
+      organizationId !== null &&
+      organizationId !== verifiedOrganizationId &&
+      !(await hasEffectiveOrganizationAccess(tx, { kiloUserId, organizationId }))
+    ) {
+      return null;
+    }
+    notificationsAllowed = true;
+
+    if (!changedNonStatus && !statusChange.changed) return null;
 
     return {
       changedNonStatus,
@@ -675,7 +704,7 @@ export async function applyMetadataChanges(
   // The session card reads the summary from the row. A status change refreshes the cards below;
   // a summary change under an unchanged status refreshes only a card that follows this session,
   // as the Kilo v1 summary write does.
-  if (liveSummaryWriteApplied && !notification?.changedStatus) {
+  if (notificationsAllowed && liveSummaryWriteApplied && !notification?.changedStatus) {
     const delivery = refreshGlanceableSessions(env, {
       userId: kiloUserId,
       cliSessionIds: [sessionId],
@@ -878,6 +907,15 @@ export async function resetAttentionStatusOnCliDisconnect(
 
     if (!persistedRow) return null;
     if (persistedRow.status !== CLI_DISCONNECT_ATTENTION_RESET_STATUS) return null;
+    if (
+      persistedRow.organization_id !== null &&
+      !(await hasEffectiveOrganizationAccess(tx, {
+        kiloUserId,
+        organizationId: persistedRow.organization_id,
+      }))
+    ) {
+      return null;
+    }
 
     return {
       previousStatus,

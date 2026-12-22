@@ -188,7 +188,7 @@ describe('Slack workspace re-authorization', () => {
       owner: { type: 'user', id: owner.id },
       teamId: 'T0PAIRED',
       installation: {
-        botToken: '[REDACTED by s1-secret-redact]',
+        botToken: 'paired-workspace-token',
         botUserId: 'U_BOT',
         teamName: 'Paired Workspace',
       },

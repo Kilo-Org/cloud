@@ -631,12 +631,14 @@ export async function getSlackInstallationByTeamId(
   const botUserId = typeof metadata.bot_user_id === 'string' ? metadata.bot_user_id : undefined;
   const enterpriseId =
     typeof metadata.enterprise_id === 'string' ? metadata.enterprise_id : undefined;
+  const isEnterpriseInstall = metadata.is_enterprise_install === true;
 
   return {
     botToken,
     ...(botUserId ? { botUserId } : {}),
     ...(integration.platform_account_login ? { teamName: integration.platform_account_login } : {}),
     ...(enterpriseId ? { enterpriseId } : {}),
+    ...(isEnterpriseInstall ? { isEnterpriseInstall: true } : {}),
   };
 }
 
@@ -683,6 +685,8 @@ async function sealSlackInstallation(
       owner,
       botToken: installation.botToken,
       botUserId: installation.botUserId ?? null,
+      slackEnterpriseId: installation.enterpriseId ?? null,
+      isEnterpriseInstall: installation.isEnterpriseInstall ?? false,
     },
     database
   );
@@ -775,6 +779,16 @@ async function writeSlackInstallation(
     ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
     bot_user_id: installation.botUserId,
   };
+  if (installation.enterpriseId) {
+    metadata.enterprise_id = installation.enterpriseId;
+  } else {
+    delete metadata.enterprise_id;
+  }
+  if (installation.isEnterpriseInstall) {
+    metadata.is_enterprise_install = true;
+  } else {
+    delete metadata.is_enterprise_install;
+  }
   if (modelSlug) {
     metadata.model_slug = modelSlug;
   } else {

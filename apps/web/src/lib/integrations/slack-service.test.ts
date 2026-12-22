@@ -549,6 +549,43 @@ describe('slack-service getSlackInstallationByTeamId', () => {
 
     await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
   });
+
+  it('includes Enterprise Grid metadata in the resolved installation', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_installation_id: 'E123',
+        platform_account_id: 'E123',
+        metadata: {
+          bot_user_id: 'U_BOT',
+          enterprise_id: 'E123',
+          is_enterprise_install: true,
+        },
+      }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('E123')).resolves.toEqual({
+      botToken: BOT_TOKEN,
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E123',
+      isEnterpriseInstall: true,
+    });
+  });
+
+  it('keeps the enterprise id for a workspace install inside an Enterprise Grid', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        metadata: { bot_user_id: 'U_BOT', enterprise_id: 'E123' },
+      }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toEqual({
+      botToken: BOT_TOKEN,
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E123',
+    });
+  });
 });
 
 describe('slack-service Slack bot token cache', () => {
@@ -1384,6 +1421,8 @@ describe('upsertSlackInstallation', () => {
       owner,
       botToken: 'xoxb-new-token',
       botUserId: 'U_NEW_BOT',
+      slackEnterpriseId: null,
+      isEnterpriseInstall: false,
     };
     expect(mockSealSlackCredential).toHaveBeenCalledWith(sealedInput, expect.anything());
     const insertedId = (mockInsertValues.mock.calls[0][0] as { id: string }).id;
@@ -1394,6 +1433,40 @@ describe('upsertSlackInstallation', () => {
     expect(mockWriteSealedSlackCredential).toHaveBeenCalledWith(
       { input: sealedInput },
       expect.objectContaining({ insert: expect.any(Function) })
+    );
+  });
+
+  it('persists and seals Enterprise Grid installation metadata', async () => {
+    mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    const installation = {
+      botToken: BOT_TOKEN,
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Enterprise',
+      enterpriseId: 'E123',
+      isEnterpriseInstall: true,
+    } satisfies SlackInstallation;
+
+    await upsertSlackInstallation({ owner, teamId: 'E123', installation });
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform_installation_id: 'E123',
+        metadata: expect.objectContaining({
+          bot_user_id: 'U_NEW_BOT',
+          enterprise_id: 'E123',
+          is_enterprise_install: true,
+        }),
+      })
+    );
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slackTeamId: 'E123',
+        slackEnterpriseId: 'E123',
+        isEnterpriseInstall: true,
+        botUserId: 'U_NEW_BOT',
+      }),
+      expect.anything()
     );
   });
 

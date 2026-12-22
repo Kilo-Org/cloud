@@ -1,9 +1,20 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 
 import {
+  activeOrganizationAccessSql,
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  organizationMembershipJoinCondition,
+  parentOrganizationMembershipJoinCondition,
 } from './organization-membership.js';
+
+const dialect = new PgDialect();
+
+const inactiveServiceAccountSql =
+  'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" AS "inactive_organization_service_account" WHERE "inactive_organization_service_account"."kilo_user_id" = ';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
 
@@ -67,6 +78,48 @@ describe('hasOrganizationAccess', () => {
     await expect(
       hasOrganizationAccess(db as never, { kiloUserId: 'usr_1', organizationId: 'org_1' })
     ).resolves.toBe(false);
+  });
+
+  it('renders active-service-account checks in every membership predicate', () => {
+    const direct = dialect.sqlToQuery(
+      directOrganizationMembershipCondition({ organizationId: 'org_1', kiloUserId: 'usr_1' })
+    );
+    expect(direct.sql).toContain(
+      `${inactiveServiceAccountSql}"organization_memberships"."kilo_user_id"`
+    );
+    expect(direct.sql).toContain('"inactive_organization_service_account"."status" <> \'active\'');
+    expect(direct.sql).toContain(
+      '"inactive_organization_service_account"."deleted_at" IS NOT NULL'
+    );
+    expect(direct.params).toEqual(['org_1', 'usr_1']);
+
+    const join = dialect.sqlToQuery(
+      organizationMembershipJoinCondition({
+        kiloUserId: 'usr_1',
+        organizationIdColumn: organizations.id,
+      })
+    );
+    expect(join.sql).toContain(
+      `${inactiveServiceAccountSql}"organization_memberships"."kilo_user_id"`
+    );
+    expect(join.params).toEqual(['usr_1']);
+
+    const parentJoin = dialect.sqlToQuery(parentOrganizationMembershipJoinCondition('usr_1'));
+    expect(parentJoin.sql).toContain(
+      `${inactiveServiceAccountSql}"parent_organization_memberships"."kilo_user_id"`
+    );
+    expect(parentJoin.params).toEqual(['usr_1', 'owner', 'admin', 'billing_manager']);
+
+    const access = dialect.sqlToQuery(
+      activeOrganizationAccessSql(organization_memberships.organization_id, 'usr_1')
+    );
+    expect(access.sql).toContain(
+      `${inactiveServiceAccountSql}"active_member_membership"."kilo_user_id"`
+    );
+    expect(access.sql).toContain(
+      `${inactiveServiceAccountSql}"active_parent_membership"."kilo_user_id"`
+    );
+    expect(access.params).toEqual(['usr_1', 'usr_1', 'owner', 'admin', 'billing_manager']);
   });
 
   it('returns false when the user is a member of a soft-deleted org', async () => {

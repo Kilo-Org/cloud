@@ -3,7 +3,11 @@ import {
   ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -30,6 +34,14 @@ const activeMemberOrganization = alias(organizations, 'active_member_organizatio
 const activeTargetOrganization = alias(organizations, 'active_target_organization');
 const activeParentOrganization = alias(organizations, 'active_parent_organization');
 const activeParentMembership = alias(organization_memberships, 'active_parent_membership');
+/**
+ * Dedicated alias for the service-account check so it never collides with an
+ * outer query that already joins `organization_service_accounts`.
+ */
+const inactiveOrganizationServiceAccount = alias(
+  organization_service_accounts,
+  'inactive_organization_service_account'
+);
 
 export type OrganizationColumns = {
   id: AnyPgColumn;
@@ -48,6 +60,15 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * Excludes memberships whose user is a suspended or soft-deleted organization
+ * service account. Suspension changes only `organization_service_accounts`, so
+ * the underlying membership row alone must not grant access.
+ */
+function activeServiceAccountMembershipCondition(membership: OrganizationMembershipColumns): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM ${organization_service_accounts} AS ${inactiveOrganizationServiceAccount} WHERE ${inactiveOrganizationServiceAccount.kilo_user_id} = ${membership.kilo_user_id} AND (${inactiveOrganizationServiceAccount.status} <> 'active' OR ${inactiveOrganizationServiceAccount.deleted_at} IS NOT NULL))`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -57,7 +78,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -83,7 +105,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }

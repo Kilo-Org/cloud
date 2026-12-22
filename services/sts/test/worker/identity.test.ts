@@ -1326,6 +1326,196 @@ describe('key set caching', () => {
     expect(jwksCalls).toBe(2);
   });
 
+  it('keeps following a healthy fill that outlasts the initial follower backoff', async () => {
+    // Fake timers without Date: workerd can leave Date.now() frozen across timers.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { provider } = await fixture('production');
+      const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+      const gate = Promise.withResolvers<void>();
+      let discoveryCalls = 0;
+      let jwksCalls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+            discoveryCalls += 1;
+            await gate.promise;
+            return Response.json({
+              issuer: FLY_ISSUER,
+              jwks_uri: `${FLY_ISSUER}/.well-known/jwks`,
+            });
+          }
+          if (url === `${FLY_ISSUER}/.well-known/jwks`) {
+            jwksCalls += 1;
+            await gate.promise;
+            return Response.json(provider(FLY_ISSUER).jwks);
+          }
+          return new Response('not found', { status: 404 });
+        },
+      });
+      const pending = [verifier.verify(token), verifier.verify(token)];
+      // Longer than the old fixed 465 ms follower window: the live owner's heartbeat keeps the
+      // marker fresh, so the follower waits instead of starting a duplicate fill.
+      await vi.advanceTimersByTimeAsync(600);
+      // An unrelated request advances Date.now() while the owner's timer heartbeat continues.
+      // The follower must judge liveness by heartbeat ticks, not elapsed wall time, or it
+      // would steal ownership of the healthy fill.
+      const jump = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+      try {
+        await vi.advanceTimersByTimeAsync(250);
+        gate.resolve();
+        // The follower's next poll wakes it to observe the owner's freshly cached key set.
+        await vi.advanceTimersByTimeAsync(250);
+        for (const outcome of await Promise.all(pending)) {
+          expect(outcome).toMatchObject({ status: 'verified', workload: 'fly-app' });
+        }
+        expect(discoveryCalls).toBe(1);
+        expect(jwksCalls).toBe(1);
+      } finally {
+        jump.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves a follower on a taken-over marker from the replacement owner cache', async () => {
+    // Fake timers without Date: abandoned takeover must not require Date.now() to advance.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { provider } = await fixture('production');
+      const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+      const hungOwner = Promise.withResolvers<void>();
+      let ownerCalls = 0;
+      let discoveryCalls = 0;
+      let jwksCalls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+            discoveryCalls += 1;
+            ownerCalls += 1;
+            if (ownerCalls <= 2) await hungOwner.promise;
+            return Response.json({
+              issuer: FLY_ISSUER,
+              jwks_uri: `${FLY_ISSUER}/.well-known/jwks`,
+            });
+          }
+          if (url === `${FLY_ISSUER}/.well-known/jwks`) {
+            jwksCalls += 1;
+            ownerCalls += 1;
+            if (ownerCalls <= 2) await hungOwner.promise;
+            return Response.json(provider(FLY_ISSUER).jwks);
+          }
+          return new Response('not found', { status: 404 });
+        },
+      });
+      // Emulate a cancelled owner request context: workerd drops its timers, so this owner's
+      // heartbeat never advances while its provider fetch stays pending.
+      let abandoned: Promise<VerifyOutcome>;
+      const savedSetTimeout = globalThis.setTimeout;
+      globalThis.setTimeout = (() => 0) as unknown as typeof setTimeout;
+      try {
+        abandoned = verifier.verify(token);
+      } finally {
+        globalThis.setTimeout = savedSetTimeout;
+      }
+      const replacement = verifier.verify(token);
+      await vi.advanceTimersByTimeAsync(1);
+      // Join the old marker while it is active, one millisecond into the replacement's wait.
+      const lateFollower = verifier.verify(token);
+      // At t=715 the replacement's accumulated stale poll time crosses the takeover threshold
+      // and its fill populates the cache; the late follower wakes at t=716.
+      await vi.advanceTimersByTimeAsync(714);
+      expect(await replacement).toMatchObject({ status: 'verified', workload: 'fly-app' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await lateFollower).toMatchObject({ status: 'verified', workload: 'fly-app' });
+      expect(discoveryCalls).toBe(2);
+      expect(jwksCalls).toBe(2);
+      hungOwner.resolve();
+      await abandoned;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies the untrusted-jwks-uri refusal cache to rotation refreshes', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-12-21T12:00:00Z');
+      vi.setSystemTime(start);
+      const { provider } = await fixture('production');
+      const issuedAt = Math.floor(start.getTime() / 1000);
+      const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
+        issuedAt,
+        expiresAt: issuedAt + 3 * 60 * 60,
+      });
+      const unknownKidToken = await new SignJWT(FLY_CLAIMS)
+        .setProtectedHeader({ alg: 'RS256', kid: 'missing-key' })
+        .setIssuer(FLY_ISSUER)
+        .setAudience(STS_ISSUER)
+        .setIssuedAt(issuedAt)
+        .setExpirationTime(issuedAt + 3 * 60 * 60)
+        .sign(provider(FLY_ISSUER).privateKey);
+      let jwksUri = `${FLY_ISSUER}/.well-known/jwks`;
+      let discoveryCalls = 0;
+      let jwksCalls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+            discoveryCalls += 1;
+            return Response.json({ issuer: FLY_ISSUER, jwks_uri: jwksUri });
+          }
+          if (url === `${FLY_ISSUER}/.well-known/jwks`) {
+            jwksCalls += 1;
+            return Response.json(provider(FLY_ISSUER).jwks);
+          }
+          return new Response('not found', { status: 404 });
+        },
+      });
+      expect(await verifier.verify(token)).toMatchObject({ status: 'verified' });
+      expect(discoveryCalls).toBe(1);
+      expect(jwksCalls).toBe(1);
+      // Refresh the key set late in the discovery TTL so its 10-minute cache outlives discovery.
+      vi.setSystemTime(start.getTime() + 55 * 60 * 1000);
+      expect(await verifier.verify(token)).toMatchObject({ status: 'verified' });
+      expect(jwksCalls).toBe(2);
+      // Discovery expired; the cached key set is still fresh when an unknown kid triggers rotation.
+      vi.setSystemTime(start.getTime() + 60 * 60 * 1000 + 1_000);
+      jwksUri = 'https://evil.example/jwks.json';
+      expect(await verifier.verify(unknownKidToken)).toEqual({
+        status: 'unavailable',
+        stage: 'discovery',
+        outcome: 'unavailable',
+      });
+      expect(discoveryCalls).toBe(2);
+      const jwksCallsAfterRefusal = jwksCalls;
+      expect(await verifier.verify(unknownKidToken)).toEqual({
+        status: 'unavailable',
+        stage: 'discovery',
+        outcome: 'unavailable',
+      });
+      expect(discoveryCalls).toBe(2);
+      expect(jwksCalls).toBe(jwksCallsAfterRefusal);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces concurrent post-cooldown key-rotation refreshes', async () => {
     const key1 = await generateKeyPair('RS256', { extractable: true });
     const key2 = await generateKeyPair('RS256', { extractable: true });

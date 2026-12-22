@@ -323,6 +323,11 @@ type InFlightFailure = {
 type InFlightMarker = {
   startedAt: number;
   expiresAt: number;
+  /**
+   * Monotonic count of owner heartbeats. workerd may leave `Date.now()` frozen across
+   * timers, so follower liveness and wait deadlines count timer ticks instead of wall time.
+   */
+  heartbeats: number;
   takeover: boolean;
   settled?: { ok: true } | { ok: false; failure: InFlightFailure };
 };
@@ -349,8 +354,20 @@ function stageFallback(provider: IdentityProvider): ProviderStage {
   return provider === 'vercel' || provider === 'gcp' ? 'jwks' : 'discovery';
 }
 
-/** Follower poll delays between cache checks while an owner fills a key set (465 ms max). */
+/** Follower poll delays between cache checks while an owner fills a key set. */
 const FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+/** Steady follower poll interval once the initial backoff has elapsed. */
+const FOLLOWER_POLL_MS = 250;
+/**
+ * Owner heartbeat cadence. workerd cancels an ended request's timers, so a marker whose
+ * heartbeat stops is an abandoned fill; a healthy fill keeps its heartbeat advancing well past
+ * the follower backoff while its provider fetch runs under its own timeout.
+ */
+const OWNER_HEARTBEAT_MS = 100;
+/** No heartbeat for this long (of follower poll time) means the owner's context ended. */
+const OWNER_STALE_MS = 500;
+/** Longest a follower waits for a still-alive owner before answering retryable unavailable. */
+const FOLLOWER_WAIT_MS = 12_000;
 
 function delay(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -959,23 +976,37 @@ export class IdentityVerifier {
       }
       return 'unavailable';
     };
-    for (const pollMs of FOLLOWER_DELAYS_MS) {
+    let waitedMs = 0;
+    let staleMs = 0;
+    let lastHeartbeats = marker.heartbeats;
+    for (let attempt = 0; ; attempt += 1) {
+      const pollMs =
+        attempt < FOLLOWER_DELAYS_MS.length
+          ? (FOLLOWER_DELAYS_MS[attempt] ?? FOLLOWER_POLL_MS)
+          : FOLLOWER_POLL_MS;
       await delay(pollMs);
-      if (marker.takeover) return 'unavailable';
+      waitedMs += pollMs;
+      // Check the filled cache before any takeover/settled state so a follower picks up the
+      // replacement owner's entry even when its old marker was taken over while it slept.
       const entry = filled();
       if (entry !== null) return entry;
       if (marker.settled !== undefined) return observe();
+      if (marker.takeover) return 'unavailable';
       if (this.inFlight.get(issuer) !== marker) return 'unavailable';
-      if (marker.expiresAt <= Date.now()) break;
+      if (marker.heartbeats !== lastHeartbeats) {
+        lastHeartbeats = marker.heartbeats;
+        staleMs = 0;
+      } else {
+        staleMs += pollMs;
+      }
+      if (marker.expiresAt <= Date.now() || staleMs > OWNER_STALE_MS) {
+        // One follower takes over an abandoned owner's fill; the rest return retryable
+        // unavailable. A healthy owner's timer advances its heartbeat past the follower backoff.
+        marker.takeover = true;
+        return 'takeover';
+      }
+      if (waitedMs >= FOLLOWER_WAIT_MS) return 'unavailable';
     }
-    if (marker.takeover) return 'unavailable';
-    const entry = filled();
-    if (entry !== null) return entry;
-    if (marker.settled !== undefined) return observe();
-    if (this.inFlight.get(issuer) !== marker) return 'unavailable';
-    // One follower takes over a cancelled owner's fill; the rest return retryable unavailable.
-    marker.takeover = true;
-    return 'takeover';
   }
 
   private async ownJwks(issuer: string, provider: IdentityProvider): Promise<JwksCacheEntry> {
@@ -983,9 +1014,17 @@ export class IdentityVerifier {
     const marker: InFlightMarker = {
       startedAt: now,
       expiresAt: now + IN_FLIGHT_TTL_MS,
+      heartbeats: 0,
       takeover: false,
     };
     setBounded(this.inFlight, issuer, marker, item => item.expiresAt, now);
+    let heartbeatTimer: ReturnType<typeof setTimeout>;
+    const heartbeat = (): void => {
+      if (this.inFlight.get(issuer) !== marker) return;
+      marker.heartbeats += 1;
+      heartbeatTimer = setTimeout(heartbeat, OWNER_HEARTBEAT_MS);
+    };
+    heartbeatTimer = setTimeout(heartbeat, OWNER_HEARTBEAT_MS);
     try {
       const jwks = await this.fetchJwksForOwner(
         issuer,
@@ -1003,6 +1042,8 @@ export class IdentityVerifier {
         marker.settled = { ok: false, failure: failureFromError(error, stageFallback(provider)) };
       }
       throw error;
+    } finally {
+      clearTimeout(heartbeatTimer);
     }
   }
 
@@ -1023,20 +1064,28 @@ export class IdentityVerifier {
         }
         return outcome;
       }
+      const filledByReplacement = filled();
+      if (filledByReplacement !== null) return filledByReplacement;
     }
     return await this.ownJwks(issuer, provider);
+  }
+
+  /** Throws while a just-discovered untrusted `jwks_uri` is negatively cached for this issuer. */
+  private requireTrustedJwksUri(issuer: string): void {
+    const untrustedUntil = this.untrustedJwksUntil.get(issuer);
+    if (untrustedUntil === undefined) return;
+    if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError('discovery');
+    this.untrustedJwksUntil.delete(issuer);
   }
 
   private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JwksCacheEntry> {
     const cached = this.freshJwks(issuer);
     if (cached !== null) return cached;
-    const untrustedUntil = this.untrustedJwksUntil.get(issuer);
-    if (untrustedUntil !== undefined) {
-      if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError('discovery');
-      this.untrustedJwksUntil.delete(issuer);
-    }
+    this.requireTrustedJwksUri(issuer);
     try {
-      return await this.coalescedJwks(issuer, provider, () => this.freshJwks(issuer));
+      const entry = await this.coalescedJwks(issuer, provider, () => this.freshJwks(issuer));
+      this.untrustedJwksUntil.delete(issuer);
+      return entry;
     } catch (error) {
       if (error instanceof UntrustedJwksUriError) this.recordUntrusted(issuer);
       throw error;
@@ -1048,8 +1097,11 @@ export class IdentityVerifier {
     provider: IdentityProvider,
     stale: JwksCacheEntry
   ): Promise<JwksCacheEntry> {
+    // A rotation refresh must obey the same refusal cache as a cold miss; otherwise an
+    // unknown-kid token repeats discovery and the speculative fetch for every cached key set.
+    this.requireTrustedJwksUri(issuer);
     try {
-      return await this.coalescedJwks(
+      const refreshed = await this.coalescedJwks(
         issuer,
         provider,
         () => {
@@ -1058,6 +1110,8 @@ export class IdentityVerifier {
         },
         'jwks'
       );
+      this.untrustedJwksUntil.delete(issuer);
+      return refreshed;
     } catch (error) {
       if (error instanceof UntrustedJwksUriError) this.recordUntrusted(issuer);
       throw error;

@@ -381,7 +381,8 @@ function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+  if (answer.sso.kind !== 'not_checked') return answer.sso;
+  return answer.organization.ssoEnforcement === 'required' ? { kind: 'absent' } : null;
 }
 
 /**
@@ -522,9 +523,10 @@ export function browserSessionSatisfiesOrgSsoLocked(
   answer: OrgAuthorityAnswer | null,
   session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
 ): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
-  return browserSessionProofMatches(sso, session);
+  return sso !== null && browserSessionProofMatches(sso, session);
 }
 
 /**
@@ -537,8 +539,10 @@ export async function browserSessionSatisfiesOrgSsoById(
   browserSessionId: string,
   accountId: string
 ): Promise<boolean> {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  if (sso === null) return false;
   const [session] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,

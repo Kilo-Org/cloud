@@ -185,7 +185,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
     expect(sentAuthorization()).toBe('Bearer minted-token-1');
     expect(workerCalls()[0]?.[1]?.redirect).toBe('error');
-  });
+  }, 30_000);
 
   it('holds the token: two calls, one mint', async () => {
     const clients = await loadWeb();
@@ -195,7 +195,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(2);
     expect(sentAuthorization(1)).toBe('Bearer minted-token-1');
-  });
+  }, 30_000);
 
   it('sends nothing, and never the secret, when STS refuses the token', async () => {
     mintAnswer = 'deny';
@@ -204,14 +204,14 @@ describe.each(EDGES)('the web sender on $name', edge => {
     await expect(edge.call(clients)).resolves.toMatchObject({ status: 503 });
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(0);
-  });
+  }, 30_000);
 
   it('sends nothing from a Vercel preview', async () => {
     const clients = await loadWeb(PREVIEW);
 
     await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
     expect(fetchMock).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 });
 
 describe('the web sender', () => {

@@ -42,11 +42,7 @@ const cancelDebounceTimer = () => {
 let isWriteInFlight = false;
 let hasPendingWrite = false;
 let isDirty = false;
-type ActiveFlush = {
-  generation: number;
-  promise: Promise<void>;
-};
-let activeFlush: ActiveFlush | null = null;
+let activeFlush: { promise: Promise<void> } | null = null;
 
 const resetScopeState = (): void => {
   cancelDebounceTimer();
@@ -145,7 +141,7 @@ const flushDrafts = (): Promise<void> => {
   const isCurrentScope = (): boolean =>
     activeScopeGeneration === generation && accountScopeGeneration() === generation;
   const shouldContinueFlush = (): boolean => isCurrentScope() && hasPendingWrite && isDirty;
-  const flushEntry: ActiveFlush = { generation, promise: Promise.resolve() };
+  const flushEntry = { promise: Promise.resolve() };
   const runFlush = async (): Promise<void> => {
     isWriteInFlight = true;
 
@@ -185,10 +181,10 @@ const markDirty = () => {
 
 export const hydrateStoredDrafts = async (): Promise<Record<string, string>> => {
   syncAccountScope();
+  const generation = hydrateGeneration;
+  const scopeGeneration = activeScopeGeneration;
 
   if (!isHydrated) {
-    const generation = hydrateGeneration;
-    const scopeGeneration = activeScopeGeneration;
     const key = scopedStoreKey(KEYS.agentDrafts);
     const parsed = draftsSchema.safeParse(await storage.getItem(key));
 
@@ -205,6 +201,10 @@ export const hydrateStoredDrafts = async (): Promise<Record<string, string>> => 
 
   if (localWrites.size > 0) {
     await flushDrafts();
+    // The flush awaited above can span a sign-out or an account switch: its reset wins, so the pre-await snapshot must not be returned.
+    if (generation !== hydrateGeneration || scopeGeneration !== accountScopeGeneration()) {
+      return {};
+    }
   }
 
   return snapshot;

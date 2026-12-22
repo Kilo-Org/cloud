@@ -405,4 +405,25 @@ describe('agent draft storage', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not return previous-account drafts when the account switches during hydration flush', async () => {
+    draftStorage.clear();
+    storageWrites.values.length = 0;
+    const drafts = await loadDraftStorage();
+    drafts.setAccountScope('account-a');
+    drafts.schedulePersistDraft('conversation-1', 'account-a draft');
+    const { promise: pendingWrite, resolve: releaseWrite } = Promise.withResolvers<void>();
+    storageWrites.deferred = () => pendingWrite;
+
+    const hydration = drafts.hydrateStoredDrafts();
+    await vi.waitFor(() => {
+      expect(storageWrites.values).toHaveLength(1);
+    });
+    drafts.setAccountScope('account-b');
+    storageWrites.deferred = undefined;
+    releaseWrite();
+
+    await expect(hydration).resolves.toStrictEqual({});
+    expect(draftStorage.has(`${draftStorageKey}:account-b`)).toBe(false);
+  });
 });

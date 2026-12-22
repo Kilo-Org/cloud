@@ -620,11 +620,11 @@ describe('getProvider skips the partner', () => {
         request('chat_completions', { messages: [], reasoning_effort: 'minimal' }),
       ],
       [
-        'chat reasoning_effort over reasoning.effort',
+        'chat reasoning.effort over reasoning_effort',
         request('chat_completions', {
           messages: [],
-          reasoning: { effort: 'high' },
-          reasoning_effort: 'medium',
+          reasoning: { effort: 'medium' },
+          reasoning_effort: 'high',
         }),
       ],
       [
@@ -673,14 +673,14 @@ describe('getProvider skips the partner', () => {
       await expectKiloRouteOnly({ request: gatewayRequest }, 'unsupported-reasoning-effort');
     });
 
-    test('serves chat reasoning_effort over a conflicting reasoning.effort', async () => {
+    test('serves chat reasoning.effort over a conflicting reasoning_effort', async () => {
       await insertPartner(declared);
 
       const { result } = await routeAndRecord({
         request: request('chat_completions', {
           messages: [],
-          reasoning: { effort: 'medium' },
-          reasoning_effort: 'high',
+          reasoning: { effort: 'high' },
+          reasoning_effort: 'medium',
         }),
       });
 
@@ -704,13 +704,14 @@ describe('getProvider skips the partner', () => {
     );
 
     test.each([
-      ['reasoning-content', 'medium', 'high', true],
-      ['reasoning-content', 'high', 'medium', false],
-      ['reasoning-content', 'none', 'high', true],
-      ['reasoning', 'medium', 'high', true],
-      ['reasoning', 'high', 'medium', false],
+      ['reasoning-content', 'medium', 'high', false],
+      ['reasoning-content', 'high', 'medium', true],
+      ['reasoning-content', 'none', 'high', false],
+      ['reasoning-content', 'high', 'none', true],
+      ['reasoning', 'medium', 'high', false],
+      ['reasoning', 'high', 'medium', true],
     ] as const)(
-      'under the %s transform, forwards the reasoning_effort that wins over reasoning.effort (%s, %s)',
+      'under the %s transform, routes by reasoning.effort %s over reasoning_effort %s',
       async (transform, effort, reasoningEffort, served) => {
         await insertPartner({
           ...(efforts('low', 'high') as Partial<CustomLlmDefinition>),

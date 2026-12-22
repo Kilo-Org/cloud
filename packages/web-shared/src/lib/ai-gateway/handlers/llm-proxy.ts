@@ -657,7 +657,7 @@ export async function handleLlmProxyRequest(
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
     promptInfo,
-    reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
+    reasoning_setting: extractReasoningSetting(requestBodyParsed.body, requestBodyParsed.kind),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,

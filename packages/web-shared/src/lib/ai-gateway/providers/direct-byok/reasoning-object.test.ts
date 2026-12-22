@@ -53,13 +53,13 @@ describe('replaceReasoningObjectWithReasoningEffort', () => {
     expect(request.body.reasoning_effort).toBe('high');
   });
 
-  test('keeps an explicit reasoning_effort', () => {
+  test('overwrites a conflicting reasoning_effort with reasoning.effort', () => {
     const request = chatRequest({ reasoning: { effort: 'high' }, reasoning_effort: 'low' });
 
     replaceReasoningObjectWithReasoningEffort(request);
 
     expect(request.body).not.toHaveProperty('reasoning');
-    expect(request.body.reasoning_effort).toBe('low');
+    expect(request.body.reasoning_effort).toBe('high');
   });
 
   test('does not add reasoning_effort without an effort', () => {

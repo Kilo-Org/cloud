@@ -66,17 +66,22 @@ describe('applyThinkingToggleAndReasoningEffort', () => {
     expect(request.body.reasoning_effort).toBe('none');
   });
 
-  test('carries reasoning_effort over the reasoning object effort', () => {
-    const request = chatRequest({
-      reasoning: { effort: 'low' },
-      reasoning_effort: 'high',
-    });
+  test.each([
+    ['low', 'high', 'enabled'],
+    ['none', 'high', 'disabled'],
+    ['high', 'none', 'enabled'],
+  ] as const)(
+    'uses reasoning.effort %s over reasoning_effort %s for both fields',
+    (effort, alias, type) => {
+      const request = chatRequest({ reasoning: { effort }, reasoning_effort: alias });
 
-    applyThinkingToggleAndReasoningEffort(request);
+      applyThinkingToggleAndReasoningEffort(request);
 
-    expect(request.body.reasoning_effort).toBe('high');
-    expect(request.body).not.toHaveProperty('reasoning');
-  });
+      expect(request.body.thinking).toEqual({ type });
+      expect(request.body.reasoning_effort).toBe(effort);
+      expect(request.body).not.toHaveProperty('reasoning');
+    }
+  );
 
   test('leaves Responses and Messages requests untouched', () => {
     const requests: GatewayRequest[] = [
@@ -103,8 +108,8 @@ describe('isReasoningExplicitlyDisabled', () => {
       [{ reasoning: { enabled: false, effort: 'high' } }, true],
       [{ reasoning: { effort: 'none' } }, true],
       [{ reasoning_effort: 'none' }, true],
-      [{ reasoning: { effort: 'high' }, reasoning_effort: 'none' }, true],
-      [{ reasoning: { effort: 'none' }, reasoning_effort: 'high' }, false],
+      [{ reasoning: { effort: 'high' }, reasoning_effort: 'none' }, false],
+      [{ reasoning: { effort: 'none' }, reasoning_effort: 'high' }, true],
       [{ enable_thinking: false }, true],
       [{ thinking: { type: 'disabled' } }, true],
       [{ reasoning: { enabled: true, effort: 'none' } }, false],

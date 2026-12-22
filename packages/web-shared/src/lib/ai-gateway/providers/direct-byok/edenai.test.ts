@@ -16,7 +16,7 @@ describe('Eden AI direct BYOK provider', () => {
   test.each([
     [{ reasoning: { effort: 'high' } }, 'high'],
     [{ reasoning: { enabled: false } }, 'none'],
-    [{ reasoning: { effort: 'low' }, reasoning_effort: 'medium' }, 'medium'],
+    [{ reasoning: { effort: 'low' }, reasoning_effort: 'medium' }, 'low'],
   ] as const)('translates reasoning settings for Chat Completions', (body, expectedEffort) => {
     const request: GatewayRequest = {
       kind: 'chat_completions',

@@ -446,6 +446,41 @@ describe('buildDirectProvider reasoning effort map', () => {
     }
   );
 
+  it.each([
+    ReasoningDetailsTransform.ReasoningContent,
+    ReasoningDetailsTransform.Reasoning,
+    ReasoningDetailsTransform.MistralThinking,
+    ReasoningDetailsTransform.GeminiThought,
+  ])('honors a configured effort over a mapped client effort for %s', async transform => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: 'public-model', messages: [], reasoning: { effort: 'xhigh' } },
+    };
+
+    await transformRequest(request, {
+      reasoning_effort_map,
+      reasoning_details_transform: transform,
+      extra_body: { reasoning_effort: 'medium' },
+    });
+
+    if (transform === ReasoningDetailsTransform.GeminiThought) {
+      expect(request.body).toHaveProperty('google.thinking_config.thinking_level', 'medium');
+    } else {
+      expect(request.body.reasoning_effort).toBe('medium');
+    }
+  });
+
+  it('uses a configured reasoning.effort over the client alias on passthrough routes', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: 'public-model', messages: [], reasoning_effort: 'high' },
+    };
+
+    await transformRequest(request, { extra_body: { reasoning: { effort: 'low' } } });
+
+    expect(request.body).toMatchObject({ reasoning: { effort: 'low' }, reasoning_effort: 'low' });
+  });
+
   it('lets extra_body override the mapped effort', async () => {
     const request: GatewayRequest = {
       kind: 'chat_completions',

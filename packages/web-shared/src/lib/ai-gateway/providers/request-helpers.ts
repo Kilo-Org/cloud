@@ -41,6 +41,22 @@ export function removeChatCompletionsMessageNames(request: OpenRouterChatComplet
   }
 }
 
+/** A configured effort overrides the client's effort, even when they use different spellings. */
+export function applyConfiguredExtraBody(
+  request: GatewayRequest,
+  extraBody: Record<string, unknown>
+) {
+  Object.assign(request.body, extraBody);
+  if (request.kind !== 'chat_completions') return;
+  const { body } = request;
+  if (body.reasoning?.effort == null || body.reasoning_effort == null) return;
+  if (Object.hasOwn(extraBody, 'reasoning')) {
+    body.reasoning_effort = body.reasoning.effort;
+  } else if (typeof extraBody.reasoning_effort === 'string') {
+    body.reasoning = { ...body.reasoning, effort: body.reasoning_effort };
+  }
+}
+
 export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.kind === 'messages') {
     return request.body.thinking?.type === 'disabled';
@@ -82,7 +98,7 @@ export function replaceReasoningObjectWithReasoningEffort(
     getChatReasoningEffort(request.body) ??
     (disableWithNoneEffort && request.body.reasoning?.enabled === false ? 'none' : undefined);
   if (reasoningEffort) {
-    request.body.reasoning_effort ??= reasoningEffort;
+    request.body.reasoning_effort = reasoningEffort;
   }
   removeUnsupportedFields(request.body, ['reasoning'], 'replaceReasoningObjectWithReasoningEffort');
 }

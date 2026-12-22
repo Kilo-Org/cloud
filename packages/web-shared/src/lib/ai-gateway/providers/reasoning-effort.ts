@@ -90,17 +90,17 @@ const GEMINI_THINKING_LEVEL_FIELD: ReasoningEffortField = {
 };
 
 const MESSAGES_EFFORT_FIELD = standardField(['output_config', 'effort']);
-const CHAT_REASONING_EFFORT_FIELD = standardField(['reasoning_effort']);
+const CHAT_EFFORT_ALIAS = standardField(['reasoning_effort']);
 const REASONING_OBJECT_EFFORT_FIELD = standardField(['reasoning', 'effort']);
 
 /**
- * The field locations, alias precedence, and map behaviour for every API kind. Chat Completions
- * follows its standard `reasoning_effort` before OpenRouter's `reasoning.effort` alias everywhere.
+ * OpenRouter documents `reasoning.effort` for both Chat Completions and Responses.
+ * Only Chat Completions also accepts OpenAI's `reasoning_effort` as a fallback.
  */
 const REASONING_EFFORT_DESCRIPTORS: Record<GatewayRequest['kind'], ReasoningEffortKindDescriptor> =
   {
     chat_completions: {
-      fields: [CHAT_REASONING_EFFORT_FIELD, REASONING_OBJECT_EFFORT_FIELD],
+      fields: [REASONING_OBJECT_EFFORT_FIELD, CHAT_EFFORT_ALIAS],
       clonePaths: [['reasoning']],
     },
     responses: {
@@ -151,9 +151,7 @@ function describeReasoningEffort(
 
 /** The reasoning effort a request carries for its API kind, or null when it carries none. */
 export function getReasoningEffort(request: GatewayRequest): string | null {
-  const descriptor = describeReasoningEffort(request.kind);
-  if (!descriptor) return null;
-  return readEffort(request.body as unknown as Record<string, unknown>, descriptor.fields);
+  return getReasoningEffortFromBody(request.body, request.kind);
 }
 
 type ChatReasoningEffort = NonNullable<OpenRouterChatCompletionRequest['reasoning_effort']>;
@@ -162,16 +160,18 @@ type ChatReasoningEffort = NonNullable<OpenRouterChatCompletionRequest['reasonin
 export function getChatReasoningEffort(
   body: OpenRouterChatCompletionRequest
 ): ChatReasoningEffort | null {
-  return readEffort(
-    body as unknown as Record<string, unknown>,
-    REASONING_EFFORT_DESCRIPTORS.chat_completions.fields
-  ) as ChatReasoningEffort | null;
+  return getReasoningEffortFromBody(body, 'chat_completions') as ChatReasoningEffort | null;
 }
 
-/** Reads the effort from a body whose API kind is not known, in canonical alias order. */
-export function getReasoningEffortFromBody(body: unknown): string | null {
+/** Only search across API kinds when the caller has a body without its kind. */
+export function getReasoningEffortFromBody(
+  body: unknown,
+  kind?: GatewayRequest['kind']
+): string | null {
   if (!isRecord(body)) return null;
-  return readEffort(body, REASONING_EFFORT_READ_ORDER);
+  const fields =
+    kind === undefined ? REASONING_EFFORT_READ_ORDER : describeReasoningEffort(kind)?.fields;
+  return fields ? readEffort(body, fields) : null;
 }
 
 function applyReasoningEffortField(

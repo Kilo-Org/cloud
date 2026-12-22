@@ -262,6 +262,25 @@ async function applyRequest(provider: Provider, model: string, request: GatewayR
   });
 }
 
+describe('applyProviderSpecificLogic Chat Completions effort', () => {
+  it.each([
+    ['high', 'none'],
+    ['none', 'high'],
+  ] as const)(
+    'forwards reasoning.effort %s over reasoning_effort %s on passthrough routes',
+    async (effort, alias) => {
+      const request = makeRequest('vendor/model');
+      request.body.reasoning = { effort, exclude: true };
+      request.body.reasoning_effort = alias;
+
+      await applyRequest(OPENROUTER, request.body.model, request);
+
+      expect(request.body.reasoning).toEqual({ effort, exclude: true });
+      expect(request.body.reasoning_effort).toBe(effort);
+    }
+  );
+});
+
 describe('applyProviderSpecificLogic OpenAI function tools', () => {
   it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
     'defaults omitted Responses strict flags on $type, including namespaced functions',
@@ -2055,7 +2074,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
         { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
         { role: 'user', content: 'Continue.' },
       ],
-      reasoning_effort: 'low',
+      reasoning_effort: 'high',
       reasoning: { effort: 'high', exclude: true },
       include_reasoning: false,
       temperature: 0.2,

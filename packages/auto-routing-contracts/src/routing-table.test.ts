@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   ConsumerCustomRoutingTableSchema,
@@ -755,4 +759,47 @@ describe('benchmarkPairKey', () => {
     ];
     expect(new Set(keys).size).toBe(3);
   });
+});
+
+describe('routing-table downstream compiler compatibility', () => {
+  it('typechecks cleanly under strict downstream compiler flags', () => {
+    const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+    const filePath = fileURLToPath(new URL('./routing-table.ts', import.meta.url));
+    const tsgoBin = path.resolve(
+      path.dirname(
+        createRequire(import.meta.url).resolve('@typescript/native-preview/package.json')
+      ),
+      'bin/tsgo'
+    );
+    const result = spawnSync(
+      tsgoBin,
+      [
+        '--ignoreConfig',
+        '--noEmit',
+        '--strict',
+        '--skipLibCheck',
+        '--isolatedModules',
+        '--noImplicitReturns',
+        '--noFallthroughCasesInSwitch',
+        '--noUncheckedIndexedAccess',
+        '--noPropertyAccessFromIndexSignature',
+        '--module',
+        'ESNext',
+        '--moduleResolution',
+        'bundler',
+        '--target',
+        'es2022',
+        '--lib',
+        'esnext,webworker',
+        '--types',
+        'node',
+        filePath,
+      ],
+      { cwd: packageRoot, encoding: 'utf8' }
+    );
+    expect({
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`.trim(),
+    }).toEqual({ status: 0, output: '' });
+  }, 15_000);
 });

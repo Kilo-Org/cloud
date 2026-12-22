@@ -1893,6 +1893,60 @@ export const createSessionAbortRegistry = () => {
 };
 
 /**
+ * Tracks session tabs whose interceptor was released in this worker. A hydration still restoring the record, or a
+ * call that started before the change, must not arm a new one until the session has the tab again.
+ */
+export const createReleasedInterceptorTabs = (
+  isTabAllowed: (session: string, tabId: number) => boolean
+) => {
+  const released = new Map<string, Set<number>>();
+
+  return {
+    /** Drops the session's entries when it closes or its caller is disposed. */
+    forgetSession: (session: string): void => {
+      released.delete(session);
+    },
+    /** Drops the tab from every session when the tab is disposed. */
+    forgetTab: (tabId: number): void => {
+      for (const [session, tabs] of released) {
+        if (tabs.delete(tabId) && tabs.size === 0) {
+          released.delete(session);
+        }
+      }
+    },
+    isReleased: (session: string | undefined, tabId: number): boolean => {
+      if (session === undefined) {
+        return false;
+      }
+
+      const tabs = released.get(session);
+
+      if (tabs?.has(tabId) !== true) {
+        return false;
+      }
+
+      if (isTabAllowed(session, tabId)) {
+        tabs.delete(tabId);
+
+        if (tabs.size === 0) {
+          released.delete(session);
+        }
+
+        return false;
+      }
+
+      return true;
+    },
+    release: (session: string, tabId: number): void => {
+      const tabs = released.get(session) ?? new Set<number>();
+
+      tabs.add(tabId);
+      released.set(session, tabs);
+    },
+  };
+};
+
+/**
  * Tracks each session handle's current incarnation, rotated when the handle closes or a caller is disposed,
  * so a deferred sweep releases only guards armed for the incarnation it observed. Idle handles are forgotten
  * beyond `limit`: a fresh handle starts at 0, leaving 0 to the record restored from a previous worker.
@@ -2003,40 +2057,9 @@ export const createBrowserRuntime = ({
   const interceptHydration = Promise.withResolvers<void>();
   /** Serializes whole-record writes so a woken worker's later state is the last one stored. */
   let interceptWriteTail: Promise<void> = Promise.resolve();
-  /**
-   * Session tabs whose interceptor was released in this worker. A hydration still restoring the record, or a call
-   * that started before the change, must not arm a new one until the session has the tab again.
-   */
-  const releasedInterceptorTabs = new Map<string, Set<number>>();
-  const releaseInterceptorTab = (session: string, tabId: number): void => {
-    const tabs = releasedInterceptorTabs.get(session) ?? new Set<number>();
-
-    tabs.add(tabId);
-    releasedInterceptorTabs.set(session, tabs);
-  };
-  const interceptorReleasedFor = (session: string | undefined, tabId: number): boolean => {
-    if (session === undefined) {
-      return false;
-    }
-
-    const tabs = releasedInterceptorTabs.get(session);
-
-    if (tabs?.has(tabId) !== true) {
-      return false;
-    }
-
-    if (groups.isTabAllowed(session, tabId)) {
-      tabs.delete(tabId);
-
-      if (tabs.size === 0) {
-        releasedInterceptorTabs.delete(session);
-      }
-
-      return false;
-    }
-
-    return true;
-  };
+  const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
+    groups.isTabAllowed(session, tabId)
+  );
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
@@ -2684,6 +2707,8 @@ export const createBrowserRuntime = ({
 
   /** Drops everything a session's downloads left behind: its records, its steps and its approvals. */
   const clearSessionRecords = (session: string): void => {
+    // The session's released tabs go with its records so a long-lived worker does not retain them.
+    releasedInterceptorTabs.forgetSession(session);
     downloadRecords.delete(session);
 
     if (lateInterceptedDownloads.delete(session)) {
@@ -3693,7 +3718,7 @@ export const createBrowserRuntime = ({
         ownerSession !== undefined &&
         (closedSessions.has(ownerSession) ||
           sessionIncarnation(ownerSession) !== ownerIncarnation ||
-          interceptorReleasedFor(ownerSession, tabId));
+          releasedInterceptorTabs.isReleased(ownerSession, tabId));
 
       // A session that ended or lost the tab while this call was queued must not arm a watcher.
       if (ownerEnded()) {
@@ -3807,7 +3832,7 @@ export const createBrowserRuntime = ({
       ownerSession !== undefined &&
       (closedSessions.has(ownerSession) ||
         sessionHasIncarnation(ownerSession) ||
-        interceptorReleasedFor(ownerSession, tabId));
+        releasedInterceptorTabs.isReleased(ownerSession, tabId));
 
     if (tabInterceptors.has(tabId)) {
       return;
@@ -3949,7 +3974,7 @@ export const createBrowserRuntime = ({
    */
   const revokeAgentTab = async (sessionHandle: string, tabId: number): Promise<void> => {
     // A hydration still restoring the record, or a call that started before this change, must not arm a watcher.
-    releaseInterceptorTab(sessionHandle, tabId);
+    releasedInterceptorTabs.release(sessionHandle, tabId);
     abortTabCalls(sessionHandle, tabId);
 
     const active = activeCallSessions.get(tabId);
@@ -4037,6 +4062,7 @@ export const createBrowserRuntime = ({
     }
     // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
     forgetDownloadTab(tabId);
+    releasedInterceptorTabs.forgetTab(tabId);
     tabDownloadWatches.get(tabId)?.stop();
     tabDownloadWatches.delete(tabId);
     tabDownloadSteps.delete(tabId);

@@ -12,6 +12,7 @@ import { createTabLeaseRegistry } from './browser-tab-leases';
 import type { TabLeaseRegistry } from './browser-tab-leases';
 import {
   createBrowserRuntime,
+  createReleasedInterceptorTabs,
   createSessionAbortRegistry,
   createSessionIncarnationRegistry,
 } from './browser-runtime';
@@ -2962,6 +2963,23 @@ describe('agent browser calls', () => {
     registry.rotate('session-4');
 
     expect(registry.has('session-1')).toBe(false);
+  });
+
+  it('drops released tabs when their session or tab ends', () => {
+    const registry = createReleasedInterceptorTabs(() => false);
+
+    registry.release('session-1', TAB_ID);
+    registry.release('session-1', 8);
+    registry.release('session-2', TAB_ID);
+    expect(registry.isReleased('session-1', TAB_ID)).toBe(true);
+
+    registry.forgetTab(TAB_ID);
+    expect(registry.isReleased('session-1', TAB_ID)).toBe(false);
+    expect(registry.isReleased('session-2', TAB_ID)).toBe(false);
+    expect(registry.isReleased('session-1', 8)).toBe(true);
+
+    registry.forgetSession('session-1');
+    expect(registry.isReleased('session-1', 8)).toBe(false);
   });
 
   it('aborts a call whose session closes while its interceptor is being enabled', async () => {

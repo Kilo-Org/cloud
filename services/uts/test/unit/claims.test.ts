@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   SignableClaimsSchema,
   UTS_ID_TOKEN_TYPE,
@@ -36,7 +38,7 @@ describe('UTS token contract aliases', () => {
   it('derive signer headers and lifetime caps from the canonical contracts, not local literals', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async importOriginal => {
-      const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+      const actual = await importOriginal<typeof UtsContracts>();
       return {
         ...actual,
         UTS_ID_TOKEN_JWT_TYPE: 'mock-JWT',
@@ -47,7 +49,7 @@ describe('UTS token contract aliases', () => {
       };
     });
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {
-      const actual = await importOriginal<typeof import('@kilocode/sts-contracts')>();
+      const actual = await importOriginal<typeof StsContracts>();
       return {
         ...actual,
         ACCESS_TOKEN_ALGORITHM: 'mock-alg',

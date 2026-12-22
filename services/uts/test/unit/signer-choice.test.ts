@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   KEY_SET_SHARD_COUNT,
   feedObjectName,
@@ -43,8 +44,7 @@ describe('object names', () => {
   it('derives accepted environments from the shared schema contract', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async () => {
-      const actual =
-        await vi.importActual<typeof import('@kilocode/uts-contracts')>('@kilocode/uts-contracts');
+      const actual = await vi.importActual<typeof UtsContracts>('@kilocode/uts-contracts');
       return {
         ...actual,
         UtsEnvironmentSchema: {

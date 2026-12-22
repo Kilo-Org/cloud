@@ -904,6 +904,8 @@ describe('passkey sign-in identity-store connection reuse', () => {
     poolLimit = 1;
     const assertion = await testPasskeyAssertion();
     const lazy = lazyStore(assertion);
+    // Assigned once after the stub and session it closes over exist.
+    // eslint-disable-next-line prefer-const
     let deps!: SignInDeps;
     const stub = await startResolverStub(async (input, _req, res) => {
       if (input.phase === 'verify') {

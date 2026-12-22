@@ -166,12 +166,9 @@ export type ResolveFailoverProviderRoute = () => Promise<ProviderRoute | null>;
 export type GetProviderProviderResult = {
   kind: 'provider';
   /**
-   * The routes that can serve the request, in order. The first takes it; a later route is tried
-   * only when the upstream of every route before it failed. Only the owner's BYOK keys follow a
-   * BYOK key, never another payer's route. When the owner's setting allows falling back to Kilo
-   * credits, the owner's serving keys also follow a ChatGPT or Claude billing route, and Kilo's own
-   * route comes last (`ProviderRoute.kiloCreditsFallback`). Kilo's own route follows a partner
-   * route, which Kilo also pays for.
+   * Resolve later routes lazily on failover. A switch to Kilo credits is marked by
+   * `ProviderRoute.kiloCreditsFallback`; a partner and its fallback are both Kilo-paid.
+   * See packages/web-shared/AGENTS.md, “BYOK fallback to Kilo credits”.
    */
   routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]];
 };
@@ -269,8 +266,7 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
- * over another. BYOK requests are never billed to Kilo, so the request fails with the API mismatch,
- * known without decrypting the key or authenticating with its upstream.
+ * over another. If no Kilo fallback applies, report the mismatch without decrypting the key.
  */
 export type DirectByokUnsupportedApiKindResult = {
   kind: 'direct-byok-unsupported-api-kind';
@@ -776,11 +772,6 @@ function reasonToPass(step: KeyPlanStep): ByokCandidateSkipReason | null {
 
 type ByokSkippedKey = { providerId: UserByokProviderId; reason: ByokCandidateSkipReason };
 
-/**
- * Serves the request with the first step of its route plan that can take it. The plan is built from
- * key metadata; only the key that takes the request is decrypted, and the ChatGPT connection is
- * read only when routing reaches it.
- */
 /**
  * Kilo's own route for a managed-only call. It keeps the gateway choice the organization's
  * settings imply and never reaches a partner route, so every payer of a case is measured on the

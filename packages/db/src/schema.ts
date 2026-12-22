@@ -13692,9 +13692,8 @@ export const enkrypt_usage_v2 = pgTable(
     // How long this Enkrypt call took, from sending the request until the response was read or the
     // call failed. Null when not measured.
     latency_ms: integer(),
-    // UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into
-    // one call, with their separators and the headers of split segments. Parts that the verdict
-    // cache covers entirely make no call and have no row. Null on rows that predate it.
+    // UTF-16 length of this call's text, including headers and any slice overlap.
+    // Cache hits have no row. Null on rows that predate this measurement.
     scanned_characters: integer(),
     decision_id: smallint().notNull(),
     guardrail_id: smallint().notNull(),

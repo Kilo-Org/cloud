@@ -519,9 +519,7 @@ export async function scanRequest(
         error: null,
       }
     : undefined;
-  // A failed call is deliberately not retried, even when the failure looks transient. Retrying
-  // within the request multiplies the load on Enkrypt exactly when it is struggling; the failed
-  // content fails open instead and is rescanned once its short-lived cached verdict expires.
+  // Retrying here would multiply load precisely when Enkrypt is struggling.
   const attempt = await detectOnce(body, signal, { ...deps, apiKey }, requestLog);
   const latencyMs = Math.round(performance.now() - startedAt);
   if (attempt.kind === 'failed' && attempt.error === 'timeout') warnedTimeout(deps.deadline);
@@ -705,15 +703,8 @@ function failureDecision(kind: EnkryptScanKind, error: ScanError): EnkryptScanRe
 }
 
 /**
- * A blocking scan that Enkrypt fails, by an error response, a timeout, or a network failure, fails
- * open, as does a call the shared rate limit refuses: the content goes through unscanned. Failing
- * closed would reject every request of every member of the organization while Enkrypt is degraded.
- * A failed call's verdict is cached as an allow for only `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS`
- * to avoid adding load on every step of an agent's conversation. A refused call is not cached.
- *
- * Failures of Kilo's own, an invalid configuration or a missing or rejected API key, still fail
- * closed, since they would otherwise silently turn the guardrail off; so does content too large to
- * scan.
+ * Keep this and `failureDecision` aligned with the blocking policy in this directory's
+ * AGENTS.md. A local configuration error and a provider outage have different verdicts.
  */
 function failureVerdict(
   kind: EnkryptScanKind,

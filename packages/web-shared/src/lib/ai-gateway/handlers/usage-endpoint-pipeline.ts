@@ -382,8 +382,7 @@ export async function handleUsageEndpointRequest<Body>(
     organizationProvider = preferences.provider;
   }
 
-  // The usage row reports the payer the balance check resolved: the root organization for an
-  // organization member.
+  // Bouncer uses the root payer; the usage row keeps the requesting organization.
   usageContext.bouncer = await (bouncer.kind === 'signed-in'
     ? bouncer.usage(bouncerUsageFields, accountPayer)
     : bouncer.usage(bouncerUsageFields));

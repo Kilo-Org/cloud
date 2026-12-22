@@ -158,14 +158,13 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   /** The serving route's rates at request start, after applying any UTC schedule. */
   pricing: ModelPricing | null;
   promptInfo: PromptInfo;
-  /** The row stores the same fact as `streamed`. */
+  /** Requested streaming mode; the upstream may answer in a different format. */
   isStreaming: boolean;
   prior_microdollar_usage: number;
   /** User email for authenticated users - used as PostHog distinctId. Undefined for anonymous users. */
   posthog_distinct_id?: string;
   project_id: string | null;
-  // The row stores the same fact as `is_user_byok`.
-  /** True if user/org is using their own API key - cost should be zeroed out */
+  /** The user or organization supplies its own key. Delegated billing is tracked by provider. */
   user_byok: boolean;
   /** Context always decides this; the row column is nullable for older senders. */
   has_tools: boolean;
@@ -305,9 +304,9 @@ export type UsageMetaData = SharedUsageRecordFields &
     latency: number | null;
     generation_time: number | null;
     is_byok: boolean | null;
-    /** Carries the context's `user_byok`. */
+    /** Includes both user-supplied keys and delegated billing. */
     is_user_byok: boolean;
-    /** Carries the context's `isStreaming`. */
+    /** Response streaming mode as reported by usage accounting. */
     streamed: boolean | null;
     cancelled: boolean | null;
     /** Widened row column: the context always knows the value, the column is nullable. */

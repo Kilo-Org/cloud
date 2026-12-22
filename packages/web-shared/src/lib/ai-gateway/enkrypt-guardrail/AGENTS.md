@@ -1,18 +1,25 @@
 # Enkrypt input scans
 
-Best effort by design ([#19429](https://github.com/Kilo-Org/cloud/pull/19429)).
-Change these policies only when explicitly requested.
+Scans are best effort by design. Do not turn an Enkrypt outage into an inference
+outage or let one request monopolize shared capacity. Follow the [gateway change
+policy](../../../../AGENTS.md#gateway-policy-changes) and [balance and billing
+rules](../../../../AGENTS.md#admission-and-billing).
 
-- **Scope:** From unknown tools and parts, extract only `name`, `description`,
-  `text` and `content`. Exclude credentials, headers, plugin settings, shell
-  environments, predictions and prompt variables.
-- **Failures:** A blocking detection overrides errors. Fail closed on invalid
-  config, missing credentials, 401/403, oversized scan units or extraction
-  failures. Fail open on rate limits, timeouts, network and detector errors,
-  and other HTTP errors. No retries.
-- **Capacity:** Share one approximate gateway-wide minute limit. Scan serially
-  per request: conversation, system, tools, newest first within each. Stop at
-  any cached or fresh block. Log-only scans follow under the same deadline.
-- **Cache:** Scope verdicts by organization. Batch reads and usage records;
-  write each verdict immediately. Cache fail-open results briefly. Never cache
-  unsent units.
+- **Scope:** Scan model-visible text, including tool results. For unknown tools
+  and parts, keep the `name`, `description`, `text` and `content` fallback narrow.
+  Never serialize whole unknown objects: credentials, headers, plugin settings,
+  shell environments, predictions and prompt variables are out of scope.
+- **Blocking:** A detection wins over detector errors. Fail open on rate limits,
+  detection timeouts, network and detector errors, and HTTP errors except 401/403.
+  Do not retry detection. Fail closed on extraction failures, invalid saved
+  detectors, missing or unreadable credentials (including key-read timeout),
+  401/403 and oversized scan units. Malformed outer settings disable scanning
+  and are reported; see `settings.ts`.
+- **Capacity:** Share one approximate gateway-wide minute limit. Scan one unit
+  at a time per request: conversation, system, tools, newest first within each.
+  A cached or fresh block stops the blocking pass. Log-only scans follow even
+  after a block, share the remaining deadline and never gate inference.
+- **Cache:** Scope verdicts by organization. Batch reads and usage records, but
+  start each verdict write immediately so other requests can reuse it. Cache
+  failed-open attempts briefly to reduce load; never cache skipped units. A block
+  supersedes an allow, never the reverse. Do not extend blocks on repeated hits.

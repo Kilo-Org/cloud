@@ -20,7 +20,7 @@ correct in platform admin UI and code.
 | Definition, credentials, public-id rules | `CustomLlmDefinitionSchema`, `CustomLlmCredentialsSchema`, `CustomLlmPublicIdSchema` in `packages/db/src/schema-types.ts` |
 | Public-id claim checks | `assertPublicIdIsClaimable` in `apps/web/src/routers/admin/custom-llm-router.ts` |
 | Request body rewriting; URL, auth, and signing | `providers/build-direct-provider.ts`; `providers/upstream-request.ts` (under `packages/web-shared/src/lib/ai-gateway/`) |
-| Reasoning request and response transforms | `applyReasoningDetailsTransform` in `providers/apply-provider-specific-logic.ts`; `replaceReasoningObjectWithReasoningEffort` in `providers/request-helpers.ts`; `applyReasoningDetailsResponseTransform` in `reasoning-details-transform.ts`; `custom-llm/reasoning-effort-map.ts` |
+| Reasoning request and response transforms | `providers/reasoning-effort.ts`; `applyReasoningDetailsTransform` in `providers/apply-provider-specific-logic.ts`; `replaceReasoningObjectWithReasoningEffort` in `providers/request-helpers.ts`; `applyReasoningDetailsResponseTransform` in `reasoning-details-transform.ts` |
 | Variants that clients receive | `packages/app-shared/src/model-variants.ts`; per-family options in `providers/reasoning-options.ts` |
 | Secure proxy | `apps/ai-gateway-secure-proxy/AGENTS.md`; `providers/secure-proxy-sender.ts` |
 
@@ -122,10 +122,12 @@ they become 502 errors.
   upstream that takes the model from the URL and does not need `model` in the body; then put the
   full endpoint URL in `base_url` with `disable_url_suffix`.
 - **`base_url`** is the API root, without a trailing slash; the gateway appends
-  `/chat/completions`, `/responses`, or `/messages` and does not normalize slashes. Set
+  `/chat/completions`, `/responses`, `/messages` or a Gemini model path. It does not normalize slashes. Set
   `disable_url_suffix` only when `base_url` is the full endpoint URL. Production requires HTTPS
   to a public host. With `secure_proxy` credentials, these rules apply to `config.url` instead,
   which the credentials schema requires to be HTTPS even in local development.
+- **`generate_content`** requires `internal_id` and forbids `disable_url_suffix`.
+  The model and streaming method go in the path, not the upstream JSON body.
 - **`remove_from_body`** takes dotted paths where `*` matches every array element or object value,
   for example `messages.*.content.*.cache_control`. **`extra_body`** is shallowly merged after it.
   Neither can express a per-request choice such as a reasoning toggle.
@@ -174,8 +176,8 @@ On Chat Completions requests with `reasoning-content` or `reasoning`, the gatewa
 dropped, not translated, so only an effort of `none` (in `reasoning` or `reasoning_effort`) or an
 upstream-native field that passes through can turn reasoning off for these upstreams.
 
-For incoming Chat Completions, `reasoning.effort` wins over `reasoning_effort`. The gateway
-resolves that conflict before applying the definition. `extra_body` replaces top-level fields;
+After [client alias resolution](../../../packages/web-shared/AGENTS.md#ai-gateway-request-compatibility),
+`extra_body` replaces top-level fields;
 setting one spelling does not clear the other. The selected transform then determines which
 effort reaches the upstream:
 
@@ -204,7 +206,7 @@ also drops `none` from an effort list. An effort list yields one variant per acc
 - Upstream cannot disable reasoning: use `[]` (always on).
 - Upstream rejects an effort clients send: map it to an accepted one with the top-level
   `reasoning_effort_map`, for example `{ "xhigh": "high" }`. The gateway rewrites recognized
-  effort values in each API's effort fields (`custom-llm/reasoning-effort-map.ts`) before
+  effort values in each API's effort fields before
   `remove_from_body` and `extra_body` apply.
 - Custom LLMs get no family fallback; with neither `reasoning_options` nor `variants`, clients get
   no variants. Start from the family's options in `reasoning-options.ts` and adjust to the probe
@@ -216,11 +218,12 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   must carry one of those organizations; anonymous and personal callers are refused. With neither
   field, nobody can reach the row.
 - **Public:** add `public: { inference_providers, description }` and remove `organization_ids`
-  and `group_ids`; the schema rejects both together. Public custom LLMs are open to every
-  signed-in caller, and Kilo pays the upstream. A public model is free when its `public_id` is a
+  and `group_ids`; the schema rejects both together. Kilo pays the upstream.
+  A public model is free when its `public_id` is a
   free model id (`isFreeModel`, for example one listed in the custom pricing config's
-  `free_models`); then `pricing` must be unset, and anonymous callers may use it too unless
-  `public.require_data_consent` is set. Otherwise `pricing` bills callers. Use
+  `free_models`); then `pricing` must be unset. Otherwise `pricing` bills callers.
+  Anonymous access requires a free ID and neither `public.require_authentication` nor
+  `public.require_data_consent`. Consent requires acceptance of the model's data terms. Use
   the OpenRouter provider slug in `inference_providers` when one exists; an unknown slug becomes
   a synthesized provider. Organization model and provider allow lists apply to public models.
 - **`country_deny_list`** (uppercase ISO alpha-2 codes) hides the model from and refuses it to
@@ -233,7 +236,8 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   away or the time budget is spent, so an upstream rejection shows up only as a fallback in the
   logs. Clients see the catalog's metadata and variants, not the definition's. Map efforts the
   upstream rejects with `reasoning_effort_map`, or declare the supported ones in
-  `opencode_settings.reasoning_options` so requests for other efforts skip the partner. Keep
+  `opencode_settings.reasoning_options` so requests for other efforts skip the partner.
+  An empty list does not restrict partner eligibility. Keep
   `pricing` at or below the catalog price, including OpenRouter's off-peak rates. Set
   `is_enabled: false` to turn the partner off and keep the row.
 
@@ -268,9 +272,8 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   `jq -n '{type: "api_key", api_key: env.NOVITA_API_KEY}' | pbcopy`, or
   `jq . "$GOOGLE_APPLICATION_CREDENTIALS" | pbcopy` for a service account. Without a clipboard
   tool, give the admin the command to run themselves.
-- Upserting an existing `public_id` without credentials keeps the stored credentials, so
-  converting a private row to public needs only the new definition. Creating a row requires
-  credentials.
+- Supply credentials on creation or when changing the `base_url` origin. An update can
+  retain stored credentials only when the existing origin is known and unchanged.
 - The public-id checks run when no row with that exact id exists, when a row switches between
-  partner and non-partner, and on every copy. A copy drops
-  `internal_id` unless one is supplied.
+  partner and non-partner, and on every copy. Partners cannot be copied. A copy drops
+  `internal_id` unless supplied; always supply it for `generate_content`.

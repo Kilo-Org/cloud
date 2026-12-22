@@ -7,18 +7,8 @@ always processes queued events through the existing Frankfurt writer. Only a
 matching recorded/duplicate writer response permits ACK; invalid events and
 missing writer configuration retry and can exhaust into the DLQ.
 
-The gateway selects queued accounting for production (`VERCEL_ENV=production` and
-`VERCEL_TARGET_ENV=production`).
-There is no per-region or exposure selector; every production function region
-that runs the gateway queues. Deployments whose labels match neither branch keep
-direct accounting or the existing primary-region handoff. Background shadow
-publication and its flag have been removed. Reconcile and drain historically
-accepted shadow events before deploying processing; this change does not remove
-old messages. Do not deploy this gateway source to production until the
-processing consumer is independently verified. Selection being off does not stop
-processing of queued events. Follow the
-[production merge gates](eu-queues.md#production-merge-gate).
-
+See [gateway usage transport](../../packages/web-shared/AGENTS.md#usage-transport)
+for selection and fallback. Stopping publication does not stop processing accepted events.
 
 The wire schema comes from `@kilocode/usage-contracts` through its package export.
 That package depends only on Zod at runtime; the Worker does not depend on
@@ -95,7 +85,8 @@ Writer HTTP 429 and 503 reject the queue invocation after all messages in the
 batch have been handled, except for a validated tagged write with a recognized
 `queue_limit` 429 and the exact response header `x-usage-class-limit: non_llm`.
 That message takes its usual admission retry. A shared overload in any sibling
-still fails the invocation. Each successful message keeps its explicit ACK; failed
+still fails the invocation. In-flight writes finish; valid siblings not yet started
+retry as `batch_overloaded` without calling the writer. Each successful message keeps its explicit ACK; failed
 messages keep their explicit retry using the per-message delay policy below and the shared retry/DLQ budget.
 There is no extra writer attempt within an invocation. Other failures retain
 per-message retries without being classified as overload. Overload retry logs add
@@ -266,30 +257,16 @@ diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
 
 The Queue consumer explicitly opts into `x-usage-write-source: queue`; the SFO
 handoff client sets `region_handoff`. Other shared-client users, including the
-classifier and benchmark grader, omit the marker. After internal API authentication,
-the writer route accepts only `queue` or `region_handoff`; missing
-or other values map to `unknown` without logging the raw header. This is caller-supplied diagnostic
-context, not an authorization or accounting input. Unclassified clients remain accepted.
-The Vercel queue prototype is retired and gateway builds no longer publish to it. The retired
-`queue_vercel` marker is treated as `unknown`, including bypassing queue admission like other
-unclassified callers.
+classifier and benchmark grader, omit the marker. Production STS authorization
+requires an exact match with the workload grant, including absence when required.
+`unknown` is a diagnostic classification, not permission to send an arbitrary marker.
 `execution_region` identifies the persistence function's region when available:
 SFO HTTP handoffs record `fra1`; a local fallback in SFO records `sfo1`.
 Missing or unrecognized `VERCEL_REGION` values are reported as `unknown`.
-After attempting queue publication, the gateway never falls back to a billing
-writer. Existing direct fallbacks for missing publisher configuration or failed
-lifetime registration remain safe because no publication was attempted. The
-Cloudflare HTTP publisher retries transient failures up to four total attempts,
-with up to twenty seconds for the first confirmation and five seconds for each later
-one, inside a 40-second overall elapsed retry budget. Before retries it uses
-exponential full jitter: uniformly zero up to (excluding) 500 ms, 1,000 ms, then
-2,000 ms. Attempt timeouts and sleeps are clipped to remaining budget; no new
-attempt starts after exhaustion. Runtime scheduling can delay observation of
-these deadlines. Non-retry calls retain one two-second attempt. Every attempt reuses the same serialized
-event and usage ID;
-ambiguous acceptance can create duplicate messages, which the writer deduplicates.
-Configuration failures and HTTP outcomes other than 408/409/429/5xx are not retried.
-Redirects are terminal 3xx failures; their targets are never followed.
+
+The [publisher retry budget](../../ENVIRONMENT.md#security--auth) is separate
+from consumer retries. Ambiguous acceptance can create duplicate messages,
+which the writer deduplicates by usage ID.
 `usage enqueue retrying` logs the usage
 ID, categorical reason and failed attempt number before each retry. `usage accounting publication failed` logs the finalized
 `usageId` and categorical `reason`; accounting returns null and emits no gateway
@@ -480,14 +457,9 @@ recovery windows, or retention requirements. Processing, implicit 60-second
 retries, mixed histories, consumed attempts, scheduling and retention affect the
 actual lifecycle. Increasing the configured count does not reset existing attempts.
 
-Deploy and verify this retry consumer **before merging/deploying default-on
-writer admission PR #9241**. Merging both ahead of one deployment is insufficient
-while the consumer is not yet live: production deploys Workers beside the Vercel
-stage-and-promote chain, so the graph does not order this service's deploy ahead
-of the promotion. Confirm the deploy of this service finished before relying on
-the promoted release. That rollout kept pool 10, batch 6/par 2, consumer cap 200
-and exposure unchanged; admission is per-runtime and does not establish aggregate
-database capacity for larger settings.
+When writer admission depends on new consumer behavior, deploy and verify the
+consumer first. Worker deploys run alongside Vercel staging and promotion;
+merge order alone does not establish deployment order.
 
 Persistent failures still reach the configured DLQ after the finite retry budget;
 a DLQ is a recovery queue, not proof the payload is poison. DLQ retention is
@@ -604,8 +576,7 @@ persistence results.
 The source policy remains finite: initial delivery plus up to **20 retries**
 under the native congestion schedule above. Sustained overload can exhaust that
 budget and move events into the **DLQ**; this guard does not keep arbitrary bursts
-in the source queue indefinitely. PR #9248 must be confirmed deployed before this
-guard is merged/deployed; its merge alone does not verify deployment. Local tests
+in the source queue indefinitely. Local tests
 do not establish hosted throughput, spare capacity, or latency improvements.
 
 ### Experiment control and verification
@@ -1348,7 +1319,7 @@ processing.
 ## Direct usage writer
 
 Processing calls the configured Vercel writer directly. The shared writer client
-retains the internal key, optional Vercel protection bypass, stable usage identity,
+uses a scoped STS token, optional Vercel protection bypass, stable usage identity,
 160-second timeout, redirect/response validation and recorded/duplicate ACK rule.
 Direct writer transport and completion diagnostics remain in place; the native retry policy is described above.
 

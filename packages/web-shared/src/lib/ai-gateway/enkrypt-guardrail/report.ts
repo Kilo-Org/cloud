@@ -8,13 +8,8 @@ import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
 /**
- * The default bound of a scan, which admins can change in the gateway configuration. The input
- * guardrail starts one deadline for all Enkrypt calls of a request, which run one at a time:
- * those of its blocking detectors first, then those of its log-only detectors.
- * The gateway awaits the blocking scans just before the upstream request, so this is the most
- * latency an enabled organization's request can gain. The log-only scans, which the request does
- * not wait for, get what the blocking scans leave of it. Defined here so the request log UI can
- * show it.
+ * Default scan deadline shown in request logs. Admins can override it. Preparation and
+ * outstanding Redis work can add latency beyond this deadline; see `startEnkryptInputGuardrail`.
  */
 export const ENKRYPT_GUARDRAIL_TIMEOUT_MS = 60_000;
 

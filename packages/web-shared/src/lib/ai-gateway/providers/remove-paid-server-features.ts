@@ -65,12 +65,9 @@ export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
 }
 
 /**
- * Gateways bill plugins (web search, PDF parsing with OCR) and server tools
- * (`openrouter:*`, `vercel:*`, and aliases such as `web_search_20250305`) to
- * Kilo's account, even when the model itself is free or inference is billed to
- * the user's own key. Requests Kilo does not charge for, free-model and
- * user-BYOK requests, keep only free plugins and tools the client executes
- * itself.
+ * `applyProviderSpecificLogic` decides when to strip paid features. Keep client
+ * functions intact. A provider key and a whole-gateway key have different billing
+ * implications; see packages/web-shared/AGENTS.md, “Admission and billing”.
  */
 export function removePaidServerFeatures(
   provider: Provider,

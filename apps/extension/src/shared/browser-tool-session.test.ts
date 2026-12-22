@@ -11,6 +11,7 @@ import {
   MAX_BROWSER_TOOL_REFS,
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
+  resolveScriptingTabNavigation,
 } from './browser-tool-session';
 import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
@@ -2758,6 +2759,41 @@ describe('browser tool session scripting backend', () => {
     await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toStrictEqual({
       error: STALE_REF_ERROR,
       ok: false,
+    });
+  });
+
+  it('takes a scripting loading update from its pending destination and drops an unknown origin', () => {
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://other.example/page',
+        url: 'https://example.com/',
+      })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://other.example',
+    });
+
+    expect(
+      resolveScriptingTabNavigation('https://example.com', {
+        pendingUrl: 'https://example.com/next',
+      })
+    ).toStrictEqual({
+      clearConsole: false,
+      nextOrigin: 'https://example.com',
+    });
+
+    const unknown = resolveScriptingTabNavigation('https://example.com', {
+      pendingUrl: 'about:blank',
+      url: 'https://example.com/',
+    });
+
+    expect(unknown).toStrictEqual({ clearConsole: true, nextOrigin: undefined });
+    // Returning to the earlier origin after an unknown document still clears prior messages.
+    expect(
+      resolveScriptingTabNavigation(unknown.nextOrigin, { url: 'https://example.com/' })
+    ).toStrictEqual({
+      clearConsole: true,
+      nextOrigin: 'https://example.com',
     });
   });
 

@@ -780,6 +780,23 @@ const sameDocumentOrigin = (previous: string | undefined, next: string | undefin
   previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
 const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
   origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+/**
+ * The main-document origin after one scripting tab update. A pending
+ * destination URL names the document that has not committed yet, so it wins
+ * over a committed URL; when neither yields an origin, the document's origin
+ * is unknown and must not keep the previous value.
+ */
+export const resolveScriptingTabNavigation = (
+  previousOrigin: string | undefined,
+  changeInfo: { readonly pendingUrl?: string; readonly url?: string }
+): { readonly clearConsole: boolean; readonly nextOrigin: string | undefined } => {
+  const nextOrigin = toBrowserOrigin(changeInfo.pendingUrl ?? changeInfo.url);
+
+  return {
+    clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin),
+    nextOrigin,
+  };
+};
 const attachedToTargetParamsSchema = z.object({
   sessionId: z.string(),
   targetInfo: z.object({
@@ -2353,20 +2370,16 @@ export const createBrowserToolSession = ({
       readonly pendingUrl?: string;
       readonly status?: string;
       readonly url?: string;
-    },
-    tab?: { readonly url?: string }
+    }
   ): void => {
     if (updatedTabId === tabId && changeInfo.status === 'loading') {
-      const previousOrigin = mainDocumentOrigin;
-      const nextOrigin = toBrowserOrigin(tab?.url ?? changeInfo.url ?? changeInfo.pendingUrl);
+      const { clearConsole, nextOrigin } = resolveScriptingTabNavigation(
+        mainDocumentOrigin,
+        changeInfo
+      );
 
-      if (nextOrigin !== undefined) {
-        mainDocumentOrigin = nextOrigin;
-      }
-
-      invalidateDocument({
-        clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin),
-      });
+      mainDocumentOrigin = nextOrigin;
+      invalidateDocument({ clearConsole });
     }
   };
 

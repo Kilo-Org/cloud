@@ -23,6 +23,7 @@ on:
           - bind-directory-root-organization
           - health-check
           - backfill-workos-display-names
+          - repair-security-findings
 
       mode:
         description: 'dry-run (read-only lane) or apply (write lane)'
@@ -69,7 +70,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'dry-run' &&
-      !contains(fromJSON('["health-check","backfill-workos-display-names"]'), inputs.script_id)
+      !contains(fromJSON('["health-check","backfill-workos-display-names","repair-security-findings"]'), inputs.script_id)
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     environment: production-operator-scripts-read
@@ -192,7 +193,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'apply' &&
-      !contains(fromJSON('["health-check","backfill-workos-display-names"]'), inputs.script_id)
+      !contains(fromJSON('["health-check","backfill-workos-display-names","repair-security-findings"]'), inputs.script_id)
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     environment: production-operator-scripts-write
@@ -314,7 +315,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'dry-run' &&
-      contains(fromJSON('["health-check","backfill-workos-display-names"]'), inputs.script_id)
+      contains(fromJSON('["health-check","backfill-workos-display-names","repair-security-findings"]'), inputs.script_id)
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 4320
     environment: production-operator-scripts-read
@@ -373,7 +374,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'apply' &&
-      contains(fromJSON('["backfill-workos-display-names"]'), inputs.script_id)
+      contains(fromJSON('["backfill-workos-display-names","repair-security-findings"]'), inputs.script_id)
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 4320
     environment: production-operator-scripts-write

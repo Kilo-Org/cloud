@@ -120,12 +120,12 @@ export function isDurableObjectOverloaded(error: unknown): boolean {
 
 /**
  * Classify a Durable Object platform failure into a bounded reason, or
- * `undefined` when the error is not a recognized platform failure. Message
- * families take precedence over platform flags where the two disagree so a
- * specific overload kind is never lost when the RPC boundary preserves both.
+ * `undefined` when the error is not a recognized platform failure. Recognized
+ * message families take precedence over the call-scope deadline and platform
+ * flags where they disagree so a specific overload kind is never lost when the
+ * RPC boundary preserves both.
  */
 export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | undefined {
-  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
   if (error === null || typeof error !== 'object') return undefined;
   const message =
     'message' in error && typeof error.message === 'string' ? error.message : undefined;
@@ -134,6 +134,7 @@ export function classifyDurableObjectFailure(error: unknown): DurableObjectFailu
     const detailKind = OVERLOAD_DETAIL_KINDS.get(message);
     if (detailKind !== undefined) return detailKind;
   }
+  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
   if ('overloaded' in error && error.overloaded === true) return 'overloaded';
   if (message !== undefined) {
     if (message.startsWith(OVERLOADED_PREFIX)) return 'overloaded';

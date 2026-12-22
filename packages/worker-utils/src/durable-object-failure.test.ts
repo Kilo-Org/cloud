@@ -242,6 +242,27 @@ describe('classifyDurableObjectFailure', () => {
     );
   });
 
+  it('keeps documented overload message families ahead of the call-scope deadline', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object is overloaded. Too much data queued.', 'TimeoutError')
+      )
+    ).toBe('overloaded_queued_bytes');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException(
+          'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+          'TimeoutError'
+        )
+      )
+    ).toBe('overloaded_account_rate');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('internal error; reference = abc123', 'TimeoutError')
+      )
+    ).toBe('internal_error');
+  });
+
   it('classifies resets including the updated-code text, and falls back to retryable', () => {
     for (const message of [
       'Durable Object reset because its code was updated.',

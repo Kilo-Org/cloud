@@ -98,6 +98,7 @@ type TicketMintResult =
 
 /** A fixed label for a transient DO failure, never the raw platform text. */
 function durableObjectFailureReason(error: unknown): DurableObjectFailureReason {
+  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
   switch (classifyDurableObjectFailure(error)) {
     case 'deadline_exceeded':
       return 'deadline_exceeded';

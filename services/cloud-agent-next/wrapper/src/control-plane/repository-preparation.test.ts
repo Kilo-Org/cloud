@@ -3,9 +3,20 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { ControlPlaneSetupEvent } from '../../../src/shared/control-plane-protocol.js';
+import {
+  CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
+  CONTROL_PLANE_SETUP_EVENTS,
+  controlPlaneSetupEventSchema,
+  type ControlPlaneSetupEvent,
+} from '../../../src/shared/control-plane-protocol.js';
 import { git, type ExecResult } from '../utils.js';
-import { createRepositoryPreparation } from './repository-preparation.js';
+import {
+  createRepositoryPreparation,
+  SETUP_OUTPUT_COMMAND_MAX_CHARS,
+  SETUP_OUTPUT_COMMAND_MAX_EVENTS,
+  SETUP_OUTPUT_EVENT_LIMIT,
+  SETUP_OUTPUT_FLUSH_INTERVAL_MS,
+} from './repository-preparation.js';
 
 function result(exitCode: number): ExecResult {
   return { stdout: '', stderr: '', exitCode };
@@ -128,7 +139,7 @@ describe('createRepositoryPreparation headCommit timeout subtype', () => {
 });
 
 describe('createRepositoryPreparation setup command output logging', () => {
-  it('logs output once per command while streaming every output event', async () => {
+  it('logs output once per command and coalesces burst output into one event per command', async () => {
     const logs: string[] = [];
     const events: ControlPlaneSetupEvent[] = [];
     const repository = createRepositoryPreparation({
@@ -164,9 +175,273 @@ describe('createRepositoryPreparation setup command output logging', () => {
       'control-plane build command 2 produced output',
     ]);
     const outputEvents = events.filter(event => event.type === 'session.setup.output');
-    expect(outputEvents.map(event => event.properties.command)).toEqual([
-      1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
-    ]);
+    expect(outputEvents.map(event => event.properties.command)).toEqual([1, 2]);
+    for (const event of outputEvents) {
+      expect(event.properties.output.startsWith('one\ntwo\nthree\n')).toBe(true);
+      expect(event.properties.output).toContain('x'.repeat(2048));
+      expect(() => controlPlaneSetupEventSchema.parse(event)).not.toThrow();
+    }
+  });
+
+  it('waits for the flush interval before emitting pending output', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    let eventsRightAfterOutput = -1;
+    let eventsAfterInterval = -1;
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+      setupOutputFlushIntervalMs: 5,
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['echo'],
+        kind: 'session_setup',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'sessionId=ses_1',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        onOutput?.('stdout', 'first\n');
+        eventsRightAfterOutput = events.filter(
+          event => event.type === 'session.setup.output'
+        ).length;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        eventsAfterInterval = events.filter(event => event.type === 'session.setup.output').length;
+        onOutput?.('stdout', 'second\n');
+        return result(0);
+      }
+    );
+
+    expect(SETUP_OUTPUT_FLUSH_INTERVAL_MS).toBeGreaterThan(0);
+    expect(eventsRightAfterOutput).toBe(0);
+    expect(eventsAfterInterval).toBe(1);
+    expect(
+      events
+        .filter(event => event.type === 'session.setup.output')
+        .map(event => event.properties.output)
+    ).toEqual(['first\n', 'second\n']);
+    expect(events.at(-1)?.type).toBe('session.setup.finished');
+  });
+
+  it('bounds a burst within one flush window and keeps the latest tail', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    let eventsDuringBurst = -1;
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['noisy'],
+        kind: 'build',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'buildId=build',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        onOutput?.('stdout', `${'a'.repeat(20_000)}\n`);
+        onOutput?.('stderr', 'ending error\n');
+        eventsDuringBurst = events.filter(event => event.type === 'session.setup.output').length;
+        return result(0);
+      }
+    );
+
+    expect(eventsDuringBurst).toBe(0);
+    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
+      ControlPlaneSetupEvent,
+      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
+    >[];
+    expect(outputEvents).toHaveLength(1);
+    const output = outputEvents[0]!.properties.output;
+    expect(output.length).toBeLessThanOrEqual(SETUP_OUTPUT_EVENT_LIMIT);
+    expect(output.startsWith('[setup output truncated]\n')).toBe(true);
+    expect(output.endsWith('ending error\n')).toBe(true);
+    expect(() => controlPlaneSetupEventSchema.parse(outputEvents[0])).not.toThrow();
+  });
+
+  it('caps streamed output per command, streams one bounded final tail, and keeps outputTail', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+      setupOutputFlushIntervalMs: 0,
+    });
+
+    const failures = await repository.runSetupCommands(
+      {
+        commands: ['noisy'],
+        kind: 'session_setup',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        continueOnFailure: true,
+        onEvent: event => events.push(event),
+        logContext: 'sessionId=ses_1',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        for (let index = 0; index < 12; index += 1) {
+          onOutput?.('stdout', `${String(index).padStart(2, '0')}-${'z'.repeat(7_900)}\n`);
+          await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        onOutput?.('stderr', 'fatal: final error\n');
+        return result(2);
+      }
+    );
+
+    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
+      ControlPlaneSetupEvent,
+      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
+    >[];
+    const outputs = outputEvents.map(event => event.properties.output);
+    expect(outputs.length).toBeGreaterThan(1);
+    expect(outputs.length).toBeLessThanOrEqual(SETUP_OUTPUT_COMMAND_MAX_EVENTS);
+    expect(outputs.reduce((total, output) => total + output.length, 0)).toBeLessThanOrEqual(
+      SETUP_OUTPUT_COMMAND_MAX_CHARS
+    );
+    for (const event of outputEvents) {
+      expect(event.properties.output.length).toBeLessThanOrEqual(SETUP_OUTPUT_EVENT_LIMIT);
+      expect(event.properties.output.endsWith('\n')).toBe(true);
+      expect(() => controlPlaneSetupEventSchema.parse(event)).not.toThrow();
+    }
+    expect(outputs.at(-1)).toContain('fatal: final error\n');
+    expect(outputs.at(-1)).toContain('[setup output truncated]\n');
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.outputTail).toContain('fatal: final error\n');
+    expect(failures[0]!.outputTail!.length).toBeLessThanOrEqual(
+      CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH
+    );
+    expect(events.at(-1)?.type).toBe('session.setup.finished');
+  });
+
+  it('caps the number of streamed output events per command', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+      setupOutputFlushIntervalMs: 0,
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['chatty'],
+        kind: 'build',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'buildId=build',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        for (let index = 0; index < SETUP_OUTPUT_COMMAND_MAX_EVENTS + 5; index += 1) {
+          onOutput?.('stdout', `line-${index}\n`);
+          await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        return result(0);
+      }
+    );
+
+    const outputEvents = events.filter(event => event.type === 'session.setup.output') as Extract<
+      ControlPlaneSetupEvent,
+      { type: typeof CONTROL_PLANE_SETUP_EVENTS.output }
+    >[];
+    expect(outputEvents.length).toBeLessThanOrEqual(SETUP_OUTPUT_COMMAND_MAX_EVENTS);
+    expect(outputEvents.at(-1)?.properties.output).toContain('[setup output truncated]\n');
+    expect(outputEvents.at(-1)?.properties.output.endsWith('\n')).toBe(true);
+  });
+
+  it('clears pending flush timers on error and abort without emitting late output', async () => {
+    const errorEvents: ControlPlaneSetupEvent[] = [];
+    const errored = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+      setupOutputFlushIntervalMs: 5,
+    });
+
+    await expect(
+      errored.runSetupCommands(
+        {
+          commands: ['fails'],
+          kind: 'build',
+          directory: '/workspace/repo',
+          env: {},
+          redact: text => text,
+          signal: new AbortController().signal,
+          onEvent: event => errorEvents.push(event),
+          logContext: 'buildId=build',
+        },
+        async (_command, _directory, _env, onOutput) => {
+          onOutput?.('stdout', 'late\n');
+          throw new Error('boom');
+        }
+      )
+    ).rejects.toThrow('boom');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(errorEvents.map(event => event.type)).toEqual(['session.setup.started']);
+
+    const abortEvents: ControlPlaneSetupEvent[] = [];
+    const controller = new AbortController();
+    const aborted = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+      setupOutputFlushIntervalMs: 5,
+    });
+
+    await expect(
+      aborted.runSetupCommands(
+        {
+          commands: ['aborts'],
+          kind: 'build',
+          directory: '/workspace/repo',
+          env: {},
+          redact: text => text,
+          signal: controller.signal,
+          onEvent: event => abortEvents.push(event),
+          logContext: 'buildId=build',
+        },
+        async (_command, _directory, _env, onOutput) => {
+          onOutput?.('stdout', 'pending\n');
+          controller.abort();
+          await new Promise(resolve => setTimeout(resolve, 20));
+          return result(0);
+        }
+      )
+    ).rejects.toThrow();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(abortEvents.map(event => event.type)).toEqual(['session.setup.started']);
   });
 });
 

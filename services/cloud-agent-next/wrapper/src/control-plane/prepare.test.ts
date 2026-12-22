@@ -4902,14 +4902,8 @@ describe('createPreparationManager', () => {
       .filter(event => event.type === 'session.setup.output')
       .map(event => event.properties.output);
     expect(output).toEqual([
-      'Progress: resolved 10\n',
-      'Progress: resolved 20\n',
-      'warning: [REDACTED]\n',
-      'Done\n',
+      'Progress: resolved 10\nProgress: resolved 20\nwarning: [REDACTED]\nDone\n',
     ]);
-    expect(output.join('')).toBe(
-      'Progress: resolved 10\nProgress: resolved 20\nwarning: [REDACTED]\nDone\n'
-    );
     expect(events.at(-1)).toMatchObject({
       type: 'session.setup.finished',
       properties: { command: 1, exitCode: 0 },
@@ -4937,8 +4931,7 @@ describe('createPreparationManager', () => {
       .flatMap(frame => (frame.type === 'session.events' ? frame.events : []))
       .filter(event => event.type === 'session.setup.output')
       .map(event => event.properties.output);
-    expect(outputs).toContain('connecting [REDACTED]\n');
-    expect(outputs).toContain('warning: [REDACTED]\n');
+    expect(outputs).toEqual(['connecting [REDACTED]\nwarning: [REDACTED]\n']);
     expect(outputs.join('')).not.toContain('localhost');
   });
 

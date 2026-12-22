@@ -67,6 +67,14 @@ describe('getDataExportFailureMessage', () => {
     }
   });
 
+  it('says the file is unavailable when a transfer is too large or URL-blocked', () => {
+    for (const reason of ['download-too-large', 'download-url-blocked'] as const) {
+      expect(getDataExportFailureMessage(new ShareRemoteFileError(reason))).toBe(
+        i18n.t('common.fileUnavailable')
+      );
+    }
+  });
+
   it('falls back to the download copy for an untyped error', () => {
     expect(getDataExportFailureMessage(new Error('boom'))).toBe(downloadFailed());
   });
@@ -80,7 +88,13 @@ describe('shareDataExport', () => {
 
     expect(shareRemoteFile).toHaveBeenCalledTimes(1);
     const [input] = shareRemoteFile.mock.calls[0] as [
-      { deadlineMs?: number; url: string; cacheKey: string; filename: string },
+      {
+        deadlineMs?: number;
+        maxBytes?: number | null;
+        url: string;
+        cacheKey: string;
+        filename: string;
+      },
     ];
     // The export has no server-side size cap, so a slow but progressing
     // transfer must outlast the 30 s interactive share budget (the module's
@@ -92,6 +106,7 @@ describe('shareDataExport', () => {
       cacheDirectoryName: 'data-exports',
       cacheKey: 'exp_1',
       filename: 'kilo-data-export.jsonl.gz',
+      maxBytes: null,
     });
   });
 });

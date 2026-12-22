@@ -91,6 +91,9 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -563,6 +566,14 @@ describe('getUserFromAuth', () => {
       if (caller.kind !== 'rejected') return;
       expect(caller.response).toBe(auth.authFailedResponse);
       expect(caller.response.status).toBe(503);
+      expect(caller.response.headers.get('retry-after')).toBe('60');
+      expect(auth.authorizationRefused).toBe(true);
+      expect(auth.credentialsRejected).toBe(false);
+      expect(auth.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      const refusal = contextAuthRefusal(auth, null);
+      expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+      expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
+      expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
       await expect(caller.response.json()).resolves.toEqual({
         success: false,
         error: 'Token verification unavailable',

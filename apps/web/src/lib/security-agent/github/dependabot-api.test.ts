@@ -16,7 +16,9 @@ const mockGenerateGitHubRepositoryInstallationToken = jest.fn<
     repositoryId: number
   ) => Promise<{ token: string; expires_at: string | null }>
 >(async () => ({ token: 'repo-token', expires_at: null }));
-const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn(async () => {});
+const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn<
+  (installationId: string, appType: string) => Promise<void>
+>(async () => {});
 const mockWarnExceptInTest = jest.fn();
 const mockErrorExceptInTest = jest.fn();
 const mockSentryLog = jest.fn();

@@ -3,6 +3,7 @@ import { admitFactoryApiRequest } from '@/lib/factory/api-access';
 import {
   createFactoryConfigurationInputSchema,
   MAX_FACTORY_CONFIGURATION_REQUEST_BYTES,
+  type CreateFactoryConfigurationInput,
 } from '@/lib/factory/configurations';
 import {
   factoryBrowserWriteRefusal,
@@ -59,15 +60,19 @@ export async function POST(request: Request): Promise<Response> {
     throw error;
   }
   if (optionalBody.status === 'invalid') return factoryErrorResponse(400, 'invalid_request');
-  if (
-    optionalBody.status === 'json' &&
-    !createFactoryConfigurationInputSchema.safeParse(optionalBody.value).success
-  ) {
-    return factoryErrorResponse(400, 'invalid_request');
+  let createInput: CreateFactoryConfigurationInput = {};
+  if (optionalBody.status === 'json') {
+    const parsed = createFactoryConfigurationInputSchema.safeParse(optionalBody.value);
+    if (!parsed.success) return factoryErrorResponse(400, 'invalid_request');
+    createInput = parsed.data;
   }
 
   try {
-    const result = await createFactoryConfigurationForOwner(admission.ownerId, idempotencyKey.data);
+    const result = await createFactoryConfigurationForOwner(
+      admission.ownerId,
+      idempotencyKey.data,
+      createInput
+    );
     if (result.status === 'conflict') return factoryErrorResponse(409, 'idempotency_conflict');
     return factoryJsonResponse(result.response, {
       status: result.status === 'applied' ? 201 : 200,

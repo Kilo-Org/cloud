@@ -131,6 +131,9 @@ const EXTRA_CHECK_INPUTS = [
     /^services\/github-egress\/deploy\/aws\/(template\.egress\.json|verify-bundle\.mjs)$/,
     'services/sts',
   ],
+  // services/sts/test/repo/policy-files.test.ts and worker/cloud-workflow-files.ts
+  // inspect kilo-app-ci.yml without needing a repo-wide full check or STS redeploy.
+  [/^\.github\/workflows\/kilo-app-ci\.yml$/, 'services/sts'],
 ];
 
 // Root paths that no typecheck or lint reads. OWNED is consulted first, so a
@@ -1034,7 +1037,14 @@ export function selectAffected({
       changed.add(owned[1]);
       runtimeChanged.add(owned[1]);
     }
-    if (owned || rootRead || isNeutral(file)) continue;
+    let extraChecked = false;
+    for (const [pattern, reader] of EXTRA_CHECK_INPUTS) {
+      if (pattern.test(file) && readers.has(reader)) {
+        changed.add(reader);
+        extraChecked = true;
+      }
+    }
+    if (owned || rootRead || extraChecked || isNeutral(file)) continue;
     reasons.push(`${file} is outside every workspace`);
   }
 

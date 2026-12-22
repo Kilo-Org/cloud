@@ -318,20 +318,19 @@ test('a formatter config change selects no check', () => {
   assert.deepEqual(selectGroups(result), { typecheck_groups: [], lint_groups: [] });
 });
 
-test('kilo-app-ci.yml change is owned by kilo-app CI and ci-wiring, not every workspace', () => {
-  // The mobile workflow runs its own change detection for this path, and the
-  // ci.yml wiring job reads every workflow file, so keeping it global would
-  // force every workspace's typecheck and lint for a workflow-only edit.
-  const result = select(['.github/workflows/kilo-app-ci.yml']);
-  assert.deepEqual(result, {
-    full: false,
-    reasons: [],
-    full_checks: [],
-    dirs: [],
-    deploy_dirs: [],
-    packages: [],
-    ...noTests,
+test('kilo-app-ci.yml change selects only services/sts checks, not every workspace', () => {
+  // The mobile workflow runs its own change detection and ci-wiring reads every
+  // workflow, while STS repo/worker suites inspect kilo-app-ci.yml directly.
+  const result = selectAffected({
+    items: [...items, workspace('cloudflare-sts', 'services/sts')],
+    changedFiles: ['.github/workflows/kilo-app-ci.yml'],
+    dependencyDirs: [],
+    references,
   });
+  assert.equal(result.full, false);
+  assert.deepEqual(result.dirs, ['services/sts']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.packages, ['cloudflare-sts']);
   // ci.yml still defines the whole pipeline and stays global.
   assert.equal(select(['.github/workflows/ci.yml']).full, true);
 });

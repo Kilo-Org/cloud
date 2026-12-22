@@ -9,7 +9,7 @@ async function sha512Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** Derives the header value the container proxy checks, matching entrypoint.sh. */
+/** Derives the header value the container proxy checks; injected into the container env. */
 export async function deriveGrafanaProxySecret(secret: string): Promise<string> {
   return sha512Hex(`${PROXY_SECRET_DOMAIN}${secret}`);
 }

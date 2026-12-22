@@ -120,6 +120,8 @@ describe('GrafanaContainer configuration', () => {
       KILO_OPS_GRAFANA_HTTP_ADDR: '127.0.0.1',
       KILO_OPS_GRAFANA_HTTP_PORT: '3001',
       KILO_OPS_PROXY_BIND_ADDRESS: '127.0.0.2',
+      KILO_OPS_PROXY_SECRET: await deriveGrafanaProxySecret('new-key'),
+      KILO_OPS_PROXY_SECRET_HEADER: GRAFANA_PROXY_SECRET_HEADER,
     });
     expect(envVars?.CF_CLICKHOUSE_URL).toContain(`http://${AE_PROXY_HOST}/`);
     expect(GrafanaContainer.outboundByHost?.[AE_PROXY_HOST]).toBeTypeOf('function');

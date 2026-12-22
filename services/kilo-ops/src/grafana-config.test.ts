@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ import {
   GRAFANA_PROXY_BIND_ADDRESS,
   buildGrafanaEnv,
 } from './container-config';
+import { GRAFANA_PROXY_SECRET_HEADER } from './proxy-secret';
 
 const containerDir = resolve(dirname(fileURLToPath(import.meta.url)), '../container');
 
@@ -46,12 +48,18 @@ function list(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function nginxHeaderVariable(headerName: string): string {
+  return `http_${headerName.toLowerCase().replaceAll('-', '_')}`;
+}
+
 function renderNginxTemplate(template: string): string {
   return template
     .replaceAll('__LISTEN_PORT__', String(GRAFANA_CONTAINER_LISTEN_PORT))
     .replaceAll('__GRAFANA_HTTP_ADDR__', GRAFANA_HTTP_ADDR)
     .replaceAll('__GRAFANA_HTTP_PORT__', String(GRAFANA_HTTP_PORT))
     .replaceAll('__PROXY_BIND_ADDRESS__', GRAFANA_PROXY_BIND_ADDRESS)
+    .replaceAll('__PROXY_SECRET_HEADER__', GRAFANA_PROXY_SECRET_HEADER)
+    .replaceAll('__PROXY_SECRET_HEADER_VAR__', nginxHeaderVariable(GRAFANA_PROXY_SECRET_HEADER))
     .replaceAll('__PROXY_SECRET__', 'test-proxy-secret');
 }
 
@@ -73,7 +81,7 @@ describe('shared container configuration', () => {
   });
 
   it('derives the Grafana env overrides from the shared constants', () => {
-    const env = buildGrafanaEnv('synthetic-account', 'secret-key');
+    const env = buildGrafanaEnv('synthetic-account', 'secret-key', 'derived-proxy-secret');
 
     expect(env.CF_CLICKHOUSE_URL).toBe(
       'http://cf-ae/client/v4/accounts/synthetic-account/analytics_engine/sql'
@@ -87,6 +95,8 @@ describe('shared container configuration', () => {
     expect(env[CONTAINER_ENV.grafanaHttpAddr]).toBe('127.0.0.1');
     expect(env[CONTAINER_ENV.grafanaHttpPort]).toBe('3001');
     expect(env[CONTAINER_ENV.proxyBindAddress]).toBe('127.0.0.2');
+    expect(env[CONTAINER_ENV.proxySecret]).toBe('derived-proxy-secret');
+    expect(env[CONTAINER_ENV.proxySecretHeader]).toBe(GRAFANA_PROXY_SECRET_HEADER);
   });
 });
 
@@ -126,33 +136,63 @@ describe('container reverse proxy', () => {
   });
 
   it('requires the shared header before forwarding to Grafana', () => {
-    expect(nginxTemplate).toMatch(
-      /if \(\$http_x_kilo_ops_proxy_secret != "__PROXY_SECRET__"\) \{\s*return 403;/
-    );
-    expect(nginxTemplate).toMatch(/proxy_set_header X-Kilo-Ops-Proxy-Secret "";/);
+    expect(nginxTemplate).toContain('if ($__PROXY_SECRET_HEADER_VAR__ != "__PROXY_SECRET__") {');
+    expect(nginxTemplate).toContain('proxy_set_header __PROXY_SECRET_HEADER__ "";');
+    expect(nginxTemplate).not.toContain('$http_x_kilo_ops_proxy_secret');
+    expect(nginxTemplate).not.toContain('X-Kilo-Ops-Proxy-Secret');
 
-    const guardIndex = nginxTemplate.indexOf('!= "__PROXY_SECRET__"');
+    const rendered = renderNginxTemplate(nginxTemplate);
+    expect(rendered).toContain(`if ($http_x_kilo_ops_proxy_secret != "test-proxy-secret") {`);
+    expect(rendered).toContain(`proxy_set_header ${GRAFANA_PROXY_SECRET_HEADER} "";`);
+
+    const guardIndex = rendered.indexOf('!= "test-proxy-secret"');
     expect(guardIndex).toBeGreaterThan(-1);
-    expect(guardIndex).toBeLessThan(nginxTemplate.indexOf('proxy_pass'));
+    expect(guardIndex).toBeLessThan(rendered.indexOf('proxy_pass'));
   });
 
-  it('validates required env vars and renders placeholders before the secret', () => {
+  it('derives the nginx $http_ header variable from the injected header name', () => {
+    const assignment = entrypoint
+      .split('\n')
+      .find(line => line.startsWith('proxy_secret_header_var='));
+    expect(assignment).toBeDefined();
+
+    const derived = execFileSync(
+      'sh',
+      [
+        '-eu',
+        '-c',
+        `KILO_OPS_PROXY_SECRET_HEADER="$1"; ${assignment}; printf '%s' "$proxy_secret_header_var"`,
+        'sh',
+        GRAFANA_PROXY_SECRET_HEADER,
+      ],
+      { encoding: 'utf8' }
+    );
+
+    expect(derived).toBe('http_x_kilo_ops_proxy_secret');
+    expect(derived).toBe(nginxHeaderVariable(GRAFANA_PROXY_SECRET_HEADER));
+    expect(renderNginxTemplate(nginxTemplate)).toContain(
+      `if ($${derived} != "test-proxy-secret") {`
+    );
+  });
+
+  it('validates required env vars and renders injected proxy placeholders', () => {
     for (const envVar of Object.values(CONTAINER_ENV)) {
       expect(entrypoint).toContain(envVar);
     }
     expect(entrypoint).toContain('is required');
-    expect(entrypoint).toContain(
-      `printf '%s' "kilo-ops-grafana-proxy:\${GF_SECURITY_SECRET_KEY}" | sha512sum`
-    );
+    expect(entrypoint).not.toContain('sha512sum');
+    expect(entrypoint).toContain('proxy_secret="${KILO_OPS_PROXY_SECRET}"');
     expect(entrypoint).toContain('s/__LISTEN_PORT__/');
     expect(entrypoint).toContain('s/__GRAFANA_HTTP_ADDR__/');
     expect(entrypoint).toContain('s/__GRAFANA_HTTP_PORT__/');
     expect(entrypoint).toContain('s/__PROXY_BIND_ADDRESS__/');
-    expect(entrypoint).toContain('sed "s/__PROXY_SECRET__/${proxy_secret}/g"');
+    expect(entrypoint).toContain('s/__PROXY_SECRET_HEADER__/');
+    expect(entrypoint).toContain('s/__PROXY_SECRET_HEADER_VAR__/');
+    expect(entrypoint).toContain('s/__PROXY_SECRET__/${proxy_secret}/g');
     expect(entrypoint).toContain('exec /run.sh');
 
     const renderIndex = entrypoint.indexOf('s/__LISTEN_PORT__/');
-    const secretIndex = entrypoint.indexOf('sed "s/__PROXY_SECRET__/${proxy_secret}/g"');
+    const secretIndex = entrypoint.indexOf('s/__PROXY_SECRET__/${proxy_secret}/g');
     expect(renderIndex).toBeGreaterThan(-1);
     expect(secretIndex).toBeGreaterThan(renderIndex);
   });

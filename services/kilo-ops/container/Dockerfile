@@ -2,8 +2,7 @@ FROM grafana/grafana-oss:13.0.1@sha256:0f86bada30d65ef9d0183b90c1e2682ac92d53d95
 
 USER root
 RUN apk add --no-cache --upgrade ca-certificates nginx \
-    && update-ca-certificates \
-    && command -v sha512sum >/dev/null
+    && update-ca-certificates
 USER 472
 
 # Install ClickHouse datasource plugin for Analytics Engine.

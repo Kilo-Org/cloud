@@ -1,3 +1,5 @@
+import { GRAFANA_PROXY_SECRET_HEADER } from './proxy-secret';
+
 // Single source of truth for the Grafana container network/auth contract.
 // The Worker passes these values to the container, Grafana consumes the GF_*
 // overrides, and the entrypoint renders the nginx placeholders from the
@@ -22,9 +24,15 @@ export const CONTAINER_ENV = {
   grafanaHttpAddr: 'KILO_OPS_GRAFANA_HTTP_ADDR',
   grafanaHttpPort: 'KILO_OPS_GRAFANA_HTTP_PORT',
   proxyBindAddress: 'KILO_OPS_PROXY_BIND_ADDRESS',
+  proxySecret: 'KILO_OPS_PROXY_SECRET',
+  proxySecretHeader: 'KILO_OPS_PROXY_SECRET_HEADER',
 } as const;
 
-export function buildGrafanaEnv(accountId: string, secretKey: string): Record<string, string> {
+export function buildGrafanaEnv(
+  accountId: string,
+  secretKey: string,
+  proxySecret: string
+): Record<string, string> {
   return {
     // Datasource URL points at the fake internal host; outbound handler
     // proxies to the real Cloudflare AE SQL API and injects the token.
@@ -40,5 +48,7 @@ export function buildGrafanaEnv(accountId: string, secretKey: string): Record<st
     [CONTAINER_ENV.grafanaHttpAddr]: GRAFANA_HTTP_ADDR,
     [CONTAINER_ENV.grafanaHttpPort]: String(GRAFANA_HTTP_PORT),
     [CONTAINER_ENV.proxyBindAddress]: GRAFANA_PROXY_BIND_ADDRESS,
+    [CONTAINER_ENV.proxySecret]: proxySecret,
+    [CONTAINER_ENV.proxySecretHeader]: GRAFANA_PROXY_SECRET_HEADER,
   };
 }

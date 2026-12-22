@@ -89,7 +89,7 @@ export class GrafanaContainer extends Container<WorkerEnv> {
     }
 
     if (!running || !startSecretMatches) {
-      this.envVars = buildGrafanaEnv(this.env.CF_ACCOUNT_ID, gfSecretKey.value);
+      this.envVars = buildGrafanaEnv(this.env.CF_ACCOUNT_ID, gfSecretKey.value, proxySecret);
       if (!startSecretMatches) await this.storeFingerprint(fingerprint);
     }
 

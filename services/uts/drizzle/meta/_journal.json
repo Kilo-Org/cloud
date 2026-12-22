@@ -1107,6 +1107,20 @@
       "when": 1800001200000,
       "tag": "0157_third_party_family_issuer_session_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1800001600000,
+      "tag": "0158_backchannel_logout_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1800002000000,
+      "tag": "0159_backchannel_logout_outbox_access",
+      "breakpoints": true
     }
   ]
 }

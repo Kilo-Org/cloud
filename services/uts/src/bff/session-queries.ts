@@ -370,7 +370,10 @@ export async function webSessionStateWithAssertion(
 }
 
 /** Acquires the exclusive subject lock and returns the handle's account id in one statement. */
-async function lockWebSessionSubject(tx: UtsDb, handleHash: Uint8Array): Promise<string | null> {
+export async function lockWebSessionSubject(
+  tx: UtsDb,
+  handleHash: Uint8Array
+): Promise<string | null> {
   const { rows } = await tx.execute<{ account_id: string }>(sql`
     SELECT bs.account_id, ${advisoryLockSql('subject', sql`bs.account_id::text`, 'exclusive')} AS locked
     FROM uts.browser_sessions AS bs

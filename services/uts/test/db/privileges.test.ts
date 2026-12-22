@@ -48,6 +48,7 @@ const APP_SELECT_TABLES = [
   'revocation_feed_meta',
   'dpop_proofs',
   'backchannel_logout_tokens',
+  'backchannel_logout_outbox',
   'pushed_authorization_requests',
   'personal_access_tokens',
   'org_bot_keys',
@@ -250,6 +251,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   revocation_feed_meta: 'rev',
   dpop_proofs: 'jti',
   backchannel_logout_tokens: 'jti',
+  backchannel_logout_outbox: 'client_id',
   pushed_authorization_requests: 'client_id',
   gate_passes: 'account_id',
   personal_access_tokens: 'account_id',
@@ -289,7 +291,14 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   workflow_grants: 'purpose',
 };
 
-const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
+const RETENTION_TABLES = [
+  'backchannel_logout_outbox',
+  'known_devices',
+  'known_networks',
+  'notices',
+  'revocations',
+  'sign_ins',
+];
 const AUTHORITY_CREDENTIAL_DELETES = ['sign_in_methods', 'passkey_credentials'];
 
 const AUTHORITY_COLUMN_GRANTS = {
@@ -1312,6 +1321,18 @@ describe('relation privileges', () => {
       ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>
         app(`uts.backchannel_logout_tokens(${column})`, 'INSERT')
       ),
+      ...['client_id', 'subject_id', 'sid', 'logout_uri'].map(column =>
+        app(`uts.backchannel_logout_outbox(${column})`, 'INSERT')
+      ),
+      ...[
+        'status',
+        'attempts',
+        'next_attempt_at',
+        'claimed_at',
+        'claim_id',
+        'completed_at',
+        'last_error',
+      ].map(column => app(`uts.backchannel_logout_outbox(${column})`, 'UPDATE')),
       ...['request_hash', 'client_id', 'params', 'expires_at'].map(column =>
         app(`uts.pushed_authorization_requests(${column})`, 'INSERT')
       ),
@@ -1790,6 +1811,7 @@ describe('functions', () => {
       'uts.guard_audit_watermark()',
       'uts.guard_authority_credential_delete()',
       'uts.guard_authorization_code_delete()',
+      'uts.guard_backchannel_logout_outbox_delete()',
       'uts.guard_bot_key_keep_deadline()',
       'uts.guard_browser_insert_sso_proof()',
       'uts.guard_browser_selected_sso_proof()',

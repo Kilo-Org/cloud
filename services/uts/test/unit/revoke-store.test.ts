@@ -471,9 +471,14 @@ function revokeEverythingTx() {
 
   const select = () => {
     let from = '';
+    let joined = false;
     const builder = {
       from(table: unknown) {
         from = String(getTableName(table as never));
+        return builder;
+      },
+      innerJoin() {
+        joined = true;
         return builder;
       },
       where() {
@@ -496,7 +501,8 @@ function revokeEverythingTx() {
         onRejected?: (reason: unknown) => unknown
       ) {
         queries.push({ kind: 'select', table: from, text: '', params: [] });
-        const rows: Row[] = from === 'third_party_grant_families' ? [{ id: 'family-1' }] : [];
+        const rows: Row[] =
+          from === 'third_party_grant_families' && !joined ? [{ id: 'family-1' }] : [];
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
     };
@@ -890,6 +896,7 @@ describe('SSF subject operations', () => {
 
     const select = () => {
       let from = '';
+      let joined = false;
       const builder = {
         from(table: unknown) {
           from = String(getTableName(table as never));
@@ -907,6 +914,10 @@ describe('SSF subject operations', () => {
         for() {
           return builder;
         },
+        innerJoin() {
+          joined = true;
+          return builder;
+        },
         getSQL() {
           return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)})`;
         },
@@ -918,7 +929,7 @@ describe('SSF subject operations', () => {
           let rows: Row[] = [];
           if (from === 'accounts')
             rows = [{ status: 'active', version: '0', importVersion: null, wait: 0 }];
-          else if (from === 'third_party_grant_families') rows = [{ id: 'family-1' }];
+          else if (!joined && from === 'third_party_grant_families') rows = [{ id: 'family-1' }];
           return Promise.resolve(rows).then(onFulfilled, onRejected);
         },
       };

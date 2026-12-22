@@ -1400,6 +1400,72 @@ END`
  * The transactional counter behind the revocation feed revision: the one row the stamp trigger
  * increments inside the revoking transaction, so `rev` commits or rolls back with its entry.
  */
+export const backchannelLogoutOutbox = uts.table(
+  'backchannel_logout_outbox',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    clientId: text('client_id').notNull(),
+    subjectId: text('subject_id').notNull(),
+    sid: uuid().notNull(),
+    logoutUri: text('logout_uri').notNull(),
+    status: text()
+      .notNull()
+      .default(sql`'pending'::text`),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true, mode: 'string' }),
+    claimId: uuid('claim_id'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true, mode: 'string' }),
+    lastError: text('last_error'),
+  },
+  table => [
+    unique('backchannel_logout_outbox_client_sid_key').on(table.clientId, table.sid),
+    index('backchannel_logout_outbox_due_idx')
+      .using('btree', table.nextAttemptAt)
+      .where(sql`(status = 'pending'::text)`),
+    index('backchannel_logout_outbox_completed_idx')
+      .using('btree', table.createdAt)
+      .where(sql`(status = ANY (ARRAY['sent'::text, 'failed'::text]))`),
+    index('backchannel_logout_outbox_pending_created_idx')
+      .using('btree', table.createdAt)
+      .where(sql`(status = 'pending'::text)`),
+    check(
+      'backchannel_logout_outbox_status_check',
+      sql`(status = ANY (ARRAY['pending'::text, 'sent'::text, 'failed'::text]))`
+    ),
+    check('backchannel_logout_outbox_attempts_check', sql`((attempts >= 0) AND (attempts <= 16))`),
+    check(
+      'backchannel_logout_outbox_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_outbox_subject_id_check',
+      sql`((length(subject_id) >= 1) AND (length(subject_id) <= 255))`
+    ),
+    check(
+      'backchannel_logout_outbox_logout_uri_check',
+      sql`((length(logout_uri) >= 1) AND (length(logout_uri) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_outbox_last_error_check',
+      sql`((last_error IS NULL) OR (length(last_error) <= 128))`
+    ),
+    check(
+      'backchannel_logout_outbox_claim_shape',
+      sql`((claimed_at IS NULL) = (claim_id IS NULL))`
+    ),
+    check(
+      'backchannel_logout_outbox_status_shape',
+      sql`(((status = 'pending'::text) AND (completed_at IS NULL)) OR ((status = ANY (ARRAY['sent'::text, 'failed'::text])) AND (completed_at IS NOT NULL) AND (claimed_at IS NULL) AND (claim_id IS NULL)))`
+    ),
+  ]
+);
+
 export const revocationFeedMeta = uts.table(
   'revocation_feed_meta',
   {

@@ -1,7 +1,11 @@
 import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
-import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
+import {
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  revokeBackchannelOidcFamiliesForSessions,
+} from '../../bff/session-end';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
 import {
   authorizationCodes,
@@ -19,7 +23,11 @@ import {
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../grants/end';
+import {
+  flushThirdPartyFamilyFeedEntries,
+  revokeFirstPartyGrants,
+  revokeThirdPartyFamilies,
+} from '../../grants/end';
 import { FeedEntriesSchema, grantFeedExpiry } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
@@ -134,11 +142,44 @@ export async function applyBackchannelLogout(
         await lockSubject(tx, subject);
       }
 
+      // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so
+      // `uts.revocation_feed_meta` is never held while acquiring family or browser-session locks
+      // across one or more accounts, and audit counts stay exact.
+      const pendingBrowsers = await tx
+        .select({ id: browserSessions.id, accountId: browserSessions.accountId })
+        .from(browserSessions)
+        .where(browserPredicate)
+        .orderBy(browserSessions.id)
+        .for('update');
+      const revokedFamiliesByAccount = new Map<string, number>();
+      const deferredFamilyFeedIds: string[] = [];
+      if (pendingBrowsers.length > 0) {
+        const browsersByAccount = new Map<string, string[]>();
+        for (const row of pendingBrowsers) {
+          const list = browsersByAccount.get(row.accountId) ?? [];
+          list.push(row.id);
+          browsersByAccount.set(row.accountId, list);
+        }
+        for (const accountId of [...browsersByAccount.keys()].sort()) {
+          const sessionIds = browsersByAccount.get(accountId);
+          if (sessionIds === undefined) continue;
+          const revokedFamilyIds = await revokeBackchannelOidcFamiliesForSessions(
+            tx,
+            accountId,
+            sessionIds,
+            'session_ended',
+            deferredFamilyFeedIds
+          );
+          revokedFamiliesByAccount.set(accountId, revokedFamilyIds.length);
+        }
+      }
+
       const revokedBrowsers = await tx
         .update(browserSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+      await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
       browserSessionCount = revokedBrowsers.length;
       const grantMatches = sql`EXISTS (
         SELECT 1 FROM ${deviceSessions}
@@ -177,6 +218,7 @@ export async function applyBackchannelLogout(
             browserSessions: revokedBrowsers.filter(row => row.accountId === accountId).length,
             deviceGrants: revokedGrants.filter(row => row.accountId === accountId && row.root)
               .length,
+            thirdPartyFamilies: revokedFamiliesByAccount.get(accountId) ?? 0,
           },
         });
       }
@@ -228,11 +270,15 @@ export async function applyBackchannelLogout(
       await lockSubject(tx, accountId);
       if (!(await lockAccount(tx, accountId))) continue;
       affectedAccounts.add(accountId);
+      // Account-wide `revokeThirdPartyFamilies` immediately below revokes, counts, and enqueues
+      // all OIDC families for `accountId` with reason `session_ended`.
       const browsersEnded = await endBrowserSessionsOf(
         tx,
         accountId,
         'session_ended',
-        'credential'
+        'credential',
+        undefined,
+        { revokeOidcFamilies: false }
       );
       browserSessionCount += browsersEnded;
       const thirdPartyFamiliesEnded = (

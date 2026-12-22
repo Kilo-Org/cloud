@@ -23,6 +23,7 @@ import {
   workspaceSidebarGrants,
 } from '../db/schema';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
+import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
 import { grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -518,8 +519,10 @@ export async function syncMembershipRemoval(
       ${sql.join(revocationsBranches, sql` UNION ALL `)}
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
-  if (thirdPartyFeedIds.length !== 0)
+  if (thirdPartyFeedIds.length !== 0) {
     await recordThirdPartyFamilyRevocations(tx, thirdPartyFeedIds);
+    await enqueueBackchannelLogoutsForFamilies(tx, thirdPartyFeedIds);
+  }
 
   if (change === 'removed') {
     // Worktree runtime grants retire through their tombstone table in one set-based statement;

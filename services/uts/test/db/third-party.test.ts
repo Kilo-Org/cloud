@@ -32,6 +32,9 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
+import { endAllWebSessions, endWebSession } from '../../src/bff/session-end';
+import { endGrant } from '../../src/grants/end';
+import { identityStoreBackchannelLogoutOutbox } from '../../src/oauth/backchannel-logout-outbox';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/dev-resolver';
 import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
@@ -3188,5 +3191,261 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
         entry => entry.kind === 'third_party_family' && entry.id === oidcFamilyA
       )
     ).toBe(true);
+
+    // Durable outbox received the revoked OIDC family atomically inside endSessionWithBackchannelLogouts.
+    const { rows: outboxRows } = await owner.query<{
+      client_id: string;
+      subject_id: string;
+      sid: string;
+      logout_uri: string;
+      status: string;
+    }>(
+      `SELECT client_id, subject_id, sid, logout_uri, status
+         FROM uts.backchannel_logout_outbox
+        WHERE sid = ANY($1::uuid[])`,
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+    );
+    expect(outboxRows).toEqual([
+      {
+        client_id: rpClientA,
+        subject_id: accountId,
+        sid: oidcFamilyA,
+        logout_uri: logoutUri,
+        status: 'pending',
+      },
+    ]);
+  });
+
+  it('enqueues durable backchannel_logout_outbox rows across BFF endWebSession, endAllWebSessions, /apps withdrawal, and /revoke, and enforces claim/settle/retention invariants', async () => {
+    const accountId = await insertAccount(owner);
+    const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
+    const seedRpAndFamily = async (browserSessionId: string | null) => {
+      const clientId = `https://rp-ob-${randomUUID().slice(0, 8)}.example.com/client.json`;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+        [
+          clientId,
+          JSON.stringify({
+            client_id: clientId,
+            client_name: 'OIDC RP',
+            redirect_uris: ['https://rp.example.com/cb'],
+            backchannel_logout_uri: logoutUri,
+            backchannel_logout_session_required: true,
+          }),
+        ]
+      );
+      const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+      const {
+        rows: [{ id: consentId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, ARRAY['uts:openid']::text[], $3)
+         RETURNING id`,
+        [accountId, clientId, gatePassId]
+      );
+      const {
+        rows: [{ id: familyId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at, issuer_browser_session_id)
+         VALUES ($1, $2, $3, ARRAY['uts:openid']::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days', $4)
+         RETURNING id`,
+        [accountId, clientId, consentId, browserSessionId]
+      );
+      return { clientId, consentId, familyId };
+    };
+
+    const seedBffSession = async () => {
+      const tokenHash = randomBytes(32);
+      const handleHash = randomBytes(32);
+      const {
+        rows: [{ id }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.browser_sessions
+           (account_id, token_hash, handle_hash, auth_time, amr, idle_expires_at, expires_at, handle_issued_at, handle_auth_time, handle_amr)
+         VALUES ($1, $2, $3, now(), ARRAY['passkey']::uts.auth_method[], now() + interval '1 day', now() + interval '7 days', now(), now(), ARRAY['passkey']::uts.auth_method[])
+         RETURNING id`,
+        [accountId, tokenHash, handleHash]
+      );
+      return { id, handleHash };
+    };
+
+    const bffSession1 = await seedBffSession();
+    const bffSession2 = await seedBffSession();
+    const bffSession3 = await seedBffSession();
+
+    const fEndOne = await seedRpAndFamily(bffSession1.id);
+    const fEndAll = await seedRpAndFamily(bffSession3.id);
+    const fWithdraw = await seedRpAndFamily(null);
+    const fRevoke = await seedRpAndFamily(null);
+
+    const appStore = new IdentityStore(app);
+    const assertion = () => ({
+      jkt: randomBytes(32),
+      jti: `bff-jti-${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    // 1. BFF endWebSession revokes & enqueues only bffSession1's OIDC family; replay preserves family feed entries.
+    const endedOne = await appStore.transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash: bffSession1.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedOne.outcome).toBe('ended');
+    if (endedOne.outcome === 'ended') {
+      expect(
+        endedOne.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
+    const endedOneReplay = await appStore.transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash: bffSession1.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedOneReplay.outcome).toBe('already_ended');
+    if (endedOneReplay.outcome === 'already_ended') {
+      expect(
+        endedOneReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
+
+    // 2. BFF endAllWebSessions revokes & enqueues remaining sessions' OIDC families (bffSession3); replay preserves family feed entries.
+    const endedAll = await appStore.transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: bffSession2.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedAll.outcome).toBe('ended');
+    const endedAllReplay = await appStore.transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: bffSession2.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedAllReplay.outcome).toBe('ended');
+    if (endedAllReplay.outcome === 'ended') {
+      expect(endedAllReplay.replayed).toBe(true);
+      expect(
+        endedAllReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndAll.familyId
+        )
+      ).toBe(true);
+    }
+
+    // 3. /apps consent withdrawal revokes & enqueues fWithdraw.
+    const withdrawTokenHash = await browserSession(accountId);
+    const withdrawn = await thirdParty.withdrawConsent({
+      environment,
+      sessionTokenHash: withdrawTokenHash,
+      consentId: fWithdraw.consentId,
+    });
+    expect(withdrawn.outcome).toBe('withdrawn');
+
+    // 4. /revoke (endGrant) revokes & enqueues fRevoke.
+    await appStore.transaction(tx => endGrant(tx, 'third_party', fRevoke.familyId, 'user_revoke'));
+
+    const allFamilyIds = [fEndOne.familyId, fEndAll.familyId, fWithdraw.familyId, fRevoke.familyId];
+    const { rows: queued } = await owner.query<{ sid: string; status: string }>(
+      `SELECT sid, status FROM uts.backchannel_logout_outbox WHERE sid = ANY($1::uuid[])`,
+      [allFamilyIds]
+    );
+    expect(queued.map(r => r.sid).sort()).toEqual([...allFamilyIds].sort());
+    expect(queued.every(r => r.status === 'pending')).toBe(true);
+
+    // 5. Scoped sids claim returns only the requested sid; global claim enforces per-client fairness
+    //    and reports current clientActive + currentLogoutUri.
+    const outbox = identityStoreBackchannelLogoutOutbox(appStore);
+    const t0 = new Date(Date.now() + 1_000);
+    const scopedClaim = await outbox.claim(10, t0, { sids: [fEndOne.familyId] });
+    expect(scopedClaim.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(scopedClaim[0].clientActive).toBe(true);
+    expect(scopedClaim[0].currentLogoutUri).toBe(scopedClaim[0].backchannelLogoutUri);
+
+    // While scopedClaim is still leased at t0, a global claim skips it and returns the other 3 rows.
+    const fairClaim = await outbox.claim(10, t0, { perClientLimit: 1 });
+    const rest = fairClaim.filter(row => allFamilyIds.includes(row.sid));
+    expect(rest).toHaveLength(3);
+    // After the 120s claim lease elapses, scopedClaim is reclaimable.
+    const tLeaseExpired = new Date(t0.getTime() + 121_000);
+    const reclaimedScoped = await outbox.claim(10, tLeaseExpired, { sids: [fEndOne.familyId] });
+    expect(reclaimedScoped.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(reclaimedScoped[0].claimId).not.toBe(scopedClaim[0].claimId);
+    const mine = [...reclaimedScoped, ...rest];
+    expect(mine).toHaveLength(4);
+
+    // Live pending row cannot be deleted by uts_app (23514 trigger guard).
+    expect(
+      await sqlStateOf(() =>
+        app.query(`DELETE FROM uts.backchannel_logout_outbox WHERE id = $1`, [mine[0].id])
+      )
+    ).toBe('23514');
+
+    // Retryable 503 moves next_attempt_at forward and clears claim.
+    expect(
+      await outbox.settle(
+        mine[0],
+        { clientId: mine[0].clientId, status: 'failed', reason: 'http_503' },
+        t0
+      )
+    ).toEqual({ status: 'pending' });
+    // Stale claim is refused.
+    expect(
+      await outbox.settle(
+        mine[0],
+        { clientId: mine[0].clientId, status: 'sent', httpStatus: 200 },
+        t0
+      )
+    ).toEqual({ status: 'stale_claim' });
+
+    // Reclaim after 60s backoff and settle sent.
+    const t1 = new Date(t0.getTime() + 61_000);
+    const reclaimed = (await outbox.claim(10, t1)).find(r => r.id === mine[0].id);
+    expect(reclaimed).toBeDefined();
+    expect(
+      await outbox.settle(
+        reclaimed!,
+        { clientId: reclaimed!.clientId, status: 'sent', httpStatus: 200 },
+        t1
+      )
+    ).toEqual({ status: 'sent' });
+
+    // Per-client fairness: 2 pending rows for the same clientId cannot crowd out another client under perClientLimit=1.
+    const fairSid1 = randomUUID();
+    const fairSid2 = randomUUID();
+    const fairSid3 = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.backchannel_logout_outbox (client_id, subject_id, sid, logout_uri, next_attempt_at)
+       VALUES
+         ($1, $3, $4, 'https://rp.example.com/bcl', now() - interval '10 minutes'),
+         ($1, $3, $5, 'https://rp.example.com/bcl', now() - interval '9 minutes'),
+         ($2, $3, $6, 'https://rp.example.com/bcl', now() - interval '1 minute')`,
+      [fEndOne.clientId, fEndAll.clientId, accountId, fairSid1, fairSid2, fairSid3]
+    );
+    // With limit=3 across 2 clients (client 1 has 2 due rows, client 2 has 1), perClientLimit=1 caps
+    // client 1 to 1 row so only 2 rows are returned (fairSid1 and fairSid3), not 3.
+    const fairnessClaim = await outbox.claim(3, t1, { perClientLimit: 1 });
+    expect(fairnessClaim.map(r => r.sid).sort()).toEqual([fairSid1, fairSid3].sort());
+
+    // Aged completed row (>7 days) is pruned cleanly by uts_app.
+    await owner.query(
+      `UPDATE uts.backchannel_logout_outbox SET created_at = now() - interval '8 days' WHERE id = $1`,
+      [mine[0].id]
+    );
+    expect(await outbox.prune(100)).toBeGreaterThanOrEqual(1);
   });
 });

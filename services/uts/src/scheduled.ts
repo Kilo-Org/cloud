@@ -6,7 +6,13 @@ import { readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding } from './grants/binding';
 import { retainNotices, sweepNotices } from './notices/dispatch';
 import { type NoticesAccess, noticesAccess } from './notices/store';
+import {
+  type BackchannelLogoutOutboxAccess,
+  backchannelLogoutOutboxAccess,
+  sweepBackchannelLogouts,
+} from './oauth/backchannel-logout-outbox';
 import { readUtsSecrets } from './secrets';
+import { logoutTokenSignerAccess } from './token/mint';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import { type MailSettings, logMisconfigured, mailSettingsFor } from './signin/providers/config';
 import { KEY_SET_ACTIVE_SHARD_COUNT, readKeySetShard } from './signer-keys';
@@ -52,6 +58,27 @@ export async function noticeStep(
     notices,
     transports: { push: null, email: noticeEmailTransport(mail, fetcher) },
     now: () => new Date(),
+  });
+}
+
+/**
+ * The cron's OIDC OP Back-Channel Logout outbox step: claims due pending rows across all
+ * session/grant/consent/SSF revocations, signs and delivers `logout+jwt` tokens with backoff
+ * retries, and prunes aged completed rows.
+ */
+export async function backchannelLogoutStep(
+  env: Env,
+  config: UtsConfig,
+  outbox: BackchannelLogoutOutboxAccess,
+  fetcher: typeof fetch,
+  context: ExecutionContext
+): Promise<void> {
+  await sweepBackchannelLogouts({
+    outbox,
+    config,
+    signLogoutToken: logoutTokenSignerAccess(env, config, context),
+    fetchImpl: fetcher,
+    prune: true,
   });
 }
 
@@ -141,6 +168,15 @@ export async function scheduled(
       await mailSettingsFor(env, () => readUtsSecrets(env, config, context), config),
       noticesAccess(binding.connectionString, context),
       platformFetch
+    )
+  );
+  await step('backchannel_logouts', () =>
+    backchannelLogoutStep(
+      env,
+      config,
+      backchannelLogoutOutboxAccess(binding.connectionString, context),
+      platformFetch,
+      context
     )
   );
   await step('login_rotation', () => loginRotationStep(env, config));

@@ -219,9 +219,12 @@ export async function requireSandbox(
 export async function refreshSandbox(
   env: Env,
   auth: Pick<V1Auth, 'principal' | 'factory'>,
-  handle: SandboxHandle
+  handle: SandboxHandle,
+  signal?: AbortSignal
 ): Promise<SandboxHandle> {
+  signal?.throwIfAborted();
   const deletion = await loadWorkspaceDeletionForOwner(env, auth.principal, handle.row.worktreeId);
+  signal?.throwIfAborted();
   if (deletion === null || deletion.deletionCompletedAt !== null) {
     throw notFound('No such sandbox');
   }
@@ -230,6 +233,7 @@ export async function refreshSandbox(
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   const summary = await readSummary(handle.control, handle.row);
+  signal?.throwIfAborted();
   if (auth.factory) {
     if (summary.unavailable) {
       throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);

@@ -13,6 +13,10 @@ import {
   profileAdmissionSelectionWhereSql,
 } from './profile-failure-history';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
+import {
+  profileFailureResetAssignmentsSql,
+  profileFailureTerminalAssignmentsSql,
+} from './profile-failure';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 type RefreshInput = {
@@ -204,6 +208,16 @@ export async function refreshCurrentProfiles(
           AND history.outcome = 'reset'
       )`
       : '';
+  const resetAssignmentsSql = profileFailureResetAssignmentsSql();
+  const refusalAssignmentsSql = profileFailureTerminalAssignmentsSql({
+    failureClassSql: 'requested.failureClass',
+    failureReasonSql: 'requested.failureReason',
+    nowSql: '?6',
+    firstFailedAtSql: '?6',
+  });
+  const resetSetSql = Object.entries(resetAssignmentsSql)
+    .map(([column, value]) => `${column} = ${value}`)
+    .join(',\n      ');
   // The failure streak is scope (router, model, effort, engine) across repetition
   // counts, so a re-admission must clear the pair's PERMANENT verdict at every
   // repetition count of this engine. Otherwise a stale permanent verdict on a row the
@@ -216,9 +230,9 @@ export async function refreshCurrentProfiles(
   batchStatements.push(
     db
       .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
-      status = 'pending', failure_reason = NULL, failure_class = NULL,
-      failure_attempts = 0, model_failure_attempts = 0, first_failed_at = NULL,
-      retry_after = NULL, run_id = NULL, completed_at = NULL,
+      status = 'pending',
+      ${resetSetSql},
+      run_id = NULL, completed_at = NULL,
       requested_at = ?5, updated_at = ?5
     FROM requested
     WHERE profile.rowid IN (
@@ -268,19 +282,43 @@ ${siblingProofSql}`)
         .bind(...selectionBindings)
     );
   }
+  const refusalStatusSql = refusalAssignmentsSql.status ?? 'profile.status';
+  const refreshFailureAssignmentsSql: string[] = [
+    `status = CASE WHEN requested.available = 1 THEN 'pending' ELSE ${refusalStatusSql} END`,
+  ];
+  const failureColumns = [
+    ...new Set([...Object.keys(resetAssignmentsSql), ...Object.keys(refusalAssignmentsSql)]),
+  ].filter(column => column !== 'status' && column !== 'updated_at' && column !== 'completed_at');
+  for (const column of failureColumns) {
+    const resetValue = resetAssignmentsSql[column];
+    const refusalValue = refusalAssignmentsSql[column];
+    if (resetValue !== undefined && refusalValue !== undefined) {
+      refreshFailureAssignmentsSql.push(
+        `${column} = CASE WHEN requested.available = 1 THEN ${resetValue} ELSE ${refusalValue} END`
+      );
+    } else if (resetValue !== undefined && column === 'model_failure_attempts') {
+      refreshFailureAssignmentsSql.push(`${column} = ${resetValue}`);
+    } else if (resetValue !== undefined) {
+      refreshFailureAssignmentsSql.push(
+        `${column} = CASE WHEN requested.available = 1 THEN ${resetValue} ELSE profile.${column} END`
+      );
+    } else if (refusalValue !== undefined) {
+      refreshFailureAssignmentsSql.push(
+        `${column} = CASE WHEN requested.available = 1 THEN profile.${column} ELSE ${refusalValue} END`
+      );
+    }
+  }
+  const refusalCompletedAtSql = refusalAssignmentsSql.completed_at ?? 'profile.completed_at';
+  const refusalUpdatedAtSql = refusalAssignmentsSql.updated_at ?? 'profile.updated_at';
+  const completedAtSql = `CASE WHEN requested.available = 1 THEN NULL ELSE ${refusalCompletedAtSql} END`;
+  const updatedAtSql = `CASE WHEN requested.available = 1 THEN ?6 ELSE ${refusalUpdatedAtSql} END`;
   batchStatements.push(
     db
       .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
-      status = CASE WHEN requested.available = 1 THEN 'pending' ELSE 'unavailable' END,
-      failure_reason = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureReason END,
-      failure_class = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureClass END,
-      failure_attempts = CASE WHEN requested.available = 1 THEN 0 ELSE 1 END,
-      model_failure_attempts = 0,
-      first_failed_at = CASE WHEN requested.available = 1 THEN NULL ELSE ?6 END,
-      retry_after = NULL,
+      ${refreshFailureAssignmentsSql.join(',\n      ')},
       run_id = NULL,
-      completed_at = CASE WHEN requested.available = 1 THEN NULL ELSE ?6 END,
-      requested_at = ?6, updated_at = ?6,
+      completed_at = ${completedAtSql},
+      requested_at = ?6, updated_at = ${updatedAtSql},
       invalidated_at = CASE WHEN ?5 = 'refresh'
         AND profile.status NOT IN ('failed', 'unavailable') THEN ?6 ELSE profile.invalidated_at END
     ${selectionTargetSql}

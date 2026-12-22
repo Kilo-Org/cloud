@@ -2377,8 +2377,10 @@ export async function getStripeTopUpCheckoutUrl(
   payerFamily?: OrganizationPayerFamily | null | undefined
 ): Promise<string | null> {
   const client = await getStripeClient();
+  const resolvedPayerFamily =
+    attempt?.payerFamily !== undefined ? attempt.payerFamily : payerFamily;
   const trustMetadata = organizationId
-    ? await getOrganizationPaymentTrustMetadata(organizationId, payerFamily)
+    ? await getOrganizationPaymentTrustMetadata(organizationId, resolvedPayerFamily)
     : {};
   const feeDeps = createStripeTopUpFeeDeps(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
@@ -2449,7 +2451,7 @@ export async function getStripeTopUpCheckoutUrl(
       cardFingerprint: attempt.cardFingerprint,
       cardCountry: attempt.cardCountry,
       ja4: attempt.ja4,
-      payerFamily: attempt.payerFamily ?? payerFamily,
+      payerFamily: resolvedPayerFamily,
     });
   }
 

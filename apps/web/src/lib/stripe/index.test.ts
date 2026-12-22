@@ -98,6 +98,7 @@ import {
   isCardFingerprintEligibleForFreeCredits,
   KNOWN_SEAT_PRICE_IDS,
   getStripeSeatsCheckoutUrl,
+  getStripeTopUpCheckoutUrl,
 } from '@/lib/stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
@@ -172,6 +173,7 @@ import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import { processTopupForOrganization } from '@/lib/organizations/organization-billing';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
+import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 
 const sampleStripePaymentMethod = (): Stripe.PaymentMethod => ({
   id: `pm_test_${Math.random().toString(36).substring(7)}`,
@@ -6817,6 +6819,135 @@ describe('getStripeSeatsCheckoutUrl bouncer charge.attempted', () => {
       })
     );
     createSpy.mockRestore();
+  });
+});
+
+describe('getStripeTopUpCheckoutUrl payer family', () => {
+  const familyFor = (rootId: string, overrides: Partial<OrganizationPayerFamily> = {}) =>
+    ({
+      payerRootOrganizationId: rootId,
+      payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+      payerRootFreeTrialEndAt: null,
+      payerRootSsoDomain: null,
+      payerMicrodollarsUsed: 42,
+      payerTotalMicrodollarsAcquired: 100,
+      payerTrustedOrganization: true,
+      ...overrides,
+    }) satisfies OrganizationPayerFamily;
+
+  const otherRootId = crypto.randomUUID();
+
+  afterEach(async () => {
+    await cleanupDbForTest();
+  });
+
+  async function topUpParamsForPayerFamilies(
+    attemptPayerFamily: OrganizationPayerFamily | null | undefined,
+    topLevelPayerFamily: OrganizationPayerFamily | null | undefined
+  ): Promise<{
+    userId: string;
+    organizationId: string;
+    params: Stripe.Checkout.SessionCreateParams;
+  }> {
+    const user = await insertTestUser();
+    const organization = await createOrganization(`Top-up payer ${crypto.randomUUID()}`, user.id);
+    const createSpy = jest.spyOn(client.checkout.sessions, 'create').mockResolvedValue({
+      id: 'cs_topup_payer_family',
+      object: 'checkout.session',
+      url: 'https://checkout.stripe.test/s',
+      created: 1234567890,
+    } as unknown as Stripe.Response<Stripe.Checkout.Session>);
+    const listLineItemsSpy = jest
+      .spyOn(client.checkout.sessions, 'listLineItems')
+      .mockResolvedValue({
+        object: 'list',
+        data: [],
+        has_more: false,
+        url: '/v1/checkout/sessions/cs_topup_payer_family/line_items',
+      } as unknown as Stripe.Response<Stripe.ApiList<Stripe.LineItem>>);
+    try {
+      await getStripeTopUpCheckoutUrl(
+        user.id,
+        user.stripe_customer_id,
+        20,
+        'web',
+        organization.id,
+        null,
+        {
+          accountCreatedAt: '2026-01-01T00:00:00.000Z',
+          accountUsedMicrodollars: 1_250_000,
+          payerFamily: attemptPayerFamily,
+        },
+        topLevelPayerFamily
+      );
+      const params = createSpy.mock.calls[0]?.[0];
+      if (!params) {
+        throw new Error('expected a checkout session create call');
+      }
+      return {
+        userId: user.id,
+        organizationId: organization.id,
+        params,
+      };
+    } finally {
+      listLineItemsSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+  }
+
+  test('uses attempt.payerFamily for both trust metadata and charge.attempted', async () => {
+    const attemptFamily = familyFor(crypto.randomUUID(), {
+      payerMicrodollarsUsed: 1_250_000,
+    });
+    const conflictingFamily = familyFor(otherRootId, {
+      payerRootCreatedAt: '2025-01-01T00:00:00.000Z',
+      payerMicrodollarsUsed: 999,
+    });
+
+    const { userId, params } = await topUpParamsForPayerFamilies(attemptFamily, conflictingFamily);
+
+    expect(params.metadata?.rootOrganizationId).toBe(attemptFamily.payerRootOrganizationId);
+    expect(params.payment_intent_data?.metadata?.rootOrganizationId).toBe(
+      attemptFamily.payerRootOrganizationId
+    );
+    const rows = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, userId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].payload).toEqual(
+      expect.objectContaining({
+        type: 'charge.attempted',
+        userId,
+        orgId: attemptFamily.payerRootOrganizationId,
+        accountCreatedAt: attemptFamily.payerRootCreatedAt,
+        accountUsedMicrodollars: 1_250_000,
+      })
+    );
+  });
+
+  test('treats an explicit null attempt.payerFamily as canonical instead of falling back', async () => {
+    const conflictingFamily = familyFor(otherRootId);
+
+    const { userId, organizationId, params } = await topUpParamsForPayerFamilies(
+      null,
+      conflictingFamily
+    );
+
+    expect(params.metadata?.rootOrganizationId).toBe(organizationId);
+    expect(params.payment_intent_data?.metadata?.rootOrganizationId).toBe(organizationId);
+    const rows = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, userId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].payload).toEqual(
+      expect.objectContaining({
+        type: 'charge.attempted',
+        userId,
+        orgId: organizationId,
+      })
+    );
   });
 });
 

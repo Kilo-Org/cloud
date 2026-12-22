@@ -74,6 +74,9 @@ const CHILD_ENV_ALLOWLIST = [
 ];
 
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
+// A same-origin path prefix: absolute, no scheme, query, fragment or backslash, and no
+// empty/encoded/dot segments that could resolve off-origin when joined onto the proxy URL.
+const SAFE_CASE_INFERENCE_PATH = /^\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]+$/;
 
 // The proxy is dependency-free, so BenchRunnerContainer injects the canonical wire contract
 // values from @kilocode/auto-routing-contracts. Missing or malformed configuration fails
@@ -106,6 +109,15 @@ function parsePositiveIntegerEnv(name) {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+function isSafeCaseInferencePath(value) {
+  if (typeof value !== 'string' || value.length < 2) return false;
+  if (!SAFE_CASE_INFERENCE_PATH.test(value)) return false;
+  return value
+    .slice(1)
+    .split('/')
+    .every(segment => segment !== '.' && segment !== '..');
+}
+
 function parseWireContract() {
   const caseInferencePath = process.env.KILO_BENCHMARK_CASE_INFERENCE_PATH;
   const inferenceApis = parseStringListEnv('KILO_BENCHMARK_INFERENCE_APIS');
@@ -115,10 +127,7 @@ function parseWireContract() {
   const stopReasons = parseStringListEnv('KILO_BENCHMARK_CASE_STOP_REASONS');
   const bodyMaxBytes = parsePositiveIntegerEnv('KILO_BENCHMARK_CASE_BODY_MAX_BYTES');
   if (
-    typeof caseInferencePath !== 'string' ||
-    !caseInferencePath.startsWith('/') ||
-    caseInferencePath.length < 2 ||
-    /[?#]/.test(caseInferencePath) ||
+    !isSafeCaseInferencePath(caseInferencePath) ||
     inferenceApis === null ||
     admissionHeader === null ||
     modelRequestIdHeader === null ||

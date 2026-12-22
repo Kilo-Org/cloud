@@ -2031,6 +2031,37 @@ it('fails closed when the injected wire contract is missing or malformed', async
   await running.done;
 });
 
+it.each([
+  '//evil.test',
+  '/\\evil.test',
+  '/case-inference/../evil.test',
+  '/case-inference/./chat',
+  '/case-inference//chat',
+  '/case-inference?x=1',
+  '/case-inference#x',
+  'case-inference',
+  '/case-inference/%2e%2e',
+])('fails closed on an unsafe case inference path %j', async caseInferencePath => {
+  vi.resetModules();
+  vi.stubEnv('KILO_BENCHMARK_CASE_INFERENCE_PATH', caseInferencePath);
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
 it('marks inferenceAttempted on proxied inference responses and callbacks', async () => {
   const fetch = vi.fn(async (url: unknown, _init: RequestInit) =>
     String(url).startsWith('https://worker.test/case-inference')

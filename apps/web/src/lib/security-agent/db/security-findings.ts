@@ -24,6 +24,7 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import {
+  SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvents,
   securityFindingAuditOwnerKeyPart,
@@ -184,15 +185,15 @@ export async function upsertSecurityFinding(
           ${sql.identifier(security_findings.title.name)} = EXCLUDED.${sql.identifier(security_findings.title.name)},
           ${sql.identifier(security_findings.description.name)} = EXCLUDED.${sql.identifier(security_findings.description.name)},
           ${sql.identifier(security_findings.status.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.status}
+            WHEN ${security_findings.ignored_reason} LIKE ${sql.raw(SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN)} THEN ${security_findings.status}
             ELSE EXCLUDED.${sql.identifier(security_findings.status.name)}
           END,
           ${sql.identifier(security_findings.ignored_reason.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_reason}
+            WHEN ${security_findings.ignored_reason} LIKE ${sql.raw(SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN)} THEN ${security_findings.ignored_reason}
             ELSE EXCLUDED.${sql.identifier(security_findings.ignored_reason.name)}
           END,
           ${sql.identifier(security_findings.ignored_by.name)} = CASE
-            WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_by}
+            WHEN ${security_findings.ignored_reason} LIKE ${sql.raw(SECURITY_FINDING_SUPERSEDED_REASON_SQL_LIKE_PATTERN)} THEN ${security_findings.ignored_by}
             ELSE EXCLUDED.${sql.identifier(security_findings.ignored_by.name)}
           END,
           ${sql.identifier(security_findings.fixed_at.name)} = EXCLUDED.${sql.identifier(security_findings.fixed_at.name)},

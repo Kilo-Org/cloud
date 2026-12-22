@@ -15,6 +15,7 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   securityFindingAuditOwnerKeyPart,
@@ -156,7 +157,7 @@ function analysisStatusUpdatePredicate(findingId: string) {
     eq(security_findings.id, findingId),
     or(
       isNull(security_findings.ignored_reason),
-      not(like(security_findings.ignored_reason, 'superseded:%'))
+      not(like(security_findings.ignored_reason, SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN))
     )
   );
 }

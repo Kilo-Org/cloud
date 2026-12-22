@@ -1,3 +1,5 @@
+import { SESSION_LIVE_TODO_STATUSES } from '@kilocode/session-ingest-contracts';
+
 import { getTodoPresentation } from './tool-todos';
 
 const pending = { content: 'Pending task', status: 'pending', priority: 'medium' };
@@ -73,6 +75,30 @@ describe('getTodoPresentation', () => {
       completed,
       cancelled,
     ]);
+  });
+
+  it('accepts every status from the shared session contract', () => {
+    const todos = SESSION_LIVE_TODO_STATUSES.map(status => ({ content: status, status }));
+    expect(getTodoPresentation(todos).shown).toEqual(todos);
+  });
+
+  it('builds its status schema from the shared contract at load time', async () => {
+    let shown: unknown;
+    await jest.isolateModulesAsync(async () => {
+      try {
+        jest.doMock('@kilocode/session-ingest-contracts', () => ({
+          SESSION_LIVE_TODO_STATUSES: ['pending', 'archived'] as const,
+        }));
+        const isolated = await import('./tool-todos');
+        shown = isolated.getTodoPresentation([
+          { content: 'new', status: 'archived' },
+          { content: 'dropped', status: 'cancelled' },
+        ]).shown;
+      } finally {
+        jest.dontMock('@kilocode/session-ingest-contracts');
+      }
+    });
+    expect(shown).toEqual([{ content: 'new', status: 'archived' }]);
   });
 
   it('skips malformed entries without discarding valid neighboring todos', () => {

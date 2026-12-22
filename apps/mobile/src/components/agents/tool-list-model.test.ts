@@ -1,6 +1,7 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it } from 'vitest';
+import { SESSION_LIVE_TODO_STATUSES } from '@kilocode/session-ingest-contracts';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildResultRowsModel,
@@ -304,6 +305,40 @@ describe('buildTodoListModel — source priority', () => {
 });
 
 describe('buildTodoListModel — status mapping', () => {
+  it('accepts every status from the shared session contract', () => {
+    const part = makeCompletedTodoPart({
+      output: JSON.stringify(
+        SESSION_LIVE_TODO_STATUSES.map((status, index) => ({ content: `task-${index}`, status }))
+      ),
+    });
+    const model = mustBe(buildTodoListModel(part), 'model');
+    expect(model.tasks.map(task => task.status)).toEqual([...SESSION_LIVE_TODO_STATUSES]);
+  });
+
+  it('derives accepted statuses from the shared contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/session-ingest-contracts', () => ({
+      SESSION_LIVE_TODO_STATUSES: ['pending', 'archived'] as const,
+    }));
+    try {
+      const reloaded = await import('./tool-list-model');
+      const part = makeCompletedTodoPart({
+        output: JSON.stringify([
+          { content: 'new', status: 'archived' },
+          { content: 'dropped', status: 'cancelled' },
+        ]),
+      });
+      const model = mustBe(reloaded.buildTodoListModel(part), 'model');
+      expect(model.tasks).toEqual([
+        { content: 'new', status: 'archived' },
+        { content: 'dropped', status: 'pending' },
+      ]);
+    } finally {
+      vi.doUnmock('@kilocode/session-ingest-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('maps each known status exactly and unknown to pending', () => {
     const part = makeCompletedTodoPart({
       output: JSON.stringify([

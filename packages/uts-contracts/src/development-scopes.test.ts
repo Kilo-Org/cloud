@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import {
   developmentScopeEntry,
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
   SESSION_INGEST_DIFF_SCOPE,
   SESSION_INGEST_LIVE_REGISTER_SCOPE,
   SESSION_INGEST_SESSIONS_READ_SCOPE,
   SESSION_INGEST_SESSIONS_SHARE_SCOPE,
   SESSION_INGEST_SESSIONS_WRITE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   utsScopeEntry,
 } from './scopes';
 
@@ -44,6 +47,30 @@ describe('development scope overlay', () => {
 
   it('returns null for a scope no registry lists', () => {
     expect(developmentScopeEntry('example:none')).toBeNull();
+  });
+});
+
+describe('the shared service scope constants', () => {
+  it('pin the wire spellings and serve as their registry keys', () => {
+    expect(EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    expect(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE).toBe('session-sync:grants.exchange');
+    expect(LATENCY_INGEST_TELEMETRY_WRITE_SCOPE).toBe('latency-ingest:telemetry.write');
+
+    expect(utsScopeEntry(EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE)).toMatchObject({
+      audience: 'event-service',
+      allowedClients: ['kilo-web', 'kilo-mobile', 'kilo-cli'],
+      requiresSession: true,
+    });
+    expect(utsScopeEntry(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE)).toMatchObject({
+      audience: 'session-sync',
+      allowedClients: ['kilo-cli', 'kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(utsScopeEntry(LATENCY_INGEST_TELEMETRY_WRITE_SCOPE)).toMatchObject({
+      audience: 'latency-ingest',
+      allowedClients: ['kilo-mobile', 'kilo-cli', 'kilo-extension', 'kilo-web'],
+      requiresSession: true,
+    });
   });
 });
 

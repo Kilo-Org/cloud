@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   BROWSER_SESSION_MINT_SCOPES,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
@@ -512,7 +513,7 @@ export function createKiloWebClient(config: {
     // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
-      target.scope === 'session-sync:grants.exchange';
+      target.scope === SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
     const allowed = developmentOnly
       ? config.environment === 'development'
       : BROWSER_SESSION_MINT_SCOPES.has(target.scope);

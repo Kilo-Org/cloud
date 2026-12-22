@@ -1,7 +1,7 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { developmentScopeEntry } from '@kilocode/uts-contracts';
+import { developmentScopeEntry, SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -86,9 +86,13 @@ export type AuthEnv = CloudAgentUploadEnv &
 const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
   audience: 'session-sync',
   routes: {
-    exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
+    exchange: {
+      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
     organizationExchange: {
-      scope: 'session-sync:grants.exchange',
+      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
       requiresSession: true,
       org: 'required',
     },

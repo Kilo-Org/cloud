@@ -682,6 +682,39 @@ describe('evaluateReleaseDeltaRoutes', () => {
     expect(findings).toHaveLength(1);
   });
 
+  it('merges prior raw routes before comparing ratios regardless of order', () => {
+    const findings = evaluateReleaseDeltaRoutes(
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/12345/members',
+          okCount: 85,
+          failCount: 15,
+          distinctActors: 5,
+        },
+      ],
+      [
+        {
+          method: 'POST',
+          route: '/api/orgs/22222/members',
+          okCount: 90,
+          failCount: 10,
+          distinctActors: 100,
+        },
+        {
+          method: 'POST',
+          route: '/api/orgs/11111/members',
+          okCount: 100,
+          failCount: 0,
+          distinctActors: 100,
+        },
+      ],
+      context
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence).toMatchObject({ okCount: 85, failCount: 15 });
+  });
+
   it('joins prior routes by normalized key, isolates methods, and ignores prior-only routes', () => {
     const findings = evaluateReleaseDeltaRoutes(
       [
@@ -697,6 +730,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]?.mechanism).toContain('POST');
     expect(findings[0]?.mechanism).toContain('/api/orgs/[id]/members');
+    expect(findings[0]?.evidence).toMatchObject({ okCount: 800, failCount: 200 });
   });
 
   it('drops /.well-known/vercel probe routes before evaluation', () => {

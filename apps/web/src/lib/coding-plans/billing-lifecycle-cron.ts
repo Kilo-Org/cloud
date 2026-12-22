@@ -149,6 +149,8 @@ async function cancelDueSubscriptionsChunk(
       .set({
         status: 'revocation_pending',
         ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+        assigned_to_user_id: null,
+        assigned_at: null,
         revocation_requested_at: nowIso,
       })
       .where(inArray(coding_plan_key_inventory.id, inventoryIds));
@@ -295,6 +297,8 @@ async function processCodingPlanCancellationAtPeriodEndInTransaction(
       .set({
         status: 'revocation_pending',
         ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+        assigned_to_user_id: null,
+        assigned_at: null,
         revocation_requested_at: nowIso,
       })
       .where(eq(coding_plan_key_inventory.id, locked.key_inventory_id));
@@ -639,6 +643,8 @@ async function processRenewalChunk(
         .set({
           status: 'revocation_pending',
           ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+          assigned_to_user_id: null,
+          assigned_at: null,
           revocation_requested_at: nowIso,
         })
         .where(inArray(coding_plan_key_inventory.id, inventoryIds));

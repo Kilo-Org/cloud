@@ -900,6 +900,8 @@ describe('coding plans', () => {
 
     expect(second.subscriptionId).not.toBe(first.subscriptionId);
     expect(terminatedCredential.status).toBe('revocation_pending');
+    expect(terminatedCredential.assigned_to_user_id).toBeNull();
+    expect(terminatedCredential.assigned_at).toBeNull();
     const subscriptions = await db
       .select()
       .from(coding_plan_subscriptions)

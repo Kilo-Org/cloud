@@ -11119,26 +11119,87 @@ describe('User', () => {
         })
         .returning();
 
-      await db.insert(coding_plan_subscriptions).values({
-        user_id: user.id,
-        plan_id: 'minimax-token-plan-plus',
-        provider_id: 'minimax',
-        key_inventory_id: inventoryKey.id,
-        installed_byok_key_id: byokKey.id,
-        status: 'active',
-        cost_microdollars: 20_000_000,
-        billing_period_days: 30,
-        current_period_start: new Date().toISOString(),
-        current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-        credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      });
+      const [historicalAssignedKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-historical-assigned',
+          ...sealedInventoryColumns('gdpr-historical-value'),
+          credential_fingerprint: `gdpr-historical-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [historicalAvailableKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-historical-available',
+          ...sealedInventoryColumns('gdpr-available-value'),
+          credential_fingerprint: `gdpr-historical-available-${randomUUID()}`,
+          status: 'available',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      await db.insert(coding_plan_subscriptions).values([
+        {
+          user_id: user.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: inventoryKey.id,
+          installed_byok_key_id: byokKey.id,
+          status: 'active',
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        },
+        {
+          user_id: user.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: historicalAssignedKey.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date(Date.now() - 86_400_000).toISOString(),
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+          current_period_end: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        },
+        {
+          user_id: user.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: historicalAvailableKey.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date(Date.now() - 90 * 86_400_000).toISOString(),
+          current_period_end: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const [subscription] = await db
         .select()
         .from(coding_plan_subscriptions)
-        .where(eq(coding_plan_subscriptions.user_id, user.id));
+        .where(
+          and(
+            eq(coding_plan_subscriptions.user_id, user.id),
+            eq(coding_plan_subscriptions.cancellation_reason, 'account_deleted')
+          )
+        );
       expect(subscription.status).toBe('canceled');
       expect(subscription.cancellation_reason).toBe('account_deleted');
       expect(subscription.canceled_at).not.toBeNull();
@@ -11152,7 +11213,27 @@ describe('User', () => {
       expect(retainedInventory.upstream_plan_id).toBe('minimax-gdpr-plan');
       expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
+      expect(retainedInventory.assigned_at).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
+
+      const [retainedHistoricalAssigned] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, historicalAssignedKey.id));
+      expect(retainedHistoricalAssigned.status).toBe('revocation_pending');
+      expect(retainedHistoricalAssigned.encrypted_api_key_envelope).toBeNull();
+      expect(retainedHistoricalAssigned.assigned_to_user_id).toBeNull();
+      expect(retainedHistoricalAssigned.assigned_at).toBeNull();
+      expect(retainedHistoricalAssigned.revocation_requested_at).not.toBeNull();
+
+      const [retainedHistoricalAvailable] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, historicalAvailableKey.id));
+      expect(retainedHistoricalAvailable.status).toBe('available');
+      expect(retainedHistoricalAvailable.encrypted_api_key_envelope).not.toBeNull();
+      expect(retainedHistoricalAvailable.assigned_to_user_id).toBeNull();
+      expect(retainedHistoricalAvailable.assigned_at).toBeNull();
 
       const byokKeys = await db
         .select()

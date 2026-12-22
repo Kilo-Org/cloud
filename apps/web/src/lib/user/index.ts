@@ -2838,20 +2838,50 @@ export async function anonymizeCloudUserData(
       );
   }
   await tx.execute(sql`
-     UPDATE coding_plan_key_inventory
-     SET status = 'revocation_pending',
-         encrypted_api_key_envelope = NULL,
-         assigned_to_user_id = NULL,
-         revocation_requested_at = now(),
-        last_revocation_error = NULL,
-        updated_at = now()
-    WHERE id IN (
-      SELECT key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE user_id = ${userId}
-        AND status IN ('active', 'past_due')
-        AND key_inventory_id IS NOT NULL
+    WITH linked AS (
+      SELECT inventory.id,
+             EXISTS (
+               SELECT 1
+               FROM coding_plan_subscriptions AS other_live
+               WHERE other_live.key_inventory_id = inventory.id
+                 AND other_live.status IN ('active', 'past_due')
+                 AND other_live.user_id <> ${userId}
+             ) AS owned_by_other_live
+      FROM coding_plan_key_inventory AS inventory
+      WHERE inventory.id IN (
+        SELECT key_inventory_id
+        FROM coding_plan_subscriptions
+        WHERE user_id = ${userId}
+          AND key_inventory_id IS NOT NULL
+      )
+    ),
+    owned AS (
+      SELECT id
+      FROM linked
+      WHERE NOT owned_by_other_live
     )
+    UPDATE coding_plan_key_inventory AS inventory
+    SET status = CASE
+          WHEN inventory.status = 'assigned' THEN 'revocation_pending'
+          ELSE inventory.status
+        END,
+        encrypted_api_key_envelope = CASE
+          WHEN inventory.status = 'assigned' THEN NULL
+          ELSE inventory.encrypted_api_key_envelope
+        END,
+        assigned_to_user_id = NULL,
+        assigned_at = NULL,
+        revocation_requested_at = CASE
+          WHEN inventory.status = 'assigned' THEN now()
+          ELSE inventory.revocation_requested_at
+        END,
+        last_revocation_error = CASE
+          WHEN inventory.status = 'assigned' THEN NULL
+          ELSE inventory.last_revocation_error
+        END,
+        updated_at = now()
+    FROM owned
+    WHERE inventory.id = owned.id
   `);
   await tx
     .update(coding_plan_subscriptions)

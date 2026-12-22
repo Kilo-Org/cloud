@@ -310,17 +310,25 @@ export async function getAssignedCodingPlanUsageContext(input: {
       planId: coding_plan_key_inventory.plan_id,
       providerId: coding_plan_key_inventory.provider_id,
       status: coding_plan_key_inventory.status,
-      assignedToUserId: coding_plan_key_inventory.assigned_to_user_id,
       encryptedApiKeyEnvelope: coding_plan_key_inventory.encrypted_api_key_envelope,
       upstreamUsageId: coding_plan_key_inventory.upstream_usage_id,
     })
     .from(coding_plan_key_inventory)
+    .innerJoin(
+      coding_plan_subscriptions,
+      and(
+        eq(coding_plan_subscriptions.key_inventory_id, coding_plan_key_inventory.id),
+        eq(coding_plan_subscriptions.user_id, input.userId),
+        eq(coding_plan_subscriptions.plan_id, input.planId),
+        eq(coding_plan_subscriptions.provider_id, input.providerId),
+        inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
+      )
+    )
     .where(eq(coding_plan_key_inventory.id, input.inventoryId))
     .limit(1);
   if (
     !assignment ||
     assignment.status !== 'assigned' ||
-    assignment.assignedToUserId !== input.userId ||
     assignment.planId !== input.planId ||
     assignment.providerId !== input.providerId
   ) {
@@ -672,6 +680,8 @@ export async function terminateCodingPlanImmediately(
         .set({
           status: 'revocation_pending',
           ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+          assigned_to_user_id: null,
+          assigned_at: null,
           revocation_requested_at: sql`now()`,
           last_revocation_error: null,
         })
@@ -841,6 +851,8 @@ export async function reassignSubscriptionCredential(
         .set({
           status: 'revocation_pending',
           ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+          assigned_to_user_id: null,
+          assigned_at: null,
           revocation_requested_at: sql`now()`,
           last_revocation_error: null,
         })
@@ -1142,16 +1154,17 @@ export async function queueAvailableInventoryForRevocation(
   // provider's own console and confirm with Revoke/Replace; no separate
   // admin queue is needed for this. Raw SQL bypasses Drizzle's
   // $onUpdateFn, so updated_at is set explicitly here, matching
-  // subscribeToCodingPlan's claim query. assigned_to_user_id and
-  // assigned_at exclude anything already assigned, and the NOT EXISTS check
-  // only counts *live* (non-canceled) subscriptions, since a row recycled
-  // back to "available" via replaceManualCredentialRevocation can still
-  // carry a stale key_inventory_id pointer from its old, now-canceled
-  // subscription. ORDER BY created_at ASC claims the oldest stock first.
+  // subscribeToCodingPlan's claim query. The NOT EXISTS check excludes rows
+  // referenced by a *live* subscription; legacy owner mirrors
+  // (assigned_to_user_id/assigned_at) are not ownership and may be stale on
+  // an available row recycled back via replaceManualCredentialRevocation.
+  // ORDER BY created_at ASC claims the oldest stock first.
   const { rows } = await db.execute<{ id: string; upstream_plan_id: string }>(sql`
     UPDATE coding_plan_key_inventory
     SET status = 'revocation_pending',
         encrypted_api_key_envelope = NULL,
+        assigned_to_user_id = NULL,
+        assigned_at = NULL,
         revocation_requested_at = now(),
         updated_at = now()
     WHERE id IN (
@@ -1159,13 +1172,11 @@ export async function queueAvailableInventoryForRevocation(
       FROM coding_plan_key_inventory
       WHERE plan_id = ${plan.planId}
         AND status = 'available'
-        AND assigned_to_user_id IS NULL
-        AND assigned_at IS NULL
         AND NOT EXISTS (
           SELECT 1
           FROM coding_plan_subscriptions
           WHERE coding_plan_subscriptions.key_inventory_id = coding_plan_key_inventory.id
-            AND coding_plan_subscriptions.status != 'canceled'
+            AND coding_plan_subscriptions.status IN ('active', 'past_due')
         )
       ORDER BY created_at ASC
       LIMIT ${count}

@@ -129,7 +129,7 @@ const codingPlanSubscriptionColumns = {
   createdAt: coding_plan_subscriptions.created_at,
   hasAssignedInventory: sql<boolean>`coalesce(
     ${coding_plan_key_inventory.status} = 'assigned'
-    AND ${coding_plan_key_inventory.assigned_to_user_id} = ${coding_plan_subscriptions.user_id}
+    AND ${coding_plan_subscriptions.status} IN ('active', 'past_due')
     AND ${coding_plan_key_inventory.plan_id} = ${coding_plan_subscriptions.plan_id}
     AND ${coding_plan_key_inventory.provider_id} = ${coding_plan_subscriptions.provider_id},
     false

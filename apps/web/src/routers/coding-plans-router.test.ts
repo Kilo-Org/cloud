@@ -911,7 +911,7 @@ describe('coding plans router', () => {
     if (!subscription.inventoryId) throw new Error('Expected assigned inventory');
     await db
       .update(coding_plan_key_inventory)
-      .set({ assigned_to_user_id: null })
+      .set({ status: 'revocation_pending', encrypted_api_key_envelope: null })
       .where(eq(coding_plan_key_inventory.id, subscription.inventoryId));
 
     await expect(
@@ -929,6 +929,45 @@ describe('coding plans router', () => {
       status: 'active',
       canQueryUsage: false,
     });
+  });
+
+  it('authorizes usage from the live subscription despite a stale owner mirror', async () => {
+    const owner = await insertTestUser({
+      total_microdollars_acquired: COST_MICRODOLLARS,
+      microdollars_used: 0,
+    });
+    const otherUser = await insertTestUser();
+    await uploadKeysToInventory(
+      'byteplus-coding',
+      BYTEPLUS_PLAN_ID,
+      [inventoryEntry(`stale-mirror-${crypto.randomUUID()}`)],
+      ADMIN_USER_ID,
+      {
+        validateCredential: async () => ({ valid: true, upstreamUsageId: 'seat-stale-mirror' }),
+      }
+    );
+    const caller = await createCallerForUser(owner.id);
+    const activation = await caller.codingPlans.subscribe({
+      planId: BYTEPLUS_PLAN_ID,
+      idempotencyKey: 'stale-mirror-usage',
+    });
+    const [subscription] = await db
+      .select({ inventoryId: coding_plan_subscriptions.key_inventory_id })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, activation.subscriptionId));
+    if (!subscription.inventoryId) throw new Error('Expected assigned inventory');
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ assigned_to_user_id: otherUser.id, assigned_at: new Date().toISOString() })
+      .where(eq(coding_plan_key_inventory.id, subscription.inventoryId));
+
+    await expect(
+      caller.codingPlans.getUsage({ subscriptionId: activation.subscriptionId })
+    ).resolves.toMatchObject({ subscription: { id: activation.subscriptionId } });
+    await expect(
+      caller.codingPlans.getSubscriptionDetail({ subscriptionId: activation.subscriptionId })
+    ).resolves.toMatchObject({ canQueryUsage: true });
+    expect(mockedGetBytePlusUsage).toHaveBeenCalledWith('seat-stale-mirror');
   });
 
   it('isolates upstream usage failures from subscription metadata', async () => {

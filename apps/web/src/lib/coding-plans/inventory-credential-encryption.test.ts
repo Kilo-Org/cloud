@@ -51,6 +51,7 @@ const BYTEPLUS_PLAN_ID = 'byteplus-coding-plan-team-lite';
 const BYTEPLUS_PROVIDER_ID = 'byteplus-coding';
 const MINIMAX_PLAN_ID = 'minimax-token-plan-plus';
 const COST_MICRODOLLARS = 20_000_000;
+const FIXTURE_ENVELOPE = 'fixture-envelope';
 
 const kms = useFakeByokKms();
 
@@ -104,6 +105,7 @@ async function insertAssignedSubscription(
     ...previousColumns,
     status: 'assigned',
     assigned_to_user_id: user.id,
+    assigned_at: new Date().toISOString(),
   });
   const [byok] = await db
     .insert(byok_api_keys)
@@ -329,13 +331,28 @@ describe('reading an assigned inventory credential', () => {
     userId: string,
     columns: Pick<typeof coding_plan_key_inventory.$inferInsert, 'encrypted_api_key_envelope'>
   ) {
-    return await insertInventoryRow({
+    const row = await insertInventoryRow({
       plan_id: MINIMAX_PLAN_ID,
       provider_id: 'minimax',
       status: 'assigned',
       assigned_to_user_id: userId,
       ...columns,
     });
+    const periodStart = '2026-06-20T12:00:00.000Z';
+    const periodEnd = '2026-07-20T12:00:00.000Z';
+    await db.insert(coding_plan_subscriptions).values({
+      user_id: userId,
+      plan_id: MINIMAX_PLAN_ID,
+      provider_id: 'minimax',
+      key_inventory_id: row.id,
+      status: 'active',
+      cost_microdollars: COST_MICRODOLLARS,
+      billing_period_days: 30,
+      current_period_start: periodStart,
+      current_period_end: periodEnd,
+      credit_renewal_at: periodEnd,
+    });
+    return row;
   }
 
   function assignmentOf(row: { id: string }, userId: string) {
@@ -358,6 +375,44 @@ describe('reading an assigned inventory credential', () => {
     await expect(getAssignedCodingPlanApiKey(assignmentOf(row, user.id))).resolves.toBe(
       'envelope-secret'
     );
+  });
+
+  it('authorizes a live subscription even when the owner mirror is stale or null', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const row = await insertAssignedMinimaxRow(user.id, sealedInventoryColumns('fixture-envelope'));
+
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ assigned_to_user_id: null, assigned_at: null })
+      .where(eq(coding_plan_key_inventory.id, row.id));
+    await expect(getAssignedCodingPlanUsageContext(assignmentOf(row, user.id))).resolves.toEqual({
+      providerId: 'minimax',
+      apiKey: FIXTURE_ENVELOPE,
+    });
+
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ assigned_to_user_id: otherUser.id, assigned_at: new Date().toISOString() })
+      .where(eq(coding_plan_key_inventory.id, row.id));
+    await expect(getAssignedCodingPlanUsageContext(assignmentOf(row, user.id))).resolves.toEqual({
+      providerId: 'minimax',
+      apiKey: FIXTURE_ENVELOPE,
+    });
+  });
+
+  it('denies a canceled subscription even when the owner mirror matches', async () => {
+    const user = await insertTestUser();
+    const row = await insertAssignedMinimaxRow(user.id, sealedInventoryColumns('fixture-envelope'));
+    await db
+      .update(coding_plan_subscriptions)
+      .set({ status: 'canceled', canceled_at: new Date().toISOString() })
+      .where(eq(coding_plan_subscriptions.key_inventory_id, row.id));
+
+    await expect(getAssignedCodingPlanUsageContext(assignmentOf(row, user.id))).resolves.toBeNull();
+    await expect(getAssignedCodingPlanApiKey(assignmentOf(row, user.id))).resolves.toBeNull();
+    const mirror = await selectInventory(row.id);
+    expect(mirror.assigned_to_user_id).toBe(user.id);
   });
 
   it('returns no credential for a row whose envelope is null', async () => {
@@ -608,8 +663,13 @@ describe('claiming an inventory credential', () => {
     ).toEqual([expect.objectContaining(inventoryContext(pooled.id))]);
     const previousAfter = await selectInventory(previous.id);
     expect(previousAfter.status).toBe('revocation_pending');
+    expect(previousAfter.assigned_to_user_id).toBeNull();
+    expect(previousAfter.assigned_at).toBeNull();
     expectClearedCredential(previousAfter);
-    expect((await selectInventory(pooled.id)).status).toBe('assigned');
+    const pooledAfter = await selectInventory(pooled.id);
+    expect(pooledAfter.status).toBe('assigned');
+    expect(pooledAfter.assigned_to_user_id).toBe(user.id);
+    expect(pooledAfter.assigned_at).not.toBeNull();
   });
 
   it('reassign prepares the pooled credential and creates a data key concurrently', async () => {
@@ -896,5 +956,22 @@ describe('clearing an inventory credential', () => {
     const after = await selectInventory(row.id);
     expect(after.status).toBe('revocation_pending');
     expectClearedCredential(after);
+  });
+
+  it('queueAvailableInventoryForRevocation ignores stale owner mirrors', async () => {
+    const user = await insertTestUser();
+    const row = await insertInventoryRow({
+      status: 'available',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
+      ...sealedInventoryColumns('fixture-mirror'),
+    });
+
+    const result = await queueAvailableInventoryForRevocation(BYTEPLUS_PLAN_ID, 1, ADMIN_USER_ID);
+
+    expect(result.queued.map(queued => queued.id)).toEqual([row.id]);
+    const after = await selectInventory(row.id);
+    expect(after.assigned_to_user_id).toBeNull();
+    expect(after.assigned_at).toBeNull();
   });
 });

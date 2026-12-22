@@ -24,5 +24,4 @@ USER root
 RUN chmod +x /usr/local/bin/kilo-ops-grafana-entrypoint.sh
 USER 472
 
-EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/kilo-ops-grafana-entrypoint.sh"]

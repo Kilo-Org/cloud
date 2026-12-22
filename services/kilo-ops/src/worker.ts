@@ -2,6 +2,12 @@ import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
 import {
+  AE_PROXY_HOST,
+  GRAFANA_AUTH_PROXY_HEADER,
+  GRAFANA_CONTAINER_LISTEN_PORT,
+  buildGrafanaEnv,
+} from './container-config';
+import {
   GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
@@ -22,11 +28,6 @@ export type KiloOpsEnv = {
 
 const DEFAULT_COUNTRY = 'US';
 
-// Hostname the Grafana datasource uses. Requests to this host are caught by
-// the outbound handler and forwarded to the real Cloudflare AE SQL API from
-// the Worker runtime (the container cannot reach api.cloudflare.com itself).
-const AE_PROXY_HOST = 'cf-ae';
-
 export const GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY = 'grafana-container-secret-fingerprint';
 
 type DerivedContainerSecret = {
@@ -35,7 +36,7 @@ type DerivedContainerSecret = {
 };
 
 export class GrafanaContainer extends Container<WorkerEnv> {
-  defaultPort = 3000;
+  defaultPort = GRAFANA_CONTAINER_LISTEN_PORT;
   sleepAfter = '1h';
   private derivedSecret?: { key: string; value: Promise<DerivedContainerSecret> };
   private storedFingerprint?: string | null;
@@ -88,13 +89,7 @@ export class GrafanaContainer extends Container<WorkerEnv> {
     }
 
     if (!running || !startSecretMatches) {
-      this.envVars = {
-        // Datasource URL points at the fake internal host; outbound handler
-        // proxies to the real Cloudflare AE SQL API and injects the token.
-        CF_CLICKHOUSE_URL: `http://${AE_PROXY_HOST}/client/v4/accounts/${this.env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-        CF_ACCOUNT_ID: this.env.CF_ACCOUNT_ID,
-        GF_SECURITY_SECRET_KEY: gfSecretKey.value,
-      };
+      this.envVars = buildGrafanaEnv(this.env.CF_ACCOUNT_ID, gfSecretKey.value);
       if (!startSecretMatches) await this.storeFingerprint(fingerprint);
     }
 
@@ -185,7 +180,7 @@ app.use('/*', async (c, next) => {
 });
 
 export const STRIPPED_REQUEST_HEADERS = new Set([
-  'x-webauth-user',
+  GRAFANA_AUTH_PROXY_HEADER.toLowerCase(),
   GRAFANA_PROXY_SECRET_HEADER.toLowerCase(),
   'authorization',
   'cf-access-jwt-assertion',
@@ -209,7 +204,7 @@ app.all('/*', async c => {
   // can be multi-MB — buffering would risk the 128 MB isolate limit.
   const forwarded = new Request(target, c.req.raw);
   for (const name of STRIPPED_REQUEST_HEADERS) forwarded.headers.delete(name);
-  forwarded.headers.set('X-WEBAUTH-USER', userIdentity);
+  forwarded.headers.set(GRAFANA_AUTH_PROXY_HEADER, userIdentity);
   const response = await container.fetch(forwarded);
 
   if (response.status === 101) return response;

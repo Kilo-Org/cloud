@@ -163,6 +163,31 @@ describe('createCallbackQueueConsumer', () => {
     expect(failed.retry).not.toHaveBeenCalled();
   });
 
+  it('retries exhausted deliveries for dead-lettering without acking or disturbing siblings', async () => {
+    const exhausted = makeMessage('exhausted');
+    const sibling = makeMessage('sibling');
+    exhausted.attempts = 5;
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/exhausted')) {
+        return Promise.resolve({
+          type: 'failed',
+          error: 'Callback delivery failed after 5 attempts: HTTP 503',
+          deadLetter: true,
+        } satisfies DeliveryResult);
+      }
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await expect(consumer(makeBatch([exhausted, sibling]))).resolves.toBeUndefined();
+
+    expect(exhausted.ack).not.toHaveBeenCalled();
+    expect(exhausted.retry).toHaveBeenCalledTimes(1);
+    expect(sibling.ack).toHaveBeenCalledTimes(1);
+    expect(sibling.retry).not.toHaveBeenCalled();
+  });
+
   it('isolates unexpected errors so sibling messages still complete', async () => {
     const first = makeMessage('first');
     const throwing = makeMessage('throwing');

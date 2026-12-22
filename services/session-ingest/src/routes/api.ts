@@ -1273,6 +1273,7 @@ api.delete('/session/:sessionId', async c => {
             cloud_agent_worktree_id: deletionTarget.cloud_agent_worktree_id,
             parent_session_id: deletionTarget.parent_session_id,
           },
+          organizationId: deletionTarget.organization_id,
         });
       }
       if (deletionSessionScopeId) {

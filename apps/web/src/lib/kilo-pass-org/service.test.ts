@@ -1427,6 +1427,28 @@ describe('Kilo Pass organization agreement service', () => {
       .from(kilo_pass_org_processing_runs)
       .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
     expect(pendingRun?.state).toBe('pending');
+    const activeLease = new Date(Date.now() + 60_000).toISOString();
+    await db
+      .update(kilo_pass_org_processing_runs)
+      .set({ lease_expires_at: activeLease })
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
+    await expect(
+      organizationKiloPassService.retryRun({
+        organizationId: parent.id,
+        runId: blockedRun.id,
+        actorUserId: owner.id,
+      })
+    ).rejects.toThrow('processing run is not recoverable');
+    const [leasedRun] = await db
+      .select()
+      .from(kilo_pass_org_processing_runs)
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
+    expect(leasedRun?.state).toBe('pending');
+    expect(new Date(leasedRun?.lease_expires_at ?? 0).toISOString()).toBe(activeLease);
+    await db
+      .update(kilo_pass_org_processing_runs)
+      .set({ lease_expires_at: null })
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
 
     await expect(
       organizationKiloPassService.retryRun({
@@ -1457,6 +1479,18 @@ describe('Kilo Pass organization agreement service', () => {
           )
         )
     ).resolves.toHaveLength(1);
+    await expect(
+      organizationKiloPassService.retryRun({
+        organizationId: parent.id,
+        runId: blockedRun.id,
+        actorUserId: owner.id,
+      })
+    ).rejects.toThrow('processing run is not recoverable');
+    const [stillSucceeded] = await db
+      .select()
+      .from(kilo_pass_org_processing_runs)
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
+    expect(stillSucceeded?.state).toBe('succeeded');
   });
 
   it('reconciles a snapshotless blocked allocation window at its original boundary', async () => {

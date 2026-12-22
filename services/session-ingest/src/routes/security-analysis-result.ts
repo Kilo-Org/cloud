@@ -10,10 +10,7 @@ import {
   sessionIdSchema,
   storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ } from '@kilocode/sts-contracts';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
@@ -22,21 +19,26 @@ import { z } from 'zod';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
+import {
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+  sessionIngestRoute,
+} from '../internal-service-config';
 
-const route = {
+const route = sessionIngestRoute({
   label: 'security_analysis_result_read',
   scope: STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
   workloads: ['security-auto-analysis'],
-  legacyHeader: 'X-Internal-Secret',
-};
+});
 
 const receiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.audience,
   routes: [route],
   resourcePath: '/internal/security-analysis',
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 
 const requestSchema = z.strictObject({

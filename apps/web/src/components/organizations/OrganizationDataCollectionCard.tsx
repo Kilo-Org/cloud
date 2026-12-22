@@ -27,24 +27,26 @@ export type DataCollection = NonNullable<OrganizationSettings['data_collection']
 
 // The default sends no preference upstream, so today it routes like `allow`. Requests can still
 // deny data collection themselves under either.
+// “No training” is the badge on the Providers tab. A provider without it may train on prompts or
+// have an unknown policy.
 const DATA_COLLECTION_OPTIONS = [
   {
     key: 'default',
     value: null,
     label: 'Kilo default',
-    description: 'Currently allows providers that may train on prompts',
+    description: 'Currently not limited to “No training” providers',
   },
   {
     key: 'allow',
     value: 'allow',
     label: 'Allow data collection',
-    description: 'Allows providers that may train on prompts',
+    description: 'Not limited to “No training” providers',
   },
   {
     key: 'deny',
     value: 'deny',
     label: 'Deny data collection',
-    description: 'Avoids providers that may train on prompts, except with your own provider keys',
+    description: 'Only “No training” providers, except with your own provider keys',
   },
 ] as const satisfies readonly {
   key: string;

@@ -57,6 +57,7 @@ export type ManagementProofFailure =
   | 'invalid-ticket'
   | 'in-progress'
   | 'too-many-attempts'
+  | 'rate-limited'
   | 'sso-required'
   | 'session-ended'
   | 'admission-required'
@@ -198,7 +199,10 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
     headers
   );
   if (!result.ok) {
-    if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
+    if (result.errorCode === 'RATE_LIMITED' || result.errorCode === 'SIGNUP-RATE-LIMITED') {
+      return { status: 'error', failure: 'rate-limited' };
+    }
+    if (result.errorCode === 'TOO_MANY_ATTEMPTS') {
       return { status: 'error', failure: 'too-many-attempts' };
     }
     // A send failure has three answers the panel acts on: the domain needs the

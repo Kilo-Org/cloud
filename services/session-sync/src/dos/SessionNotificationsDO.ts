@@ -11,12 +11,14 @@ import {
   verifyTicket,
   type LiveTicket,
 } from '../live/ticket';
-import { sessionNotificationSchema } from '../notifications/protocol';
+import { NOTIFICATION_SOCKET_CONTRACT, sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
 const attachmentSchema = z.object({
   ticket: ticketSchema.refine(
-    ticket => ticket.aud === 'session-notifications' && ticket.role === 'viewer'
+    ticket =>
+      ticket.aud === NOTIFICATION_SOCKET_CONTRACT.audience &&
+      ticket.role === NOTIFICATION_SOCKET_CONTRACT.role
   ),
   rateAt: z.number(),
   rateCount: z.number().int(),
@@ -69,9 +71,19 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx, 'upgrade')
+      ? await verifyTicket(
+          token,
+          this.env,
+          NOTIFICATION_SOCKET_CONTRACT.audience,
+          this.ctx,
+          'upgrade'
+        )
       : undefined;
-    if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
+    if (
+      !ticket ||
+      ticket.role !== NOTIFICATION_SOCKET_CONTRACT.role ||
+      !this.matches(ticket.userID)
+    ) {
       return new Response('Invalid notification ticket', { status: 401 });
     }
     const connections = this.connections();

@@ -3187,6 +3187,95 @@ export const microdollar_usage = pgTable(
   ]
 );
 
+// Shadow ledger. See packages/db/AGENTS.md before changing either usage schema. Logical
+// references only; group fixed-width columns by alignment on this high-volume append path.
+// UTC months and per-leaf vacuum settings live in the migration and usage-partitions.ts.
+export const microdollar_usage_v2 = pgTable(
+  'microdollar_usage_v2',
+  {
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    cost: bigint({ mode: 'number' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    market_cost: bigint({ mode: 'number' }),
+    non_inference_cost: bigint({ mode: 'number' }),
+    session_numeric_id: bigint({ mode: 'number' }),
+    parent_session_numeric_id: bigint({ mode: 'number' }),
+    machine_numeric_id: bigint({ mode: 'number' }),
+    id: uuid().notNull(),
+    // Both null for anonymous usage or a missing account. Organization bots have only an org.
+    organization_id: uuid(),
+    user_numeric_id: integer(),
+    provider_id: integer(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    inference_provider_id: integer(),
+    project_id: integer(),
+    http_user_agent_id: integer(),
+    http_ip_id: integer(),
+    vercel_ip_city_id: integer(),
+    vercel_ip_country_id: integer(),
+    ja4_digest_id: integer(),
+    finish_reason_id: integer(),
+    latency: real(),
+    generation_time: real(),
+    editor_name_id: integer(),
+    api_kind_id: integer(),
+    feature_id: integer(),
+    mode_id: integer(),
+    auto_model_id: integer(),
+    reasoning_setting_id: integer(),
+    inference_region_id: integer(),
+    system_prompt_kind_id: integer(),
+    fresh_pick_model_id: integer(),
+    fresh_pick_variant_id: integer(),
+    picked_model_id: integer(),
+    picked_variant_id: integer(),
+    routing_table_version_id: integer(),
+    status_code: smallint(),
+    fresh_pick_mode: smallint(),
+    routing_mode_setting: smallint(),
+    routing_mode_source: smallint(),
+    routing_mode_override: smallint(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    routing_outcome: smallint(),
+    classification_source: smallint(),
+    switch_reason: smallint(),
+    has_error: boolean().default(false).notNull(),
+    is_byok: boolean(),
+    is_user_byok: boolean(),
+    streamed: boolean(),
+    cancelled: boolean(),
+    has_tools: boolean(),
+    is_free: boolean(),
+    model_switched: boolean(),
+    requires_tools: boolean(),
+    client_request_id: text(),
+  },
+  table => [
+    primaryKey({ columns: [table.id, table.created_at] }),
+    // Build on empty partitions ahead of backfill: time-window rollups, user and org
+    // request logs, and session-scoped code-review costs will need these at cutover.
+    index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
+    index('IDX_microdollar_usage_v2_user_created_at')
+      .on(table.user_numeric_id, table.created_at)
+      .where(isNotNull(table.user_numeric_id)),
+    index('IDX_microdollar_usage_v2_org_created_at')
+      .on(table.organization_id, table.created_at)
+      .where(isNotNull(table.organization_id)),
+    index('IDX_microdollar_usage_v2_session')
+      .on(table.session_numeric_id)
+      .where(isNotNull(table.session_numeric_id)),
+  ]
+);
+
 const hourlyUsageColumns = () => ({
   hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
   input_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3748,6 +3837,17 @@ export const usage_session = pgTable(
     session_id: text().notNull(),
   },
   table => [uniqueIndex('UQ_usage_session').on(table.session_id)]
+);
+
+// Machine ids are client-supplied and can rotate independently of account growth. Keep the
+// same headroom as sessions so a wider key never requires rewriting the usage partitions.
+export const usage_machine = pgTable(
+  'usage_machine',
+  {
+    machine_numeric_id: bigserial({ mode: 'number' }).notNull().primaryKey(),
+    machine_id: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_machine').on(table.machine_id)]
 );
 
 // Routing identities stay distinct from request tiers and rollup dictionaries.

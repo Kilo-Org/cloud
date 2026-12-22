@@ -1,4 +1,3 @@
-import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { OrganizationsPageHeader } from '@/components/organizations/OrganizationsPageHeader';
 import { PageLayout } from '@/components/PageLayout';
@@ -6,35 +5,37 @@ import { PageLayout } from '@/components/PageLayout';
 export default function OrganizationsLoading() {
   return (
     <PageLayout title="Organizations">
-      <div className="flex min-w-0 flex-col gap-6" aria-busy="true">
+      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6" aria-busy="true">
         <span role="status" className="sr-only">
           Loading organizations…
         </span>
 
         <OrganizationsPageHeader action={<Skeleton className="h-11 w-full sm:w-40" />} />
 
-        <div className="grid min-w-0 grid-cols-1 gap-4">
+        <div
+          className="bg-surface-raised border-border divide-y divide-border rounded-xl border"
+          aria-hidden="true"
+        >
           {Array.from({ length: 3 }, (_, index) => (
-            <Card key={index} className="w-full min-w-0">
-              <CardContent className="p-4 sm:p-6">
-                <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-4">
-                    <Skeleton className="size-12 shrink-0 rounded-lg" />
-                    <div className="flex min-w-0 flex-1 flex-col gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Skeleton className="h-5 w-40 max-w-full" />
-                        <Skeleton className="h-5 w-16 shrink-0 rounded-full" />
-                      </div>
-                      <div className="flex min-w-0 flex-wrap items-center gap-3">
-                        <Skeleton className="h-4 w-24 max-w-full" />
-                        <Skeleton className="h-4 w-20 max-w-full" />
-                      </div>
-                    </div>
+            <div
+              key={index}
+              className="flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-4"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+                <Skeleton className="size-10 shrink-0 rounded-lg" />
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Skeleton className="h-5 w-40 max-w-full" />
+                    <Skeleton className="h-5 w-16 shrink-0 rounded-full" />
                   </div>
-                  <Skeleton className="h-4 w-24 shrink-0 self-start sm:self-center" />
+                  <div className="flex min-w-0 flex-wrap items-center gap-3">
+                    <Skeleton className="h-4 w-24 max-w-full" />
+                    <Skeleton className="h-4 w-20 max-w-full" />
+                  </div>
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+              <Skeleton className="h-11 w-32 shrink-0 self-start rounded-md sm:self-center" />
+            </div>
           ))}
         </div>
       </div>

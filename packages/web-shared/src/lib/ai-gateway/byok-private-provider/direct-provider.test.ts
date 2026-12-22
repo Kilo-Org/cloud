@@ -404,6 +404,17 @@ describe('createByokPrivateProviderDirectProvider', () => {
     }
   );
 
+  it('merges extra_body as written before the selected reasoning transform runs', async () => {
+    const privateProvider = definition({ extra_body: { reasoning_effort: 'none' } });
+    const request = chatRequest();
+    Object.assign(request.body, { reasoning: { effort: 'high', exclude: true } });
+
+    const { body } = await transform(privateProvider, request);
+
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
+  });
+
   it('maps the effort mistral-thinking defaults to through the reasoning effort map', async () => {
     const privateProvider = mistralDefinition({
       reasoning_effort_map: { high: 'medium' },

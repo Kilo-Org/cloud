@@ -8,6 +8,7 @@ import {
   KILO_CLI_CLIENT_ID,
   ORG_PENDING_INTERACTIONS_PROCEDURE,
   isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
   isMcpPostQuery,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
@@ -175,6 +176,16 @@ export function kiloApiUtsProcedurePolicy(
     if (next !== undefined) {
       const alternate = procedureMeta(path)?.utsAlternate;
       if (alternate !== undefined && alternate === presentedScope) next = alternate;
+    }
+    if (isMcpDelegatedReadPath(path)) {
+      if (
+        info?.type === 'query' &&
+        (next === undefined || presentedScope === KILO_API_MCP_READ_SCOPE)
+      ) {
+        next = KILO_API_MCP_READ_SCOPE;
+      } else if (info?.type !== 'query' && presentedScope === KILO_API_MCP_READ_SCOPE) {
+        next = undefined;
+      }
     }
     if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
     if (next === undefined) {

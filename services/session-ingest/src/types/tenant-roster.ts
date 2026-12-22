@@ -1,5 +1,6 @@
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+import { sessionGrantSchema } from './session-grant';
 
 export const rosterSelectionSchema = z.strictObject({
   organizationId: z.uuid().nullable(),
@@ -16,14 +17,11 @@ export const interruptTargetSchema = rosterSelectionSchema.extend({
 });
 export type InterruptTarget = z.infer<typeof interruptTargetSchema>;
 
-export const rosterGrantSchema = z.strictObject({
-  sub: z.string().min(1),
-  sid: z.uuid(),
-  issuedAt: z.number().int().positive(),
-  expiresAt: z.number().int().positive(),
-  kid: z.string().min(1).optional(),
-  organizationId: z.uuid().nullable(),
-});
+export const rosterGrantSchema = sessionGrantSchema
+  .extend({
+    organizationId: z.uuid().nullable(),
+  })
+  .strict();
 
 export const interruptTicketSchema = z.strictObject({
   secret: z.uuid(),

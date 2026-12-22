@@ -60,7 +60,7 @@ import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizat
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
-import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
+import { CLI_RELAY_GRANT_HEADER, serializeCliRelayGrantWire } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { readLiveRoster } from '../services/live-roster';
@@ -2751,7 +2751,9 @@ api.get('/user/cli', async c => {
   if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
   const headers = new Headers({ Upgrade: 'websocket' });
   const grant = c.get('cliRelayGrant');
-  if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
+  if (grant) {
+    headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(serializeCliRelayGrantWire(grant)));
+  }
   return stub.fetch(new Request(url, { headers }));
 });
 

@@ -56,6 +56,17 @@ export async function fetchVercelProviderLogos(): Promise<ReadonlyMap<string, st
   }
 }
 
+export function vercelProviderIcon(
+  slug: string,
+  logoUrl?: string
+): NonNullable<NormalizedProvider['icon']> {
+  return {
+    url: logoUrl ?? providerInitialsUrl(slug),
+    className: 'rounded-sm',
+    ...(logoUrl && slug === 'quiverai' && { treatment: 'mono' }),
+  };
+}
+
 /** Carry forward only a trusted logo for the same slug, never a stale provider or policy. */
 export function retainPreviousVercelLogos(
   providers: NormalizedProvider[],
@@ -65,7 +76,7 @@ export function retainPreviousVercelLogos(
   for (const provider of providers) {
     const url = previousUrls.get(provider.slug);
     if (url && isVercelLogoUrl(url) && provider.icon?.url === providerInitialsUrl(provider.slug)) {
-      provider.icon.url = url;
+      provider.icon = vercelProviderIcon(provider.slug, url);
     }
   }
 }

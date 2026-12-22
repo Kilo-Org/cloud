@@ -122,7 +122,8 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   }
 
   if (data.proof === 'email') {
-    // ponytail: remove legacy 'sign_in_code' fallback once mobile >= 1.0.18 is
+    // ponytail: remove legacy 'sign_in_code' fallback once a new store-released
+    // mobile version strictly above pre-fix 1.0.18 builds (e.g. >= 1.0.19) is
     // enforced by app_min_versions and passkey_management_legacy_sign_in_code_fallback
     // drains to 0; contract to strictly ['passkey_management'].
     const emailCodePurpose =

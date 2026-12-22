@@ -13,7 +13,15 @@ import { z } from 'zod';
 
 import type { Env } from '../env';
 import { checkCliRelayGrant } from '../middleware/kilo-jwt-auth';
-import { CLI_RELAY_GRANT_HEADER, cliRelayGrantSchema, type CliRelayGrant } from './cli-relay-grant';
+import { sessionGrantSchema, type SessionGrant } from '../types/session-grant';
+import {
+  CLI_RELAY_GRANT_HEADER,
+  cliRelayGrantSchema,
+  cliRelayGrantWireSchema,
+  parseCliRelayGrantHeader,
+  serializeCliRelayGrantWire,
+  type CliRelayGrant,
+} from './cli-relay-grant';
 import { getSessionIngestDO } from './SessionIngestDO';
 import { hoistedAttentionChanges, hoistedChildAttention } from './child-attention';
 import { isNeedsInputStatus } from './session-ingest-attention';
@@ -161,16 +169,8 @@ const attachmentHeartbeatSessionSchema = z
       .optional(),
   })
   .passthrough();
-const attachmentLiveGrantSchema = z
-  .object({
-    sub: z.string(),
-    sid: z.string(),
-    issuedAt: z.number(),
-    expiresAt: z.number(),
-    kid: z.string().optional(),
-  })
-  .passthrough();
-const attachmentCliRelayGrantSchema = cliRelayGrantSchema.passthrough();
+const attachmentLiveGrantSchema = sessionGrantSchema.passthrough();
+const attachmentCliRelayGrantSchema = cliRelayGrantWireSchema.passthrough();
 const deserializedAttachmentSchema = z.discriminatedUnion('role', [
   z
     .object({
@@ -215,7 +215,7 @@ type ConnectionCapabilities = {
 };
 
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
-type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number; kid?: string };
+type LiveGrant = SessionGrant;
 
 type WSAttachment =
   | {
@@ -292,7 +292,24 @@ function readDeserializedAttachment(ws: WebSocket): DeserializedAttachment {
       reason: `invalid_attachment:${path}:${issue?.code ?? 'unknown'}`,
     };
   }
-  return { status: 'valid', attachment: parsed.data };
+  const attachment = parsed.data;
+  if (attachment.role === 'cli' && attachment.grant) {
+    const grant = cliRelayGrantSchema.safeParse({
+      ...attachment.grant,
+      expiresAt: Math.floor(attachment.grant.expiresAt / 1000),
+    });
+    if (!grant.success) {
+      return { status: 'corrupt', reason: 'invalid_attachment:grant' };
+    }
+    return { status: 'valid', attachment: { ...attachment, grant: grant.data } };
+  }
+  return { status: 'valid', attachment };
+}
+
+/** Serialize a CLI attachment grant back into its millisecond wire shape. */
+function toWireAttachment(attachment: WSAttachment): WSAttachment {
+  if (attachment.role !== 'cli' || !attachment.grant) return attachment;
+  return { ...attachment, grant: serializeCliRelayGrantWire(attachment.grant) };
 }
 
 /**
@@ -997,7 +1014,14 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     if (role === 'cli') {
       const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
-      const grant = rawGrant === null ? undefined : cliRelayGrantSchema.parse(JSON.parse(rawGrant));
+      let grant: CliRelayGrant | undefined;
+      if (rawGrant !== null) {
+        try {
+          grant = parseCliRelayGrantHeader(rawGrant);
+        } catch {
+          return new Response('Unauthorized', { status: 401 });
+        }
+      }
       if (
         grant &&
         this.ctx.getWebSockets('cli').some(ws => {
@@ -1028,7 +1052,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         ...(grant ? { grant } : {}),
       };
       this.acceptSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
-      server.serializeAttachment(attachment);
+      server.serializeAttachment(toWireAttachment(attachment));
       // The replacement takes the connection id before the closing socket's
       // close event runs, so that event can see it was replaced.
       this.registerLiveCliSocket(server, connectionId, grant);
@@ -1059,7 +1083,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const sessionExpiresAt = url.searchParams.get('sessionExpiresAt');
       const sessionConfirmedAt = url.searchParams.get('sessionConfirmedAt');
       const sessionKid = url.searchParams.get('sessionKid');
-      const grant =
+      const candidateGrant =
         sessionSub !== null &&
         sessionSid !== null &&
         sessionIssuedAt !== null &&
@@ -1077,6 +1101,11 @@ export class UserConnectionDO extends DurableObject<Env> {
               ...(sessionKid !== null && { kid: sessionKid }),
             }
           : undefined;
+      const parsedGrant =
+        candidateGrant === undefined
+          ? undefined
+          : attachmentLiveGrantSchema.safeParse(candidateGrant);
+      const grant = parsedGrant?.success ? parsedGrant.data : undefined;
       const grantCheckBy = grant
         ? Number(sessionConfirmedAt) + UserConnectionDO.WEB_GRANT_CHECK_MS
         : undefined;
@@ -3615,10 +3644,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       const attachment = this.readAttachment(socket);
       if (!attachment) continue;
       if (attachment.role === 'cli') {
-        socket.serializeAttachment({
-          ...attachment,
-          sessions: attachment.sessions.filter(session => session.id !== sessionId),
-        });
+        socket.serializeAttachment(
+          toWireAttachment({
+            ...attachment,
+            sessions: attachment.sessions.filter(session => session.id !== sessionId),
+          })
+        );
         this.sendToCli(socket, { type: 'unsubscribe', sessionId });
       } else {
         socket.serializeAttachment({
@@ -4018,7 +4049,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   // Helpers
   private isLiveGrantSocket(ws: WebSocket, grant: CliRelayGrant): boolean {
     if (ws.readyState !== WebSocket.OPEN) return false;
-    if (Date.now() < grant.expiresAt) return true;
+    if (Date.now() < grant.expiresAt * 1000) return true;
     this.closeSocket(ws, 4001, 'renew relay token');
     return false;
   }
@@ -4302,7 +4333,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const keepMarker = (marker ?? 0) > 0 && (fitted.droppedSessions > 0 || !complete);
     const value: CliAttachment = keepMarker ? { ...rest, sessionsTrimmed: marker } : rest;
     try {
-      ws.serializeAttachment(value);
+      ws.serializeAttachment(toWireAttachment(value));
       return;
     } catch (error) {
       if (!isAttachmentCapacityError(error)) {
@@ -4319,11 +4350,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     // alone is small next to the frame limit, so this nearly always fits.
     const { sessions: _sessions, ...metadata } = value;
     try {
-      ws.serializeAttachment({
-        ...metadata,
-        sessions: [],
-        sessionsTrimmed: attachment.sessions.length,
-      });
+      ws.serializeAttachment(
+        toWireAttachment({
+          ...metadata,
+          sessions: [],
+          sessionsTrimmed: attachment.sessions.length,
+        })
+      );
       console.error(
         'CLI socket attachment exceeded the frame after trimming; dropped every session',
         {
@@ -5434,7 +5467,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli') continue;
       if (attachment.grant && this.isLiveGrantSocket(ws, attachment.grant)) {
-        const expiresAt = attachment.grant.expiresAt;
+        const expiresAt = attachment.grant.expiresAt * 1000;
         if (nextAlarmAt === undefined || expiresAt < nextAlarmAt) nextAlarmAt = expiresAt;
       }
     }

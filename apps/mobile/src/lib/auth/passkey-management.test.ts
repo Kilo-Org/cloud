@@ -151,6 +151,26 @@ describe('management proof refusals', () => {
     expect(postAuthMock).toHaveBeenCalledTimes(1);
   });
 
+  it('maps send RATE_LIMITED, UNAUTHORIZED, and device-unsupported refusals to distinct failures', async () => {
+    postAuthMock.mockResolvedValueOnce(refusal('RATE_LIMITED', 429));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'rate-limited',
+    });
+
+    postAuthMock.mockResolvedValueOnce(refusal('UNAUTHORIZED', 401));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'session-ended',
+    });
+
+    postAuthMock.mockResolvedValueOnce(refusal('PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED', 403));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'device-unsupported',
+    });
+  });
+
   it('keeps a failed unknown-key recovery retryable rather than terminal', async () => {
     postAuthMock.mockResolvedValue(refusal(ADMISSION_RECOVERY_FAILED, 403));
 

@@ -127,19 +127,25 @@ beforeEach(() => {
 });
 
 describe('OrganizationsList', () => {
-  it('renders only organization cards with responsive, wrapping layout and accessible targets', () => {
+  it('renders a single divided list with compact rows and accessible workspace actions', () => {
     const html = renderToStaticMarkup(
       createElement(OrganizationsList, { orgs: [ownerOrg, longNamedOrg] })
     );
 
-    expect(html).toContain('grid min-w-0 grid-cols-1 gap-4');
+    expect(html).toContain('<ul');
+    expect(html).toContain('divide-y divide-border');
+    expect(html).toContain('bg-surface-raised');
+    expect(html).toContain('border-border');
+    expect(html).toContain('rounded-xl border');
+    expect(html.match(/<li /g)).toHaveLength(2);
     expect(html).toContain('min-w-0 flex-1');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'
+      'flex min-w-0 flex-col gap-3 rounded-xl p-4 transition-colors duration-150'
     );
+    expect(html).toContain('sm:flex-row sm:items-center sm:justify-between sm:gap-4');
     expect(html).toContain('flex-wrap');
     expect(html).toContain('break-words');
-    expect(html).toContain('shrink-0');
+    expect(html).toContain('size-10 shrink-0');
     expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
     expect(html).toContain('focus-visible:ring-ring');
@@ -156,8 +162,12 @@ describe('OrganizationsList', () => {
     expect(html).toContain('href="/organizations/org-1"');
     expect(html).toContain('Acme Corporation');
     expect(html).toContain('Owner');
+    expect(html).toContain('Billing Manager');
     expect(html).toContain('8 members');
-    expect(html).toContain('View details');
+    expect(html).toContain('15 members');
+    expect(html).toContain('Manage workspace');
+    expect(html).toContain('Open workspace');
+    expect(html).not.toContain('View details');
 
     expect(html).not.toContain('Create new organization');
     expect(html).not.toContain('Get started');
@@ -167,14 +177,15 @@ describe('OrganizationsList', () => {
 });
 
 describe('OrganizationCard', () => {
-  it('keeps identity content shrinkable, uses h2, and preserves the action label', () => {
+  it('keeps identity content shrinkable, uses h2, and renders a single non-nested action link', () => {
     const html = renderToStaticMarkup(createElement(OrganizationCard, { org: longNamedOrg }));
 
     expect(html).toContain('flex min-w-0 flex-1 items-start gap-3');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'
+      'flex min-w-0 flex-col gap-3 rounded-xl p-4 transition-colors duration-150'
     );
-    expect(html).toContain('inline-flex min-h-11 shrink-0 items-center self-start');
+    expect(html).toContain('sm:flex-row sm:items-center sm:justify-between sm:gap-4');
+    expect(html).toContain('inline-flex min-h-11 shrink-0 items-center gap-1 self-start');
     expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
     expect(html).toContain('min-h-11');
@@ -182,14 +193,67 @@ describe('OrganizationCard', () => {
     expect(html).not.toContain('<h3');
     expect(html).not.toContain('truncate');
     expect(html).not.toContain('space-x-4');
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).not.toContain('<button');
+    expect(html).toContain('Open workspace');
+  });
+
+  it('distinguishes all four roles with semantic badges, decorative icons, and action copy', () => {
+    const renderRole = (role: string) =>
+      renderToStaticMarkup(createElement(OrganizationCard, { org: { ...ownerOrg, role } }));
+
+    const ownerHtml = renderRole('owner');
+    const adminHtml = renderRole('admin');
+    const billingHtml = renderRole('billing_manager');
+    const memberHtml = renderRole('member');
+
+    expect(ownerHtml).toContain('Owner');
+    expect(ownerHtml).toContain('lucide-crown');
+    expect(ownerHtml).toContain('bg-status-warning-surface');
+    expect(ownerHtml).toContain('text-status-warning');
+    expect(ownerHtml).not.toContain('text-yellow-600');
+    expect(ownerHtml).toContain('Manage workspace');
+
+    expect(adminHtml).toContain('Admin');
+    expect(adminHtml).toContain('lucide-shield-check');
+    expect(adminHtml).toContain('bg-secondary');
+    expect(adminHtml).toContain('Manage workspace');
+
+    expect(billingHtml).toContain('Billing Manager');
+    expect(billingHtml).toContain('lucide-wallet');
+    expect(billingHtml).toContain('border-border bg-secondary');
+    expect(billingHtml).toContain('Open workspace');
+
+    expect(memberHtml).toContain('Member');
+    expect(memberHtml).toContain('lucide-user');
+    expect(memberHtml).toContain('Open workspace');
+
+    for (const html of [ownerHtml, adminHtml, billingHtml, memberHtml]) {
+      expect(html).toContain('aria-hidden="true"');
+    }
+    expect(new Set([ownerHtml, adminHtml, billingHtml, memberHtml]).size).toBe(4);
   });
 });
 
 describe('NoOrganizationsState', () => {
-  it('renders a single raised card with recessed feature tiles and no duplicate CTA', () => {
+  it('renders a legible example list with all four roles above feature tiles and no duplicate CTA', () => {
     const html = renderToStaticMarkup(createElement(NoOrganizationsState));
 
     expect(html).toContain('not part of any organizations yet');
+    expect(html).toContain('Example preview');
+    expect(html).toContain('When you join an organization');
+    expect(html).toContain('<ul');
+    expect(html).toContain('divide-y divide-border');
+    expect(html).toContain('bg-surface-overlay');
+    expect(html).toContain('tabular-nums');
+    expect(html).toContain('Owner');
+    expect(html).toContain('Admin');
+    expect(html).toContain('Billing Manager');
+    expect(html).toContain('Member');
+    expect(html).toContain('Manage workspace');
+    expect(html).toContain('Open workspace');
+    expect(html.match(/<li /g)).toHaveLength(4);
+    expect(html).not.toContain('blur(');
     expect(html).toContain('Scale with Kilo Code teams');
     expect(html).toContain('Organization controls');
     expect(html).toContain('Usage insights');
@@ -207,11 +271,14 @@ describe('NoOrganizationsState', () => {
     expect(html).not.toContain('Contact our support team');
     expect(html).not.toContain('from-green-50');
     expect(html).not.toContain('hover:border-primary/20');
+    expect(html.indexOf('Example preview')).toBeLessThan(
+      html.indexOf('Scale with Kilo Code teams')
+    );
   });
 });
 
 describe('OrganizationsLoading', () => {
-  it('announces the loading state and mirrors the header and card layout', () => {
+  it('announces the loading state and mirrors the constrained header and list layout', () => {
     const html = renderToStaticMarkup(createElement(OrganizationsLoading));
 
     expect(html).toContain('aria-busy="true"');
@@ -221,10 +288,14 @@ describe('OrganizationsLoading', () => {
     expect(html).toContain('<h1');
     expect(html).toContain('Organizations');
     expect(html).toContain('Manage and access your organizations');
-    expect(html).toContain('grid min-w-0 grid-cols-1 gap-4');
+    expect(html).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
+    expect(html).toContain('bg-surface-raised');
+    expect(html).toContain('divide-y divide-border');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'
+      'flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4'
     );
+    expect(html.match(/size-10 shrink-0 rounded-lg/g)).toHaveLength(3);
+    expect(html.match(/h-11 w-32/g)).toHaveLength(3);
   });
 });
 
@@ -240,6 +311,7 @@ describe('OrganizationsErrorState', () => {
     expect(html).toContain('Try again');
     expect(html).toContain('min-h-11');
     expect(html).toContain('text-status-destructive');
+    expect(html).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
     expect(html).not.toContain('Contact support');
     expect(html).not.toContain('text-red-600');
   });
@@ -268,7 +340,9 @@ describe('OrganizationsPage', () => {
     expect(markup).toContain('type-title');
     expect(markup).toContain('Organizations');
     expect(markup).toContain('Manage and access your organizations');
+    expect(markup).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
     expect(markup).toContain('href="/organizations/org-1"');
+    expect(markup).toContain('Manage workspace');
     expect(markup).toContain('Create organization');
     expect(markup).toContain('href="/organizations/new"');
     expect(markup).toContain('bg-primary');
@@ -289,6 +363,7 @@ describe('OrganizationsPage', () => {
     expect(markup).toContain('<h1');
     expect(markup).toContain('Organizations');
     expect(markup).toContain('Manage and access your organizations');
+    expect(markup).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
     expect(markup).toContain('Scale with Kilo Code teams');
     expect(markup).toContain('Create organization');
     expect(markup).toContain('href="/organizations/new"');

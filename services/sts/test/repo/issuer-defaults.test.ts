@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
@@ -168,6 +169,15 @@ describe('checked-in issuer and development-port defaults', () => {
       'utf8'
     );
     expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
+  });
+
+  it('pins the event-service resource origin in the Worker env manifest', () => {
+    const workers = parseYaml(readFileSync(join(repoRoot, 'config/env/workers.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(workers.vars.STS_RESOURCE_ORIGIN_EVENT_SERVICE?.production).toBe(
+      EVENT_SERVICE_PRODUCTION_ORIGIN
+    );
   });
 
   it('points the local stack paths at the development catalog entries', () => {

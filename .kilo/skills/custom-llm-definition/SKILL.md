@@ -129,6 +129,13 @@ they become 502 errors.
 - **`remove_from_body`** takes dotted paths where `*` matches every array element or object value,
   for example `messages.*.content.*.cache_control`. **`extra_body`** is shallowly merged after it.
   Neither can express a per-request choice such as a reasoning toggle.
+- **Paid server features:** Free custom LLMs strip client-supplied paid plugins, server tools
+  (including Gemini built-ins), and `web_search_options` before applying the definition's
+  `extra_body`. Non-free models forward these fields by default. The upstream can bill the
+  configured account for enabled features, and token counts alone do not itemize tool charges.
+  To block plugins and web search options on a non-free model, for example, use
+  `"remove_from_body": ["plugins", "web_search_options"]`. Removing `tools` also removes client
+  function declarations; if disabling all tools, remove `tool_choice` or `toolConfig` as applicable.
 - **`extra_headers`** are set after the auth header, so they can override it.
 - **OpenRouter's `provider` routing object reaches the upstream.** Clients send it, an
   organization's data collection policy adds to it, and for public models organization provider
@@ -166,6 +173,18 @@ On Chat Completions requests with `reasoning-content` or `reasoning`, the gatewa
 `reasoning_effort`. A `reasoning` object without an effort, such as `{ "enabled": false }`, is
 dropped, not translated, so only an effort of `none` (in `reasoning` or `reasoning_effort`) or an
 upstream-native field that passes through can turn reasoning off for these upstreams.
+
+For incoming Chat Completions, `reasoning.effort` wins over `reasoning_effort`. The gateway
+resolves that conflict before applying the definition. `extra_body` replaces top-level fields;
+setting one spelling does not clear the other. The selected transform then determines which
+effort reaches the upstream:
+
+- `reasoning-content`, `reasoning`, and `gemini-thought` prefer `reasoning_effort`. To set a
+  nested effort without a client alias taking priority, use
+  `{"remove_from_body":["reasoning_effort"],"extra_body":{"reasoning":{"effort":"medium"}}}`.
+- `mistral-thinking` prefers `reasoning.effort`. To force a flat `none` even when the client
+  requests a nested effort, use
+  `{"remove_from_body":["reasoning.effort"],"extra_body":{"reasoning_effort":"none"}}`.
 
 ### Reasoning options
 

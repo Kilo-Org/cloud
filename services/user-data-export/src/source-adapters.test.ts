@@ -211,6 +211,14 @@ describe('warehouse scoping guard', () => {
     expect(query).toContain('LIMIT');
   });
 
+  it.each(Object.entries(sourceQueryDefinitions))(
+    '%s declares the table its query reads',
+    (_name, definition) => {
+      expect(definition.query).toMatch(new RegExp(`FROM ${definition.table}\\b`));
+      expect(definition.columns.length).toBeGreaterThan(0);
+    }
+  );
+
   // A cursor column selected through a cast under its own name shadows the column it
   // came from: a bare name in ORDER BY resolves to the output column first, so the page
   // is ordered by the cast while the cursor in the WHERE clause — which cannot see output
@@ -335,16 +343,38 @@ describe('warehouse availability probe', () => {
     expect(requirementFor('organization', 'app_builder_projects')).not.toContain('kilo_user_id');
   });
 
-  // The exception: this source's cursor reads the opposite scope column as its second
-  // key, so it genuinely needs both whichever subject is asking.
-  it('requires both scope columns for the source whose cursor spans them', () => {
+  // Sources whose cursor reads the opposite scope column declare it in their query
+  // definition metadata, so the probe requires both whichever subject is asking.
+  it.each([
+    ['system_prompt_prefix', ['system_prompt_prefix_id', 'system_prompt_prefix']],
+    ['external_usage_daily', ['geoip_country_code']],
+    ['microdollar_usage_hourly', ['project_id', 'vercel_ip_country_id', 'vercel_ip_country']],
+    ['usage_daily', ['country_code']],
+  ] as const)('requires both scope columns and every query column for %s', (table, columns) => {
     const { adapters } = harness();
     for (const subject of ['user', 'organization'] as const) {
-      const columns =
-        warehouseRequirements(adapters, subject).find(item => item.table === 'system_prompt_prefix')
+      const required =
+        warehouseRequirements(adapters, subject).find(item => item.table === table)
           ?.requiredColumns ?? [];
-      expect(columns).toContain('kilo_user_id');
-      expect(columns).toContain('organization_id');
+      expect(required).toEqual(
+        expect.arrayContaining(['kilo_user_id', 'organization_id', ...columns])
+      );
+    }
+  });
+
+  it('derives every probe column from its source query definitions', () => {
+    const { adapters } = harness();
+    for (const subject of ['user', 'organization'] as const) {
+      const requirements = new Map(
+        warehouseRequirements(adapters, subject).map(
+          item => [item.table, item.requiredColumns] as const
+        )
+      );
+      for (const definition of Object.values(sourceQueryDefinitions)) {
+        const required = requirements.get(definition.table);
+        if (!required) continue;
+        expect(required).toEqual(expect.arrayContaining([...definition.columns]));
+      }
     }
   });
 

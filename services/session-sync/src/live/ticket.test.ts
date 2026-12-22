@@ -12,6 +12,7 @@ import { app } from '../app';
 import * as auth from '../auth';
 import { authorize, verifyGrant } from '../auth';
 import type { Env } from '../env';
+import { NOTIFICATION_SOCKET_CONTRACT } from '../notifications/protocol';
 import type { Principal } from '../protocol';
 import { testEnv } from '../../test/helpers';
 import { stsBinding } from '../../test/sts-fixture';
@@ -22,6 +23,7 @@ import {
   mintTicket,
   redeemLiveTicket,
   sameTicket,
+  ticketSchema,
   verifyLiveTicket,
   verifyTicket,
   type LiveRole,
@@ -97,6 +99,23 @@ afterEach(() => {
 });
 
 describe('live tickets', () => {
+  it('binds notification tickets to the shared notification socket contract', () => {
+    const now = nowSeconds();
+    const claims = {
+      version: 1,
+      aud: NOTIFICATION_SOCKET_CONTRACT.audience,
+      env: 'development',
+      tenant: principal.tenant,
+      userID: USER,
+      iat: now,
+      exp: now + 120,
+    };
+    expect(
+      ticketSchema.safeParse({ ...claims, role: NOTIFICATION_SOCKET_CONTRACT.role }).success
+    ).toBe(true);
+    expect(ticketSchema.safeParse({ ...claims, role: 'controller' }).success).toBe(false);
+  });
+
   it.each([0, 5, 6])('allows at most five seconds of ticket issue-time skew: %s', async skew => {
     const now = nowSeconds();
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);

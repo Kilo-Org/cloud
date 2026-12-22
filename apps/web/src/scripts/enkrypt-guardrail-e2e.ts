@@ -1,9 +1,8 @@
 /**
  * Runs the Enkrypt input guardrail against the real Enkrypt API with coding-agent requests, and
  * writes every Enkrypt request payload and scan report to an output directory. Each step runs like
- * the gateway does, except that it pins concurrency to one call at a time so its step expectations
- * stay deterministic: the blocking detectors are scanned, then the log-only detectors, under one
- * shared deadline, and their verdicts are cached afterwards.
+ * the gateway does: the blocking detectors are scanned, then the log-only detectors, one call at a
+ * time under one shared deadline, and their verdicts are cached afterwards.
  *
  *   cd apps/web && pnpm exec tsx --env-file=../../.env.local --tsconfig tsconfig.scripts.json \
  *     src/scripts/enkrypt-guardrail-e2e.ts <output-dir> [step-name-regex]
@@ -1207,8 +1206,6 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
         signal,
         maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
         store: step.store,
-        // The step expectations below count serial early-stop scans, so keep this script serial.
-        concurrency: 1,
         requestLog: { guardrail: 'input', capture: entry => logs.push(entry) },
       }
     );
@@ -1281,9 +1278,7 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
     }
   }
   if (calls.maxInFlight > 1) {
-    failures.push(
-      `max in flight ${calls.maxInFlight}, expected one call at a time (concurrency 1)`
-    );
+    failures.push(`max in flight ${calls.maxInFlight}, expected one call at a time`);
   }
   failures.push(...(step.check?.(results, requestLogs) ?? []));
 

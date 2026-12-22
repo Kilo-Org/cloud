@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { reuseDeciderCaseResults } from './db';
 import { BenchmarkModelCatalogSchema } from './platform-models';
+import { profileFailureResetAssignments } from './profile-failure';
 import { ProfileRefreshConflictError, refreshCurrentProfiles } from './profile-refresh';
 
 const measuredAt = '2026-01-01T00:00:00.000Z';
@@ -456,11 +457,12 @@ describe('targeted benchmark refresh', () => {
     const olderInvalidation = '2025-12-31T00:00:00.000Z';
     sqlite
       .prepare(
-        `UPDATE benchmark_profiles SET status = 'unavailable', failure_class = 'provider_unavailable',
-          failure_attempts = 6, first_failed_at = ?, completed_at = ?, invalidated_at = ?
+        `UPDATE benchmark_profiles SET status = 'unavailable', failure_reason = 'stale',
+          failure_class = 'provider_unavailable', failure_attempts = 6, model_failure_attempts = 4,
+          first_failed_at = ?, retry_after = ?, completed_at = ?, invalidated_at = ?
          WHERE model = 'vendor/selected'`
       )
-      .run(measuredAt, measuredAt, olderInvalidation);
+      .run(measuredAt, measuredAt, measuredAt, olderInvalidation);
     const result = await refreshCurrentProfiles(
       db,
       { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
@@ -471,14 +473,19 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite
         .prepare(
-          `SELECT status, failure_attempts, first_failed_at, requested_at, invalidated_at
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, requested_at, invalidated_at
            FROM benchmark_profiles WHERE model = 'vendor/selected'`
         )
         .get()
     ).toEqual({
       status: 'pending',
+      failure_reason: null,
+      failure_class: null,
       failure_attempts: 0,
+      model_failure_attempts: 0,
       first_failed_at: null,
+      retry_after: null,
       requested_at: refreshedAt,
       invalidated_at: olderInvalidation,
     });
@@ -553,6 +560,47 @@ describe('targeted benchmark refresh', () => {
     ]);
   });
 
+  it('derives reset columns from the canonical reset assignments', async () => {
+    seedProfile('vendor/selected');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_reason = 'stale', failure_class = 'unknown',
+          failure_attempts = 4, model_failure_attempts = 2, first_failed_at = ?, retry_after = ?
+         WHERE model = 'vendor/selected'`
+      )
+      .run(measuredAt, measuredAt);
+    const canonical = profileFailureResetAssignments as unknown as Record<string, unknown>;
+    const saved = canonical.failure_reason;
+    delete canonical.failure_reason;
+    try {
+      await refreshCurrentProfiles(
+        db,
+        { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
+        catalog,
+        refreshedAt
+      );
+    } finally {
+      canonical.failure_reason = saved;
+    }
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after
+           FROM benchmark_profiles WHERE model = 'vendor/selected'`
+        )
+        .get()
+    ).toEqual({
+      status: 'pending',
+      failure_reason: 'stale',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: null,
+      retry_after: null,
+    });
+  });
+
   it('leaves another router and another engine alone when re-admitting', async () => {
     seedProfile('vendor/selected');
     sqlite
@@ -581,6 +629,54 @@ describe('targeted benchmark refresh', () => {
       { router: 'efficient', engine_identity: current.engineIdentity, status: 'pending' },
       { router: 'frontier', engine_identity: current.engineIdentity, status: 'unavailable' },
     ]);
+  });
+
+  it('overwrites stale failure state when a catalog refusal marks a ready profile unavailable', async () => {
+    seedProfile('vendor/removed');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_reason = 'stale', failure_class = 'unknown',
+          failure_attempts = 4, model_failure_attempts = 2, first_failed_at = ?, retry_after = ?,
+          completed_at = ?
+         WHERE model = 'vendor/removed'`
+      )
+      .run(measuredAt, measuredAt, measuredAt);
+    const result = await refreshCurrentProfiles(
+      db,
+      {
+        ...current,
+        mode: 'refresh',
+        entries: [{ model: 'vendor/removed', variant: null }],
+      },
+      catalog,
+      refreshedAt
+    );
+    expect(result.refusals).toEqual([
+      {
+        entry: { model: 'vendor/removed', variant: null },
+        failureClass: 'catalog_absent',
+        reason: 'Model or variant is unavailable in the executable benchmark catalog.',
+      },
+    ]);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, completed_at, updated_at
+           FROM benchmark_profiles WHERE model = 'vendor/removed'`
+        )
+        .get()
+    ).toEqual({
+      status: 'unavailable',
+      failure_reason: 'Model or variant is unavailable in the executable benchmark catalog.',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      model_failure_attempts: 0,
+      first_failed_at: refreshedAt,
+      retry_after: null,
+      completed_at: refreshedAt,
+      updated_at: refreshedAt,
+    });
   });
 
   it('repair_unavailable preserves invalidation so the repaired pair keeps its past results', async () => {

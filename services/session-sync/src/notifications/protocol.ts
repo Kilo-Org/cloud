@@ -8,6 +8,12 @@ import {
   tenantSchema,
 } from '../protocol';
 
+/** The single audience/role contract for notification tickets and sockets. */
+export const NOTIFICATION_SOCKET_CONTRACT = {
+  audience: 'session-notifications',
+  role: 'viewer',
+} as const;
+
 export const sessionNotificationSchema = z.strictObject({
   version: z.literal(1),
   type: z.enum(['session.created', 'session.updated', 'session.status.updated', 'session.deleted']),

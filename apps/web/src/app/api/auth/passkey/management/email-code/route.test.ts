@@ -142,4 +142,30 @@ describe('POST /api/auth/passkey/management/email-code', () => {
       .where(eq(magic_link_tokens.email, user.google_user_email.toLowerCase()));
     expect(rows).toHaveLength(0);
   });
+
+  it('returns 403 SSO_ERROR with ssoOrganizationId when domain requires SSO', async () => {
+    mockCheckDomainSignInEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-sso-1',
+    } as never);
+
+    const response = await POST(createRequest({ admission }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'SSO_ERROR',
+      ssoOrganizationId: 'org-sso-1',
+    });
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 ADMISSION_REQUIRED when device admission is refused', async () => {
+    mockVerifyAdmissionAsync.mockResolvedValue({ ok: false, reason: 'invalid_proof' } as never);
+
+    const response = await POST(createRequest({ admission }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'ADMISSION_REQUIRED' });
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
 });

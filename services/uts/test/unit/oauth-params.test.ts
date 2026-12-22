@@ -290,6 +290,25 @@ describe('request parameters', () => {
     expect(audienceOfResource(origin, 'development')).toBeNull();
   });
 
+  it('derive the event-service production origin from the shared STS contract', async () => {
+    const mockedOrigin = 'https://events.rehearsal.kiloapps.io';
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof import('@kilocode/sts-contracts')>();
+      return { ...actual, EVENT_SERVICE_PRODUCTION_ORIGIN: mockedOrigin };
+    });
+    try {
+      const contracts = await import('../../../../packages/uts-contracts/src/oauth');
+      expect(contracts.UTS_RESOURCE_ORIGINS.production[mockedOrigin]).toBe('event-service');
+      expect(contracts.audienceOfResource(mockedOrigin, 'production')).toBe('event-service');
+      expect(
+        contracts.UTS_RESOURCE_ORIGINS.production['https://events.kiloapps.io']
+      ).toBeUndefined();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],

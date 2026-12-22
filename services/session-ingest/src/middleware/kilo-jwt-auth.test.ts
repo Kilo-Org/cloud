@@ -559,7 +559,7 @@ describe('kiloJwtAuthMiddleware', () => {
       user_id: 'usr_123',
       cliRelayGrant: {
         kid: decodeProtectedHeader(liveConnect).kid,
-        expiresAt: relayExpirySeconds * 1000,
+        expiresAt: relayExpirySeconds,
       },
     });
     const fixtureConnection = await fixture.mint({

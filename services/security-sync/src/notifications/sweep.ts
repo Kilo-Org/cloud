@@ -28,6 +28,8 @@ import {
   type WebInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 import {
+  SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX,
+  SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX,
   isOrganizationNotificationOwner,
   resolveNotificationRecipientUserIdsForOwners,
   securityNotificationOwnerKey,
@@ -671,7 +673,9 @@ async function materializeSlaNotifications(
 }
 
 async function selectPendingDue(db: WorkerDb): Promise<NotificationFindingRow[]> {
-  const ownerPartition = sql`COALESCE('org:' || ${security_findings.owned_by_organization_id}::text, 'user:' || ${security_findings.owned_by_user_id})`;
+  const organizationOwnerPrefix = sql.raw(`'${SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX}'`);
+  const userOwnerPrefix = sql.raw(`'${SECURITY_NOTIFICATION_USER_OWNER_KEY_PREFIX}'`);
+  const ownerPartition = sql`COALESCE(${organizationOwnerPrefix} || ${security_findings.owned_by_organization_id}::text, ${userOwnerPrefix} || ${security_findings.owned_by_user_id})`;
   const kindPriority = sql`CASE ${security_finding_notifications.kind}
     WHEN 'sla_breach' THEN 0
     WHEN 'sla_warning' THEN 1

@@ -1,4 +1,5 @@
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { microdollarUsageV2Insert } from '@kilocode/db/microdollar-usage-v2';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
@@ -469,27 +470,25 @@ export async function populateSalesDemoUsage(
     row =>
       sql`(${row.id}::uuid, ${row.kilo_user_id}, ${row.organization_id}::uuid, ${row.cost}::bigint, ${row.input_tokens}::bigint, ${row.output_tokens}::bigint, ${row.cache_write_tokens}::bigint, ${row.cache_hit_tokens}::bigint, ${row.created_at}::timestamptz, ${row.provider}, ${row.model}, ${row.requested_model}, ${row.has_error}::boolean, ${row.inference_provider}, ${row.project_id})`
   );
-  for (let i = 0; i < rawValues.length; i += INSERT_CHUNK_SIZE) {
-    await txn.execute(sql`
-      INSERT INTO ${microdollar_usage} (
-        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
-        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
-        inference_provider, project_id
-      )
-      VALUES ${sql.join(rawValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
-    `);
-  }
-
   const metadataValues = plan.metadataRows.map(
     row =>
       sql`(${row.id}::uuid, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
   );
-  for (let i = 0; i < metadataValues.length; i += INSERT_CHUNK_SIZE) {
+  for (let i = 0; i < rawValues.length; i += INSERT_CHUNK_SIZE) {
     await txn.execute(sql`
-      INSERT INTO ${microdollar_usage_metadata} (
-        id, feature_id, mode_id
-      )
-      VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+      WITH microdollar_usage_ins AS (
+        INSERT INTO ${microdollar_usage} (
+          id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+          cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+          inference_provider, project_id
+        )
+        VALUES ${sql.join(rawValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+        RETURNING *
+      ), metadata_ins AS (
+        INSERT INTO ${microdollar_usage_metadata} (id, feature_id, mode_id)
+        VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+        RETURNING *
+      ), ${microdollarUsageV2Insert}
     `);
   }
 

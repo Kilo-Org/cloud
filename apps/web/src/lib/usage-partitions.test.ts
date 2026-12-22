@@ -5,6 +5,7 @@ import {
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
   provisionManualRequestLabelPartitions,
+  provisionMicrodollarUsagePartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -285,6 +286,101 @@ describe('Enkrypt usage partitions', () => {
       ).rejects.toBe(rollback);
     }
   );
+});
+
+describe('microdollar usage partitions', () => {
+  const now = new Date('2026-12-31T23:30:00-01:00');
+  const names = [
+    'microdollar_usage_v2_2027_01',
+    'microdollar_usage_v2_2027_02',
+    'microdollar_usage_v2_2027_03',
+  ];
+  function createPartitionDb() {
+    const mockExecute = () =>
+      jest
+        .fn<Promise<{ rows: Array<{ attached: boolean }> }>, [SQL]>()
+        .mockResolvedValue({ rows: [{ attached: false }] });
+    const execute = mockExecute();
+    const tx = { execute: mockExecute() };
+    const transaction = jest.fn(async (run: (db: typeof tx) => Promise<void>) => run(tx));
+    return { execute, transaction, tx };
+  }
+
+  test('attaches new UTC months with the bootstrap vacuum settings and parent indexes', async () => {
+    const rollback = new Error('rollback future partitions');
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        const future = new Date('2098-12-31T23:30:00-01:00');
+        const expected = [
+          'microdollar_usage_v2_2099_01',
+          'microdollar_usage_v2_2099_02',
+          'microdollar_usage_v2_2099_03',
+        ];
+        const result = await provisionMicrodollarUsagePartitions(tx, future);
+        expect(result).toEqual({ created: expected, errors: [] });
+        const { rows } = await tx.execute(sql`
+        SELECT child.relname, child.reloptions = bootstrap.reloptions AS tuned,
+          (SELECT count(*)::int FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indexrelid
+           WHERE i.indrelid = child.oid AND i.indisvalid) AS attached_indexes
+        FROM pg_inherits p JOIN pg_class child ON child.oid = p.inhrelid
+        CROSS JOIN pg_class bootstrap
+        WHERE p.inhparent = 'public.microdollar_usage_v2'::regclass
+          AND bootstrap.oid = 'public.microdollar_usage_v2_2025_04'::regclass
+          AND child.relname = ANY(${sql.param(expected)}::text[])
+        ORDER BY child.relname
+      `);
+        expect(rows).toEqual(
+          expected.map(relname => ({ relname, tuned: true, attached_indexes: 5 }))
+        );
+        const probe = await tx.execute(sql`
+        INSERT INTO microdollar_usage_v2 (id, created_at, cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+        VALUES (gen_random_uuid(), '2099-01-01 00:00:00+00', 0, 0, 0, 0, 0)
+        RETURNING tableoid::regclass::text AS leaf
+      `);
+        expect(probe.rows).toEqual([{ leaf: expected[0] }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('skips locking the parent when leaves are already attached', async () => {
+    const fakeDb = createPartitionDb();
+    fakeDb.execute.mockResolvedValue({ rows: [{ attached: true }] });
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names,
+      errors: [],
+    });
+    expect(fakeDb.transaction).not.toHaveBeenCalled();
+  });
+
+  test('skips creation when another run attached the leaf before the parent lock', async () => {
+    const fakeDb = createPartitionDb();
+    fakeDb.execute
+      .mockResolvedValueOnce({ rows: [{ attached: false }] })
+      .mockResolvedValue({ rows: [{ attached: true }] });
+    fakeDb.tx.execute.mockResolvedValue({ rows: [{ attached: true }] });
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names,
+      errors: [],
+    });
+    expect(fakeDb.transaction).toHaveBeenCalledTimes(1);
+    expect(fakeDb.tx.execute).toHaveBeenCalledTimes(3);
+  });
+
+  test('reports a failed transaction and continues provisioning later months', async () => {
+    const fakeDb = createPartitionDb();
+    const error = new Error('lock timeout');
+    fakeDb.transaction.mockRejectedValueOnce(error);
+
+    await expect(provisionMicrodollarUsagePartitions(fakeDb as never, now)).resolves.toEqual({
+      created: names.slice(1),
+      errors: [{ name: names[0], error }],
+    });
+    expect(fakeDb.transaction).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('hourly usage partitions', () => {

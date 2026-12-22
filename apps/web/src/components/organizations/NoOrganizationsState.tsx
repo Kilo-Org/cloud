@@ -1,37 +1,61 @@
+import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Building2, Users, PiggyBank } from 'lucide-react';
 import { OrganizationsList } from './OrganizationsList';
 import type { OrganizationCardOrg } from '@/components/organizations/OrganizationCard';
 
-export function NoOrganizationsState() {
-  // Create fake organizations for preview
-  const fakeOrganizations: OrganizationCardOrg[] = [
-    {
-      organizationId: 'fake-org-1',
-      organizationName: 'Acme Corporation',
-      role: 'owner',
-      memberCount: 8,
-      created_at: new Date(2025, 10, 10).toISOString(),
-      balance: 12750000, // $127.50 in microdollars
-      seatCount: {
-        used: 6,
-        total: 10,
-      },
+const EXAMPLE_ORGANIZATIONS: OrganizationCardOrg[] = [
+  {
+    organizationId: 'example-org-owner',
+    organizationName: 'Acme Corporation',
+    role: 'owner',
+    memberCount: 8,
+    created_at: new Date(2025, 10, 10).toISOString(),
+    balance: 12750000,
+    seatCount: {
+      used: 6,
+      total: 10,
     },
-    {
-      organizationId: 'fake-org-2',
-      organizationName: 'Tech Innovators Inc',
-      role: 'member',
-      memberCount: 15,
-      created_at: new Date(2025, 9, 10).toISOString(),
-      balance: 0, // Members don't see balance
-      seatCount: {
-        used: 12,
-        total: 20,
-      },
+  },
+  {
+    organizationId: 'example-org-admin',
+    organizationName: 'Tech Innovators Inc',
+    role: 'admin',
+    memberCount: 15,
+    created_at: new Date(2025, 9, 10).toISOString(),
+    balance: 0,
+    seatCount: {
+      used: 12,
+      total: 20,
     },
-  ];
+  },
+  {
+    organizationId: 'example-org-billing-manager',
+    organizationName: 'Design Systems Guild',
+    role: 'billing_manager',
+    memberCount: 6,
+    created_at: new Date(2025, 8, 10).toISOString(),
+    balance: 0,
+    seatCount: {
+      used: 4,
+      total: 10,
+    },
+  },
+  {
+    organizationId: 'example-org-member',
+    organizationName: 'Open Source Collective',
+    role: 'member',
+    memberCount: 24,
+    created_at: new Date(2025, 7, 10).toISOString(),
+    balance: 0,
+    seatCount: {
+      used: 24,
+      total: 30,
+    },
+  },
+];
 
+export function NoOrganizationsState() {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="text-center">
@@ -43,7 +67,21 @@ export function NoOrganizationsState() {
         </p>
       </div>
 
-      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
+      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <p className="text-muted-foreground text-sm">
+              When you join an organization, you&apos;ll see them listed like this:
+            </p>
+            <Badge variant="outline" className="text-muted-foreground">
+              Example preview
+            </Badge>
+          </div>
+          <div className="pointer-events-none relative select-none" aria-hidden="true" inert>
+            <OrganizationsList orgs={EXAMPLE_ORGANIZATIONS} />
+          </div>
+        </div>
+
         <Card className="bg-surface-raised w-full min-w-0">
           <CardContent className="p-6 text-center sm:p-8">
             <h3 className="type-heading text-foreground mb-6">Scale with Kilo Code teams</h3>
@@ -79,20 +117,6 @@ export function NoOrganizationsState() {
             </div>
           </CardContent>
         </Card>
-
-        <div className="flex flex-col gap-3">
-          <p className="text-muted-foreground px-1 text-sm">
-            When you join an organization, you&apos;ll see them listed like this:
-          </p>
-          <div
-            className="pointer-events-none relative select-none"
-            style={{ filter: 'blur(1px)' }}
-            aria-hidden="true"
-            inert
-          >
-            <OrganizationsList orgs={fakeOrganizations} />
-          </div>
-        </div>
       </div>
     </div>
   );

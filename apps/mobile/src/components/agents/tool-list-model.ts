@@ -19,6 +19,10 @@
 // per-render computations, so the tool-card bodies call them without a hook.
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  SESSION_LIVE_TODO_STATUSES,
+  type SessionLiveTodoStatus,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 /** Rows kept per result output. Longer outputs flag `truncated`. */
@@ -116,7 +120,7 @@ export function buildResultRowsModel(output: string, kind: ResultRowsKind): Resu
 
 export type TodoTask = {
   content: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
+  status: SessionLiveTodoStatus;
 };
 
 export type TodoListModel = {
@@ -124,12 +128,10 @@ export type TodoListModel = {
   truncated: boolean;
 };
 
-const todoStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'cancelled']);
 const todoItemSchema = z.object({ content: z.string(), status: z.unknown().optional() });
 
 function mapTodoStatus(status: unknown): TodoTask['status'] {
-  const result = todoStatusSchema.safeParse(status);
-  return result.success ? result.data : 'pending';
+  return SESSION_LIVE_TODO_STATUSES.find(candidate => candidate === status) ?? 'pending';
 }
 
 /**

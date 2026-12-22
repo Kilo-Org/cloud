@@ -75,8 +75,10 @@ export default async function OrganizationsPage() {
 
   return (
     <PageLayout title="Organizations">
-      <OrganizationsPageHeader action={<NewOrganizationButton />} />
-      {!hasAnyOrganizations ? <NoOrganizationsState /> : <OrganizationsList orgs={orgs} />}
+      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6">
+        <OrganizationsPageHeader action={<NewOrganizationButton />} />
+        {!hasAnyOrganizations ? <NoOrganizationsState /> : <OrganizationsList orgs={orgs} />}
+      </div>
     </PageLayout>
   );
 }

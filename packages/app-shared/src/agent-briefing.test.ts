@@ -4,7 +4,9 @@ import {
   BRIEFING_MAX_TITLE_BYTES,
   briefingContextPreferencesSchema,
   briefingEstimateSchema,
+  briefingFactsHaveActivity,
   briefingHasActivity,
+  briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
   redactBriefingExcerpt,
@@ -220,6 +222,27 @@ describe('scheduled briefing contracts', () => {
     const title = redactBriefingTitle('é'.repeat(200));
     expect(title).toBe('é'.repeat(80));
     expect(utf8ByteLength(title ?? '')).toBe(BRIEFING_MAX_TITLE_BYTES);
+  });
+
+  it('derives active briefing facts from the canonical scorecard schema', () => {
+    expect(briefingHasActivity({ sessions: 1, pullRequests: 0, blockers: 0 })).toBe(true);
+    expect(briefingHasActivity({ sessions: 0, pullRequests: 0, blockers: 0 })).toBe(false);
+    expect(
+      briefingScorecardSchema.safeParse({ sessions: 1, pullRequests: 0, blockers: 0 }).success
+    ).toBe(true);
+    expect(briefingFactsHaveActivity({ scorecard: { sessions: 1 } })).toBe(true);
+    for (const facts of [
+      {},
+      { scorecard: {} },
+      { scorecard: { sessions: 0 } },
+      { scorecard: { sessions: -1 } },
+      { scorecard: { sessions: 1.5 } },
+      { scorecard: { sessions: '1' } },
+      { scorecard: null },
+      null,
+    ]) {
+      expect(briefingFactsHaveActivity(facts)).toBe(false);
+    }
   });
 });
 

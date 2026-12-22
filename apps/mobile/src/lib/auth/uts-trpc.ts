@@ -1,5 +1,6 @@
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, type Operation, splitLink, type TRPCLink } from '@trpc/client';
+import { ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
@@ -48,7 +49,7 @@ async function requestHeaders(
  */
 /** The organization pending read is admitted as a plain GET, never a POST. */
 const MOBILE_UTS_GET_PROCEDURES: ReadonlySet<string> = new Set([
-  'organizations.cloudAgentNext.getPendingInteractions',
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
 ]);
 
 function scopedLink(

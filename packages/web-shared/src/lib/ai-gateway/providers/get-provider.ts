@@ -122,10 +122,7 @@ import {
   hasRecentPartnerUpstreamError,
   rememberPartnerUpstreamError,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/partner-upstream-error-cache';
-import {
-  removePaidServerFeatures,
-  requestsPaidServerFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
+import { requestsPaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import {
   getLocalFakeLlmProvider,
   getLocalFakeTranscriptionProvider,
@@ -498,27 +495,12 @@ async function resolveCustomLlmProvider(
     await resolveCustomLlmAuth(credentials)
   );
   return servedBy({
-    provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
+    provider,
     pricing: definition.pricing,
     userByok: null,
     isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
   });
-}
-
-/**
- * A public custom LLM serves anyone on Kilo's credential, so like free models it
- * drops paid server features before the definition's own `extra_body` applies,
- * even when it sets pricing. Private custom LLMs keep them unless their id is free.
- */
-function withoutPaidServerFeatures(provider: Provider): Provider {
-  return {
-    ...provider,
-    async transformRequest(context) {
-      removePaidServerFeatures(provider, context.model, context.request, context.kilo_user_id);
-      await provider.transformRequest(context);
-    },
-  };
 }
 
 /** Whether the provider settings let the partner's provider serve the request. */
@@ -556,9 +538,8 @@ function providerSettingsAllowPartner(
  * The reasoning effort the upstream receives, following the partner's reasoning transform: an
  * explicit disable is `none`, otherwise the effort the request carries for its API kind. The
  * `reasoning-content` and `reasoning` transforms drop the `reasoning` object and forward only its
- * effort, behind an existing `reasoning_effort`, so `reasoning.enabled: false` does not reach the
- * upstream there and `reasoning_effort` wins over `reasoning.effort`. Null when the request
- * carries no effort, even though `mistral-thinking` then sends `high`, after
+ * effort as `reasoning_effort`, so `reasoning.enabled: false` does not reach the upstream there.
+ * Null when the request carries no effort, even though `mistral-thinking` then sends `high`, after
  * `reasoning_effort_map`: the partner is not skipped for an effort the client did not choose.
  */
 function getUpstreamReasoningEffort(
@@ -613,8 +594,8 @@ async function resolvePartnerRoute(
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
     return 'unsupported-api-kind';
   }
-  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests
-  // when it supports the request's API kind.
+  // Prefer the gateway for paid features when it supports the API. A partner can serve
+  // native Gemini tools on generate_content, which the gateways don't support.
   if (
     KILO_GATEWAY_CHAT_APIS.includes(input.request.kind) &&
     requestsPaidServerFeatures(input.request)

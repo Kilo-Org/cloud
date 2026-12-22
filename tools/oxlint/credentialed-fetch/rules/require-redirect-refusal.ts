@@ -574,7 +574,7 @@ export const requireRedirectRefusalRule = defineRule({
     },
     messages: {
       requireRedirectRefusal:
-        "Add redirect: 'error' or redirect: 'manual' to this credentialed fetch call so a redirect cannot replay credentials to another origin.",
+        "Add redirect: 'manual' (or redirect: 'error' in Node/browser-only code; Cloudflare Workers throw on 'error' without fetch_redirect_error) to this credentialed fetch call so a redirect cannot replay credentials to another origin.",
     },
   },
   createOnce(context) {

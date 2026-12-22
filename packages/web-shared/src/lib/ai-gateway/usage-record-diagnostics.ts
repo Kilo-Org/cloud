@@ -453,10 +453,15 @@ export function stackFramesUnderHeader(error: unknown, header: string): string {
 const UNIQUE_VIOLATION = '23505';
 
 /**
- * Tables keyed by the per-delivery usage id. A collision on either means this
- * record is colliding with itself.
+ * Tables keyed by the per-delivery usage id. The v2 key also includes the fixed
+ * timestamp, and PostgreSQL usually reports the leaf that rejected the insert.
  */
-const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_metadata']);
+const USAGE_IDENTITY_TABLES = new Set([
+  'microdollar_usage',
+  'microdollar_usage_metadata',
+  'microdollar_usage_v2',
+]);
+const USAGE_V2_LEAF = /^microdollar_usage_v2_\d{4}_\d{2}$/;
 
 /**
  * `microdollar_usage`'s primary key predates the current naming convention, so it
@@ -467,6 +472,7 @@ const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_m
 const USAGE_PRIMARY_KEY_CONSTRAINTS = new Set([
   'PK_a71b90d910e7882358c3defe8e2',
   'microdollar_usage_metadata_pkey',
+  'microdollar_usage_v2_id_created_at_pk',
 ]);
 
 /**
@@ -485,6 +491,13 @@ const USAGE_PRIMARY_KEY_CONSTRAINTS = new Set([
 export function isUsageRowConflict(error: unknown): boolean {
   const described = describeDatabaseError(error);
   if (described.code !== UNIQUE_VIOLATION) return false;
-  if (described.table !== null) return USAGE_IDENTITY_TABLES.has(described.table);
-  return described.constraint !== null && USAGE_PRIMARY_KEY_CONSTRAINTS.has(described.constraint);
+  if (described.table !== null) {
+    return USAGE_IDENTITY_TABLES.has(described.table) || USAGE_V2_LEAF.test(described.table);
+  }
+  const { constraint } = described;
+  return (
+    constraint !== null &&
+    (USAGE_PRIMARY_KEY_CONSTRAINTS.has(constraint) ||
+      (constraint.endsWith('_pkey') && USAGE_V2_LEAF.test(constraint.slice(0, -5))))
+  );
 }

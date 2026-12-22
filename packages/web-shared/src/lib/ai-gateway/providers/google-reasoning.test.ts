@@ -91,7 +91,7 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     });
   });
 
-  it('prefers reasoning_effort over the reasoning object effort', () => {
+  it('keeps the configured flat effort when translating the upstream request', () => {
     const body = request({ reasoning: { effort: 'low' }, reasoning_effort: 'high' });
 
     applyGeminiReasoningRequestTransform(body);

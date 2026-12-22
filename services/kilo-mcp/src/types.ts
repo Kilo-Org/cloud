@@ -240,6 +240,26 @@ export type SearchAllowance = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
 
+/**
+ * Canonical JSON-RPC and MCP protocol error codes for this worker. Producers,
+ * error classes, protocol helpers, and analytics all read this one frozen table
+ * so a code can never drift between emission and classification.
+ */
+export const JSON_RPC_ERROR_CODES = Object.freeze({
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  /** A local or upstream failure that is not the caller's fault (retryable when marked so). */
+  INTERNAL_ERROR: -32000,
+  /** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
+  UNAUTHORIZED: -32001,
+  /** Legacy (2025-11-25 and earlier) resource-not-found code; 2026-07-28 uses INVALID_PARAMS (-32602). */
+  LEGACY_RESOURCE_NOT_FOUND: -32002,
+  HEADER_MISMATCH: -32020,
+  UNSUPPORTED_PROTOCOL_VERSION: -32022,
+} as const);
+
 /** Error whose fields map onto a JSON-RPC error response. */
 export class JsonRpcFailure extends Error {
   readonly code: number;
@@ -265,7 +285,7 @@ export class JsonRpcFailure extends Error {
  */
 export class UnknownToolFailure extends JsonRpcFailure {
   constructor(message: string) {
-    super(-32602, message);
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
     this.name = 'UnknownToolFailure';
   }
 }
@@ -277,7 +297,7 @@ export class UnknownToolFailure extends JsonRpcFailure {
  */
 export class ProtocolAuthorityFailure extends JsonRpcFailure {
   constructor(message: string) {
-    super(-32602, message);
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
     this.name = 'ProtocolAuthorityFailure';
   }
 }

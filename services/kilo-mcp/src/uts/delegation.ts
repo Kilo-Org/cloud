@@ -2,10 +2,9 @@ import {
   type KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
 } from '@kilocode/uts-contracts';
-import { JsonRpcFailure } from '../types';
+import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from '../types';
 
-/** JSON-RPC codes, as in index.ts and call.ts. */
-const INTERNAL_ERROR = -32000;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 export type KiloApiDelegationRequest = {
   /** The verified kilo-mcp access token. Never logged; sent only to UTS. */

@@ -5,6 +5,68 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
+/** Wire shape of a Cloud Agent MCP server configuration. */
+export type MCPServerConfig = {
+  type: string;
+  url: string;
+  headers: Record<string, string>;
+  timeout: number;
+};
+
+export const MCPServerConfigSchema = z.looseObject({
+  type: z.string(),
+  url: z.string(),
+  headers: z.record(z.string(), z.string()),
+  timeout: z.number(),
+});
+
+/**
+ * One runtime (inline) agent for a single session, aligned with cloud-agent-next's
+ * `RuntimeAgentSchema`. Used to pin a distinct model/effort per sub-agent in ONE session
+ * (e.g. council specialists). `slug` must not collide with a built-in agent mode; if
+ * `config.variant` is set, `config.model` must be set too.
+ */
+export type RuntimeAgentInput = {
+  slug: string;
+  name: string;
+  config: {
+    mode?: 'subagent' | 'primary' | 'all';
+    model?: string | null;
+    variant?: string;
+    prompt?: string;
+    description?: string;
+  };
+};
+
+export const RuntimeAgentInputSchema = z.looseObject({
+  slug: z.string(),
+  name: z.string(),
+  config: z.looseObject({
+    mode: z.enum(['subagent', 'primary', 'all']).optional(),
+    model: z.string().nullable().optional(),
+    variant: z.string().optional(),
+    prompt: z.string().optional(),
+    description: z.string().optional(),
+  }),
+});
+
+/** Every persisted and selectable Cloud Agent sandbox allocation. */
+export const sandboxAllocationSchema = z.enum([
+  'isolated-standard',
+  'cloudflare-single',
+  'cloudflare-shared',
+  'cloudflare-containers-standard-3',
+  'cloudflare-containers-standard-4',
+  'vercel-small',
+  'vercel-large',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
+]);
+
+export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
+
 /**
  * Cloud agent attachment reference shared by the web and mobile apps.
  *

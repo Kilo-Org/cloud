@@ -4,6 +4,7 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  MCP_DELEGATED_READ_PATHS,
   isGuardedMcpTarget,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -654,11 +655,20 @@ describe('policy table against the router', () => {
         !policy.refuseVerified
       );
     });
+    expect(permitted.map(leaf => leaf.path).sort()).toEqual(
+      Object.keys(MCP_DELEGATED_READ_PATHS).sort()
+    );
     expect(permitted.map(leaf => leaf.path).sort()).toEqual([
       'models.preferred',
       'models.providerNames',
     ]);
     for (const leaf of permitted) expect(leaf.inputs).toEqual([]);
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.providerNames']).toBe(
+      KILO_API_UTS_SCOPES.modelsRead
+    );
+    // The delegated allowlist is the sole source of the MCP-read admission: the router metadata
+    // must not declare `models.preferred` as a first-party procedure scope.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.preferred']).toBeUndefined();
   });
 
   test('the issuer and Web refuse every guarded catalog row', () => {

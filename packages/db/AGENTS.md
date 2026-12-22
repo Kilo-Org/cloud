@@ -142,6 +142,38 @@ hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
 as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
 resulting partitioning.
 
+## Microdollar usage: dual writes
+
+`microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
+for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
+is an incomplete shadow ledger: one row per inference, partitioned by UTC
+`created_at` month. Backfill, read cutover and retiring legacy writes are separate
+future changes. Do not use v2 as a read fallback.
+
+- Mirror every insert, update, delete and reset of either legacy table in the
+  same statement or transaction, including demo and seed code. Match the core
+  `(id, created_at)` exactly; metadata can be absent. Use
+  `@kilocode/db/microdollar-usage-v2`. The gateway consumes the legacy inserts'
+  `RETURNING` rows in its existing billing statement. Never debit twice.
+- Reflect legacy schema changes in v2, its writer and the schema parity test in
+  the same change. Reuse metadata lookup ids. Use bounded `usage_model`,
+  `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
+  repeating strings. Resolve distinct keys before inserting misses, in that
+  writer's lock order. Never advance serials on every request.
+- `user_numeric_id` is null for anonymous usage. If the user is missing,
+  soft-deleted or being deleted, or a supplied organization is missing or deleted,
+  clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`
+  represents a live organization without a personal account: retain only the
+  organization. Personal usage keeps the live user and has a null `organization_id`. Like the legacy ledger,
+  existing v2 rows are billing records retained on soft deletion.
+- Keep the row narrow: nullable when absent, smallest adequate numeric type,
+  no foreign keys, no new raw text, JSON, arrays, request bodies or duplicated
+  diagnostics. `client_request_id` is the existing per-request exception.
+  `cache_discount` is retired; routing candidates and their count belong in R2.
+  Measure incremental bytes with `pg_column_size` and justify any index with a
+  query. Keep per-leaf vacuum settings in sync between migration and
+  `apps/web/src/lib/usage-partitions.ts`.
+
 ## Usage rollups
 
 `usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and

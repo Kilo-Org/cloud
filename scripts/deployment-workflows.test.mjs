@@ -354,7 +354,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
       github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
       inputs: {
         target_environment: 'production',
-        worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
+        worker_matrix: '["services/cloud-agent-next","services/kilo-chat"]',
       },
       needs: {
         'deploy-changed-sts': { result: 'failure' },

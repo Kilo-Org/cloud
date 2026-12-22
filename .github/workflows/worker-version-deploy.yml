@@ -24,7 +24,6 @@ on:
           - kilo-chat
           - kilo-code-review-worker
           - kilo-mcp
-          - kilo-ops
           - kiloclaw # Only versions that preserve the serving instance image can be pinned.
           - kiloclaw-billing
           - kiloclaw-inbound-email

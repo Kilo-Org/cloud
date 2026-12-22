@@ -1131,9 +1131,10 @@ export async function createOrganizationKiloPassCheckout(input: {
     // A timeout can arrive after Stripe committed the add-on. For definite 4xx
     // Stripe rejections, the update did not commit; otherwise confirm the live
     // provider state before ending the pending agreement.
+    const stripeErrorType =
+      typeof error === 'object' && error !== null && 'type' in error ? error.type : undefined;
     const definiteNonCommit =
-      error instanceof Stripe.errors.StripeInvalidRequestError ||
-      error instanceof Stripe.errors.StripeCardError;
+      stripeErrorType === 'StripeInvalidRequestError' || stripeErrorType === 'StripeCardError';
     let passItemMissing = definiteNonCommit;
     if (!passItemMissing) {
       try {

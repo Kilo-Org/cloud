@@ -137,17 +137,33 @@ function preservedSchedulePhaseSettings(
 > {
   if (!phase) return {};
 
-  const discountIds = (phase.discounts ?? [])
-    .map(entry => entry.discount)
-    .filter((discount): discount is NonNullable<typeof discount> => discount != null)
-    .map(discount => (typeof discount === 'string' ? discount : discount.id))
-    .filter(id => id.length > 0);
+  const discounts: Stripe.SubscriptionScheduleUpdateParams.Phase.Discount[] = [];
+  for (const entry of phase.discounts ?? []) {
+    const discountId =
+      typeof entry.discount === 'string' ? entry.discount : entry.discount?.id ?? null;
+    if (discountId) {
+      discounts.push({ discount: discountId });
+      continue;
+    }
+    const couponId = typeof entry.coupon === 'string' ? entry.coupon : entry.coupon?.id ?? null;
+    if (couponId) {
+      discounts.push({ coupon: couponId });
+      continue;
+    }
+    const promoId =
+      typeof entry.promotion_code === 'string'
+        ? entry.promotion_code
+        : entry.promotion_code?.id ?? null;
+    if (promoId) {
+      discounts.push({ promotion_code: promoId });
+    }
+  }
   const defaultTaxRateIds = (phase.default_tax_rates ?? [])
     .map(rate => rate.id)
     .filter(id => id.length > 0);
 
   return {
-    ...(discountIds.length > 0 ? { discounts: discountIds.map(discount => ({ discount })) } : {}),
+    ...(discounts.length > 0 ? { discounts } : {}),
     ...(defaultTaxRateIds.length > 0 ? { default_tax_rates: defaultTaxRateIds } : {}),
     ...(phase.automatic_tax?.enabled ? { automatic_tax: { enabled: true } } : {}),
   };

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Container, type State } from '@cloudflare/containers';
 import {
+  AE_PROXY_HOST,
+  GRAFANA_AUTH_PROXY_HEADER,
+  GRAFANA_CONTAINER_LISTEN_PORT,
+} from './container-config';
+import {
   GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
@@ -91,6 +96,40 @@ function setup(options: {
 
   return { container, storage, forwarded, stop };
 }
+
+describe('GrafanaContainer configuration', () => {
+  it('exposes the shared container listen port and passes the proxy contract to the container', async () => {
+    const { container } = setup({ status: 'stopped', secretKey: 'new-key' });
+
+    expect(container.defaultPort).toBe(GRAFANA_CONTAINER_LISTEN_PORT);
+    expect(container.defaultPort).toBe(3000);
+
+    await container.fetch(new Request('http://container/api/search'));
+
+    const envVars = (container as unknown as { envVars?: Record<string, string> }).envVars;
+    expect(envVars).toMatchObject({
+      CF_CLICKHOUSE_URL: `http://${AE_PROXY_HOST}/client/v4/accounts/synthetic-account/analytics_engine/sql`,
+      CF_ACCOUNT_ID: 'synthetic-account',
+      GF_SECURITY_SECRET_KEY: 'new-key',
+      GF_SERVER_HTTP_ADDR: '127.0.0.1',
+      GF_SERVER_HTTP_PORT: '3001',
+      GF_AUTH_PROXY_HEADER_NAME: 'X-WEBAUTH-USER',
+      GF_AUTH_PROXY_WHITELIST: '127.0.0.2/32',
+      GF_SECURITY_DATA_SOURCE_PROXY_WHITELIST: 'cf-ae:80',
+      KILO_OPS_LISTEN_PORT: '3000',
+      KILO_OPS_GRAFANA_HTTP_ADDR: '127.0.0.1',
+      KILO_OPS_GRAFANA_HTTP_PORT: '3001',
+      KILO_OPS_PROXY_BIND_ADDRESS: '127.0.0.2',
+    });
+    expect(envVars?.CF_CLICKHOUSE_URL).toContain(`http://${AE_PROXY_HOST}/`);
+    expect(GrafanaContainer.outboundByHost?.[AE_PROXY_HOST]).toBeTypeOf('function');
+  });
+
+  it('strips and forwards the same auth identity header Grafana is configured to trust', async () => {
+    expect(GRAFANA_AUTH_PROXY_HEADER).toBe('X-WEBAUTH-USER');
+    expect(STRIPPED_REQUEST_HEADERS.has(GRAFANA_AUTH_PROXY_HEADER.toLowerCase())).toBe(true);
+  });
+});
 
 describe('GrafanaContainer start secret tracking', () => {
   it('restarts a running container whose stored start key differs', async () => {
@@ -264,7 +303,9 @@ describe('inbound request sanitization', () => {
     expect(forwarded).toHaveLength(1);
     expect(STRIPPED_REQUEST_HEADERS.has(GRAFANA_PROXY_SECRET_HEADER.toLowerCase())).toBe(true);
     expect(forwarded[0]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBeNull();
-    expect(forwarded[0]!.headers.get('x-webauth-user')).toBe('operator@example.test');
+    expect(forwarded[0]!.headers.get(GRAFANA_AUTH_PROXY_HEADER.toLowerCase())).toBe(
+      'operator@example.test'
+    );
     expect(forwarded[0]!.headers.get('authorization')).toBeNull();
   });
 });

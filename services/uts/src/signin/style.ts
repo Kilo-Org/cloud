@@ -435,12 +435,9 @@ details.disclosure > :not(summary), .card > details > :not(summary) {
   background: var(--error-surface);
   color: var(--error);
 }
-@media (max-width: 24rem) {
-  .providers .button { justify-content: flex-start; padding-inline: 0.875rem; }
-}
-
 @media (max-width: 30rem) {
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }
+  .providers .button { justify-content: flex-start; padding-inline: 0.875rem; }
   :is(button, .button):has(.badge) { justify-content: flex-start; padding-inline: 0.875rem 4.75rem; }
 }
 /* Mouse screens get 40px sign-in tiles; any touch pointer keeps the 44px touch target. */

@@ -4,14 +4,6 @@ import { type TFunction } from 'i18next';
 export type ReviewMemoryProposal =
   inferRouterOutputs<MobileRouter>['reviewMemory']['listProposalsPage']['proposals'][number];
 
-export const ACTIVE_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-] satisfies ReviewMemoryProposal['status'][];
-
 export function isProposalActionable(status: ReviewMemoryProposal['status']) {
   return status === 'open' || status === 'edited' || status === 'change_request_failed';
 }

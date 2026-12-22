@@ -60,6 +60,23 @@ export {
 } from './selection';
 
 export {
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  locateFrontmatterBlock,
+  parseSkillFrontmatter,
+  skillCompanionFileSegments,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+  type FrontmatterDelimiter,
+  type FrontmatterBlock,
+  type SkillCompanionFileSpec,
+} from '@kilocode/app-shared/agent-profile';
+
+export {
   instructionImportSchema,
   instructionNameForPath,
   instructionNameSchema,

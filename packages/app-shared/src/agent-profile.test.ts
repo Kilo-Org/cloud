@@ -31,6 +31,7 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   mergePermissions,
+  parseSkillFrontmatter,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
@@ -38,6 +39,7 @@ import {
   RESERVED_ENVIRONMENT_KEY_NAMES,
   RESERVED_ENVIRONMENT_KEY_PREFIXES,
   SKILL_NAME_PATTERN,
+  skillCompanionFileSegments,
   type PermissionTool,
 } from './agent-profile';
 
@@ -359,5 +361,29 @@ describe('profile validation contract', () => {
     expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
     expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
     expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+  });
+});
+
+describe('skill frontmatter and companion contract', () => {
+  it('parses +++ delimiters, trailing whitespace, and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
+      name: 'deploy',
+      description: 'Deploys',
+    });
+    expect(parseSkillFrontmatter('--- \t\nname: deploy\n--- \t')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({
+      name: null,
+      description: null,
+    });
+  });
+
+  it('rejects dot and empty path segments in companion files', () => {
+    expect(skillCompanionFileSegments('scripts/run.sh')).toEqual(['scripts', 'run.sh']);
+    for (const path of ['./SKILL.md', 'a/./b.md', 'a/../b.md', 'x/', '/x']) {
+      expect(skillCompanionFileSegments(path)).toBeNull();
+    }
   });
 });

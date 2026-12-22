@@ -115,6 +115,17 @@ describe('parseSkillFrontmatter', () => {
     expect(parseSkillFrontmatter('')).toEqual({});
   });
 
+  it('accepts +++ delimiters and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: plus-skill\ndescription: Plus block\n+++')).toEqual({
+      name: 'plus-skill',
+      description: 'Plus block',
+    });
+    expect(parseSkillFrontmatter('---\nname: eof-skill\n---')).toEqual({
+      name: 'eof-skill',
+      description: undefined,
+    });
+  });
+
   it('ignores unrelated frontmatter fields and missing fields', () => {
     expect(parseSkillFrontmatter(['---', 'name: only-name', '---', ''].join('\n'))).toEqual({
       name: 'only-name',

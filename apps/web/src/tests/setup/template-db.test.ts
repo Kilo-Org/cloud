@@ -38,7 +38,7 @@ describe('cloneWorkerDatabase', () => {
 
   it('retries when the template is locked and succeeds on the third attempt', async () => {
     const createImpl = jest
-      .fn<(sql: string) => Promise<unknown>>()
+      .fn<Promise<unknown>, [sql: string]>()
       .mockRejectedValueOnce(postgresError('55006'))
       .mockRejectedValueOnce(new Error('locked', { cause: postgresError('55006') }))
       .mockResolvedValueOnce(undefined);
@@ -55,7 +55,7 @@ describe('cloneWorkerDatabase', () => {
   });
 
   it('fails immediately when the template database is missing', async () => {
-    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+    const createImpl = jest.fn<Promise<unknown>, [sql: string]>(() =>
       Promise.reject(postgresError('3D000'))
     );
     const { adminClient } = createAdminClient(createImpl);
@@ -71,7 +71,7 @@ describe('cloneWorkerDatabase', () => {
   });
 
   it('fails immediately on other database errors', async () => {
-    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+    const createImpl = jest.fn<Promise<unknown>, [sql: string]>(() =>
       Promise.reject(postgresError('42501'))
     );
     const { adminClient } = createAdminClient(createImpl);
@@ -87,7 +87,7 @@ describe('cloneWorkerDatabase', () => {
   });
 
   it('fails after exhausting retries while the template stays locked', async () => {
-    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+    const createImpl = jest.fn<Promise<unknown>, [sql: string]>(() =>
       Promise.reject(postgresError('55006'))
     );
     const { adminClient } = createAdminClient(createImpl);

@@ -2184,12 +2184,13 @@ jobs:
       # closures: auto-routing reads auto-routing-benchmark; the review,
       # git-token, github-app, scim and session-sync suites read the STS test
       # fixture; kiloclaw runs the controller workspace's Vitest files;
-      # kilo-mcp reads worker-utils; session-ingest reads the
-      # notifications and security-auto-analysis sources; uts-contracts and
-      # worker-uts-auth import app-shared/organizations; UTS reads the web
-      # and STS sources; uts-feed reads UTS; and STS's repo suites import the secrets
-      # modules of the other services. Widen a case when a suite starts
-      # reading a workspace outside its closure.
+      # kilo-mcp reads worker-utils; o11y reads internal-read-proxy;
+      # session-ingest reads the notifications and security-auto-analysis
+      # sources; uts-contracts and worker-uts-auth import
+      # app-shared/organizations; UTS reads the web and STS sources; uts-feed
+      # reads UTS; and STS's repo suites import the secrets modules of the
+      # other services. Widen a case when a suite starts reading a workspace
+      # outside its closure.
       #
       # The extension row installs and tests only in the merge queue, which
       # extension-ci.yml does not enter: on a pull request and a main push that
@@ -2216,6 +2217,9 @@ jobs:
               ;;
             kilo-mcp)
               args+=(--filter '@kilocode/worker-utils...')
+              ;;
+            cloudflare-o11y)
+              args+=(--filter 'cloudflare-internal-read-proxy...')
               ;;
             cloudflare-session-ingest)
               args+=(

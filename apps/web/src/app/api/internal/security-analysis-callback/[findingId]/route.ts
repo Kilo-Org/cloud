@@ -11,6 +11,10 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  SecurityFindingAnalysisStatus,
+  resolveSecurityAnalysisLifecycle,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export async function POST(
   req: NextRequest,
@@ -101,7 +105,7 @@ export async function POST(
       if (!finding?.attempt || !timingSafeEqual(finding.attempt, attemptToken)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      if (!finding.sessionId && finding.analysisStatus === 'pending') {
+      if (!finding.sessionId && finding.analysisStatus === SecurityFindingAnalysisStatus.PENDING) {
         return NextResponse.json({ error: 'Session registration pending' }, { status: 503 });
       }
       if (
@@ -113,10 +117,15 @@ export async function POST(
       ) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      if (finding.queueStatus !== 'pending' && finding.queueStatus !== 'running') {
+      const lifecycle = resolveSecurityAnalysisLifecycle({
+        queueStatus: finding.queueStatus,
+        findingAnalysisStatus: finding.analysisStatus,
+      });
+      if (!lifecycle.isActive) {
         if (
-          (finding.queueStatus === 'completed' || finding.queueStatus === 'failed') &&
-          finding.analysisStatus === finding.queueStatus
+          lifecycle.isTerminal &&
+          lifecycle.findingAnalysisStatus !== null &&
+          lifecycle.effectiveStatus === lifecycle.findingAnalysisStatus
         ) {
           return NextResponse.json({ success: true, message: 'Callback already settled' });
         }

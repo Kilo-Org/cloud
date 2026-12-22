@@ -5,6 +5,10 @@ import {
   security_remediation_attempts,
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES,
+  resolveSecurityAnalysisLifecycle,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { securityFindingSelection } from './db/finding-selection.js';
@@ -43,13 +47,15 @@ export async function analysisAttemptState(
     .where(
       and(
         eq(security_analysis_queue.finding_id, findingId),
-        inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+        inArray(security_analysis_queue.queue_status, [...ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES])
       )
     )
     .limit(1);
   if (!row?.claimToken || !timingSafeEqual(row.claimToken, proof)) return 'inactive';
-  if (row.queueStatus === 'running' && row.findingStatus === 'running') return 'running';
-  return row.queueStatus === 'pending' ? 'not-yet-running' : 'inactive';
+  return resolveSecurityAnalysisLifecycle({
+    queueStatus: row.queueStatus,
+    findingAnalysisStatus: row.findingStatus,
+  }).callbackAttemptState;
 }
 
 export type VerifiedAnalysisCallbackAttempt =
@@ -81,12 +87,16 @@ export async function verifyAnalysisCallbackAttempt(
     .where(
       and(
         eq(security_analysis_queue.finding_id, findingId),
-        inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+        inArray(security_analysis_queue.queue_status, [...ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES])
       )
     )
     .limit(1);
   if (!row?.claimToken || !timingSafeEqual(row.claimToken, proof)) return { status: 'inactive' };
-  if (row.queueStatus === 'running' && row.finding.analysis_status === 'running') {
+  const lifecycle = resolveSecurityAnalysisLifecycle({
+    queueStatus: row.queueStatus,
+    findingAnalysisStatus: row.finding.analysis_status,
+  });
+  if (lifecycle.callbackAttemptState === 'running') {
     return {
       status: 'running',
       db,
@@ -94,7 +104,9 @@ export async function verifyAnalysisCallbackAttempt(
       activeAttemptToken: row.claimToken,
     };
   }
-  return row.queueStatus === 'pending' ? { status: 'not-yet-running' } : { status: 'inactive' };
+  return lifecycle.callbackAttemptState === 'not-yet-running'
+    ? { status: 'not-yet-running' }
+    : { status: 'inactive' };
 }
 
 export async function remediationAttemptState(

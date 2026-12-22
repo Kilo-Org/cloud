@@ -288,6 +288,8 @@ describe('analysis lifecycle transition query shape', () => {
     const sqlText = fake.statements[0]!;
     expect(sqlText).toContain('queue_lock');
     expect(sqlText).toContain('finding_update');
+    expect(sqlText).toContain("queue_status = 'running'");
+    expect(sqlText).toContain("analysis_status = 'running'");
     expect(sqlText.indexOf('FROM security_analysis_queue')).toBeLessThan(
       sqlText.indexOf('UPDATE security_findings')
     );

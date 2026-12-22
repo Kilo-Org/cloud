@@ -8,6 +8,7 @@ export type {
   AutoRemediationMinSeverity,
   SecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+export { SecurityFindingAnalysisStatus } from '@kilocode/worker-utils/security-auto-analysis-policy';
 export {
   DependabotAlertState,
   SecuritySeverity,
@@ -31,16 +32,6 @@ export const SecurityFindingSource = {
 
 export type SecurityFindingSource =
   (typeof SecurityFindingSource)[keyof typeof SecurityFindingSource];
-
-export const SecurityFindingAnalysisStatus = {
-  PENDING: 'pending',
-  RUNNING: 'running',
-  COMPLETED: 'completed',
-  FAILED: 'failed',
-} as const;
-
-export type SecurityFindingAnalysisStatus =
-  (typeof SecurityFindingAnalysisStatus)[keyof typeof SecurityFindingAnalysisStatus];
 
 export type DependabotAlertsAvailability = 'enabled' | 'disabled' | 'unknown';
 

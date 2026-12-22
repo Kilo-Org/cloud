@@ -6,6 +6,11 @@ import {
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
 import {
+  SECURITY_ANALYSIS_QUEUE_STATUS,
+  SecurityFindingAnalysisStatus,
+  activeAnalysisQueueNotOverriddenByTerminalFindingPredicate,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
   activeCanonicalGitHubInstallation,
   reviewWorkflowGitHubConnection,
 } from '@/lib/integrations/db/predicates';
@@ -164,12 +169,21 @@ export async function activeFinding(
         repositoryNotExcluded(root, sql`${findings.raw_data} ->> 'github_repository_id'`),
         sql`${agent_configs.runtime_state} -> 'uts_work_grant_integrations' ->> (${root}) = ${integrations.id}::text`,
         phase === 'prepare' || phase === 'lease' || phase === 'credit'
-          ? eq(queue.queue_status, 'pending')
+          ? and(
+              eq(queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.PENDING),
+              activeAnalysisQueueNotOverriddenByTerminalFindingPredicate(
+                queue.queue_status,
+                findings.analysis_status
+              )
+            )
           : runtime === undefined
-            ? inArray(queue.queue_status, ['pending', 'running'])
+            ? activeAnalysisQueueNotOverriddenByTerminalFindingPredicate(
+                queue.queue_status,
+                findings.analysis_status
+              )
             : and(
-                eq(queue.queue_status, 'running'),
-                eq(findings.analysis_status, 'running'),
+                eq(queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.RUNNING),
+                eq(findings.analysis_status, SecurityFindingAnalysisStatus.RUNNING),
                 eq(findings.session_id, runtime.cloudAgentSessionId),
                 isNotNull(findings.cli_session_id)
               ),

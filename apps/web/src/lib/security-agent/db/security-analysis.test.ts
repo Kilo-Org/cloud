@@ -36,7 +36,7 @@ describe('cleanupStaleAnalyses', () => {
 
     expect(mockWhere).toHaveBeenCalledTimes(1);
     const whereArg = mockWhere.mock.calls[0][0];
-    const serialized = inspect(whereArg, { depth: 10 });
+    const serialized = inspect(whereArg, { depth: 20 });
     expect(serialized).toContain('security_analysis_queue');
     expect(serialized).toContain('pending');
     expect(serialized).toContain('running');

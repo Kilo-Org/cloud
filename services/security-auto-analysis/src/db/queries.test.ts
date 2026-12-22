@@ -11,6 +11,7 @@ import {
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
   resolveAutoAnalysisActor,
+  transitionManualAnalysisQueueFromStart,
   updateQueueFromPending,
 } from './queries.js';
 
@@ -505,6 +506,27 @@ describe('updateQueueFromPending', () => {
     const query = render(execute, 0);
     expect(query.sql).toContain('failure_code IS DISTINCT FROM');
     expect(query.params).toContain(false);
+  });
+});
+
+describe('transitionManualAnalysisQueueFromStart', () => {
+  it('projects a running start without marking the finding completed', async () => {
+    const { db, execute } = createClaimDb([{ rows: [] }]);
+
+    await transitionManualAnalysisQueueFromStart(db, {
+      findingId: 'finding-1',
+      claimToken: 'claim-token',
+      status: 'running',
+      failureCode: null,
+      errorMessage: null,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = render(execute, 0);
+    expect(query.params).toContain('running');
+    expect(query.sql).toContain("analysis_status = 'running'");
+    expect(query.sql).toContain('analysis_started_at = coalesce(analysis_started_at, now())');
+    expect(query.sql).not.toContain('analysis_completed_at');
   });
 });
 

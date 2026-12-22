@@ -13,10 +13,27 @@ import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import { securityFindingSelection } from './finding-selection.js';
 import {
+  ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES,
   AUTO_ANALYSIS_OWNER_CAP,
+  INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES,
   SECURITY_ANALYSIS_OWNER_CAP,
+  SECURITY_ANALYSIS_QUEUE_STATUS,
+  SecurityFindingAnalysisStatus,
+  TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES,
+  projectFindingAnalysisStatus,
+  projectedFindingAnalysisStatus,
   safeParseSecurityAgentConfig,
+  sqlStatusListSql,
+  sqlStringLiteral,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+
+const activeQueueStatusListSql = sqlStatusListSql(ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES);
+const inflightFindingStatusListSql = sqlStatusListSql(INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES);
+const terminalFindingStatusListSql = sqlStatusListSql(TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES);
+const queuedStatusSql = sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED);
+const pendingQueueStatusSql = sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.PENDING);
+const failedQueueStatusSql = sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.FAILED);
+const runningQueueStatusSql = sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.RUNNING);
 
 export type ClaimedQueueRow = {
   id: string;
@@ -56,10 +73,14 @@ function ownerWhereOwnerState(owner: QueueOwner) {
     : eq(security_analysis_owner_state.owned_by_user_id, owner.id);
 }
 
-function ownerMatchSql(owner: QueueOwner) {
+function ownerMatchSql(owner: QueueOwner, table?: string) {
+  const organizationColumn = table
+    ? `${table}.owned_by_organization_id`
+    : 'owned_by_organization_id';
+  const userColumn = table ? `${table}.owned_by_user_id` : 'owned_by_user_id';
   return owner.type === 'org'
-    ? sql`owned_by_organization_id = ${owner.id}::uuid`
-    : sql`owned_by_user_id = ${owner.id}`;
+    ? sql`${sql.raw(organizationColumn)} = ${owner.id}::uuid`
+    : sql`${sql.raw(userColumn)} = ${owner.id}`;
 }
 
 type OwnerStateRow = {
@@ -102,7 +123,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       (
         SELECT q.owned_by_organization_id AS owner_id, 1 AS depth
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queuedStatusSql}
           AND q.owned_by_organization_id IS NOT NULL
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -121,7 +142,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       CROSS JOIN LATERAL (
         SELECT q.owned_by_organization_id AS owner_id
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queuedStatusSql}
           AND q.owned_by_organization_id > current_owner.owner_id
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -155,7 +176,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       (
         SELECT q.owned_by_user_id AS owner_id, 1 AS depth
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queuedStatusSql}
           AND q.owned_by_user_id IS NOT NULL
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -174,7 +195,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       CROSS JOIN LATERAL (
         SELECT q.owned_by_user_id AS owner_id
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queuedStatusSql}
           AND q.owned_by_user_id > current_owner.owner_id
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -250,18 +271,38 @@ export async function claimRowsForOwner(
           WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
           ELSE (
             SELECT count(*)::int
-            FROM security_findings
-            WHERE ${ownerMatch}
-              AND analysis_status IN ('pending', 'running')
+            FROM security_findings AS f
+            WHERE ${ownerMatchSql(params.owner, 'f')}
+              AND (
+                f.analysis_status IN (${inflightFindingStatusListSql})
+                OR (
+                  f.analysis_status IS NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM security_analysis_queue AS q
+                    WHERE q.finding_id = f.id
+                      AND q.queue_status IN (${activeQueueStatusListSql})
+                  )
+                )
+              )
           )
         END AS total_inflight,
         CASE
           WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
           ELSE (
             SELECT count(*)::int
-            FROM security_analysis_queue
-            WHERE ${ownerMatch}
-              AND queue_status IN ('pending', 'running')
+            FROM security_analysis_queue AS q
+            WHERE ${ownerMatchSql(params.owner, 'q')}
+              AND q.queue_status IN (${activeQueueStatusListSql})
+              AND EXISTS (
+                SELECT 1
+                FROM security_findings AS f
+                WHERE f.id = q.finding_id
+                  AND (
+                    f.analysis_status IS NULL
+                    OR NOT (f.analysis_status IN (${terminalFindingStatusListSql}))
+                  )
+              )
           )
         END AS auto_inflight
       FROM (SELECT 1) AS anchor
@@ -312,7 +353,7 @@ export async function claimRowsForOwner(
       WHERE id IN (
         SELECT id
         FROM security_analysis_queue
-        WHERE queue_status = 'queued'
+        WHERE queue_status = ${queuedStatusSql}
           AND ${ownerMatch}
           AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
         ORDER BY severity_rank ASC, queued_at ASC, id ASC
@@ -351,39 +392,73 @@ export async function updateQueueFromPending(
     preserveUnconfirmedRegistrationMarker?: boolean;
   }
 ): Promise<{ updated: boolean; attemptCount: number | null }> {
+  const projectionTransition =
+    params.status === 'failed'
+      ? 'start-failed-terminal'
+      : params.status === 'queued'
+        ? 'prelaunch-requeue'
+        : 'prelaunch-skip';
+  const projection = projectFindingAnalysisStatus(projectionTransition);
+  const findingProjectionSql =
+    projection.type === 'set'
+      ? sql`
+          analysis_status = ${sqlStringLiteral(projection.status)},
+          analysis_error = ${params.errorMessage},
+          analysis_completed_at = now(),
+          updated_at = now()
+        `
+      : sql`
+          analysis_status = NULL,
+          updated_at = now()
+        `;
+  const findingProjectionGuard =
+    projection.type === 'clear-pending'
+      ? sql`analysis_status = ${sqlStringLiteral(SecurityFindingAnalysisStatus.PENDING)}`
+      : sql`analysis_status IS NULL OR NOT (analysis_status IN (${terminalFindingStatusListSql}))`;
+
   const rows = await db.execute<{ attempt_count: number }>(sql`
-    UPDATE security_analysis_queue
-    SET
-      queue_status = ${params.status},
-      attempt_count = CASE
-        WHEN ${params.incrementAttempt} THEN attempt_count + 1
-        ELSE attempt_count
-      END,
-      failure_code = ${params.failureCode},
-      last_error_redacted = ${params.errorMessage},
-      next_retry_at = ${params.nextRetryAt},
-      claimed_at = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
-        ELSE claimed_at
-      END,
-      claimed_by_job_id = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
-        ELSE claimed_by_job_id
-      END,
-      claim_token = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
-        ELSE claim_token
-      END,
-      updated_at = now()
-    WHERE id = ${params.rowId}::uuid
-      AND queue_status = 'pending'
-      AND claim_token = ${params.claimToken}
-      AND (
-        NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
-        OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
-        OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
-      )
-    RETURNING attempt_count
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = ${params.status},
+        attempt_count = CASE
+          WHEN ${params.incrementAttempt} THEN attempt_count + 1
+          ELSE attempt_count
+        END,
+        failure_code = ${params.failureCode},
+        last_error_redacted = ${params.errorMessage},
+        next_retry_at = ${params.nextRetryAt},
+        claimed_at = CASE
+          WHEN ${params.status} = ${queuedStatusSql} THEN NULL
+          ELSE claimed_at
+        END,
+        claimed_by_job_id = CASE
+          WHEN ${params.status} = ${queuedStatusSql} THEN NULL
+          ELSE claimed_by_job_id
+        END,
+        claim_token = CASE
+          WHEN ${params.status} = ${queuedStatusSql} THEN NULL
+          ELSE claim_token
+        END,
+        updated_at = now()
+      WHERE id = ${params.rowId}::uuid
+        AND queue_status = ${pendingQueueStatusSql}
+        AND claim_token = ${params.claimToken}
+        AND (
+          NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
+          OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+          OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+        )
+      RETURNING finding_id, attempt_count
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET ${findingProjectionSql}
+      WHERE id IN (SELECT finding_id FROM queue_update)
+        AND (${findingProjectionGuard})
+      RETURNING id
+    )
+    SELECT attempt_count FROM queue_update
   `);
 
   const updatedRow = rows.rows[0];
@@ -404,7 +479,7 @@ export async function markScheduledAnalysisRegistrationUnconfirmed(
       last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
       updated_at = now()
     WHERE id = ${claim.queueRowId}::uuid
-      AND queue_status = 'pending'
+      AND queue_status = ${pendingQueueStatusSql}
       AND claim_token = ${claim.claimToken}
     RETURNING id
   `);
@@ -434,7 +509,7 @@ export async function ensureManualAnalysisQueueRow(
       finding_id: params.finding.id,
       owned_by_organization_id: params.finding.owned_by_organization_id,
       owned_by_user_id: params.finding.owned_by_user_id,
-      queue_status: 'pending',
+      queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.PENDING,
       severity_rank: severityRank,
       queued_at: sql`now()`.mapWith(String),
       claimed_at: sql`now()`.mapWith(String),
@@ -445,7 +520,7 @@ export async function ensureManualAnalysisQueueRow(
     .onConflictDoUpdate({
       target: security_analysis_queue.finding_id,
       set: {
-        queue_status: 'pending',
+        queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.PENDING,
         severity_rank: severityRank,
         queued_at: sql`now()`,
         claimed_at: sql`now()`,
@@ -458,9 +533,13 @@ export async function ensureManualAnalysisQueueRow(
         updated_at: sql`now()`,
       },
       setWhere: or(
-        inArray(security_analysis_queue.queue_status, ['queued', 'completed', 'failed']),
+        inArray(security_analysis_queue.queue_status, [
+          SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED,
+          SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED,
+          SECURITY_ANALYSIS_QUEUE_STATUS.FAILED,
+        ]),
         and(
-          eq(security_analysis_queue.queue_status, 'pending'),
+          eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.PENDING),
           eq(security_analysis_queue.claimed_by_job_id, params.jobId)
         )
       ),
@@ -533,24 +612,35 @@ export async function prepareActiveAnalysisRestart(
     // proof so its callback target uses the binding path and the deterministic value never travels.
     const claimToken = ownClaim && storedToken !== jobId ? storedToken : crypto.randomUUID();
     if (ownClaim) {
-      if (queue.status === 'running' || finding.analysisStatus === 'running') {
+      if (
+        queue.status === SECURITY_ANALYSIS_QUEUE_STATUS.RUNNING ||
+        finding.analysisStatus === SecurityFindingAnalysisStatus.RUNNING
+      ) {
         return { status: 'launch-started' };
       }
       if (
-        queue.status !== 'pending' ||
-        (finding.analysisStatus !== null && finding.analysisStatus !== 'pending')
+        queue.status !== SECURITY_ANALYSIS_QUEUE_STATUS.PENDING ||
+        (finding.analysisStatus !== null &&
+          finding.analysisStatus !== SecurityFindingAnalysisStatus.PENDING)
       ) {
         return { status: 'no-op' };
       }
-    } else if (queue.status !== 'running' || finding.analysisStatus !== 'running') {
+    } else if (
+      queue.status !== SECURITY_ANALYSIS_QUEUE_STATUS.RUNNING ||
+      finding.analysisStatus !== SecurityFindingAnalysisStatus.RUNNING
+    ) {
       return { status: 'no-op' };
     }
 
+    const resetProjection = projectFindingAnalysisStatus('restart-reset');
+    if (resetProjection.type !== 'clear') {
+      throw new Error('Restart preparation must clear the finding projection');
+    }
     const oldCloudAgentSessionId = finding.cloudAgentSessionId;
     await tx
       .update(security_analysis_queue)
       .set({
-        queue_status: 'pending',
+        queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.PENDING,
         queued_at: sql`now()`.mapWith(String),
         claimed_at: sql`now()`.mapWith(String),
         claimed_by_job_id: jobId,
@@ -590,16 +680,60 @@ export async function transitionManualAnalysisQueueFromStart(
     errorMessage: string | null;
   }
 ): Promise<void> {
+  const projectionTransition =
+    params.status === 'failed'
+      ? 'start-failed-pre-launch'
+      : params.status === 'completed'
+        ? 'callback-completed'
+        : 'start-sandbox-running';
+  const projection = projectFindingAnalysisStatus(projectionTransition);
+  const findingProjectionSql =
+    projection.type === 'set'
+      ? projection.status === SecurityFindingAnalysisStatus.RUNNING
+        ? sql`
+            analysis_status = ${sqlStringLiteral(projection.status)},
+            analysis_error = NULL,
+            analysis_started_at = coalesce(analysis_started_at, now()),
+            updated_at = now()
+          `
+        : sql`
+            analysis_status = ${sqlStringLiteral(projection.status)},
+            analysis_error = ${params.errorMessage},
+            analysis_completed_at = now(),
+            updated_at = now()
+          `
+      : sql`
+          analysis_status = NULL,
+          updated_at = now()
+        `;
+  const findingProjectionGuard =
+    projection.type === 'clear-pending'
+      ? sql`analysis_status = ${sqlStringLiteral(SecurityFindingAnalysisStatus.PENDING)}`
+      : projection.type === 'set'
+        ? sql`true`
+        : sql`analysis_status IN (${inflightFindingStatusListSql})`;
+
   await db.execute(sql`
-    UPDATE security_analysis_queue
-    SET
-      queue_status = ${params.status},
-      failure_code = ${params.failureCode},
-      last_error_redacted = ${params.errorMessage},
-      updated_at = now()
-    WHERE finding_id = ${params.findingId}::uuid
-      AND claim_token = ${params.claimToken}
-      AND queue_status = 'pending'
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = ${params.status},
+        failure_code = ${params.failureCode},
+        last_error_redacted = ${params.errorMessage},
+        updated_at = now()
+      WHERE finding_id = ${params.findingId}::uuid
+        AND claim_token = ${params.claimToken}
+        AND queue_status = ${pendingQueueStatusSql}
+      RETURNING finding_id
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET ${findingProjectionSql}
+      WHERE id IN (SELECT finding_id FROM queue_update)
+        AND (${findingProjectionGuard})
+      RETURNING id
+    )
+    SELECT 1
   `);
 }
 
@@ -616,17 +750,34 @@ export async function settlePreparedActiveRestartClaim(
     errorMessage: string | null;
   }
 ): Promise<void> {
+  const projection = projectFindingAnalysisStatus('start-failed-pre-launch');
+  if (projection.type !== 'clear-pending') {
+    throw new Error('Pre-launch restart settlement must clear a pending projection');
+  }
   const jobId = `manual-restart:${params.commandId}`;
   await db.execute(sql`
-    UPDATE security_analysis_queue
-    SET
-      queue_status = 'failed',
-      failure_code = ${params.failureCode},
-      last_error_redacted = ${params.errorMessage},
-      updated_at = now()
-    WHERE finding_id = ${params.findingId}::uuid
-      AND queue_status = 'pending'
-      AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = ${failedQueueStatusSql},
+        failure_code = ${params.failureCode},
+        last_error_redacted = ${params.errorMessage},
+        updated_at = now()
+      WHERE finding_id = ${params.findingId}::uuid
+        AND queue_status = ${pendingQueueStatusSql}
+        AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
+      RETURNING finding_id
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET
+        analysis_status = NULL,
+        updated_at = now()
+      WHERE id IN (SELECT finding_id FROM queue_update)
+        AND analysis_status = ${sqlStringLiteral(SecurityFindingAnalysisStatus.PENDING)}
+      RETURNING id
+    )
+    SELECT 1
   `);
 }
 
@@ -813,7 +964,7 @@ export async function getActiveAnalysisAttemptToken(
     .where(
       and(
         eq(security_analysis_queue.finding_id, findingId),
-        inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+        inArray(security_analysis_queue.queue_status, [...ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES])
       )
     )
     .limit(1);
@@ -827,10 +978,11 @@ export async function tryAcquireAnalysisStartLease(
   db: AnalysisLeaseDb,
   findingId: string
 ): Promise<boolean> {
+  const reservedStatus = projectedFindingAnalysisStatus('reserve-pending');
   const rows = await db
     .update(security_findings)
     .set({
-      analysis_status: 'pending',
+      analysis_status: reservedStatus,
       updated_at: sql`now()`.mapWith(String),
     })
     .where(
@@ -839,8 +991,9 @@ export async function tryAcquireAnalysisStartLease(
         eq(security_findings.status, 'open'),
         or(
           isNull(security_findings.analysis_status),
-          eq(security_findings.analysis_status, 'completed'),
-          eq(security_findings.analysis_status, 'failed')
+          inArray(security_findings.analysis_status, [
+            ...TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES,
+          ])
         )
       )
     )
@@ -868,7 +1021,7 @@ export async function setFindingPending(
         and(
           eq(security_analysis_queue.finding_id, claim.findingId),
           eq(security_analysis_queue.claim_token, claim.claimToken),
-          eq(security_analysis_queue.queue_status, 'pending')
+          eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.PENDING)
         )
       )
       .for('update');
@@ -877,7 +1030,7 @@ export async function setFindingPending(
       eq(security_findings.id, claim.findingId),
       or(
         isNull(security_findings.analysis_status),
-        eq(security_findings.analysis_status, 'pending')
+        eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING)
       ),
       or(
         isNull(security_findings.ignored_reason),
@@ -913,7 +1066,7 @@ export async function setFindingPending(
     await tx
       .update(security_findings)
       .set({
-        analysis_status: 'pending',
+        analysis_status: projectedFindingAnalysisStatus('reserve-pending'),
         analysis_error: null,
         analysis: sql`${JSON.stringify({ ...analysis, ...pin })}::jsonb`,
         analysis_completed_at: null,
@@ -950,13 +1103,15 @@ export async function clearSupersededAnalysisStatus(
       and(
         eq(security_findings.id, params.findingId),
         like(security_findings.ignored_reason, 'superseded:%'),
-        inArray(security_findings.analysis_status, ['pending', 'running']),
+        inArray(security_findings.analysis_status, [
+          ...INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES,
+        ]),
         sql`EXISTS (
           SELECT 1
           FROM ${security_analysis_queue}
           WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
             AND ${security_analysis_queue.claim_token} = ${params.claimToken}
-            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+            AND ${security_analysis_queue.queue_status} IN (${activeQueueStatusListSql})
         )`
       )
     );
@@ -981,12 +1136,12 @@ export async function releaseOrphanedStartReservation(
     .where(
       and(
         eq(security_findings.id, findingId),
-        eq(security_findings.analysis_status, 'pending'),
+        eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING),
         sql`NOT EXISTS (
           SELECT 1
           FROM ${security_analysis_queue}
           WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+            AND ${security_analysis_queue.queue_status} IN (${activeQueueStatusListSql})
         )`
       )
     );
@@ -996,24 +1151,39 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
   requeuedPendingCount: number;
   failedRunningCount: number;
 }> {
+  const completedStatusSql = sqlStringLiteral(SecurityFindingAnalysisStatus.COMPLETED);
+  const staleRequeueProjection = projectFindingAnalysisStatus('stale-requeue');
+  if (staleRequeueProjection.type !== 'clear') {
+    throw new Error('Stale requeue must clear the finding projection');
+  }
+  const unconfirmedFailureStatus = projectedFindingAnalysisStatus('stale-unconfirmed-failed');
+  const runLostFailureStatus = projectedFindingAnalysisStatus('stale-run-lost');
+  const legacyConvergentFindingStatusesSql = sqlStatusListSql([
+    SecurityFindingAnalysisStatus.COMPLETED,
+    SecurityFindingAnalysisStatus.FAILED,
+    SecurityFindingAnalysisStatus.RUNNING,
+  ]);
+
+  // Legacy drift convergence: an existing terminal/running finding projection
+  // wins over a stale active queue row; completed/failed findings are never downgraded.
   await db.execute(sql`
     UPDATE security_analysis_queue
     SET
       queue_status = security_findings.analysis_status,
       failure_code = CASE
-        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        WHEN security_findings.analysis_status = ${completedStatusSql} THEN NULL
         ELSE security_analysis_queue.failure_code
       END,
       last_error_redacted = CASE
-        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        WHEN security_findings.analysis_status = ${completedStatusSql} THEN NULL
         ELSE security_analysis_queue.last_error_redacted
       END,
       updated_at = now()
     FROM security_findings
     WHERE security_analysis_queue.finding_id = security_findings.id
-      AND security_analysis_queue.queue_status = 'pending'
+      AND security_analysis_queue.queue_status = ${pendingQueueStatusSql}
       AND security_analysis_queue.claimed_at <= now() - interval '15 minutes'
-      AND security_findings.analysis_status IN ('completed', 'failed', 'running')
+      AND security_findings.analysis_status IN (${legacyConvergentFindingStatusesSql})
   `);
 
   // A pending claim that reached prepare must be settled, not sent again.
@@ -1021,11 +1191,11 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     WITH unconfirmed_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'failed',
+        queue_status = ${failedQueueStatusSql},
         attempt_count = attempt_count + 1,
         next_retry_at = NULL,
         updated_at = now()
-      WHERE queue_status = 'pending'
+      WHERE queue_status = ${pendingQueueStatusSql}
         AND claimed_at <= now() - interval '15 minutes'
         AND failure_code = 'START_CALL_AMBIGUOUS'
         AND last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
@@ -1033,19 +1203,19 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     )
     UPDATE security_findings
     SET
-      analysis_status = 'failed',
+      analysis_status = ${sqlStringLiteral(unconfirmedFailureStatus)},
       analysis_error = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
       analysis_completed_at = now(),
       updated_at = now()
     WHERE id IN (SELECT finding_id FROM unconfirmed_rows)
-      AND analysis_status = 'pending'
+      AND analysis_status = ${sqlStringLiteral(SecurityFindingAnalysisStatus.PENDING)}
   `);
 
   const requeuedPending = await db.execute<{ id: string }>(sql`
     WITH requeued_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'queued',
+        queue_status = ${queuedStatusSql},
         claim_token = NULL,
         claimed_at = NULL,
         claimed_by_job_id = NULL,
@@ -1053,7 +1223,7 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
         last_error_redacted = NULL,
         next_retry_at = NULL,
         updated_at = now()
-      WHERE queue_status = 'pending'
+      WHERE queue_status = ${pendingQueueStatusSql}
         AND claimed_at <= now() - interval '15 minutes'
         AND (
           failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
@@ -1069,44 +1239,46 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     RETURNING id
   `);
 
+  const terminalFindingStatusesSql = sqlStatusListSql(TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES);
   await db.execute(sql`
     UPDATE security_analysis_queue
     SET
       queue_status = security_findings.analysis_status,
       failure_code = CASE
-        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        WHEN security_findings.analysis_status = ${completedStatusSql} THEN NULL
         ELSE security_analysis_queue.failure_code
       END,
       last_error_redacted = CASE
-        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        WHEN security_findings.analysis_status = ${completedStatusSql} THEN NULL
         ELSE security_analysis_queue.last_error_redacted
       END,
       updated_at = now()
     FROM security_findings
     WHERE security_analysis_queue.finding_id = security_findings.id
-      AND security_analysis_queue.queue_status = 'running'
+      AND security_analysis_queue.queue_status = ${runningQueueStatusSql}
       AND security_analysis_queue.updated_at <= now() - interval '2 hours'
-      AND security_findings.analysis_status IN ('completed', 'failed')
+      AND security_findings.analysis_status IN (${terminalFindingStatusesSql})
   `);
 
+  const runningFindingStatusSql = sqlStringLiteral(SecurityFindingAnalysisStatus.RUNNING);
   const failedRunning = await db.execute<{ id: string }>(sql`
     WITH failed_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'failed',
+        queue_status = ${failedQueueStatusSql},
         failure_code = 'RUN_LOST',
         last_error_redacted = 'Automated stale running reconciliation',
         updated_at = now()
       FROM security_findings
       WHERE security_analysis_queue.finding_id = security_findings.id
-        AND security_analysis_queue.queue_status = 'running'
+        AND security_analysis_queue.queue_status = ${runningQueueStatusSql}
         AND security_analysis_queue.updated_at <= now() - interval '2 hours'
-        AND security_findings.analysis_status = 'running'
+        AND security_findings.analysis_status = ${runningFindingStatusSql}
       RETURNING security_analysis_queue.finding_id
     )
     UPDATE security_findings
     SET
-      analysis_status = 'failed',
+      analysis_status = ${sqlStringLiteral(runLostFailureStatus)},
       analysis_error = 'Analysis run lost during stale-row reconciliation',
       analysis_completed_at = now(),
       updated_at = now()

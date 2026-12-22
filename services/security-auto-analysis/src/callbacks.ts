@@ -4,7 +4,12 @@ import {
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  SecurityFindingAnalysisStatus,
+  isInflightFindingAnalysisStatus,
+  isTerminalFindingAnalysisStatus,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE } from '@kilocode/worker-utils/security-finding-audit';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -81,7 +86,7 @@ export function classifyAnalysisCallback(
   if (
     attempt &&
     attempt.active !== attempt.expected &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
+    isInflightFindingAnalysisStatus(finding.analysis_status)
   ) {
     return 'stale-attempt';
   }
@@ -94,7 +99,7 @@ export function classifyAnalysisCallback(
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
   if (finding.ignored_reason?.startsWith('superseded:')) return 'superseded';
-  if (finding.analysis_status === 'completed' || finding.analysis_status === 'failed') {
+  if (isTerminalFindingAnalysisStatus(finding.analysis_status)) {
     return 'already-terminal';
   }
   return 'process';
@@ -511,10 +516,7 @@ export async function resolveAnalysisCallbackPrelude(params: {
     ? params.preloaded.activeAttemptToken
     : await getActiveAnalysisAttemptToken(params.db, params.findingId);
   const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
-  if (
-    !attemptToken &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
-  ) {
+  if (!attemptToken && isInflightFindingAnalysisStatus(finding.analysis_status)) {
     return { status: 'stale-attempt' };
   }
 
@@ -581,7 +583,8 @@ export async function finalizeCompletedAnalysisCallback(params: {
     payload: params.payload,
     preloaded: params.preloaded,
     resolveAlreadyTerminal: finding => {
-      const findingStatus = finding.analysis_status === 'failed' ? 'failed' : 'completed';
+      const findingStatus =
+        finding.analysis_status === SecurityFindingAnalysisStatus.FAILED ? 'failed' : 'completed';
       return {
         findingStatus,
         failureCode: findingStatus === 'failed' ? 'START_CALL_AMBIGUOUS' : null,
@@ -712,7 +715,10 @@ export async function finalizeFailedAnalysisCallback(params: {
     payload: params.payload,
     preloaded: params.preloaded,
     resolveAlreadyTerminal: finding => {
-      const findingStatus = finding.analysis_status === 'completed' ? 'completed' : 'failed';
+      const findingStatus =
+        finding.analysis_status === SecurityFindingAnalysisStatus.COMPLETED
+          ? 'completed'
+          : 'failed';
       const failure =
         findingStatus === 'failed'
           ? mapAnalysisCallbackFailure({

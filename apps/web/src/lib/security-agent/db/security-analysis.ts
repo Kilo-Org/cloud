@@ -21,7 +21,7 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
+import { eq, and, sql, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
@@ -30,6 +30,18 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
 } from '../core/types';
+import {
+  SECURITY_ANALYSIS_QUEUE_STATUS,
+  SecurityFindingAnalysisStatus as CanonicalFindingAnalysisStatus,
+  TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES,
+  activeAnalysisQueuePredicate,
+  effectiveInflightAnalysisPredicate,
+  isTerminalFindingAnalysisStatus,
+  projectFindingAnalysisStatus,
+  projectedFindingAnalysisStatus,
+  sqlStatusListSql,
+  sqlStringLiteral,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   AUTO_ANALYSIS_MAX_ATTEMPTS,
   AUTO_ANALYSIS_OWNER_CAP,
@@ -107,7 +119,7 @@ export async function updateAnalysisStatus(
       updateData.analysis = updates.analysis;
     }
 
-    if (status === 'pending') {
+    if (status === CanonicalFindingAnalysisStatus.PENDING) {
       updateData.analysis_error = null;
       // Preserve analysis if explicitly provided (e.g. triage data before sandbox runs)
       if (updates.analysis === undefined) {
@@ -117,15 +129,18 @@ export async function updateAnalysisStatus(
       updateData.session_id = null;
       updateData.cli_session_id = null;
     }
-    if (status === 'running') {
+    if (status === CanonicalFindingAnalysisStatus.RUNNING) {
       // Only set started_at once (coalesce keeps the original value)
       updateData.analysis_started_at = sql`coalesce(${security_findings.analysis_started_at}, now())`;
     }
-    if (status === 'completed' || status === 'failed') {
+    if (
+      status === CanonicalFindingAnalysisStatus.COMPLETED ||
+      status === CanonicalFindingAnalysisStatus.FAILED
+    ) {
       updateData.analysis_completed_at = sql`now()`;
     }
 
-    if (status === 'completed' || status === 'failed') {
+    if (isTerminalFindingAnalysisStatus(status)) {
       const rows = await updateTerminalAnalysisStatusWithAuditEvent(
         findingId,
         status,
@@ -157,7 +172,13 @@ function analysisStatusUpdatePredicate(findingId: string) {
     or(
       isNull(security_findings.ignored_reason),
       not(like(security_findings.ignored_reason, 'superseded:%'))
-    )
+    ),
+    // Legacy web updates are a queue-absence fallback; an admitted finding is
+    // owned by the canonical queue lifecycle and its transitions.
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${security_analysis_queue}
+      WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
+    )`
   );
 }
 
@@ -209,7 +230,7 @@ async function insertAnalysisAuditEvent(
 ): Promise<void> {
   const { previousFinding, updatedFinding, status, analysis } = params;
   const action =
-    status === 'completed'
+    status === CanonicalFindingAnalysisStatus.COMPLETED
       ? SecurityAuditLogAction.FindingAnalysisCompleted
       : SecurityAuditLogAction.FindingAnalysisFailed;
   const occurredAt = updatedFinding.analysis_completed_at ?? new Date().toISOString();
@@ -234,9 +255,9 @@ async function insertAnalysisAuditEvent(
     sourceContext: SecurityFindingAuditSourceContext.AnalysisWorker,
     beforeState: { analysis_status: previousFinding.analysis_status ?? 'unknown' },
     afterState:
-      status === 'completed'
+      status === CanonicalFindingAnalysisStatus.COMPLETED
         ? {
-            analysis_status: 'completed',
+            analysis_status: CanonicalFindingAnalysisStatus.COMPLETED,
             ...(suggestedAction ? { suggested_action: suggestedAction } : {}),
             ...(!sandbox && triage?.confidence ? { confidence: triage.confidence } : {}),
             ...(sandbox?.extractionStatus
@@ -246,9 +267,9 @@ async function insertAnalysisAuditEvent(
               ? { is_exploitable: sandbox.isExploitable }
               : {}),
           }
-        : { analysis_status: 'failed' },
+        : { analysis_status: CanonicalFindingAnalysisStatus.FAILED },
     metadata:
-      status === 'completed'
+      status === CanonicalFindingAnalysisStatus.COMPLETED
         ? {
             ...(analysis?.correlationId ? { correlation_id: analysis.correlationId } : {}),
             ...(modelSlug ? { model_slug: modelSlug } : {}),
@@ -270,33 +291,48 @@ async function insertAnalysisAuditEvent(
  * the owner's concurrency cap in countRunningAnalyses().
  */
 export async function clearAnalysisStatus(findingId: string): Promise<void> {
+  const projection = projectFindingAnalysisStatus('dequeue-superseded');
+  if (projection.type !== 'clear-pending') {
+    throw new Error('Superseded clear must clear a pending projection');
+  }
   await db
     .update(security_findings)
     .set({
       analysis_status: null,
       updated_at: sql`now()`,
     })
-    .where(eq(security_findings.id, findingId));
+    .where(
+      and(
+        eq(security_findings.id, findingId),
+        sql`NOT EXISTS (
+          SELECT 1
+          FROM ${security_analysis_queue}
+          WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
+            AND ${activeAnalysisQueuePredicate(security_analysis_queue.queue_status)}
+        )`
+      )
+    );
 }
 
 export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
   try {
     const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(
-      or(
-        eq(security_findings.analysis_status, 'pending'),
-        eq(security_findings.analysis_status, 'running')
-      )
-    );
-
     const result = await db
-      .select({ count: count() })
+      .select({ count: countDistinct(security_findings.id) })
       .from(security_findings)
-      .where(and(...conditions));
+      .leftJoin(
+        security_analysis_queue,
+        eq(security_analysis_queue.finding_id, security_findings.id)
+      )
+      .where(
+        and(
+          ownerFindingsCondition(ownerConverted),
+          effectiveInflightAnalysisPredicate(
+            security_findings.analysis_status,
+            security_analysis_queue.queue_status
+          )
+        )
+      );
 
     return result[0]?.count || 0;
   } catch (error) {
@@ -441,12 +477,12 @@ export async function releaseAnalysisStartReservation(findingId: string): Promis
     .where(
       and(
         eq(security_findings.id, findingId),
-        eq(security_findings.analysis_status, 'pending'),
+        eq(security_findings.analysis_status, CanonicalFindingAnalysisStatus.PENDING),
         sql`NOT EXISTS (
           SELECT 1
           FROM ${security_analysis_queue}
           WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+            AND ${activeAnalysisQueuePredicate(security_analysis_queue.queue_status)}
         )`
       )
     );
@@ -483,12 +519,9 @@ async function countInflightAnalysesUnderOwnerLock(
     .where(
       and(
         ownerFindingsCondition(owner),
-        or(
-          inArray(security_findings.analysis_status, ['pending', 'running']),
-          and(
-            isNull(security_findings.analysis_status),
-            inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-          )
+        effectiveInflightAnalysisPredicate(
+          security_findings.analysis_status,
+          security_analysis_queue.queue_status
         ),
         excludeFindingId === undefined
           ? undefined
@@ -509,15 +542,19 @@ async function acquireAnalysisStartLease(
 ): Promise<boolean> {
   const [lease] = await executor
     .update(security_findings)
-    .set({ analysis_status: 'pending', updated_at: sql`now()` })
+    .set({
+      analysis_status: projectedFindingAnalysisStatus('reserve-pending'),
+      updated_at: sql`now()`,
+    })
     .where(
       and(
         eq(security_findings.id, findingId),
         eq(security_findings.status, 'open'),
         or(
           isNull(security_findings.analysis_status),
-          eq(security_findings.analysis_status, 'completed'),
-          eq(security_findings.analysis_status, 'failed')
+          inArray(security_findings.analysis_status, [
+            ...TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES,
+          ])
         )
       )
     )
@@ -528,23 +565,27 @@ async function acquireAnalysisStartLease(
 /** Clean up stale "running" analyses from crashed sessions. */
 export async function cleanupStaleAnalyses(maxAgeMinutes = 30): Promise<number> {
   try {
+    const failedProjection = projectFindingAnalysisStatus('stale-run-lost');
+    if (failedProjection.type !== 'set') {
+      throw new Error('Stale analysis cleanup must project a failed status');
+    }
     const result = await db
       .update(security_findings)
       .set({
-        analysis_status: 'failed',
+        analysis_status: failedProjection.status,
         analysis_error: 'Analysis timed out or was interrupted',
         analysis_completed_at: sql`now()`,
         updated_at: sql`now()`,
       })
       .where(
         and(
-          eq(security_findings.analysis_status, 'running'),
+          eq(security_findings.analysis_status, CanonicalFindingAnalysisStatus.RUNNING),
           sql`${security_findings.analysis_started_at} < now() - make_interval(mins => ${maxAgeMinutes})`,
           sql`NOT EXISTS (
             SELECT 1
             FROM ${security_analysis_queue}
             WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-              AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+              AND ${activeAnalysisQueuePredicate(security_analysis_queue.queue_status)}
           )`
         )
       )
@@ -573,13 +614,13 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
       .set({ analysis_status: null, updated_at: sql`now()` })
       .where(
         and(
-          eq(security_findings.analysis_status, 'pending'),
+          eq(security_findings.analysis_status, CanonicalFindingAnalysisStatus.PENDING),
           sql`${security_findings.updated_at} < now() - make_interval(mins => ${maxAgeMinutes})`,
           sql`NOT EXISTS (
             SELECT 1
             FROM ${security_analysis_queue}
             WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-              AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+              AND ${activeAnalysisQueuePredicate(security_analysis_queue.queue_status)}
           )`
         )
       )
@@ -706,7 +747,7 @@ export async function enqueueBacklogFindings(params: {
       ${security_findings.id},
       ${security_findings.owned_by_organization_id},
       ${security_findings.owned_by_user_id},
-      'queued',
+      ${sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED)},
       CASE ${security_findings.severity}
         WHEN 'critical' THEN 0
         WHEN 'high' THEN 1
@@ -729,7 +770,7 @@ export async function enqueueBacklogFindings(params: {
           END <= ${maxRank}
       AND (
         ${security_findings.analysis_status} IS NULL
-        OR ${security_findings.analysis_status} IN ('completed', 'failed')
+        OR ${security_findings.analysis_status} IN (${sqlStatusListSql(TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES)})
       )
       AND NOT EXISTS (
         SELECT 1 FROM ${security_analysis_queue}

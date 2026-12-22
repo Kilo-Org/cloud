@@ -12,6 +12,16 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { sql, type SQL } from 'drizzle-orm';
+import {
+  ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES,
+  SECURITY_ANALYSIS_QUEUE_STATUS,
+  SecurityFindingAnalysisStatus,
+  normalizeAnalysisQueueStatus,
+  projectFindingAnalysisStatus,
+  projectedFindingAnalysisStatus,
+  sqlStatusListSql,
+  sqlStringLiteral,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import type { AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export type AnalysisStartLifecycleClaim =
@@ -66,18 +76,7 @@ export type AnalysisCallbackLifecycleOutcome =
       errorMessage: string | null;
     };
 
-type AnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
-
-/** The database column is text; normalize it to the states the queue actually uses. */
-function analysisQueueStatus(value: string): AnalysisQueueStatus {
-  return value === 'queued' ||
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'completed' ||
-    value === 'failed'
-    ? value
-    : 'pending';
-}
+const activeQueueStatusListSql = sqlStatusListSql(ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES);
 
 type TerminalAnalysisAuditOutcome =
   | { type: 'completed'; analysis: SecurityFindingAnalysis }
@@ -236,23 +235,26 @@ export async function transitionAnalysisCallbackLifecycle(
           updated_at = now()
       WHERE finding_id = ${params.findingId}::uuid
         AND claim_token = ${params.attemptToken}
-        AND queue_status IN ('pending', 'running')
+        AND queue_status IN (${activeQueueStatusListSql})
       RETURNING id
     `);
     return result.rows.length > 0 ? { status: 'already-terminal' } : { status: 'stale-attempt' };
   }
 
   if (params.outcome.type === 'superseded') {
+    if (projectFindingAnalysisStatus('callback-superseded').type !== 'clear') {
+      throw new Error('Superseded callback transition must clear the finding projection');
+    }
     const result = await db.execute<{ updated_count: number }>(sql`
       WITH queue_update AS (
         UPDATE security_analysis_queue
-        SET queue_status = 'completed',
+        SET queue_status = ${sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED)},
             failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE',
             last_error_redacted = NULL,
             updated_at = now()
         WHERE finding_id = ${params.findingId}::uuid
           AND claim_token = ${params.attemptToken}
-          AND queue_status IN ('pending', 'running')
+          AND queue_status IN (${activeQueueStatusListSql})
         RETURNING id
       ),
       finding_update AS (
@@ -271,18 +273,24 @@ export async function transitionAnalysisCallbackLifecycle(
   }
 
   const outcome = params.outcome;
+  if (projectFindingAnalysisStatus('callback-completed').type !== 'set') {
+    throw new Error('Completed callback transition must project a finding status');
+  }
   return db.transaction(async tx => {
+    const findingStatus = projectedFindingAnalysisStatus(
+      outcome.type === 'completed' ? 'callback-completed' : 'callback-failed'
+    );
     const findingSet =
       outcome.type === 'completed'
         ? sql`
-            analysis_status = 'completed',
+            analysis_status = ${sqlStringLiteral(findingStatus)},
             analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
             analysis_error = NULL,
             analysis_completed_at = now(),
             updated_at = now()
           `
         : sql`
-            analysis_status = 'failed',
+            analysis_status = ${sqlStringLiteral(findingStatus)},
             analysis_error = ${outcome.errorMessage},
             analysis_completed_at = now(),
             updated_at = now()
@@ -303,7 +311,7 @@ export async function transitionAnalysisCallbackLifecycle(
         FROM security_analysis_queue
         WHERE finding_id = ${params.findingId}::uuid
           AND claim_token = ${params.attemptToken}
-          AND queue_status IN ('pending', 'running')
+          AND queue_status IN (${activeQueueStatusListSql})
         FOR UPDATE
       ),
       previous_finding AS MATERIALIZED (
@@ -334,7 +342,7 @@ export async function transitionAnalysisCallbackLifecycle(
         UPDATE security_analysis_queue
         SET queue_status = CASE
               WHEN EXISTS (SELECT 1 FROM eligible_update) THEN ${queueStatus}::text
-              ELSE 'completed'
+              ELSE ${sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED)}
             END,
             failure_code = CASE
               WHEN EXISTS (SELECT 1 FROM eligible_update) THEN ${queueFailureCode}::text
@@ -402,8 +410,8 @@ export async function transitionAnalysisStartLifecycle(
       ? sql`id = ${claim.queueRowId}::uuid`
       : sql`finding_id = ${claim.findingId}::uuid`;
   const statusGuard = isStartFailed
-    ? sql`queue_status IN ('pending', 'running')`
-    : sql`queue_status = 'pending'`;
+    ? sql`queue_status IN (${activeQueueStatusListSql})`
+    : sql`queue_status = ${sqlStringLiteral(SECURITY_ANALYSIS_QUEUE_STATUS.PENDING)}`;
   const transitionGuard = sql`${claimGuard}
     AND claim_token = ${claim.claimToken}
     AND ${statusGuard}`;
@@ -413,7 +421,7 @@ export async function transitionAnalysisStartLifecycle(
     ? sql`attempt_count + 1`
     : sql`attempt_count`;
   const queueSet = sql`
-    queue_status = ${queueStatusForOutcome(outcome)},
+    queue_status = ${sqlStringLiteral(queueStatusForOutcome(outcome))},
     attempt_count = ${attemptCountSet},
     failure_code = ${isStartFailed ? outcome.failureCode : null},
     last_error_redacted = ${isStartFailed ? outcome.errorMessage : null},
@@ -470,7 +478,7 @@ export async function transitionAnalysisStartLifecycle(
     }
     return {
       transitioned: true,
-      fromState: analysisQueueStatus(row.from_state),
+      fromState: normalizeAnalysisQueueStatus(row.from_state),
       attemptCount: row.attempt_count ?? null,
     };
   }
@@ -545,7 +553,7 @@ export async function transitionAnalysisStartLifecycle(
 
     return {
       transitioned: true,
-      fromState: analysisQueueStatus(row.from_state),
+      fromState: normalizeAnalysisQueueStatus(row.from_state),
       attemptCount: row.attempt_count ?? null,
     };
   });
@@ -554,8 +562,8 @@ export async function transitionAnalysisStartLifecycle(
 function queueStatusForOutcome(
   outcome: AnalysisStartLifecycleOutcome
 ): 'queued' | 'running' | 'completed' | 'failed' {
-  if (outcome.type === 'triage-only-completed') return 'completed';
-  if (outcome.type === 'sandbox-running') return 'running';
+  if (outcome.type === 'triage-only-completed') return SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED;
+  if (outcome.type === 'sandbox-running') return SECURITY_ANALYSIS_QUEUE_STATUS.RUNNING;
   return outcome.queueStatus;
 }
 
@@ -569,8 +577,9 @@ function shouldIncrementAttempt(
 
 function startFindingSet(outcome: AnalysisStartLifecycleOutcome): SQL {
   if (outcome.type === 'triage-only-completed') {
+    const completedStatus = projectedFindingAnalysisStatus('start-triage-completed');
     return sql`
-      analysis_status = 'completed',
+      analysis_status = ${sqlStringLiteral(completedStatus)},
       analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
       analysis_error = NULL,
       analysis_completed_at = now(),
@@ -579,23 +588,30 @@ function startFindingSet(outcome: AnalysisStartLifecycleOutcome): SQL {
   }
 
   if (outcome.type === 'start-failed') {
-    return outcome.queueStatus === 'failed'
-      ? sql`
-          analysis_status = 'failed',
-          analysis_error = ${outcome.errorMessage},
-          analysis_completed_at = now(),
-          updated_at = now()
-        `
-      : sql`
-          analysis_status = NULL,
-          analysis_error = NULL,
-          analysis_completed_at = NULL,
-          updated_at = now()
-        `;
+    if (outcome.queueStatus === 'failed') {
+      const failedStatus = projectedFindingAnalysisStatus('start-failed-terminal');
+      return sql`
+        analysis_status = ${sqlStringLiteral(failedStatus)},
+        analysis_error = ${outcome.errorMessage},
+        analysis_completed_at = now(),
+        updated_at = now()
+      `;
+    }
+    return sql`
+      analysis_status = NULL,
+      analysis_error = NULL,
+      analysis_completed_at = NULL,
+      updated_at = now()
+    `;
+  }
+
+  const runningStatus = projectedFindingAnalysisStatus('start-sandbox-running');
+  if (runningStatus !== SecurityFindingAnalysisStatus.RUNNING) {
+    throw new Error('Sandbox start transition must project a running analysis status');
   }
 
   return sql`
-    analysis_status = 'running',
+    analysis_status = ${sqlStringLiteral(runningStatus)},
     session_id = ${outcome.cloudAgentSessionId},
     cli_session_id = ${outcome.kiloSessionId},
     analysis_started_at = coalesce(analysis_started_at, now()),

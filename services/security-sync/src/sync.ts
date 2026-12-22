@@ -36,9 +36,12 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   DEFAULT_SECURITY_AGENT_CONFIG,
+  SECURITY_ANALYSIS_QUEUE_STATUS,
   SecurityAgentConfigSchema,
+  SecurityFindingAnalysisStatus,
   decideAutoAnalysisEligibility,
   getSlaForSeverity,
+  projectFindingAnalysisStatus,
   type AutoAnalysisMinSeverity,
   type SecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
@@ -1754,6 +1757,15 @@ export async function syncAutoAnalysisQueueForFinding(
   const ownedByOrganizationId = isOrgOwner(params.owner) ? params.owner.organizationId : null;
   const ownedByUserId = isOrgOwner(params.owner) ? null : params.owner.userId;
 
+  const prelaunchSkipProjection = projectFindingAnalysisStatus('prelaunch-skip');
+  const reopenProjection = projectFindingAnalysisStatus('reopen-queued');
+  if (
+    prelaunchSkipProjection.type !== 'clear-pending' ||
+    reopenProjection.type !== 'clear-pending'
+  ) {
+    throw new Error('Pre-launch skip/reopen transitions must clear a pending projection');
+  }
+
   await db.transaction(async tx => {
     await tx
       .update(security_analysis_queue)
@@ -1761,7 +1773,7 @@ export async function syncAutoAnalysisQueueForFinding(
       .where(
         and(
           eq(security_analysis_queue.finding_id, params.findingId),
-          eq(security_analysis_queue.queue_status, 'queued')
+          eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED)
         )
       );
 
@@ -1769,7 +1781,7 @@ export async function syncAutoAnalysisQueueForFinding(
       await tx
         .update(security_analysis_queue)
         .set({
-          queue_status: 'completed',
+          queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED,
           failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
           claim_token: null,
           claimed_at: null,
@@ -1779,7 +1791,25 @@ export async function syncAutoAnalysisQueueForFinding(
         .where(
           and(
             eq(security_analysis_queue.finding_id, params.findingId),
-            eq(security_analysis_queue.queue_status, 'queued')
+            eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED)
+          )
+        );
+      await tx
+        .update(security_findings)
+        .set({
+          analysis_status: null,
+          updated_at: sql`now()`,
+        })
+        .where(
+          and(
+            eq(security_findings.id, params.findingId),
+            eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING),
+            sql`EXISTS (
+              SELECT 1 FROM ${security_analysis_queue}
+              WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
+                AND ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED}
+                AND ${security_analysis_queue.failure_code} = 'SKIPPED_NO_LONGER_ELIGIBLE'
+            )`
           )
         );
     }
@@ -1790,9 +1820,30 @@ export async function syncAutoAnalysisQueueForFinding(
       params.currentStatus === SecurityFindingStatus.OPEN;
     if (reopened && eligible) {
       await tx
+        .update(security_findings)
+        .set({
+          analysis_status: null,
+          updated_at: sql`now()`,
+        })
+        .where(
+          and(
+            eq(security_findings.id, params.findingId),
+            eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING),
+            sql`EXISTS (
+              SELECT 1 FROM ${security_analysis_queue}
+              WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
+                AND (
+                  ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED}
+                  OR ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.FAILED}
+                )
+                AND ${security_analysis_queue.reopen_requeue_count} < ${AUTO_ANALYSIS_REOPEN_REQUEUE_CAP}
+            )`
+          )
+        );
+      await tx
         .update(security_analysis_queue)
         .set({
-          queue_status: 'queued',
+          queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED,
           queued_at: sql`now()`,
           attempt_count: 0,
           next_retry_at: null,
@@ -1808,8 +1859,8 @@ export async function syncAutoAnalysisQueueForFinding(
           and(
             eq(security_analysis_queue.finding_id, params.findingId),
             or(
-              eq(security_analysis_queue.queue_status, 'completed'),
-              eq(security_analysis_queue.queue_status, 'failed')
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED),
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.FAILED)
             ),
             sql`${security_analysis_queue.reopen_requeue_count} < ${AUTO_ANALYSIS_REOPEN_REQUEUE_CAP}`
           )
@@ -1817,7 +1868,7 @@ export async function syncAutoAnalysisQueueForFinding(
       await tx
         .update(security_analysis_queue)
         .set({
-          queue_status: 'failed',
+          queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.FAILED,
           failure_code: 'REOPEN_LOOP_GUARD',
           updated_at: sql`now()`,
         })
@@ -1825,8 +1876,8 @@ export async function syncAutoAnalysisQueueForFinding(
           and(
             eq(security_analysis_queue.finding_id, params.findingId),
             or(
-              eq(security_analysis_queue.queue_status, 'completed'),
-              eq(security_analysis_queue.queue_status, 'failed')
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED),
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.FAILED)
             ),
             sql`${security_analysis_queue.reopen_requeue_count} >= ${AUTO_ANALYSIS_REOPEN_REQUEUE_CAP}`
           )
@@ -1840,7 +1891,7 @@ export async function syncAutoAnalysisQueueForFinding(
           finding_id: params.findingId,
           owned_by_organization_id: ownedByOrganizationId,
           owned_by_user_id: ownedByUserId,
-          queue_status: 'queued',
+          queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED,
           severity_rank: severityRank,
           queued_at: sql`now()`,
           updated_at: sql`now()`,
@@ -1886,46 +1937,53 @@ async function supersedeDuplicateFindings(
 async function dequeueSupersededFindings(db: WorkerDb, findingIds: string[]): Promise<number> {
   if (findingIds.length === 0) return 0;
 
+  const projection = projectFindingAnalysisStatus('dequeue-superseded');
+  if (projection.type !== 'clear-pending') {
+    throw new Error('Superseded dequeue must clear a pending projection');
+  }
+
   try {
-    const result = await db
-      .update(security_analysis_queue)
-      .set({
-        queue_status: 'completed',
-        failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
-        claim_token: null,
-        claimed_at: null,
-        claimed_by_job_id: null,
-        updated_at: sql`now()`,
-      })
-      .where(
-        and(
-          inArray(security_analysis_queue.finding_id, findingIds),
-          or(
-            eq(security_analysis_queue.queue_status, 'queued'),
-            eq(security_analysis_queue.queue_status, 'pending')
+    return await db.transaction(async tx => {
+      const result = await tx
+        .update(security_analysis_queue)
+        .set({
+          queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED,
+          failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          claim_token: null,
+          claimed_at: null,
+          claimed_by_job_id: null,
+          updated_at: sql`now()`,
+        })
+        .where(
+          and(
+            inArray(security_analysis_queue.finding_id, findingIds),
+            or(
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED),
+              eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.PENDING)
+            )
           )
         )
-      )
-      .returning({ id: security_analysis_queue.id });
+        .returning({ id: security_analysis_queue.id });
 
-    // Clear pending analysis_status so countRunningAnalyses no longer counts
-    // these superseded findings against the owner's concurrency cap.
-    // Running analyses are left alone — the callback route transitions their
-    // queue rows when the job completes, releasing the concurrency slot.
-    await db
-      .update(security_findings)
-      .set({
-        analysis_status: null,
-        updated_at: sql`now()`,
-      })
-      .where(
-        and(
-          inArray(security_findings.id, findingIds),
-          eq(security_findings.analysis_status, 'pending')
-        )
-      );
+      // Clear the pending projection in the same transaction so
+      // countRunningAnalyses no longer counts superseded findings against the
+      // owner's concurrency cap. Running analyses are left alone — the callback
+      // route transitions their queue rows when the job completes.
+      await tx
+        .update(security_findings)
+        .set({
+          analysis_status: null,
+          updated_at: sql`now()`,
+        })
+        .where(
+          and(
+            inArray(security_findings.id, findingIds),
+            eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING)
+          )
+        );
 
-    return result.length;
+      return result.length;
+    });
   } catch (error) {
     console.error('Error dequeuing superseded findings from analysis queue', {
       error: error instanceof Error ? error.message : String(error),
@@ -2851,7 +2909,10 @@ async function syncRepo(params: {
             .where(
               and(
                 eq(security_analysis_queue.finding_id, upserted.findingId),
-                inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+                inArray(security_analysis_queue.queue_status, [
+                  SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED,
+                  SECURITY_ANALYSIS_QUEUE_STATUS.PENDING,
+                ])
               )
             );
           await tx
@@ -2860,7 +2921,7 @@ async function syncRepo(params: {
             .where(
               and(
                 eq(security_findings.id, upserted.findingId),
-                eq(security_findings.analysis_status, 'pending')
+                eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING)
               )
             );
         }

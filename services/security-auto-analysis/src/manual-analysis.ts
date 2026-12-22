@@ -46,9 +46,13 @@ import {
 } from './types.js';
 
 import {
+  ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES,
+  INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES,
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
+  SecurityFindingAnalysisStatus,
   type ManualAnalysisStartCommand,
+  sqlStatusListSql,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export { ManualAnalysisStartCommandSchema, ManualAnalysisStartRequestSchema };
@@ -307,10 +311,10 @@ export async function processManualAnalysisStart(params: {
       if (findingStatus && findingStatus.status !== 'open') {
         return { kind: 'not_eligible' } as const;
       }
-      if (status === 'running') {
+      if (status === SecurityFindingAnalysisStatus.RUNNING) {
         return { kind: 'in_progress' } as const;
       }
-      if (status === 'pending') {
+      if (status === SecurityFindingAnalysisStatus.PENDING) {
         return { kind: 'pre_reserved' } as const;
       }
 
@@ -330,13 +334,17 @@ export async function processManualAnalysisStart(params: {
         owner.type === 'org'
           ? sql`q.owned_by_organization_id = ${owner.id}::uuid`
           : sql`q.owned_by_user_id = ${owner.id}`;
+      const inflightFindingStatusesSql = sqlStatusListSql(
+        INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES
+      );
+      const activeQueueStatusesSql = sqlStatusListSql(ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES);
       const inflight = await tx.execute<{ total: number | string | null }>(sql`
         SELECT (
           (
             SELECT count(*)::int
             FROM security_findings f
             WHERE ${ownerFindingMatch}
-              AND f.analysis_status IN ('pending', 'running')
+              AND f.analysis_status IN (${inflightFindingStatusesSql})
               AND f.id <> ${params.command.findingId}::uuid
           ) + (
             SELECT count(*)::int
@@ -345,7 +353,7 @@ export async function processManualAnalysisStart(params: {
             WHERE ${ownerQueueMatch}
               AND ${ownerFindingMatch}
               AND f.analysis_status IS NULL
-              AND q.queue_status IN ('pending', 'running')
+              AND q.queue_status IN (${activeQueueStatusesSql})
               AND q.finding_id <> ${params.command.findingId}::uuid
           )
         ) AS total

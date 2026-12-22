@@ -2186,7 +2186,7 @@ jobs:
       # fixture; kiloclaw runs the controller workspace's Vitest files;
       # kilo-mcp reads worker-utils; session-ingest reads the
       # notifications and security-auto-analysis sources; UTS reads the web
-      # source; uts-feed reads UTS; and STS's repo suites import the secrets
+      # and STS sources; uts-feed reads UTS; and STS's repo suites import the secrets
       # modules of the other services. Widen a case when a suite starts
       # reading a workspace outside its closure.
       #
@@ -2239,7 +2239,10 @@ jobs:
               )
               ;;
             cloudflare-uts)
-              args+=(--filter 'web...')
+              args+=(
+                --filter 'web...'
+                --filter 'cloudflare-sts...'
+              )
               ;;
             cloudflare-uts-feed)
               args+=(--filter 'cloudflare-uts...')

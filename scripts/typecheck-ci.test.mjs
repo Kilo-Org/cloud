@@ -1707,6 +1707,7 @@ test('workspace-tests installs the workspace closure plus the root project', () 
   for (const filter of [
     'auto-routing-benchmark...',
     'cloudflare-sts...',
+    'kiloclaw-controller...',
     '@kilocode/worker-utils...',
     'notifications...',
     'cloudflare-security-auto-analysis...',
@@ -1716,6 +1717,16 @@ test('workspace-tests installs the workspace closure plus the root project', () 
     const escaped = filter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(install.run, new RegExp(`--filter '${escaped}'`), filter);
   }
+  assert.match(
+    install.run,
+    /cloudflare-uts\)[\s\S]*?--filter 'cloudflare-sts\.\.\.'[\s\S]*?;;/,
+    'cloudflare-uts must install cloudflare-sts for repo config tests'
+  );
+  assert.match(
+    install.run,
+    /kiloclaw\)[\s\S]*?--filter 'kiloclaw-controller\.\.\.'[\s\S]*?;;/,
+    'kiloclaw must install kiloclaw-controller for controller Vitest suites'
+  );
 });
 
 // The build job runs one Next production build, and that build's type check

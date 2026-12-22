@@ -396,6 +396,40 @@ describe('response classes', () => {
     expect((await target.getStatus()).parkedCount).toBe(1);
   });
 
+  it('parks user_provisioning_failed immediately without stalling another tenant’s revocation', async () => {
+    const target = stub('terminal-409-user-provisioning-failed');
+    harness({
+      pages: [
+        [
+          userEvent('evt_1', 'dsync.user.created', { state: 'active' }),
+          userEvent('evt_2', 'dsync.user.deleted', { directoryId: 'directory_02' }),
+        ],
+      ],
+      routes: [
+        {
+          method: 'PUT',
+          path: '/users/dir_usr_01',
+          replies: [
+            { status: 409, code: 'user_provisioning_failed', error: 'Account is blocked' },
+            { status: 200, body: { id: 'user_1', created: false } },
+          ],
+        },
+      ],
+    });
+
+    const result = await runInDurableObject(target, instance => instance.poll());
+
+    expect(result.eventsParked).toBe(1);
+    expect(result.eventsApplied).toBe(1);
+    expect(result.heldFailure).toBeNull();
+    expect(result.cursor).toBe('evt_2');
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_1']);
+    expect(state.parkedClasses['evt_1']).toBe('terminal');
+    expect(state.failures).toBe(0);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
   it('holds the cursor on a 400 and never parks it, so an app-first deploy recovers', async () => {
     const target = stub('retryable-400');
     // Deploy skew: this Worker sends a field the app's `z.strictObject` does

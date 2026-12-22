@@ -404,16 +404,19 @@ the cursor and whether the event survives:
 | `unavailable` | 400, 401, 403, 408, 429, any 3xx, any 5xx, a 2xx whose body does not match the contract, a network error, a timeout | Hold the cursor and retry indefinitely with capped backoff; never park |
 
 The 409 body carries a machine-readable `code`, which is what separates the two
-outcomes a conflict can have. Four codes are retryable, because an event
+outcomes a conflict can have. Three codes are retryable, because an event
 *behind* the cursor can still supply what is missing: `directory_not_found`,
-`sub_organization_not_found`, `user_not_found`, and
-`user_provisioning_failed`. Every other code is terminal, because nothing the
-directory can send repairs it: `sub_organization_cannot_nest`,
-`sub_organization_name_ambiguous`, `domain_not_captured`,
-`account_bound_to_other_directory_user`, and
-`address_held_by_another_account`. An unrecognized code is treated as
-retryable, which is the direction that cannot lose an event — the retry budget
-turns a permanently unsatisfiable one into a park an hour later.
+`sub_organization_not_found`, and `user_not_found`. Every other code is
+terminal, because nothing the directory can send repairs it:
+`sub_organization_cannot_nest`, `sub_organization_name_ambiguous`,
+`domain_not_captured`, `account_bound_to_other_directory_user`,
+`address_held_by_another_account`, and `user_provisioning_failed`. A
+permanent provisioning refusal fails identically on every retry, so it parks at
+once instead of holding the shared multi-tenant cursor; transient provisioning
+unavailability answers 500 and is classified `unavailable`. An unrecognized
+code is treated as retryable, which is the direction that cannot lose an event
+— the retry budget turns a permanently unsatisfiable one into a park an hour
+later.
 
 Two payload cases are `terminal` with no HTTP call at all, because no request
 body can express them: a directory user whose `email` is null, which the SDK

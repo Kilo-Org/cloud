@@ -188,9 +188,10 @@ export type DirectorySyncConflictCode =
    */
   | 'user_not_found'
   /**
-   * User upsert: account provisioning was rejected, by the normalized-email
-   * dedup, the deletion fence, or billing-customer creation. Retryable — a
-   * transient rejection clears, and a persistent one is reported each time.
+   * User upsert: account provisioning was permanently rejected, by the
+   * normalized-email dedup, a blocked account, the active deletion fence, or
+   * billing-customer creation. Terminal — the refusal fails identically on
+   * every retry. Transient provisioning unavailability answers 500 instead.
    */
   | 'user_provisioning_failed'
   /**
@@ -237,7 +238,7 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   sub_organization_bound_to_other_directory: true,
   sub_organization_name_ambiguous: true,
   user_not_found: false,
-  user_provisioning_failed: false,
+  user_provisioning_failed: true,
   domain_not_captured: true,
   account_bound_to_other_directory_user: true,
   address_held_by_another_account: true,

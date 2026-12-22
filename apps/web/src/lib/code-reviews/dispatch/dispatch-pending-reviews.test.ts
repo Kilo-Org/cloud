@@ -2774,6 +2774,22 @@ describe('tryDispatchPendingReviews', () => {
           dispatchReservationId: expect.any(String),
         })
       );
+      // The attempt transition rolls back with the parent write instead of
+      // leaving a completed attempt on a still-queued review.
+      const [storedAttempt] = await db
+        .select({
+          status: cloud_agent_code_review_attempts.status,
+          sessionId: cloud_agent_code_review_attempts.session_id,
+          completedAt: cloud_agent_code_review_attempts.completed_at,
+        })
+        .from(cloud_agent_code_review_attempts)
+        .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id))
+        .limit(1);
+      expect(storedAttempt).toEqual({
+        status: 'queued',
+        sessionId: null,
+        completedAt: null,
+      });
     }
   );
 
@@ -2855,7 +2871,7 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('records the confirmed manual dispatch failure once when the attempt write fails', async () => {
+  it('preserves the dispatch claim and records the confirmed manual dispatch failure once when the attempt write fails', async () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
@@ -2896,9 +2912,11 @@ describe('tryDispatchPendingReviews', () => {
       await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_failure()`);
     }
 
+    // The review and attempt writes roll back together; the reservation stays
+    // in place for stale-queued recovery.
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
     });
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({

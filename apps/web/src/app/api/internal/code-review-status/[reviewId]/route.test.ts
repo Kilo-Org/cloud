@@ -64,6 +64,67 @@ const mockGetSessionUsageFromBilling = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewAttemptForCallback = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewAttemptForCallback
 >;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockUpdateCodeReviewAttemptAndParentForCallback = jest.fn<any>(
+  async (
+    params: Parameters<typeof codeReviewsDbModule.updateCodeReviewAttemptAndParentForCallback>[0],
+    options: Parameters<
+      typeof codeReviewsDbModule.updateCodeReviewAttemptAndParentForCallback
+    >[1] = {}
+  ) => {
+    const attempt = await mockUpdateCodeReviewAttemptForCallback(params);
+    if (
+      options.deferParentUpdate ||
+      (params.status !== 'running' && attempt.status !== params.status)
+    ) {
+      return {
+        attempt,
+        attemptClaimed: false,
+        parentUpdated: false,
+        committedUsage: null,
+        retryAttemptResult: null,
+      };
+    }
+    if (
+      options.retryAttempt &&
+      attempt.retry_reason !== 'infra_failure' &&
+      attempt.retry_of_attempt_id === null
+    ) {
+      const retryAttemptResult = await mockCreateInfraRetryAttemptIfMissing({
+        codeReviewId: params.codeReviewId,
+        retryOfAttemptId: attempt.id,
+        retryReason: options.retryAttempt.retryReason,
+      });
+      return {
+        attempt,
+        attemptClaimed: true,
+        parentUpdated: false,
+        committedUsage: null,
+        retryAttemptResult,
+      };
+    }
+    const parentUpdates = options.parentUpdates ?? {
+      sessionId: params.sessionId,
+      cliSessionId: params.cliSessionId,
+      errorMessage: params.errorMessage,
+      terminalReason: params.terminalReason,
+      startedAt: params.startedAt,
+      completedAt: params.completedAt,
+    };
+    const result = await mockUpdateCodeReviewStatusIfNonTerminal(
+      params.codeReviewId,
+      params.status,
+      parentUpdates
+    );
+    return {
+      attempt,
+      attemptClaimed: true,
+      parentUpdated: !!result?.updated,
+      committedUsage: result?.committedUsage ?? null,
+      retryAttemptResult: null,
+    };
+  }
+);
 const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getLatestCodeReviewAttempt
 >;
@@ -212,6 +273,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndParentForCallback: mockUpdateCodeReviewAttemptAndParentForCallback,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
@@ -5273,10 +5335,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       expect(response.status).toBe(200);
-      // The decision is still computed and persisted as block...
-      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+      // The decision is still computed and persisted atomically with completion...
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
         REVIEW_ID,
-        expect.objectContaining({ decision: 'block' })
+        'completed',
+        expect.objectContaining({
+          councilResult: expect.objectContaining({ decision: 'block' }),
+        })
       );
       // ...but a manual run does not enforce it, so the check is not failed.
       expect(findCheckRunConclusion()).toBe('success');
@@ -5343,9 +5408,12 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
         REVIEW_ID,
-        expect.objectContaining({ decision: null })
+        'completed',
+        expect.objectContaining({
+          councilResult: expect.objectContaining({ decision: null }),
+        })
       );
       expect(findCheckRunConclusion()).toBe('success');
     });
@@ -5399,6 +5467,69 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(call).toBeDefined();
       expect(call?.[4]).toContain('Advisory review');
       expect(call?.[4]).not.toContain('Would block merge');
+    });
+
+    it('does not finalize a council result for a stale completed callback on a terminal review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeCouncilReview('unanimous', { status: 'cancelled', terminal_reason: 'cancelled' })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest([
+            { specialistId: 'security', findings: [] },
+            { specialistId: 'performance', findings: [] },
+          ]),
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
+    it('does not finalize a council result for a superseded session or already-terminal attempt', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeCouncilReview('unanimous', { session_id: 'agent_current' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ session_id: 'agent_current' })
+      );
+
+      const supersededSessionResponse = await POST(
+        makeRequest({
+          status: 'completed',
+          sessionId: 'agent_stale',
+          lastAssistantMessageText: councilManifest([
+            { specialistId: 'security', findings: [] },
+            { specialistId: 'performance', findings: [] },
+          ]),
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(supersededSessionResponse.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+
+      jest.clearAllMocks();
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ status: 'failed', terminal_reason: 'sandbox_error' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
+
+      const terminalAttemptResponse = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest([
+            { specialistId: 'security', findings: [] },
+            { specialistId: 'performance', findings: [] },
+          ]),
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(terminalAttemptResponse.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
   });
 

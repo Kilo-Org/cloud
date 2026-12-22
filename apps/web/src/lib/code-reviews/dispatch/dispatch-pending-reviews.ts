@@ -32,7 +32,7 @@ import {
   reviewIsStillReserved,
   reviewIsSuperseded,
   updateCodeReviewAttemptForCallback,
-  updateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewAttemptAndParentForCallback,
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -613,31 +613,8 @@ export async function tryDispatchPendingReviews(
                 updateError,
               }
             );
-            try {
-              const released = await releaseQueuedReviewClaim(
-                reservation.review.id,
-                reservation.dispatchReservationId
-              );
-              logExceptInTest(
-                '[tryDispatchPendingReviews] Released action-required review reservation',
-                {
-                  reviewId: reservation.review.id,
-                  released,
-                }
-              );
-            } catch (releaseError) {
-              errorExceptInTest(
-                '[tryDispatchPendingReviews] Failed to release action-required review reservation',
-                {
-                  reviewId: reservation.review.id,
-                  releaseError,
-                }
-              );
-              captureException(releaseError, {
-                tags: { operation: 'release-action-required-review-reservation' },
-                extra: { reviewId: reservation.review.id, owner },
-              });
-            }
+            // Preserve the dispatch reservation so stale-queued recovery can
+            // reclaim the row instead of clearing the claim on a partial write.
             continue;
           }
 
@@ -737,7 +714,8 @@ async function failReviewForBillingRefusal(
       review.id,
       dispatchReservationId,
       refusal.message,
-      'billing'
+      'billing',
+      { createAttemptIfMissing: true }
     );
   } catch (error) {
     errorExceptInTest(`[dispatchReview] Failed to mark review failed for ${refusal.reason}`, {
@@ -748,18 +726,8 @@ async function failReviewForBillingRefusal(
       tags: { operation: `dispatch-review-${refusal.reason}` },
       extra: { reviewId: review.id },
     });
-    try {
-      await releaseQueuedReviewClaim(review.id, dispatchReservationId);
-    } catch (releaseError) {
-      errorExceptInTest('[dispatchReview] Failed to release review claim', {
-        reviewId: review.id,
-        releaseError,
-      });
-      captureException(releaseError, {
-        tags: { operation: `release-${refusal.reason}-review-reservation` },
-        extra: { reviewId: review.id },
-      });
-    }
+    // Preserve the dispatch reservation for stale-queued recovery: the review
+    // and attempt writes rolled back together.
     return;
   }
 
@@ -768,27 +736,6 @@ async function failReviewForBillingRefusal(
       reviewId: review.id,
     });
     return;
-  }
-
-  try {
-    const attempt = await ensureCurrentCodeReviewAttemptFromReview(review);
-    await updateCodeReviewAttemptForCallback({
-      codeReviewId: review.id,
-      attemptId: attempt.id,
-      status: 'failed',
-      errorMessage: refusal.message,
-      terminalReason: 'billing',
-      completedAt: new Date(),
-    });
-  } catch (error) {
-    errorExceptInTest(`[dispatchReview] Failed to record ${refusal.reason} attempt`, {
-      reviewId: review.id,
-      error,
-    });
-    captureException(error, {
-      tags: { operation: `dispatch-review-${refusal.reason}-attempt` },
-      extra: { reviewId: review.id },
-    });
   }
 
   try {
@@ -1183,14 +1130,6 @@ async function handleWorkerStatusRequestFailure(
       'Dispatch failed: could not reach the code review service. ' +
       'It may be offline — retry the review once it is running.';
     try {
-      await updateCodeReviewAttemptForCallback({
-        codeReviewId: review.id,
-        attemptId,
-        status: 'failed',
-        errorMessage,
-        terminalReason: 'upstream_error',
-        completedAt: new Date(),
-      });
       await failReservedQueuedReview(
         review.id,
         dispatchReservationId,
@@ -1198,7 +1137,9 @@ async function handleWorkerStatusRequestFailure(
         'upstream_error'
       );
     } catch (error) {
-      // The batch handler still handles the write error. The dispatch outcome is already logged.
+      // The batch handler still handles the write error while the reservation
+      // stays in place for stale-queued recovery. The dispatch outcome is
+      // already logged.
       throw new CodeReviewWorkerRefusalPersistenceError(error);
     }
     errorExceptInTest(
@@ -1309,7 +1250,7 @@ async function reconcileProbedDispatch(
     }
   }
 
-  await updateCodeReviewAttemptForCallback(
+  const transition = await updateCodeReviewAttemptAndParentForCallback(
     {
       codeReviewId: review.id,
       attemptId,
@@ -1320,21 +1261,19 @@ async function reconcileProbedDispatch(
       terminalReason,
       completedAt,
     },
-    PROBE_RECONCILE_OPERATION
-  );
-  const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
-    review.id,
-    workerStatus.status,
     {
-      sessionId: workerStatus.sessionId,
-      cliSessionId: workerStatus.cliSessionId,
-      errorMessage: workerStatus.errorMessage,
-      terminalReason,
-      completedAt,
+      parentUpdates: {
+        sessionId: workerStatus.sessionId,
+        cliSessionId: workerStatus.cliSessionId,
+        errorMessage: workerStatus.errorMessage,
+        terminalReason,
+        completedAt,
+      },
+      dispatchReservationId,
     },
-    dispatchReservationId,
     PROBE_RECONCILE_OPERATION
   );
+  const parentUpdated = transition.parentUpdated;
 
   logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
     reviewId: review.id,

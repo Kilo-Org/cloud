@@ -16,7 +16,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -47,6 +47,7 @@ import {
   listCodeReviews,
   supersedeActivePublisherAndCreateReview,
   updateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndParentForCallback,
   findPreviousCompletedReview,
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
@@ -3966,6 +3967,564 @@ describe('code review status writes', () => {
 
     const unchanged = await readReview(reviewId);
     expect(unchanged.status).toBe('completed');
+  });
+});
+
+describe('atomic review and attempt transitions', () => {
+  let testUser: User;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertReview(overrides: Record<string, unknown> = {}) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: testUser.id,
+        repo_full_name: REPO,
+        pr_number: 1,
+        pr_url: `https://github.com/${REPO}/pull/1`,
+        pr_title: 'Test PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/test',
+        head_sha: `sha-${crypto.randomUUID()}`,
+        ...overrides,
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    reviewIds.push(review.id);
+    return review.id;
+  }
+
+  async function readReview(reviewId: string) {
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    if (!stored) throw new Error('Expected stored review');
+    return stored;
+  }
+
+  async function readAttempt(attemptId: string) {
+    const stored = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attemptId),
+    });
+    if (!stored) throw new Error('Expected stored attempt');
+    return stored;
+  }
+
+  async function expectTriggerRejection(action: Promise<unknown>) {
+    let caught: unknown;
+    try {
+      await action;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const error = caught as Error & { cause?: { message?: string } };
+    expect(`${error.message}\n${error.cause?.message ?? ''}`).toContain(
+      'write rejected by test trigger'
+    );
+  }
+
+  /**
+   * Installs a trigger rejecting updates to one row so a failure-injection
+   * test can prove a multi-row transition rolls back together.
+   */
+  async function rejectUpdatesTo(tableName: 'reviews' | 'attempts', rowId: string) {
+    const suffix = rowId.replace(/-/g, '');
+    const functionName = sql.identifier(`test_reject_update_${suffix}`);
+    const triggerName = sql.identifier(`test_reject_update_${suffix}`);
+    const table =
+      tableName === 'reviews' ? cloud_agent_code_reviews : cloud_agent_code_review_attempts;
+    await db.execute(sql`
+      CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'write rejected by test trigger';
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    // Trigger WHEN clauses cannot contain bind parameters; rowId is a
+    // database-generated UUID from this test.
+    await db.execute(sql`
+      CREATE TRIGGER ${triggerName}
+      BEFORE UPDATE ON ${table}
+      FOR EACH ROW WHEN (OLD.id::text = ${sql.raw(`'${rowId}'`)})
+      EXECUTE FUNCTION ${functionName}()
+    `);
+    return async () => {
+      await db.execute(sql`DROP TRIGGER IF EXISTS ${triggerName} ON ${table}`);
+      await db.execute(sql`DROP FUNCTION IF EXISTS ${functionName}()`);
+    };
+  }
+
+  async function rejectRetryInsertsFor(retryOfAttemptId: string) {
+    const suffix = retryOfAttemptId.replace(/-/g, '');
+    const functionName = sql.identifier(`test_reject_retry_insert_${suffix}`);
+    const triggerName = sql.identifier(`test_reject_retry_insert_${suffix}`);
+    await db.execute(sql`
+      CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'write rejected by test trigger';
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await db.execute(sql`
+      CREATE TRIGGER ${triggerName}
+      BEFORE INSERT ON ${cloud_agent_code_review_attempts}
+      FOR EACH ROW WHEN (NEW.retry_of_attempt_id::text = ${sql.raw(`'${retryOfAttemptId}'`)})
+      EXECUTE FUNCTION ${functionName}()
+    `);
+    return async () => {
+      await db.execute(
+        sql`DROP TRIGGER IF EXISTS ${triggerName} ON ${cloud_agent_code_review_attempts}`
+      );
+      await db.execute(sql`DROP FUNCTION IF EXISTS ${functionName}()`);
+    };
+  }
+
+  it('mirrors direct status transitions onto the latest in-flight attempt', async () => {
+    const reviewId = await insertReview({ status: 'queued' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'queued',
+    });
+    const startedAt = new Date('2026-03-02T03:04:05.000Z');
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminal(reviewId, 'running', {
+        sessionId: 'agent_mirrored',
+        cliSessionId: 'ses_mirrored',
+        startedAt,
+      })
+    ).resolves.toBe(true);
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'running',
+      session_id: 'agent_mirrored',
+      cli_session_id: 'ses_mirrored',
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'running',
+      session_id: 'agent_mirrored',
+      cli_session_id: 'ses_mirrored',
+    });
+  });
+
+  it('never reopens a terminal attempt from a direct status write', async () => {
+    const reviewId = await insertReview({ status: 'queued' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      errorMessage: 'startup failed',
+      terminalReason: 'sandbox_error',
+    });
+
+    await updateCodeReviewStatus(reviewId, 'running', { sessionId: 'agent_reopened' });
+
+    expect((await readReview(reviewId)).status).toBe('running');
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'failed',
+      error_message: 'startup failed',
+      terminal_reason: 'sandbox_error',
+    });
+  });
+
+  it('rolls a direct status write back when its attempt mirror fails', async () => {
+    const reviewId = await insertReview({ status: 'queued' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'queued',
+    });
+    const cleanup = await rejectUpdatesTo('attempts', attempt.id);
+
+    try {
+      await expectTriggerRejection(
+        updateCodeReviewStatusIfNonTerminal(reviewId, 'failed', {
+          errorMessage: 'should not persist',
+          terminalReason: 'upstream_error',
+        })
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'queued',
+      error_message: null,
+      terminal_reason: null,
+      completed_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'queued',
+      error_message: null,
+      terminal_reason: null,
+      completed_at: null,
+    });
+  });
+
+  it('commits a callback review and attempt transition together', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent_together' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_together',
+    });
+    const completedAt = new Date('2026-03-02T04:05:06.000Z');
+
+    const result = await updateCodeReviewAttemptAndParentForCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent_together',
+      cliSessionId: 'ses_together',
+      completedAt,
+    });
+
+    expect(result).toMatchObject({
+      attemptClaimed: true,
+      parentUpdated: true,
+      attempt: { id: attempt.id, status: 'completed' },
+    });
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'completed',
+      cli_session_id: 'ses_together',
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'completed',
+      cli_session_id: 'ses_together',
+    });
+  });
+
+  it('leaves the parent untouched when a running callback is rejected for a terminal attempt', async () => {
+    const reviewId = await insertReview({ status: 'queued' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      errorMessage: 'terminal before running callback',
+      terminalReason: 'sandbox_error',
+    });
+
+    const result = await updateCodeReviewAttemptAndParentForCallback({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_rejected_running',
+      cliSessionId: 'ses_rejected_running',
+    });
+
+    expect(result).toMatchObject({
+      attemptClaimed: false,
+      parentUpdated: false,
+      attempt: { id: attempt.id, status: 'failed' },
+    });
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'queued',
+      session_id: null,
+      cli_session_id: null,
+      started_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'failed',
+      terminal_reason: 'sandbox_error',
+    });
+  });
+
+  it('rolls the attempt back when the callback parent write fails', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent_parent_reject' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_parent_reject',
+    });
+    const cleanup = await rejectUpdatesTo('reviews', reviewId);
+
+    try {
+      await expectTriggerRejection(
+        updateCodeReviewAttemptAndParentForCallback({
+          codeReviewId: reviewId,
+          attemptId: attempt.id,
+          status: 'completed',
+          sessionId: 'agent_parent_reject',
+          cliSessionId: 'ses_parent_reject',
+          completedAt: new Date('2026-03-02T04:05:06.000Z'),
+        })
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'running',
+      cli_session_id: null,
+      completed_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'running',
+      cli_session_id: null,
+      completed_at: null,
+    });
+  });
+
+  it('rolls the callback parent back when the attempt write fails', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent_attempt_reject' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_attempt_reject',
+    });
+    const cleanup = await rejectUpdatesTo('attempts', attempt.id);
+
+    try {
+      await expectTriggerRejection(
+        updateCodeReviewAttemptAndParentForCallback({
+          codeReviewId: reviewId,
+          attemptId: attempt.id,
+          status: 'completed',
+          sessionId: 'agent_attempt_reject',
+          cliSessionId: 'ses_attempt_reject',
+          completedAt: new Date('2026-03-02T04:05:06.000Z'),
+        })
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'running',
+      cli_session_id: null,
+      completed_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'running',
+      cli_session_id: null,
+      completed_at: null,
+    });
+  });
+
+  it('persists a council result atomically with the completion transition', async () => {
+    const reviewId = await insertReview({
+      status: 'running',
+      session_id: 'agent_council',
+      review_type: 'council',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_council',
+    });
+    const councilResult: CodeReviewCouncilResult = {
+      decision: 'block',
+      aggregationStrategy: 'unanimous',
+      specialists: [],
+    };
+
+    const result = await updateCodeReviewAttemptAndParentForCallback(
+      {
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        status: 'completed',
+        sessionId: 'agent_council',
+        cliSessionId: 'ses_council',
+        completedAt: new Date('2026-03-02T04:05:06.000Z'),
+      },
+      { parentUpdates: { councilResult } }
+    );
+
+    expect(result).toMatchObject({
+      attemptClaimed: true,
+      parentUpdated: true,
+    });
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'completed',
+      council_result: councilResult,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({ status: 'completed' });
+  });
+
+  it('rolls back council result, parent, and attempt when the parent write fails', async () => {
+    const reviewId = await insertReview({
+      status: 'running',
+      session_id: 'agent_council_reject',
+      review_type: 'council',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_council_reject',
+    });
+    const councilResult: CodeReviewCouncilResult = {
+      decision: 'block',
+      aggregationStrategy: 'unanimous',
+      specialists: [],
+    };
+    const cleanup = await rejectUpdatesTo('reviews', reviewId);
+
+    try {
+      await expectTriggerRejection(
+        updateCodeReviewAttemptAndParentForCallback(
+          {
+            codeReviewId: reviewId,
+            attemptId: attempt.id,
+            status: 'completed',
+            sessionId: 'agent_council_reject',
+            cliSessionId: 'ses_council_reject',
+            completedAt: new Date('2026-03-02T04:05:06.000Z'),
+          },
+          { parentUpdates: { councilResult } }
+        )
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'running',
+      council_result: null,
+      completed_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'running',
+      completed_at: null,
+    });
+  });
+
+  it('terminalizes a failing attempt and creates its retry attempt in one transaction', async () => {
+    const reviewId = await insertReview({
+      status: 'running',
+      session_id: 'agent_retry_handoff',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_retry_handoff',
+    });
+
+    const result = await updateCodeReviewAttemptAndParentForCallback(
+      {
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        status: 'failed',
+        sessionId: 'agent_retry_handoff',
+        errorMessage: 'retryable infrastructure failure',
+        terminalReason: 'sandbox_error',
+        completedAt: new Date('2026-03-02T04:05:06.000Z'),
+      },
+      { retryAttempt: { retryReason: 'infra_failure' } }
+    );
+
+    expect(result).toMatchObject({
+      attemptClaimed: true,
+      parentUpdated: false,
+      attempt: { id: attempt.id, status: 'failed' },
+      retryAttemptResult: {
+        outcome: 'created',
+        attempt: {
+          retry_of_attempt_id: attempt.id,
+          retry_reason: 'infra_failure',
+          status: 'pending',
+        },
+      },
+    });
+    expect(await readReview(reviewId)).toMatchObject({ status: 'running' });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'failed',
+      error_message: 'retryable infrastructure failure',
+    });
+  });
+
+  it('rolls the failing attempt back when retry attempt creation is rejected', async () => {
+    const reviewId = await insertReview({
+      status: 'running',
+      session_id: 'agent_retry_reject',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent_retry_reject',
+    });
+    const cleanup = await rejectRetryInsertsFor(attempt.id);
+
+    try {
+      await expectTriggerRejection(
+        updateCodeReviewAttemptAndParentForCallback(
+          {
+            codeReviewId: reviewId,
+            attemptId: attempt.id,
+            status: 'failed',
+            sessionId: 'agent_retry_reject',
+            errorMessage: 'retryable infrastructure failure',
+            terminalReason: 'sandbox_error',
+            completedAt: new Date('2026-03-02T04:05:06.000Z'),
+          },
+          { retryAttempt: { retryReason: 'infra_failure' } }
+        )
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({ status: 'running' });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'running',
+      error_message: null,
+      completed_at: null,
+    });
+    const retryAttempts = await db
+      .select({ id: cloud_agent_code_review_attempts.id })
+      .from(cloud_agent_code_review_attempts)
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.code_review_id, reviewId),
+          eq(cloud_agent_code_review_attempts.retry_of_attempt_id, attempt.id)
+        )
+      );
+    expect(retryAttempts).toHaveLength(0);
+  });
+
+  it('rolls a reserved-review failure back when its attempt write fails', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'queued',
+    });
+    const cleanup = await rejectUpdatesTo('attempts', attempt.id);
+
+    try {
+      await expectTriggerRejection(
+        failReservedQueuedReview(reviewId, reservationId, 'dispatch refused', 'upstream_error')
+      );
+    } finally {
+      await cleanup();
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+      error_message: null,
+      completed_at: null,
+    });
+    expect(await readAttempt(attempt.id)).toMatchObject({
+      status: 'queued',
+      error_message: null,
+      completed_at: null,
+    });
   });
 });
 

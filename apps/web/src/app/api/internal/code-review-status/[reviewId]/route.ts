@@ -22,14 +22,15 @@ import * as z from 'zod';
 import {
   updateCodeReviewStatusIfNonTerminalForCompletion,
   backfillCodeReviewUsage,
+  type CodeReviewStatusUpdates,
   type CommittedCodeReviewUsage,
   getCodeReviewById,
   getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndParentForCallback,
   getLatestCodeReviewAttempt,
   listCodeReviewAttempts,
-  createInfraRetryAttemptIfMissing,
   recordCodeReviewAttemptPublicationStatus,
   recordGitLabRunningStatus,
   failCodeReviewAttemptAndParentForMissingPublication,
@@ -168,10 +169,7 @@ import type { Owner } from '@/lib/code-reviews/core';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import { parseCodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
 import { finalizeCompletedCodeReviewWithAnalytics } from '@/lib/code-reviews/analytics/db';
-import {
-  computeCouncilResultForReview,
-  finalizeCouncilResultForReview,
-} from '@/lib/code-reviews/council/finalize-council-result';
+import { computeCouncilResultForReview } from '@/lib/code-reviews/council/finalize-council-result';
 import {
   getManualCodeReviewConfig,
   shouldPublishCodeReviewToProvider,
@@ -1827,6 +1825,53 @@ export async function POST(
         ? await resolveOrgCodeReviewAgentConfig(review)
         : null;
 
+    if (
+      status === 'completed' &&
+      review.review_type === 'council' &&
+      !gitlabMissingSummaryApplied
+    ) {
+      councilResult = computeCouncilResultForReview({
+        review,
+        lastAssistantMessageText: rawPayload.lastAssistantMessageText,
+        orgAgentConfig: councilOrgAgentConfig,
+      });
+    }
+
+    const parentStatusUpdatesFor = (): CodeReviewStatusUpdates => ({
+      sessionId,
+      cliSessionId,
+      errorMessage,
+      terminalReason,
+      startedAt:
+        status === 'running'
+          ? review.started_at
+            ? new Date(review.started_at)
+            : new Date()
+          : undefined,
+      completedAt:
+        status === 'completed' || status === 'failed' || status === 'cancelled'
+          ? new Date()
+          : undefined,
+      councilResult:
+        status === 'completed' && review.review_type === 'council'
+          ? (councilResult ?? undefined)
+          : undefined,
+    });
+    let combinedParentTransition: Awaited<
+      ReturnType<typeof updateCodeReviewAttemptAndParentForCallback>
+    > | null = null;
+    let deferParentTransition = false;
+    let retryAttemptIdFromTransition: string | null = null;
+    const autoRetryableFailure = shouldAutoRetryCodeReviewFailure(
+      status,
+      terminalReason,
+      errorMessage
+    );
+    let retryGateResult: Awaited<
+      ReturnType<typeof shouldSkipAutoRetryForFailedSessionUsage>
+    > | null = null;
+    let retryAttemptRequest: { retryReason?: string } | undefined;
+
     if (gitlabMissingSummaryApplied) {
       // The confirmed-missing path already failed the parent and the accepted
       // attempt in one transaction. Skip both completion claims; the shared
@@ -1845,13 +1890,8 @@ export async function POST(
           rawPayload.lastAssistantMessageText === undefined &&
           rawPayload.lastAssistantMessageTextTruncation?.retainedUtf8ByteLength === 0,
       });
-      // Compute once here: persisted atomically with the completion claim below AND reused to
-      // drive the merge gate. `null` for standard (non-council) runs.
-      councilResult = computeCouncilResultForReview({
-        review,
-        lastAssistantMessageText: rawPayload.lastAssistantMessageText,
-        orgAgentConfig: councilOrgAgentConfig,
-      });
+      // `councilResult` was computed once above: it is persisted atomically with the
+      // completion claim below AND reused to drive the merge gate. `null` for standard runs.
       const completionResult = await finalizeCompletedCodeReviewWithAnalytics({
         codeReviewId: reviewId,
         sourceAttemptId: attemptId,
@@ -1935,21 +1975,56 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else {
-      attempt = await updateCodeReviewAttemptForCallback({
-        codeReviewId: reviewId,
-        attemptId: attemptId ?? undefined,
-        status,
-        sessionId,
-        cliSessionId,
-        executionId,
-        errorMessage,
-        terminalReason,
-        startedAt: status === 'running' ? callbackCompletedAt : undefined,
-        completedAt:
-          status === 'completed' || status === 'failed' || status === 'cancelled'
-            ? callbackCompletedAt
-            : undefined,
-      });
+      deferParentTransition =
+        reviewIsTerminal ||
+        (autoRetryableFailure && isSupersededReview(review)) ||
+        (!!sessionId &&
+          !!review.session_id &&
+          sessionId !== review.session_id &&
+          latestAttempt?.session_id !== sessionId) ||
+        (!!attemptId && !!latestAttempt && attemptId !== latestAttempt.id);
+
+      if (autoRetryableFailure && !deferParentTransition) {
+        if (!latestAttempt || !isInfraRetryAttempt(latestAttempt)) {
+          const failedCliSessionId =
+            cliSessionId ?? latestAttempt?.cli_session_id ?? review.cli_session_id;
+          retryGateResult = await shouldSkipAutoRetryForFailedSessionUsage({
+            reviewId,
+            failedAttemptId: latestAttempt?.id ?? attemptId ?? '',
+            failedCliSessionId,
+            reviewCreatedAt: review.created_at,
+            failure,
+          });
+          if (!retryGateResult.skip) {
+            retryAttemptRequest = { retryReason: retryGateResult.retryReason };
+          }
+        }
+      }
+
+      combinedParentTransition = await updateCodeReviewAttemptAndParentForCallback(
+        {
+          codeReviewId: reviewId,
+          attemptId: attemptId ?? undefined,
+          status,
+          sessionId,
+          cliSessionId,
+          executionId,
+          errorMessage,
+          terminalReason,
+          startedAt: status === 'running' ? callbackCompletedAt : undefined,
+          completedAt:
+            status === 'completed' || status === 'failed' || status === 'cancelled'
+              ? callbackCompletedAt
+              : undefined,
+        },
+        deferParentTransition
+          ? { deferParentUpdate: true }
+          : {
+              parentUpdates: parentStatusUpdatesFor(),
+              ...(retryAttemptRequest ? { retryAttempt: retryAttemptRequest } : {}),
+            }
+      );
+      attempt = combinedParentTransition.attempt;
       // The attempt update only claims a non-terminal attempt, so a late or
       // redelivered callback for an attempt another terminalization already
       // wrote (e.g. the cancelling caller) gets the stored attempt back. When
@@ -1971,7 +2046,15 @@ export async function POST(
       }
 
       latestAttempt = await getLatestCodeReviewAttempt(reviewId);
-      const isStaleAttempt = !!latestAttempt && attempt.id !== latestAttempt.id;
+      retryAttemptIdFromTransition =
+        combinedParentTransition.retryAttemptResult &&
+        combinedParentTransition.retryAttemptResult.outcome !== 'skipped-inactive'
+          ? combinedParentTransition.retryAttemptResult.attempt.id
+          : null;
+      const isStaleAttempt =
+        !!latestAttempt &&
+        attempt.id !== latestAttempt.id &&
+        latestAttempt.id !== retryAttemptIdFromTransition;
       if (isStaleAttempt) {
         logExceptInTest(
           '[code-review-status] Stale callback updated old attempt, skipping parent',
@@ -2061,7 +2144,11 @@ export async function POST(
     // has a session_id and the callback carries a different sessionId, the
     // callback belongs to a previous (superseded) session — ignore it.
     const updatesLatestAttemptSession =
-      sessionId && latestAttempt?.id === attempt.id && attempt.session_id === sessionId;
+      !!sessionId &&
+      attempt.session_id === sessionId &&
+      (latestAttempt?.id === attempt.id
+        ? latestAttempt.session_id === sessionId
+        : latestAttempt?.id === retryAttemptIdFromTransition);
     if (
       !analyticsCompletionApplied &&
       !gitlabMissingSummaryApplied &&
@@ -2169,7 +2256,7 @@ export async function POST(
       return terminalOwnerResolution;
     };
 
-    if (shouldAutoRetryCodeReviewFailure(status, terminalReason, errorMessage)) {
+    if (autoRetryableFailure) {
       const retryableReview = await getCodeReviewById(reviewId);
       if (!retryableReview || isSupersededReview(retryableReview)) {
         logExceptInTest('[code-review-status] Skipping infra retry for superseded review', {
@@ -2202,176 +2289,191 @@ export async function POST(
         }
       } else {
         const failedCliSessionId = attempt.cli_session_id ?? cliSessionId ?? review.cli_session_id;
-        const retryGate = await shouldSkipAutoRetryForFailedSessionUsage({
-          reviewId,
-          failedAttemptId: attempt.id,
-          failedCliSessionId,
-          reviewCreatedAt: review.created_at,
-          failure,
-        });
-
-        if (retryGate.skip) {
-          // Escalation instead of a silent stuck gate: the spend gate refused
-          // the retry, so the next restart is a person's.
-          warnExceptInTest('[code-review-status] Review needs a manual restart', {
+        const retryGate = retryGateResult;
+        if (!retryGate) {
+          logExceptInTest('[code-review-status] Skipping infra retry without a retry gate', {
             reviewId,
             failedAttemptId: attempt.id,
-            failedCliSessionId: failedCliSessionId ?? null,
-            terminalReason,
-            reason: retryGate.reason,
+            sessionId,
           });
-        }
+        } else {
+          if (retryGate.skip) {
+            // Escalation instead of a silent stuck gate: the spend gate refused
+            // the retry, so the next restart is a person's.
+            warnExceptInTest('[code-review-status] Review needs a manual restart', {
+              reviewId,
+              failedAttemptId: attempt.id,
+              failedCliSessionId: failedCliSessionId ?? null,
+              terminalReason,
+              reason: retryGate.reason,
+            });
+          }
 
-        if (!retryGate.skip) {
-          const retryAttemptResult = await createInfraRetryAttemptIfMissing({
-            codeReviewId: reviewId,
-            retryOfAttemptId: attempt.id,
-            retryReason: retryGate.retryReason,
-          });
+          if (!retryGate.skip) {
+            const retryAttemptResult = combinedParentTransition?.retryAttemptResult ?? null;
 
-          if (retryAttemptResult.outcome === 'created') {
-            const retryAttempt = retryAttemptResult.attempt;
+            if (retryAttemptResult?.outcome === 'created') {
+              const retryAttempt = retryAttemptResult.attempt;
 
-            try {
-              const latestReview = await getCodeReviewById(reviewId);
-              if (!latestReview || isSupersededReview(latestReview)) {
-                await updateCodeReviewAttemptForCallback({
-                  codeReviewId: reviewId,
-                  attemptId: retryAttempt.id,
-                  status: 'cancelled',
-                  errorMessage: 'Superseded by new push',
-                  terminalReason: 'superseded',
-                  completedAt: new Date(),
-                });
-                logExceptInTest('[code-review-status] Skipping fresh retry for superseded review', {
-                  reviewId,
-                  retryAttemptId: retryAttempt.id,
-                  status: latestReview?.status,
-                  terminalReason: latestReview?.terminal_reason,
-                });
-                return NextResponse.json({ success: true, retried: false, skipped: 'superseded' });
-              }
-
-              // A thrown owner lookup must take the same no-token path as a missing
-              // owner or a failed mint: no dispatch, and a known reason on the review.
-              // The failure also stops later lookups for this callback, so the gate and
-              // check publication still run.
-              let retryOwner: Owner | undefined;
               try {
-                retryOwner = await resolveRetryWorkflowOwner(review);
-              } catch (error) {
-                terminalOwnerResolutionUnavailable = true;
-                warnExceptInTest(
-                  '[code-review-status] Retry owner lookup failed; retry not dispatched',
-                  {
-                    event: 'code_review.retry_owner_lookup_failed',
-                    reviewId,
-                    error: error instanceof Error ? error.message : String(error),
-                  }
-                );
-                retryOwner = undefined;
-              }
-              const retryAuthToken = retryOwner
-                ? await mintRetryWorkflowToken(reviewId, retryOwner)
-                : null;
-
-              if (!retryAuthToken) {
-                // A retry started with the original dispatch token fails at
-                // prepareSession once that token is older than its one-hour
-                // lifetime. Skip the dispatch and record a known reason instead
-                // of leaving the review with no terminal reason.
-                terminalReason ??= 'sandbox_error';
-                await updateCodeReviewAttemptForCallback({
-                  codeReviewId: reviewId,
-                  attemptId: retryAttempt.id,
-                  status: 'failed',
-                  errorMessage: 'Fresh retry workflow token unavailable',
-                  terminalReason: 'sandbox_error',
-                  completedAt: new Date(),
-                });
-                logExceptInTest('[code-review-status] Fresh retry skipped: no workflow token', {
-                  reviewId,
-                  failedAttemptId: attempt.id,
-                  retryAttemptId: retryAttempt.id,
-                  ownerResolved: retryOwner !== undefined,
-                });
-              } else {
-                const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
-                  sessionId,
-                  reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
-                  failedAttemptId: attempt.id,
-                  retryAttemptId: retryAttempt.id,
-                  authToken: retryAuthToken,
-                });
-
-                if (retryResult.success) {
+                const latestReview = await getCodeReviewById(reviewId);
+                if (!latestReview || isSupersededReview(latestReview)) {
+                  await updateCodeReviewAttemptForCallback({
+                    codeReviewId: reviewId,
+                    attemptId: retryAttempt.id,
+                    status: 'cancelled',
+                    errorMessage: 'Superseded by new push',
+                    terminalReason: 'superseded',
+                    completedAt: new Date(),
+                  });
                   logExceptInTest(
-                    '[code-review-status] Scheduled fresh retry after infra failure',
+                    '[code-review-status] Skipping fresh retry for superseded review',
                     {
                       reviewId,
-                      failedAttemptId: attempt.id,
                       retryAttemptId: retryAttempt.id,
-                      sessionId,
+                      status: latestReview?.status,
+                      terminalReason: latestReview?.terminal_reason,
                     }
                   );
-                  return NextResponse.json({ success: true, retried: true });
+                  return NextResponse.json({
+                    success: true,
+                    retried: false,
+                    skipped: 'superseded',
+                  });
                 }
 
-                // The retry did not start, so the review falls through to its own
-                // terminal update. Record a known reason when the callback had none.
+                // A thrown owner lookup must take the same no-token path as a missing
+                // owner or a failed mint: no dispatch, and a known reason on the review.
+                // The failure also stops later lookups for this callback, so the gate and
+                // check publication still run.
+                let retryOwner: Owner | undefined;
+                try {
+                  retryOwner = await resolveRetryWorkflowOwner(review);
+                } catch (error) {
+                  terminalOwnerResolutionUnavailable = true;
+                  warnExceptInTest(
+                    '[code-review-status] Retry owner lookup failed; retry not dispatched',
+                    {
+                      event: 'code_review.retry_owner_lookup_failed',
+                      reviewId,
+                      error: error instanceof Error ? error.message : String(error),
+                    }
+                  );
+                  retryOwner = undefined;
+                }
+                const retryAuthToken = retryOwner
+                  ? await mintRetryWorkflowToken(reviewId, retryOwner)
+                  : null;
+
+                if (!retryAuthToken) {
+                  // A retry started with the original dispatch token fails at
+                  // prepareSession once that token is older than its one-hour
+                  // lifetime. Skip the dispatch and record a known reason instead
+                  // of leaving the review with no terminal reason.
+                  terminalReason ??= 'sandbox_error';
+                  await updateCodeReviewAttemptForCallback({
+                    codeReviewId: reviewId,
+                    attemptId: retryAttempt.id,
+                    status: 'failed',
+                    errorMessage: 'Fresh retry workflow token unavailable',
+                    terminalReason: 'sandbox_error',
+                    completedAt: new Date(),
+                  });
+                  logExceptInTest('[code-review-status] Fresh retry skipped: no workflow token', {
+                    reviewId,
+                    failedAttemptId: attempt.id,
+                    retryAttemptId: retryAttempt.id,
+                    ownerResolved: retryOwner !== undefined,
+                  });
+                } else {
+                  const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
+                    sessionId,
+                    reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
+                    failedAttemptId: attempt.id,
+                    retryAttemptId: retryAttempt.id,
+                    authToken: retryAuthToken,
+                  });
+
+                  if (retryResult.success) {
+                    logExceptInTest(
+                      '[code-review-status] Scheduled fresh retry after infra failure',
+                      {
+                        reviewId,
+                        failedAttemptId: attempt.id,
+                        retryAttemptId: retryAttempt.id,
+                        sessionId,
+                      }
+                    );
+                    return NextResponse.json({ success: true, retried: true });
+                  }
+
+                  // The retry did not start, so the review falls through to its own
+                  // terminal update. Record a known reason when the callback had none.
+                  terminalReason ??= 'sandbox_error';
+                  await updateCodeReviewAttemptForCallback({
+                    codeReviewId: reviewId,
+                    attemptId: retryAttempt.id,
+                    status: 'failed',
+                    errorMessage: 'Worker declined fresh retry after infra failure',
+                    terminalReason: 'sandbox_error',
+                    completedAt: new Date(),
+                  });
+                }
+              } catch (retryError) {
+                // Same non-dispatch outcome as a declined retry: the review must not
+                // fall through with no terminal reason.
                 terminalReason ??= 'sandbox_error';
                 await updateCodeReviewAttemptForCallback({
                   codeReviewId: reviewId,
                   attemptId: retryAttempt.id,
                   status: 'failed',
-                  errorMessage: 'Worker declined fresh retry after infra failure',
+                  errorMessage:
+                    retryError instanceof Error ? retryError.message : String(retryError),
                   terminalReason: 'sandbox_error',
                   completedAt: new Date(),
                 });
+                logExceptInTest(
+                  '[code-review-status] Fresh retry startup failed, falling through',
+                  {
+                    reviewId,
+                    failedAttemptId: attempt.id,
+                    retryAttemptId: retryAttempt.id,
+                    error: retryError instanceof Error ? retryError.message : String(retryError),
+                  }
+                );
               }
-            } catch (retryError) {
-              // Same non-dispatch outcome as a declined retry: the review must not
-              // fall through with no terminal reason.
-              terminalReason ??= 'sandbox_error';
-              await updateCodeReviewAttemptForCallback({
-                codeReviewId: reviewId,
-                attemptId: retryAttempt.id,
-                status: 'failed',
-                errorMessage: retryError instanceof Error ? retryError.message : String(retryError),
-                terminalReason: 'sandbox_error',
-                completedAt: new Date(),
-              });
-              logExceptInTest('[code-review-status] Fresh retry startup failed, falling through', {
+            } else if (retryAttemptResult?.outcome === 'existing-for-attempt') {
+              logExceptInTest(
+                '[code-review-status] Fresh retry already queued for failed attempt',
+                {
+                  reviewId,
+                  failedAttemptId: attempt.id,
+                  retryAttemptId: retryAttemptResult.attempt.id,
+                  sessionId,
+                }
+              );
+              return NextResponse.json({ success: true, retried: true });
+            } else if (retryAttemptResult?.outcome === 'existing-for-review') {
+              logExceptInTest('[code-review-status] Fresh retry already consumed for review', {
                 reviewId,
                 failedAttemptId: attempt.id,
-                retryAttemptId: retryAttempt.id,
-                error: retryError instanceof Error ? retryError.message : String(retryError),
+                retryAttemptId: retryAttemptResult.attempt.id,
+                sessionId,
               });
+              return NextResponse.json({
+                success: true,
+                retried: false,
+                skipped: 'already-retried',
+              });
+            } else if (retryAttemptResult?.outcome === 'skipped-inactive') {
+              logExceptInTest('[code-review-status] Skipping infra retry for inactive review', {
+                reviewId,
+                failedAttemptId: attempt.id,
+                reviewStatus: retryAttemptResult.reviewStatus,
+                terminalReason: retryAttemptResult.terminalReason,
+              });
+              return NextResponse.json({ success: true, retried: false, skipped: 'inactive' });
             }
-          } else if (retryAttemptResult.outcome === 'existing-for-attempt') {
-            logExceptInTest('[code-review-status] Fresh retry already queued for failed attempt', {
-              reviewId,
-              failedAttemptId: attempt.id,
-              retryAttemptId: retryAttemptResult.attempt.id,
-              sessionId,
-            });
-            return NextResponse.json({ success: true, retried: true });
-          } else if (retryAttemptResult.outcome === 'existing-for-review') {
-            logExceptInTest('[code-review-status] Fresh retry already consumed for review', {
-              reviewId,
-              failedAttemptId: attempt.id,
-              retryAttemptId: retryAttemptResult.attempt.id,
-              sessionId,
-            });
-            return NextResponse.json({ success: true, retried: false, skipped: 'already-retried' });
-          } else if (retryAttemptResult.outcome === 'skipped-inactive') {
-            logExceptInTest('[code-review-status] Skipping infra retry for inactive review', {
-              reviewId,
-              failedAttemptId: attempt.id,
-              reviewStatus: retryAttemptResult.reviewStatus,
-              terminalReason: retryAttemptResult.terminalReason,
-            });
-            return NextResponse.json({ success: true, retried: false, skipped: 'inactive' });
           }
         }
       }
@@ -2383,41 +2485,25 @@ export async function POST(
     // - running -> completed/failed (callback)
     // - queued -> completed/failed (edge case: immediate failure)
 
-    const parentStatusUpdates = {
-      sessionId,
-      cliSessionId,
-      errorMessage,
-      terminalReason,
-      startedAt:
-        status === 'running'
-          ? review.started_at
-            ? new Date(review.started_at)
-            : new Date()
-          : undefined,
-      completedAt:
-        status === 'completed' || status === 'failed' || status === 'cancelled'
-          ? new Date()
-          : undefined,
-    };
+    const parentStatusUpdates = parentStatusUpdatesFor();
     const isModelNotFoundCancellation =
       status === 'cancelled' &&
       isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage);
 
-    // Non-analytics completion path only: persist the council outcome BEFORE marking the
-    // review completed. Writing it first means a `completed` council review always has a
-    // `council_result`; if this write fails it throws, the callback returns an error, and
-    // cloud-agent-next redelivers — retrying finalization — rather than leaving a completed
-    // run permanently without a result. The ANALYTICS path is handled above, where
-    // council_result is written atomically inside the completion transaction (its parent
-    // is already completed by the time control reaches here, so the redelivery-retry design
-    // would not hold on that path).
-    if (status === 'completed' && review.review_type === 'council' && !analyticsCompletionApplied) {
-      councilResult = await finalizeCouncilResultForReview({
-        review,
-        lastAssistantMessageText: rawPayload.lastAssistantMessageText,
-        orgAgentConfig: councilOrgAgentConfig,
-      });
-    }
+    // A retry handoff deliberately leaves the parent in flight while the retry
+    // attempt is queued, so only a transition that actually attempted the parent
+    // write can be treated as the completion claim below.
+    const useCombinedParentTransition =
+      !deferParentTransition &&
+      !!combinedParentTransition &&
+      !combinedParentTransition.retryAttemptResult;
+    const combinedCompletionUpdate =
+      useCombinedParentTransition && combinedParentTransition?.parentUpdated
+        ? {
+            updated: true as const,
+            committedUsage: combinedParentTransition.committedUsage,
+          }
+        : null;
 
     if (analyticsCompletionApplied) {
       // Parent and accepted attempt completion were claimed with analytics in one transaction.
@@ -2431,11 +2517,13 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else if (isModelNotFoundCancellation) {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
-        reviewId,
-        status,
-        parentStatusUpdates
-      );
+      const claimedTerminalUpdate = useCombinedParentTransition
+        ? (combinedCompletionUpdate ?? { updated: false as const })
+        : await updateCodeReviewStatusIfNonTerminalForCompletion(
+            reviewId,
+            status,
+            parentStatusUpdates
+          );
       if (!claimedTerminalUpdate.updated) {
         logExceptInTest(
           '[code-review-status] Model unavailable cancellation was already persisted, skipping summary upsert',
@@ -2461,11 +2549,13 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
-        reviewId,
-        status,
-        parentStatusUpdates
-      );
+      const claimedTerminalUpdate = useCombinedParentTransition
+        ? (combinedCompletionUpdate ?? { updated: false as const })
+        : await updateCodeReviewStatusIfNonTerminalForCompletion(
+            reviewId,
+            status,
+            parentStatusUpdates
+          );
       if (!claimedTerminalUpdate.updated) {
         // The parent was terminalized by another caller between the read
         // above and this write; its values stand. Nothing below may run for a
@@ -2501,6 +2591,18 @@ export async function POST(
       // compare-and-set and the deterministic event uuid make the repeat a
       // no-op. Non-terminal statuses (running) are a no-op.
       committedUsage = claimedTerminalUpdate.committedUsage;
+      if (
+        councilResult &&
+        status === 'completed' &&
+        review.review_type === 'council' &&
+        !analyticsCompletionApplied
+      ) {
+        logExceptInTest('[finalize-council-result] Persisted council result', {
+          reviewId,
+          decision: councilResult.decision,
+          specialistCount: councilResult.specialists.length,
+        });
+      }
       await settleCodeReviewLedgerRow({
         reviewId,
         status,

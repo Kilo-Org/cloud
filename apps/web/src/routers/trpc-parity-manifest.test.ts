@@ -1,6 +1,18 @@
 import { describe, expect, test } from '@jest/globals';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import type {
+  Argument,
+  BindingPattern,
+  BindingRestElement,
+  Directive,
+  Expression,
+  ObjectExpression,
+  Program,
+  Statement,
+} from 'oxc-parser';
 import {
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
@@ -298,170 +310,242 @@ const HTTP_METHODS: Readonly<Record<string, true>> = {
   OPTIONS: true,
   ALL: true,
 };
-const DOTTED_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
 
-function findMatchingDelimiter(
-  code: string,
-  openIndex: number,
-  openChar: string,
-  closeChar: string
-): number {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let i = openIndex; i < code.length; i++) {
-    const ch = code[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
+const HONO_DIRECT_METHODS: Readonly<Record<string, true>> = {
+  get: true,
+  post: true,
+  put: true,
+  patch: true,
+  delete: true,
+  all: true,
+};
+
+const OXC_BATCH_PARSE_SCRIPT = `
+import fs from 'node:fs';
+import { parseSync } from 'oxc-parser';
+const OMIT = new Set([
+  'start',
+  'end',
+  'raw',
+  'decorators',
+  'typeAnnotation',
+  'typeParameters',
+  'typeArguments',
+  'returnType',
+  'definite',
+  'optional',
+  'exportKind',
+  'importKind',
+  'attributes',
+  'directive',
+]);
+const entries = JSON.parse(fs.readFileSync(0, 'utf8'));
+const out = {};
+for (const { filePath, source } of entries) {
+  out[filePath] = parseSync(filePath, source).program;
+}
+process.stdout.write(
+  JSON.stringify(out, (k, v) => (OMIT.has(k) ? undefined : typeof v === 'bigint' ? null : v))
+);
+`;
+
+/**
+ * Parse a batch of TypeScript/JavaScript sources with `oxc-parser` in one Node ESM subprocess
+ * (mirroring `privileged-inventory.test.ts` because `oxc-parser` is ESM-only under Jest CJS).
+ */
+function parseSourcesWithOxc(
+  entries: readonly { filePath: string; source: string }[]
+): Map<string, Program> {
+  if (entries.length === 0) return new Map();
+  const stdout = execFileSync(
+    process.execPath,
+    ['--input-type=module', '-e', OXC_BATCH_PARSE_SCRIPT],
+    {
+      cwd: REPO_ROOT,
+      input: JSON.stringify(entries),
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === openChar) depth++;
-    else if (ch === closeChar) {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
+  );
+  const parsed = JSON.parse(stdout) as Record<string, Program>;
+  return new Map(Object.entries(parsed));
 }
 
-function splitTopLevelItems(source: string, maxItems = Number.POSITIVE_INFINITY): string[] {
-  const items: string[] = [];
-  let depth = 0;
-  let quote: string | null = null;
-  let start = 0;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(' || ch === '[' || ch === '{') {
-      depth++;
-      continue;
-    }
-    if (ch === ')' || ch === ']' || ch === '}') {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (ch === ',' && depth === 0) {
-      items.push(source.slice(start, i).trim());
-      start = i + 1;
-      if (items.length >= maxItems) return items;
-    }
+function unwrapExpression(expr: Expression): Expression {
+  let current = expr;
+  while (
+    current.type === 'ParenthesizedExpression' ||
+    current.type === 'TSAsExpression' ||
+    current.type === 'TSSatisfiesExpression' ||
+    current.type === 'TSNonNullExpression'
+  ) {
+    current = current.expression;
   }
-  const tail = source.slice(start).trim();
-  if (tail.length > 0 && items.length < maxItems) {
-    items.push(tail);
-  }
-  return items;
+  return current;
 }
 
-function parseExactStringLiteral(raw: string): string | null {
-  const trimmed = raw
-    .trim()
-    .replace(/\s+as\s+const$/, '')
-    .trim();
-  if (trimmed.length < 2) return null;
-  const quote = trimmed[0];
-  if ((quote !== "'" && quote !== '"') || trimmed[trimmed.length - 1] !== quote) {
-    return null;
+function readStaticStringNode(node: Expression): string | null {
+  const unwrapped = unwrapExpression(node);
+  if (unwrapped.type === 'Literal' && typeof unwrapped.value === 'string') {
+    return unwrapped.value;
   }
-  for (let i = 1; i < trimmed.length - 1; i++) {
-    const ch = trimmed[i];
-    if (ch === '\\') {
-      i++;
-      if (i >= trimmed.length - 1) return null;
-      continue;
+  if (
+    unwrapped.type === 'TemplateLiteral' &&
+    unwrapped.expressions.length === 0 &&
+    unwrapped.quasis.length === 1
+  ) {
+    return unwrapped.quasis[0]?.value.cooked ?? null;
+  }
+  return null;
+}
+
+function readDottedAccessPath(node: Expression): { root: string; path: string } | null {
+  const unwrapped = unwrapExpression(node);
+  const parts: string[] = [];
+  let current: Expression = unwrapped;
+  while (
+    current.type === 'MemberExpression' &&
+    !current.computed &&
+    current.property.type === 'Identifier'
+  ) {
+    parts.push(current.property.name);
+    current = unwrapExpression(current.object);
+  }
+  if (current.type !== 'Identifier' || parts.length === 0) return null;
+  parts.push(current.name);
+  parts.reverse();
+  return { root: current.name, path: parts.join('.') };
+}
+
+function collectBindingIdents(
+  pattern: BindingPattern | BindingRestElement | null | undefined,
+  out: Set<string>
+): void {
+  if (!pattern) return;
+  if (pattern.type === 'Identifier') {
+    out.add(pattern.name);
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectBindingIdents(prop.argument, out);
+      else collectBindingIdents(prop.value, out);
     }
-    if (ch === quote) return null;
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements) {
+      if (el) collectBindingIdents(el, out);
+    }
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectBindingIdents(pattern.left, out);
+  } else if (pattern.type === 'RestElement') {
+    collectBindingIdents(pattern.argument, out);
   }
-  return trimmed.slice(1, -1);
 }
 
-function parseStringArrayLiteral(inner: string): string[] | null {
-  const rawItems = splitTopLevelItems(inner);
-  if (rawItems.length === 0) return null;
-  const values: string[] = [];
-  for (const item of rawItems) {
-    const parsed = parseExactStringLiteral(item);
-    if (parsed === null) return null;
-    values.push(parsed);
+function collectBlockDeclaredIdents(
+  statements: readonly (Statement | Directive)[],
+  out: Set<string>
+): void {
+  for (const stmt of statements) {
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) collectBindingIdents(decl.id, out);
+    } else if (stmt.type === 'FunctionDeclaration' && stmt.id) {
+      out.add(stmt.id.name);
+    } else if (stmt.type === 'ClassDeclaration' && stmt.id) {
+      out.add(stmt.id.name);
+    }
   }
-  return values;
 }
 
-function extractObjectLiteralEntries(
-  body: string,
+function clearPrefixedKeys(target: ObjectLiteralConstants, prefix: string): void {
+  const dotted = prefix ? `${prefix}.` : '';
+  for (const key of [...target.strings.keys()]) {
+    if (prefix === '' || key === prefix || key.startsWith(dotted)) {
+      target.strings.delete(key);
+    }
+  }
+  for (const key of [...target.stringArrays.keys()]) {
+    if (prefix === '' || key === prefix || key.startsWith(dotted)) {
+      target.stringArrays.delete(key);
+    }
+  }
+}
+
+function extractObjectLiteralAst(
+  obj: ObjectExpression,
   prefix: string,
   target: ObjectLiteralConstants
 ): void {
-  for (const entry of splitTopLevelItems(body)) {
-    const keyMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*([\s\S]+)$/.exec(entry);
-    if (!keyMatch) continue;
-    const propName = keyMatch[1];
-    const rawValue = keyMatch[2]
-      ?.trim()
-      .replace(/\s+as\s+const$/, '')
-      .trim();
-    if (!propName || !rawValue) continue;
+  for (const prop of obj.properties) {
+    if (prop.type === 'SpreadElement') {
+      // A spread can override any property written before it in this object literal.
+      clearPrefixedKeys(target, prefix);
+      continue;
+    }
+    if (prop.type !== 'Property' || prop.computed || prop.method) continue;
+    const propName =
+      prop.key.type === 'Identifier'
+        ? prop.key.name
+        : prop.key.type === 'Literal' && typeof prop.key.value === 'string'
+          ? prop.key.value
+          : null;
+    if (!propName) continue;
     const fullKey = prefix ? `${prefix}.${propName}` : propName;
+    clearPrefixedKeys(target, fullKey);
 
-    const strVal = parseExactStringLiteral(rawValue);
+    const init = unwrapExpression(prop.value);
+    const strVal = readStaticStringNode(init);
     if (strVal !== null) {
       target.strings.set(fullKey, strVal);
       continue;
     }
-    if (rawValue.startsWith('{')) {
-      const closeBrace = findMatchingDelimiter(rawValue, 0, '{', '}');
-      if (closeBrace === rawValue.length - 1) {
-        extractObjectLiteralEntries(rawValue.slice(1, closeBrace), fullKey, target);
-      }
+    if (init.type === 'ObjectExpression') {
+      extractObjectLiteralAst(init, fullKey, target);
       continue;
     }
-    if (rawValue.startsWith('[')) {
-      const closeBracket = findMatchingDelimiter(rawValue, 0, '[', ']');
-      if (closeBracket === rawValue.length - 1) {
-        const parsedArray = parseStringArrayLiteral(rawValue.slice(1, closeBracket));
-        if (parsedArray) {
-          target.stringArrays.set(fullKey, parsedArray);
+    if (init.type === 'ArrayExpression' && init.elements.length > 0) {
+      const items: string[] = [];
+      let allStatic = true;
+      for (const el of init.elements) {
+        if (!el || el.type === 'SpreadElement') {
+          allStatic = false;
+          break;
         }
+        const text = readStaticStringNode(el);
+        if (text === null) {
+          allStatic = false;
+          break;
+        }
+        items.push(text);
+      }
+      if (allStatic) {
+        target.stringArrays.set(fullKey, items);
       }
     }
   }
 }
 
-function extractFileObjectConstants(code: string): Map<string, ObjectLiteralConstants> {
+function extractFileObjectConstants(program: Program): Map<string, ObjectLiteralConstants> {
   const objects = new Map<string, ObjectLiteralConstants>();
-  for (const objMatch of code.matchAll(
-    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=;\n]+)?\s*=\s*\{/g
-  )) {
-    const objName = objMatch[1];
-    if (!objName || objMatch.index === undefined) continue;
-    const openBrace = objMatch.index + objMatch[0].length - 1;
-    const closeBrace = findMatchingDelimiter(code, openBrace, '{', '}');
-    if (closeBrace === -1) continue;
-    const entry: ObjectLiteralConstants = {
-      strings: new Map<string, string>(),
-      stringArrays: new Map<string, readonly string[]>(),
-    };
-    extractObjectLiteralEntries(code.slice(openBrace + 1, closeBrace), '', entry);
-    if (entry.strings.size > 0 || entry.stringArrays.size > 0) {
-      objects.set(objName, entry);
+  // Collect only module-top-level `const` object literals so nested function locals never shadow imports.
+  for (const stmt of program.body) {
+    const varDecl =
+      stmt.type === 'VariableDeclaration'
+        ? stmt
+        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+          ? stmt.declaration
+          : null;
+    if (!varDecl || varDecl.kind !== 'const') continue;
+    for (const decl of varDecl.declarations) {
+      if (decl.id.type !== 'Identifier' || !decl.init) continue;
+      const init = unwrapExpression(decl.init);
+      if (init.type !== 'ObjectExpression') continue;
+      const entry: ObjectLiteralConstants = {
+        strings: new Map<string, string>(),
+        stringArrays: new Map<string, readonly string[]>(),
+      };
+      extractObjectLiteralAst(init, '', entry);
+      if (entry.strings.size > 0 || entry.stringArrays.size > 0) {
+        objects.set(decl.id.name, entry);
+      }
     }
   }
   return objects;
@@ -502,6 +586,289 @@ function buildScopedObjectConstants(
   return scoped;
 }
 
+function resolveAstPathExpression(
+  node: Expression,
+  constants: ReadonlyMap<string, string>,
+  shadowed: ReadonlySet<string>
+): string | null {
+  const unwrapped = unwrapExpression(node);
+  const staticStr = readStaticStringNode(unwrapped);
+  if (staticStr !== null) return staticStr;
+  if (unwrapped.type === 'TemplateLiteral') {
+    const first = unwrapped.quasis[0]?.value.cooked;
+    if (first === null || first === undefined) return null;
+    let out = first;
+    for (let i = 0; i < unwrapped.expressions.length; i++) {
+      const expr = unwrapped.expressions[i];
+      const nextQuasi = unwrapped.quasis[i + 1]?.value.cooked;
+      if (!expr || nextQuasi === null || nextQuasi === undefined) return null;
+      const spanVal = resolveAstPathExpression(expr, constants, shadowed);
+      if (spanVal === null) return null;
+      out += spanVal + nextQuasi;
+    }
+    return out;
+  }
+  if (unwrapped.type === 'Identifier') {
+    if (shadowed.has(unwrapped.name)) return null;
+    return AUTO_ROUTING_CONSTANTS[unwrapped.name] ?? null;
+  }
+  const dotted = readDottedAccessPath(unwrapped);
+  if (dotted && !shadowed.has(dotted.root)) {
+    return constants.get(dotted.path) ?? null;
+  }
+  return null;
+}
+
+function resolveAstMethodsExpression(
+  node: Expression,
+  scoped: ObjectLiteralConstants,
+  shadowed: ReadonlySet<string>
+): string[] {
+  const normalizeMethod = (value: string): string | null => {
+    const upper = value.toUpperCase();
+    return Object.hasOwn(HTTP_METHODS, upper) ? upper : null;
+  };
+  const unwrapped = unwrapExpression(node);
+  const singleLit = readStaticStringNode(unwrapped);
+  if (singleLit !== null) {
+    const method = normalizeMethod(singleLit);
+    return method ? [method] : [];
+  }
+  const dotted = readDottedAccessPath(unwrapped);
+  if (dotted) {
+    if (shadowed.has(dotted.root)) return [];
+    const arr = scoped.stringArrays.get(dotted.path);
+    if (arr) {
+      const normalized = arr.map(normalizeMethod);
+      return normalized.every((m): m is string => m !== null) ? normalized : [];
+    }
+    const single = scoped.strings.get(dotted.path);
+    if (single !== undefined) {
+      const method = normalizeMethod(single);
+      return method ? [method] : [];
+    }
+    return [];
+  }
+  if (unwrapped.type === 'ArrayExpression' && unwrapped.elements.length > 0) {
+    const methods: string[] = [];
+    for (const el of unwrapped.elements) {
+      if (!el) return [];
+      if (el.type === 'SpreadElement') {
+        const spreadDotted = readDottedAccessPath(el.argument);
+        if (!spreadDotted || shadowed.has(spreadDotted.root)) return [];
+        const arr = scoped.stringArrays.get(spreadDotted.path);
+        if (!arr || arr.length === 0) return [];
+        for (const item of arr) {
+          const method = normalizeMethod(item);
+          if (!method) return [];
+          methods.push(method);
+        }
+        continue;
+      }
+      const lit = readStaticStringNode(el);
+      if (lit !== null) {
+        const method = normalizeMethod(lit);
+        if (!method) return [];
+        methods.push(method);
+        continue;
+      }
+      const itemDotted = readDottedAccessPath(el);
+      if (itemDotted && !shadowed.has(itemDotted.root)) {
+        const single = scoped.strings.get(itemDotted.path);
+        const method = single !== undefined ? normalizeMethod(single) : null;
+        if (!method) return [];
+        methods.push(method);
+        continue;
+      }
+      return [];
+    }
+    return methods;
+  }
+  return [];
+}
+
+function isNewHonoExpression(node: Expression): boolean {
+  let current = unwrapExpression(node);
+  while (
+    current.type === 'CallExpression' &&
+    current.callee.type === 'MemberExpression' &&
+    !current.callee.computed
+  ) {
+    current = unwrapExpression(current.callee.object);
+  }
+  return (
+    current.type === 'NewExpression' &&
+    current.callee.type === 'Identifier' &&
+    current.callee.name === 'Hono'
+  );
+}
+
+/**
+ * Treat `.on(methods, path, ...handlers)` as a live endpoint registration only when its final
+ * argument is an inline handler function taking at most one parameter (`c => ...`), excluding
+ * middleware registrations (`selectUtsUserRoute(...)`, `(c, next) => ...`).
+ */
+function isEndpointHandlerArgument(arg: Argument): boolean {
+  if (arg.type === 'SpreadElement') return false;
+  const unwrapped = unwrapExpression(arg);
+  return (
+    (unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression') &&
+    unwrapped.params.length <= 1
+  );
+}
+
+function isAstObject(value: unknown): value is Record<string, unknown> & { type: string } {
+  return (
+    typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string'
+  );
+}
+
+function walkAstWithShadowing(
+  node: unknown,
+  shadowed: ReadonlySet<string>,
+  onNode: (node: Record<string, unknown> & { type: string }, shadowed: ReadonlySet<string>) => void
+): void {
+  if (!isAstObject(node)) return;
+  let nextShadowed = shadowed;
+  if (node.type === 'BlockStatement' && Array.isArray(node.body)) {
+    const added = new Set<string>(shadowed);
+    collectBlockDeclaredIdents(node.body as readonly (Statement | Directive)[], added);
+    nextShadowed = added;
+  } else if (
+    (node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression') &&
+    Array.isArray(node.params)
+  ) {
+    const added = new Set<string>(shadowed);
+    for (const param of node.params) {
+      collectBindingIdents(param as BindingPattern, added);
+    }
+    nextShadowed = added;
+  } else if (node.type === 'CatchClause' && isAstObject(node.param)) {
+    const added = new Set<string>(shadowed);
+    collectBindingIdents(node.param as unknown as BindingPattern, added);
+    nextShadowed = added;
+  } else if (
+    (node.type === 'ForStatement' ||
+      node.type === 'ForInStatement' ||
+      node.type === 'ForOfStatement') &&
+    isAstObject(node.init ?? node.left)
+  ) {
+    const initNode = (node.init ?? node.left) as Record<string, unknown> & { type: string };
+    if (initNode.type === 'VariableDeclaration' && Array.isArray(initNode.declarations)) {
+      const added = new Set<string>(shadowed);
+      for (const decl of initNode.declarations) {
+        if (isAstObject(decl) && isAstObject(decl.id)) {
+          collectBindingIdents(decl.id as unknown as BindingPattern, added);
+        }
+      }
+      nextShadowed = added;
+    }
+  }
+
+  onNode(node, nextShadowed);
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) walkAstWithShadowing(item, nextShadowed, onNode);
+    } else if (isAstObject(value)) {
+      walkAstWithShadowing(value, nextShadowed, onNode);
+    }
+  }
+}
+
+function collectHonoRouters(program: Program): Set<string> {
+  const routers = new Set<string>();
+  walkAstWithShadowing(program, new Set(), node => {
+    if (
+      node.type === 'VariableDeclarator' &&
+      isAstObject(node.id) &&
+      node.id.type === 'Identifier' &&
+      typeof node.id.name === 'string' &&
+      isAstObject(node.init) &&
+      isNewHonoExpression(node.init as unknown as Expression)
+    ) {
+      routers.add(node.id.name);
+    }
+  });
+  return routers;
+}
+
+function extractAstHonoRoutes(
+  program: Program,
+  scopedConstants: ObjectLiteralConstants,
+  byReceiver: Map<string, Set<string>>
+): void {
+  const honoRouters = collectHonoRouters(program);
+  walkAstWithShadowing(program, new Set(), (node, shadowed) => {
+    if (
+      node.type !== 'CallExpression' ||
+      !isAstObject(node.callee) ||
+      !Array.isArray(node.arguments)
+    ) {
+      return;
+    }
+    if (
+      node.callee.type !== 'MemberExpression' ||
+      node.callee.computed === true ||
+      !isAstObject(node.callee.object) ||
+      !isAstObject(node.callee.property) ||
+      node.callee.property.type !== 'Identifier' ||
+      typeof node.callee.property.name !== 'string'
+    ) {
+      return;
+    }
+    const receiverExpr = unwrapExpression(node.callee.object as unknown as Expression);
+    const methodName = node.callee.property.name;
+    if (receiverExpr.type !== 'Identifier' || !honoRouters.has(receiverExpr.name)) {
+      return;
+    }
+    const receiver = receiverExpr.name;
+    const args = node.arguments as unknown as readonly Argument[];
+    if (methodName === 'on' && args.length >= 3) {
+      const methodsArg = args[0];
+      const pathArg = args[1];
+      const finalHandlerArg = args[args.length - 1];
+      if (
+        methodsArg &&
+        methodsArg.type !== 'SpreadElement' &&
+        pathArg &&
+        pathArg.type !== 'SpreadElement' &&
+        finalHandlerArg &&
+        isEndpointHandlerArgument(finalHandlerArg)
+      ) {
+        const methods = resolveAstMethodsExpression(methodsArg, scopedConstants, shadowed);
+        const resolvedPath = resolveAstPathExpression(pathArg, scopedConstants.strings, shadowed);
+        if (methods.length > 0 && resolvedPath && resolvedPath.startsWith('/')) {
+          for (const method of methods) {
+            addReceiverRoute(byReceiver, receiver, `${method} ${resolvedPath}`);
+          }
+        }
+      }
+    } else if (Object.hasOwn(HONO_DIRECT_METHODS, methodName) && args.length >= 2) {
+      const pathArg = args[0];
+      const finalArg = args[args.length - 1];
+      const unwrappedFinal =
+        finalArg && finalArg.type !== 'SpreadElement' ? unwrapExpression(finalArg) : undefined;
+      const isInlineMiddleware =
+        unwrappedFinal !== undefined &&
+        (unwrappedFinal.type === 'ArrowFunctionExpression' ||
+          unwrappedFinal.type === 'FunctionExpression') &&
+        unwrappedFinal.params.length >= 2;
+      if (pathArg && pathArg.type !== 'SpreadElement' && !isInlineMiddleware) {
+        const resolvedPath = resolveAstPathExpression(pathArg, scopedConstants.strings, shadowed);
+        if (resolvedPath && resolvedPath.startsWith('/')) {
+          addReceiverRoute(byReceiver, receiver, `${methodName.toUpperCase()} ${resolvedPath}`);
+        }
+      }
+    }
+  });
+}
+
 function resolveTemplatePath(
   template: string,
   constants: ReadonlyMap<string, string>
@@ -518,107 +885,13 @@ function resolveTemplatePath(
   return unresolved ? null : resolved;
 }
 
-function resolvePathExpression(
-  rawExpr: string,
-  constants: ReadonlyMap<string, string>
-): string | null {
-  const expr = rawExpr
-    .trim()
-    .replace(/\s+as\s+const$/, '')
-    .trim();
-  const strLit = parseExactStringLiteral(expr);
-  if (strLit !== null) return strLit;
-  if (
-    expr.length >= 2 &&
-    expr.startsWith('`') &&
-    expr.endsWith('`') &&
-    !expr.slice(1, -1).includes('`')
-  ) {
-    return resolveTemplatePath(expr.slice(1, -1), constants);
-  }
-  if (/^[A-Z][A-Z0-9_]+$/.test(expr)) {
-    return AUTO_ROUTING_CONSTANTS[expr] ?? null;
-  }
-  if (DOTTED_IDENT_RE.test(expr)) {
-    return constants.get(expr) ?? null;
-  }
-  return null;
-}
-
-function resolveMethodsExpression(rawExpr: string, scoped: ObjectLiteralConstants): string[] {
-  const expr = rawExpr
-    .trim()
-    .replace(/\s+as\s+const$/, '')
-    .trim();
-  const normalizeMethod = (value: string): string | null => {
-    const upper = value.toUpperCase();
-    return Object.hasOwn(HTTP_METHODS, upper) ? upper : null;
-  };
-  const singleLit = parseExactStringLiteral(expr);
-  if (singleLit !== null) {
-    const method = normalizeMethod(singleLit);
-    return method ? [method] : [];
-  }
-  if (DOTTED_IDENT_RE.test(expr)) {
-    const arr = scoped.stringArrays.get(expr);
-    if (arr) {
-      const normalized = arr.map(normalizeMethod);
-      return normalized.every((m): m is string => m !== null) ? normalized : [];
-    }
-    const single = scoped.strings.get(expr);
-    if (single !== undefined) {
-      const method = normalizeMethod(single);
-      return method ? [method] : [];
-    }
-    return [];
-  }
-  if (expr.startsWith('[')) {
-    const closeBracket = findMatchingDelimiter(expr, 0, '[', ']');
-    if (closeBracket !== expr.length - 1) return [];
-    const rawItems = splitTopLevelItems(expr.slice(1, closeBracket));
-    if (rawItems.length === 0) return [];
-    const methods: string[] = [];
-    for (const item of rawItems) {
-      const lit = parseExactStringLiteral(item);
-      if (lit !== null) {
-        const method = normalizeMethod(lit);
-        if (!method) return [];
-        methods.push(method);
-        continue;
-      }
-      const spreadMatch = /^\.\.\.([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)$/.exec(
-        item
-      );
-      if (spreadMatch?.[1]) {
-        const arr = scoped.stringArrays.get(spreadMatch[1]);
-        if (!arr || arr.length === 0) return [];
-        for (const entry of arr) {
-          const method = normalizeMethod(entry);
-          if (!method) return [];
-          methods.push(method);
-        }
-        continue;
-      }
-      if (DOTTED_IDENT_RE.test(item)) {
-        const single = scoped.strings.get(item);
-        const method = single !== undefined ? normalizeMethod(single) : null;
-        if (!method) return [];
-        methods.push(method);
-        continue;
-      }
-      return [];
-    }
-    return methods;
-  }
-  return [];
-}
-
 function extractFileRouteInfo(
   code: string,
   scopedConstants: ObjectLiteralConstants = {
     strings: new Map(),
     stringArrays: new Map(),
-  }
+  },
+  program?: Program
 ): FileRouteInfo {
   const objectStringConstants = scopedConstants.strings;
   const aliases = new Map<string, string>();
@@ -682,31 +955,8 @@ function extractFileRouteInfo(
     }
   }
 
-  for (const match of code.matchAll(
-    /\b([A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|all)\(\s*([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+|`[^`]+`)\s*,/g
-  )) {
-    const receiver = match[1];
-    const method = match[2]?.toUpperCase();
-    const resolved = match[3] ? resolvePathExpression(match[3], objectStringConstants) : null;
-    if (receiver && method && resolved) {
-      addReceiverRoute(byReceiver, receiver, `${method} ${resolved}`);
-    }
-  }
-
-  for (const match of code.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\.on\(\s*/g)) {
-    const receiver = match[1];
-    if (!receiver || match.index === undefined) continue;
-    const openParen = match.index + match[0].indexOf('(');
-    const closeParen = findMatchingDelimiter(code, openParen, '(', ')');
-    if (closeParen === -1) continue;
-    const [methodsArg, pathArg] = splitTopLevelItems(code.slice(openParen + 1, closeParen), 2);
-    if (!methodsArg || !pathArg) continue;
-    const methods = resolveMethodsExpression(methodsArg, scopedConstants);
-    const resolvedPath = resolvePathExpression(pathArg, objectStringConstants);
-    if (methods.length === 0 || !resolvedPath) continue;
-    for (const method of methods) {
-      addReceiverRoute(byReceiver, receiver, `${method} ${resolvedPath}`);
-    }
+  if (program) {
+    extractAstHonoRoutes(program, scopedConstants, byReceiver);
   }
 
   for (const match of code.matchAll(
@@ -773,25 +1023,40 @@ function followBarrelReexport(
   symbolName: string,
   fileCodeMap: ReadonlyMap<string, string>
 ): RouterBinding {
-  const code = fileCodeMap.get(filePath);
-  if (!code) return { filePath, exportedName: symbolName };
-  for (const match of code.matchAll(/export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]/g)) {
-    const names = match[1];
-    const spec = match[2];
-    if (!names || !spec) continue;
-    for (const part of names.split(',')) {
-      const cleaned = part.trim().replace(/^type\s+/, '');
-      if (!cleaned) continue;
-      const asParts = cleaned.split(/\s+as\s+/);
-      const original = asParts[0]?.trim();
-      const alias = (asParts[1] ?? original)?.trim();
-      if (alias === symbolName && original) {
-        const target = resolveLocalModule(filePath, spec);
-        if (target) return { filePath: target, exportedName: original };
+  const visited = new Set<string>();
+  let currentFile = filePath;
+  let currentSymbol = symbolName;
+  while (true) {
+    const key = `${currentFile}::${currentSymbol}`;
+    if (visited.has(key)) return { filePath: currentFile, exportedName: currentSymbol };
+    visited.add(key);
+    const code = fileCodeMap.get(currentFile);
+    if (!code) return { filePath: currentFile, exportedName: currentSymbol };
+    let nextBinding: RouterBinding | null = null;
+    for (const match of code.matchAll(/export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+      const names = match[1];
+      const spec = match[2];
+      if (!names || !spec) continue;
+      for (const part of names.split(',')) {
+        const cleaned = part.trim().replace(/^type\s+/, '');
+        if (!cleaned) continue;
+        const asParts = cleaned.split(/\s+as\s+/);
+        const original = asParts[0]?.trim();
+        const alias = (asParts[1] ?? original)?.trim();
+        if (alias === currentSymbol && original) {
+          const target = resolveLocalModule(currentFile, spec);
+          if (target) {
+            nextBinding = { filePath: target, exportedName: original };
+            break;
+          }
+        }
       }
+      if (nextBinding) break;
     }
+    if (!nextBinding) return { filePath: currentFile, exportedName: currentSymbol };
+    currentFile = nextBinding.filePath;
+    currentSymbol = nextBinding.exportedName;
   }
-  return { filePath, exportedName: symbolName };
 }
 
 function parseRelativeImports(filePath: string, code: string): Map<string, RouterBinding> {
@@ -881,6 +1146,7 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
   }
 
   const fileCodeMap = new Map<string, string>();
+  const rawSources: { filePath: string; source: string }[] = [];
   const fileInfoMap = new Map<string, FileRouteInfo>();
   const fileImportsMap = new Map<string, Map<string, RouterBinding>>();
 
@@ -889,14 +1155,17 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     if (/\.test\./.test(entry.name)) continue;
     const fullPath = path.join(entry.parentPath, entry.name);
     if (fullPath.split(path.sep).includes('__tests__')) continue;
-    const stripped = stripJsComments(fs.readFileSync(fullPath, 'utf8'));
+    const rawSource = fs.readFileSync(fullPath, 'utf8');
+    const stripped = stripJsComments(rawSource);
+    rawSources.push({ filePath: fullPath, source: rawSource });
     fileCodeMap.set(fullPath, stripped);
     fileImportsMap.set(fullPath, parseRelativeImports(fullPath, stripped));
   }
 
+  const fileAstMap = parseSourcesWithOxc(rawSources);
   const fileObjectsMap = new Map<string, Map<string, ObjectLiteralConstants>>();
-  for (const [fullPath, stripped] of fileCodeMap.entries()) {
-    fileObjectsMap.set(fullPath, extractFileObjectConstants(stripped));
+  for (const [fullPath, program] of fileAstMap.entries()) {
+    fileObjectsMap.set(fullPath, extractFileObjectConstants(program));
   }
   for (const [fullPath, stripped] of fileCodeMap.entries()) {
     const scopedConstants = buildScopedObjectConstants(
@@ -905,7 +1174,10 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
       fileImportsMap,
       fileObjectsMap
     );
-    fileInfoMap.set(fullPath, extractFileRouteInfo(stripped, scopedConstants));
+    fileInfoMap.set(
+      fullPath,
+      extractFileRouteInfo(stripped, scopedConstants, fileAstMap.get(fullPath))
+    );
   }
 
   const canonicalReceiverOf = (filePath: string, symbolName: string): string => {
@@ -1214,5 +1486,116 @@ describe('tRPC parity manifest', () => {
     expect(workerRouteExistsInIndex(notificationsIndex, 'POST /v1/badges/mark-read')).toBe(true);
     expect(workerRouteExistsInIndex(notificationsIndex, 'POST /v1/badges')).toBe(false);
     expect(workerRouteExistsInIndex(notificationsIndex, 'GET /v1/badges/mark-read')).toBe(false);
+  });
+
+  test('AST route scanner rejects middleware-only .on(), non-router receivers, string literals, spread overrides, and lexical shadowing while handling escapes, regex handlers, and multi-hop re-exports', () => {
+    const parseRoutes = (source: string, imported?: ObjectLiteralConstants) => {
+      const program = parseSourcesWithOxc([{ filePath: 'worker.ts', source }]).get('worker.ts');
+      if (!program) throw new Error('Failed to parse synthetic worker source');
+      const local = extractFileObjectConstants(program);
+      const scoped: ObjectLiteralConstants = {
+        strings: new Map(imported?.strings),
+        stringArrays: new Map(imported?.stringArrays),
+      };
+      for (const [objName, entry] of local.entries()) {
+        for (const [k, v] of entry.strings.entries()) scoped.strings.set(`${objName}.${k}`, v);
+        for (const [k, v] of entry.stringArrays.entries()) {
+          scoped.stringArrays.set(`${objName}.${k}`, v);
+        }
+      }
+      const byReceiver = new Map<string, Set<string>>();
+      extractAstHonoRoutes(program, scoped, byReceiver);
+      return byReceiver;
+    };
+
+    // 1. Middleware-only `.on()` calls (factory calls and `(c, next)` callbacks) are excluded.
+    const middlewareRoutes = parseRoutes(`
+      const app = new Hono();
+      app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
+      app.on('POST', '/api/middleware', async (c, next) => next());
+      app.on(['GET', 'HEAD'], '/api/live', async c => c.json({ ok: true }));
+    `);
+    expect([...(middlewareRoutes.get('app') ?? [])]).toEqual(['GET /api/live', 'HEAD /api/live']);
+
+    // 2. Non-Hono receivers (`txn.put(KEYS.stack, next)`) and non-leading-slash paths are excluded.
+    const nonRouterRoutes = parseRoutes(`
+      const KEYS = { stack: 'stack' } as const;
+      txn.put(KEYS.stack, next);
+    `);
+    expect(nonRouterRoutes.size).toBe(0);
+
+    // 3. Route-like text inside string literals is never indexed.
+    const stringLiteralRoutes = parseRoutes(`
+      const app = new Hono();
+      const example = "app.on('GET', '/v1/badges', c => c.json({}))";
+    `);
+    expect(stringLiteralRoutes.size).toBe(0);
+
+    // 4. Object spread overrides invalidate earlier static properties.
+    const spreadRoutes = parseRoutes(`
+      const app = new Hono();
+      const routes = {
+        stale: { path: '/old', methods: ['GET'], ...override },
+        clean: { ...defaults, path: '/fresh', methods: ['POST'] },
+      } as const;
+      app.on([...routes.stale.methods], routes.stale.path, c => c.text('stale'));
+      app.on([...routes.clean.methods], routes.clean.path, c => c.text('fresh'));
+    `);
+    expect([...(spreadRoutes.get('app') ?? [])]).toEqual(['POST /fresh']);
+
+    // 5. Nested function `const` never overrides imported route table; local shadowing fails closed.
+    const importedTable: ObjectLiteralConstants = {
+      strings: new Map([['badgeRoutes.read.path', '/v1/badges']]),
+      stringArrays: new Map([['badgeRoutes.read.methods', ['GET']]]),
+    };
+    const shadowedRoutes = parseRoutes(
+      `
+      const app = new Hono();
+      function helper() {
+        const badgeRoutes = { read: { path: '/shadowed', methods: ['DELETE'] } } as const;
+        app.on([...badgeRoutes.read.methods], badgeRoutes.read.path, c => c.text('shadow'));
+      }
+      app.on([...badgeRoutes.read.methods], badgeRoutes.read.path, c => c.text('real'));
+    `,
+      importedTable
+    );
+    expect([...(shadowedRoutes.get('app') ?? [])]).toEqual(['GET /v1/badges']);
+
+    // 6 & 7. Cooked string escapes, escaped template text, and regex literals containing `(` inside handlers work.
+    const escapeAndRegexRoutes = parseRoutes(`
+      const app = new Hono();
+      const P = { base: '/v1' } as const;
+      app.on('GET', '/v1/\\x62adges', c => c.text(/[(]/.source));
+      app.get(\`\${P.base}/\\$\{literal}\`, c => c.text('ok'));
+    `);
+    expect([...(escapeAndRegexRoutes.get('app') ?? [])]).toEqual([
+      'GET /v1/badges',
+      'GET /v1/${literal}',
+    ]);
+
+    // 8. Multi-hop named barrel re-exports resolve through intermediate barrels without cycling.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trpc-parity-barrel-'));
+    try {
+      const leaf = path.join(tmpDir, 'leaf.ts');
+      const mid = path.join(tmpDir, 'mid.ts');
+      const top = path.join(tmpDir, 'top.ts');
+      fs.writeFileSync(
+        leaf,
+        "export const badgeRoutes = { read: { path: '/v1/b', methods: ['GET'] } };"
+      );
+      fs.writeFileSync(mid, "export { badgeRoutes as midRoutes } from './leaf';");
+      fs.writeFileSync(top, "export { midRoutes as publicRoutes } from './mid';");
+      const codeMap = new Map<string, string>([
+        [leaf, fs.readFileSync(leaf, 'utf8')],
+        [mid, fs.readFileSync(mid, 'utf8')],
+        [top, fs.readFileSync(top, 'utf8')],
+      ]);
+      expect(followBarrelReexport(top, 'publicRoutes', codeMap)).toEqual({
+        filePath: leaf,
+        exportedName: 'badgeRoutes',
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

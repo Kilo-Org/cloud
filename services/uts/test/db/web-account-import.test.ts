@@ -86,8 +86,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         : { status: 'unavailable' }
     );
   let continuity = makeContinuity();
-  // The production canary both routes enforce; each scenario below sets its one id.
-  const canary = { environment: 'production' as const, appUserId: null as string | null };
   const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
     body: { keys: [publicJwk] },
     age: null,
@@ -136,7 +134,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       const { pathname } = new URL(request.url);
       const checked = await handleAccountCheckRequest(request, pathname, {
         serviceTokens,
-        canary,
         check: replicaAccountCheck(database.url('uts_reader_a'), context),
       });
       if (checked !== null) {
@@ -146,7 +143,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       const imported = await handleInternalRequest(request, pathname, {
         bulkRequested: false,
         serviceTokens,
-        canary,
         subjects,
         importSubjects: subjects,
         readImportContinuity: continuity.read,
@@ -157,7 +153,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     },
   });
   const appUserId = randomUUID();
-  canary.appUserId = appUserId;
   const credentialId = randomBytes(32);
   const snapshot: AccountImportRequest = {
     app_user_id: appUserId,
@@ -195,30 +190,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: true });
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'already_imported' });
 
-  // Exact same signed token for each scope as above, but this valid snapshot has no collisions.
-  const outsider = randomUUID();
-  expect(
-    await operator.importAccount({
-      ...snapshot,
-      app_user_id: outsider,
-      primary_email: 'outsider.fixture@example.test',
-      verified_identities: [],
-      passkeys: [],
-    })
-  ).toEqual({ outcome: 'unavailable' });
-  expect(lastStatus).toBe(403);
-  expect(await operator.checkAccount(outsider)).toBeNull();
-  expect(lastStatus).toBe(403);
-  expect((await owner.query('SELECT id FROM uts.accounts')).rows).toEqual([{ id: appUserId }]);
-
-  // No configured id fails closed in production, through the full signed-token route.
-  canary.appUserId = null;
-  expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'unavailable' });
-  expect(await operator.checkAccount(appUserId)).toBeNull();
-  canary.appUserId = appUserId;
-
   const emailCollision = randomUUID();
-  canary.appUserId = emailCollision;
   expect(
     await operator.importAccount({
       ...snapshot,
@@ -229,7 +201,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   ).toEqual({ outcome: 'refused', error: 'email_taken' });
   expect(await operator.checkAccount(emailCollision)).toEqual({ exists: false });
   const identityCollision = randomUUID();
-  canary.appUserId = identityCollision;
   expect(
     await operator.importAccount({
       ...snapshot,
@@ -239,7 +210,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     })
   ).toEqual({ outcome: 'refused', error: 'identity_taken' });
   expect(await operator.checkAccount(identityCollision)).toEqual({ exists: false });
-  canary.appUserId = appUserId;
 
   expect((await owner.query('SELECT id, primary_email FROM uts.accounts')).rows).toEqual([
     { id: appUserId, primary_email: snapshot.primary_email },
@@ -341,7 +311,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     {
       bulkRequested: false,
       serviceTokens,
-      canary,
       subjects,
       readImportContinuity: continuity.read,
     }
@@ -364,7 +333,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     const pair = pairs[provider];
     if (pair === undefined) throw new Error('fixture pair missing');
     const id = randomUUID();
-    canary.appUserId = id;
     const primary = `${provider}.fixture@example.test`;
     const method = {
       provider,
@@ -393,7 +361,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     if (provider === 'gitlab') {
       const rawId = randomUUID();
       const rawEmail = 'legacy.gitlab.fixture@example.test';
-      canary.appUserId = rawId;
       const raw = {
         ...signedSnapshot,
         app_user_id: rawId,
@@ -417,7 +384,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         }),
       });
       expect(await operator.importAccount(raw)).toEqual(denied);
-      canary.appUserId = id;
     }
     continuity = makeContinuity({ UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: fixtureAttestations });
     expect((await readRegistrations())[provider]).toEqual({ status: 'invalid' });
@@ -530,7 +496,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
 
   // An unscoped snapshot keeps its ordinary mail method.
   const plainId = randomUUID();
-  canary.appUserId = plainId;
   const plainEmail = 'ordinary-mail@example.test';
   expect(
     await operator.importAccount({

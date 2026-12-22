@@ -35,12 +35,6 @@ import {
   WebAuthorityReadinessCheckRequestSchema,
   WebMirrorImportRequestSchema,
 } from '@kilocode/uts-contracts';
-import {
-  type AccountCanary,
-  accountCanaryAdmits,
-  accountCanaryRefused,
-  logAccountCanaryRefused,
-} from '../account/canary';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { type BulkImportDeps } from './bulk-readiness';
@@ -82,8 +76,6 @@ export type InternalDeps = {
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
-  /** The production import pin when bulk imports are disabled. */
-  canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
   importSubjects?: SubjectDeps | null;
@@ -295,16 +287,11 @@ async function routeResponse(
   }
 }
 
-function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
-  const pinned = accountCanaryAdmits(deps.canary, appUserId);
-  if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
+function importCohort(deps: InternalDeps, subjects: SubjectDeps) {
+  if (deps.bulkRequested) {
     return deps.bulk?.subjects
       ? { subjects: deps.bulk.subjects, enforceSsoPolicy: undefined }
       : bulkNotReady();
-  }
-  if (!pinned) {
-    logAccountCanaryRefused(UTS_ACCOUNT_IMPORT_SCOPE);
-    return accountCanaryRefused();
   }
   return { subjects, enforceSsoPolicy: deps.importSsoPolicyEnabled };
 }
@@ -401,7 +388,7 @@ export async function handleInternalRequest(
     }
     const snapshot = AccountImportRequestSchema.safeParse(body).data;
     if (snapshot === undefined) return invalidRequest();
-    const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
+    const cohort = importCohort(deps, importSubjects);
     if (cohort instanceof Response) return cohort;
     return importResponse(
       await runAccountImport(cohort.subjects, snapshot, workload, {

@@ -1903,12 +1903,9 @@ read the exact hold status and reconcile. Do not release it based on age or a se
 Pause new Web changes while outstanding holds settle. Organization domain policy and membership
 bootstrap require separate readiness before broad intake.
 
-**Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
-only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Production UTS requires the pin for reads and for imports that do not use the qualified bulk
-path. An absent or mismatched pin refuses those requests before accessing the identity store.
-For the single-account canary, configure only the approved id in both deployments without
-committing the pin. Check the account, confirm the target, and choose **Import this account**.
+**Manual superadmin account import and check.** The Web admin user page shows the UTS account
+import/check controls to a superadmin (with step-up verification). UTS admits authorized `web`
+workload STS tokens for `/internal/accounts/check` and `/internal/accounts/import` directly.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any

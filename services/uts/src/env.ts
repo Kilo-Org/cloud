@@ -62,8 +62,6 @@ const EnvVarsSchema = z
     UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
-    /** The one app user id production's account import and read admit; the same one Web pins. */
-    UTS_ACCOUNT_IMPORT_CANARY_ID: z.string().min(1).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -207,8 +205,6 @@ export type UtsConfig = {
   accountImportBulkReceiver?: true;
   /** Enforces the synced SSO domain policy at the account import boundary. */
   accountImportSsoPolicy?: true;
-  /** Production's one admitted app user id; absent refuses every id there. */
-  accountImportCanaryId?: string;
   /**
    * The platform-admin staff accounts the staff-only routes (emergency key removal and
    * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
@@ -322,11 +318,6 @@ export type Env = {
    * JSON or `bundled:production`.
    */
   UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
-  /**
-   * The one app user id the production account read and import admit.
-   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
-   */
-  UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -431,9 +422,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
       ? { accountImportSsoPolicy: true as const }
       : {}),
-    ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
-      ? {}
-      : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
+
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),

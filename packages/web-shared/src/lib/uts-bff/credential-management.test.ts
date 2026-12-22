@@ -886,9 +886,9 @@ describe('manageOrgOidcPolicies', () => {
     expect(ssoRequired.status).toBe(403);
     expect(await ssoRequired.json()).toEqual({ error: 'org_sso_required' });
 
-    jest
-      .mocked(fetch)
-      .mockResolvedValueOnce(Response.json({ error: 'bad_request' }, { status: 400 }));
+    const invalidCancel = jest.fn();
+    const invalidBody = new ReadableStream<Uint8Array>({ cancel: invalidCancel });
+    jest.mocked(fetch).mockResolvedValueOnce(new Response(invalidBody, { status: 400 }));
     const invalid = await manageOidc(
       request('POST', {
         name: 'Synthetic policy',
@@ -901,7 +901,22 @@ describe('manageOrgOidcPolicies', () => {
     );
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toEqual({ error: 'invalid_credential' });
+    expect(invalidCancel).toHaveBeenCalledTimes(1);
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(3);
+  });
+
+  it('cancels an unused OIDC revoke 204 response body', async () => {
+    mockMembershipRole.mockReturnValue('owner');
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+    const cancel = jest.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const response = new Response(body, { status: 200 });
+    Object.defineProperty(response, 'status', { value: 204 });
+    jest.mocked(fetch).mockResolvedValueOnce(response);
+
+    const revoked = await manageOidc(request('DELETE'), ORG, { action: 'revoke', id: KEY });
+    expect(revoked.status).toBe(204);
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it('maps an org-denied OIDC mint to org_sso_required only when the organization requires SSO', async () => {

@@ -179,43 +179,46 @@ async function serviceErrorAnswer(
   response: Response,
   endpointSpecific: (status: number) => Response | null
 ): Promise<Response> {
-  if (response.status === 401) {
-    const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES)).data
-      ?.error;
-    return error === 'insufficient_user_authentication'
-      ? credentialError(401, error)
-      : staleSession();
-  }
-  if (response.status === 403) {
-    const parsedError = ErrorSchema.safeParse(
-      await boundedJson(response.body, CREATE_BODY_BYTES)
-    ).data;
-    if (
-      parsedError?.error === 'org_sso_required' ||
-      parsedError?.error_description?.toLowerCase().includes('requires sso') === true
-    ) {
-      return credentialError(403, 'org_sso_required');
+  try {
+    if (response.status === 401) {
+      const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES)).data
+        ?.error;
+      return error === 'insufficient_user_authentication'
+        ? credentialError(401, error)
+        : staleSession();
     }
-    return credentialError(403, 'credential_access_denied');
-  }
-  if (response.status === 404) {
-    const parsedError = ErrorSchema.safeParse(
-      await boundedJson(response.body, CREATE_BODY_BYTES)
-    ).data;
-    if (parsedError?.error === 'bot_user_not_found') {
-      return credentialError(404, 'bot_user_not_found');
+    if (response.status === 403) {
+      const parsedError = ErrorSchema.safeParse(
+        await boundedJson(response.body, CREATE_BODY_BYTES)
+      ).data;
+      if (
+        parsedError?.error === 'org_sso_required' ||
+        parsedError?.error_description?.toLowerCase().includes('requires sso') === true
+      ) {
+        return credentialError(403, 'org_sso_required');
+      }
+      return credentialError(403, 'credential_access_denied');
     }
-    return credentialError(404, 'credential_not_found');
+    if (response.status === 404) {
+      const parsedError = ErrorSchema.safeParse(
+        await boundedJson(response.body, CREATE_BODY_BYTES)
+      ).data;
+      if (parsedError?.error === 'bot_user_not_found') {
+        return credentialError(404, 'bot_user_not_found');
+      }
+      return credentialError(404, 'credential_not_found');
+    }
+    const retry = response.headers.get('retry-after');
+    const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+    const specific = endpointSpecific(response.status);
+    if (specific !== null) return specific;
+    if (response.status === 429) {
+      return credentialError(429, 'credential_rate_limited', retryAfter);
+    }
+    return unavailable(retryAfter);
+  } finally {
+    void response.body?.cancel().catch(() => undefined);
   }
-  const retry = response.headers.get('retry-after');
-  const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
-  void response.body?.cancel().catch(() => undefined);
-  const specific = endpointSpecific(response.status);
-  if (specific !== null) return specific;
-  if (response.status === 429) {
-    return credentialError(429, 'credential_rate_limited', retryAfter);
-  }
-  return unavailable(retryAfter);
 }
 
 async function accountAnswer(
@@ -582,6 +585,7 @@ export async function manageOrgOidcPolicies(
       }
     );
     if (operation.action === 'revoke' && response.status === 204) {
+      void response.body?.cancel().catch(() => undefined);
       return browserSessionResponse({ status: 204 });
     }
     if (!response.ok) {

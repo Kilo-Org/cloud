@@ -414,6 +414,7 @@ export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
 export * from './model-capabilities';
+export * from './router-snapshot';
 export * from './policy-settings';
 export * from './benchmark';
 export * from './custom-router';

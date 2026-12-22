@@ -44,6 +44,19 @@ def complete_grade(resolved):
     return {"resolved": resolved, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": ["test_fix"] if resolved else [], "failure": [] if resolved else ["test_fix"]}, "PASS_TO_PASS": {"success": ["test_retained"], "failure": []}}}
 
 
+def contract_snapshot(override=None, winner=None, capabilities=None):
+    if winner is None:
+        winner = {"engine": "system-one", "model": "winner/model", "runId": "run-1", "accuracy": 0.9, "p95LatencyMs": None, "generatedAt": "2026-06-11T00:00:00.000Z"}
+    if capabilities is None:
+        capabilities = {"x/y": {"inputModalities": ["text"], "contextLength": 128000, "isActive": True}, "z/w": {"inputModalities": ["text"], "contextLength": 128000, "absent": True}}
+    def table(model):
+        return {"version": "table-v1", "generatedAt": "2026-06-11T00:00:00.000Z", "minAccuracy": 0.7, "switchCostFactor": 1.5, "source": "benchmark", "routes": {"implementation/code_generation": [{"model": model, "accuracy": 0.9, "avgCostUsd": 0.01, "meetsThreshold": True, "variant": "low"}]}}
+    kv = {"model_capabilities_v2": json.dumps(capabilities), "routing_table_v1": json.dumps(table("x/y")), "routing_table_frontier_v1": json.dumps(table("z/w")), "classifier_system_one_winner": json.dumps(winner)}
+    if override is not None:
+        kv["classifier_model"] = override
+    return {"baseline": {"kv": dict(kv)}, "candidate": {"kv": dict(kv)}}
+
+
 class CampaignPolicySource(unittest.TestCase):
     def test_study_policy_aliases_ledger_constants(self):
         campaign = router_study.CAMPAIGN
@@ -182,13 +195,41 @@ class SolverAvailability(unittest.TestCase):
                 self.assertEqual(router_study.read_quote(out, "batch", manifest, modules)["models"], [])
 
     def test_classifier_model_reads_frozen_baseline_kv(self):
-        override = {"baseline": {"kv": {"classifier_model": "custom/classifier-x"}}, "candidate": {"kv": {}}}
+        override = {"baseline": {"kv": {"classifier_model": "  custom/classifier-x  "}}, "candidate": {"kv": {}}}
         self.assertEqual(router_study.classifier_model(override), "custom/classifier-x")
-        winner = {"baseline": {"kv": {"classifier_system_one_winner": json.dumps({"model": "winner/model"})}}, "candidate": {"kv": {}}}
-        self.assertEqual(router_study.classifier_model(winner), "winner/model")
-        self.assertEqual(router_study.classifier_model({"baseline": {"kv": {}}}), router_study.DEFAULT_CLASSIFIER_MODEL)
+        self.assertEqual(router_study.classifier_model(contract_snapshot()), "winner/model")
+        invalid_winner = {"baseline": {"kv": {"classifier_system_one_winner": json.dumps({"model": "winner/model"})}}, "candidate": {"kv": {}}}
+        self.assertEqual(router_study.classifier_model(invalid_winner), "typesafe/jev-1.13")
+        self.assertEqual(router_study.classifier_model({"baseline": {"kv": {}}}), "typesafe/jev-1.13")
         with self.assertRaises(ValueError):
             router_study.classifier_model({"baseline": {}})
+
+    def test_snapshot_contract_delegates_to_canonical_validation(self):
+        valid = contract_snapshot()
+        self.assertEqual(router_study.snapshot_contract(valid), [("x/y", "variant=low"), ("z/w", "variant=low")])
+        self.assertEqual(router_study.mode_pairs(valid, "efficient"), {("x/y", "variant=low")})
+        self.assertEqual(router_study.mode_pairs(valid, "frontier"), {("z/w", "variant=low")})
+        self.assertEqual(router_study.classifier_model(contract_snapshot(override="  custom/classifier-x  ")), "custom/classifier-x")
+        extra = contract_snapshot()
+        extra["baseline"]["kv"]["routing_table_legacy"] = "{not-json"
+        extra["candidate"]["kv"]["routing_table_extra"] = json.dumps({"routes": {"implementation/code_generation": [{"model": "foreign/model"}]}})
+        self.assertEqual(router_study.snapshot_contract(extra), [("x/y", "variant=low"), ("z/w", "variant=low")])
+        def mutated(change):
+            snapshot = json.loads(json.dumps(valid))
+            change(snapshot["baseline"]["kv"], snapshot["candidate"]["kv"])
+            return snapshot
+        invalid = {
+            "missing capabilities": mutated(lambda baseline, candidate: baseline.pop("model_capabilities_v2")),
+            "invalid capability row": mutated(lambda baseline, candidate: baseline.update({"model_capabilities_v2": json.dumps({"x/y": {"inputModalities": ["text"]}, "z/w": {"inputModalities": ["text"], "contextLength": 1}})})),
+            "missing router table": mutated(lambda baseline, candidate: baseline.pop("routing_table_frontier_v1")),
+            "invalid router table": mutated(lambda baseline, candidate: baseline.update({"routing_table_v1": json.dumps({"version": "table-v1", "generatedAt": "2026-06-11T00:00:00.000Z", "minAccuracy": 0.7, "switchCostFactor": 1.5, "source": "benchmark", "routes": {"implementation/code_generation": [{"model": "x/y"}]}})})),
+            "missing capability coverage": mutated(lambda baseline, candidate: [kv.update({"model_capabilities_v2": json.dumps({"x/y": {"inputModalities": ["text"], "contextLength": 1}})}) for kv in (baseline, candidate)]),
+            "missing winner": mutated(lambda baseline, candidate: baseline.pop("classifier_system_one_winner")),
+            "invalid winner": mutated(lambda baseline, candidate: baseline.update({"classifier_system_one_winner": json.dumps({"model": "invalid/winner"})})),
+        }
+        for label, snapshot in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                router_study.snapshot_contract(snapshot)
 
     def test_provider_outage_does_not_override_unknown_charge_status(self):
         result = {"exit_status": "ProviderUnavailable"}

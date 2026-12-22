@@ -9,7 +9,7 @@ import classifierTaxonomy from './taxonomy.json';
 // OpenRouter serves System One models (TypeSafe Jev, Cloudflare Clef) at
 // /systemone and reports usage.cost like chat completions, so the classifier
 // keeps the platform OpenRouter key and the existing cost pipeline.
-export const DEFAULT_CLASSIFIER_MODEL = 'typesafe/jev-1.13';
+export { DEFAULT_CLASSIFIER_MODEL } from '../router-snapshot';
 export const OPENROUTER_SYSTEM_ONE_URL = 'https://openrouter.ai/api/v1/systemone';
 
 export type SystemOneClient = {

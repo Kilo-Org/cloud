@@ -11,7 +11,9 @@ import math
 import multiprocessing
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +35,7 @@ SOURCE_ROOTS = ("services/auto-routing", "packages/auto-routing-contracts", "pac
 SOURCE_EXCLUDED = {"node_modules", "dist", "coverage"}
 MODEL_UNAVAILABLE = text_tariffs.MODEL_UNAVAILABLE
 RUNTIME_SOURCE = "repo/services/auto-routing-benchmark/scripts/router-runtime.ts"
+CONTRACT_BRIDGE = Path(__file__).with_name("router-contract-bridge.mjs")
 MUTEX = threading.RLock()
 
 
@@ -52,7 +55,6 @@ PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
 RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
 MODES = CAMPAIGN.MODES
 GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
-ROUTING_TABLE_KEYS = {"efficient": "routing_table_v1", "frontier": "routing_table_frontier_v1"}
 
 
 def campaign_path(out):
@@ -170,32 +172,41 @@ def table_pairs(table):
     return pairs
 
 
+def contract_bridge(command, snapshot):
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("Node is required to resolve the canonical router contract")
+    result = subprocess.run(
+        [node, str(CONTRACT_BRIDGE), command],
+        input=json.dumps(snapshot),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(result.stderr.strip() or "Router contract bridge failed")
+    return json.loads(result.stdout)
+
+
+def snapshot_resolution(snapshot):
+    return contract_bridge("snapshot-contract", snapshot)
+
+
 def mode_pairs(snapshot, mode):
-    key = ROUTING_TABLE_KEYS[mode]
+    tables = snapshot_resolution(snapshot)["tables"]
+    if mode not in MODES:
+        raise ValueError(f"Unsupported router mode: {mode}")
     pairs = set()
     for version in ("baseline", "candidate"):
-        kv = snapshot[version]["kv"]
-        if key not in kv:
+        if mode not in tables.get(version, {}):
             raise ValueError(f"Snapshot lacks the exact {mode} routing table")
-        pairs.update(table_pairs(json.loads(kv[key])))
+        pairs.update(table_pairs(tables[version][mode]))
     return pairs
 
 
-DEFAULT_CLASSIFIER_MODEL = "typesafe/jev-1.13"
-
-
 def classifier_model(snapshot):
-    """Classifier model named by the frozen baseline KV, or the contract default."""
-    baseline = snapshot.get("baseline") if isinstance(snapshot, dict) else None
-    kv = baseline.get("kv") if isinstance(baseline, dict) else None
-    if not isinstance(kv, dict):
-        raise ValueError("Snapshot lacks baseline KV for the classifier model")
-    if isinstance(kv.get("classifier_model"), str) and kv["classifier_model"]:
-        return kv["classifier_model"]
-    winner = json.loads(kv.get("classifier_system_one_winner", "null"))
-    if isinstance(winner, dict) and isinstance(winner.get("model"), str) and winner["model"]:
-        return winner["model"]
-    return DEFAULT_CLASSIFIER_MODEL
+    """Classifier model from the canonical contract resolver (override, winner, default)."""
+    return contract_bridge("classifier-model", snapshot)["classifierModel"]
 
 
 def router_fingerprint(mode):
@@ -204,25 +215,15 @@ def router_fingerprint(mode):
 
 
 def snapshot_contract(snapshot):
-    """Frozen pool pairs from the baseline/candidate routing tables.
+    """Frozen pool pairs from the canonical validated baseline/candidate routing tables.
 
     The snapshot defines the unchanged pool only. Paid router dispatch goes
     to the live gateway model; no classifier is selected or priced here.
     """
-    if not isinstance(snapshot, dict) or not {"baseline", "candidate"} <= set(snapshot):
-        raise ValueError("Snapshot must contain baseline and candidate KV")
+    tables = snapshot_resolution(snapshot)["tables"]
     pairs = set()
     for version in ("baseline", "candidate"):
-        entry = snapshot[version]
-        if not isinstance(entry, dict) or set(entry) != {"kv"} or not isinstance(entry["kv"], dict):
-            raise ValueError("Each snapshot version must contain only its KV dictionary")
-        kv = entry["kv"]
-        if not all(isinstance(key, str) and isinstance(value, str) for key, value in kv.items()):
-            raise ValueError("KV values must be exact strings")
-        tables = [json.loads(value) for key, value in kv.items() if key.startswith("routing_table")]
-        if not tables or "model_capabilities_v2" not in kv:
-            raise ValueError("Snapshot lacks routing tables or capability data")
-        for table in tables:
+        for table in tables[version].values():
             pairs |= table_pairs(table)
     return sorted(pairs)
 
@@ -421,15 +422,16 @@ def freeze_inputs(panel_out, kind, directory, spec, modules):
     bindings, tasks = panel_inputs(panel_out, kind, modules, spec)
     raw = {item["id"]: Path(item["snapshot"]).read_bytes() for item in spec["configurations"]}
     snapshots = {key: json.loads(value) for key, value in raw.items()}
-    baseline = next(iter(snapshots.values()))["baseline"]
     pairs = set()
     pools = {}
     for item in spec["configurations"]:
         snapshot = snapshots[item["id"]]
         pairs.update(snapshot_contract(snapshot))
-        if snapshot["baseline"] != baseline:
-            raise ValueError("Every candidate snapshot must carry exactly the same real baseline")
         pools[item["router"]] = sorted(mode_pairs(snapshot, item["router"]))
+    baseline = snapshots[spec["configurations"][0]["id"]]["baseline"]
+    for item in spec["configurations"]:
+        if snapshots[item["id"]]["baseline"] != baseline:
+            raise ValueError("Every candidate snapshot must carry exactly the same real baseline")
     for mode in MODES:
         pool_models = {model for model, _ in pools[mode]}
         fixed_models = {entry["model"] for entry in spec["fixed_models"][mode]}

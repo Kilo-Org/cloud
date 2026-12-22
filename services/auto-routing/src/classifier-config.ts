@@ -2,12 +2,14 @@ import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
   CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
-  ClassifierWinnerSchema,
+  DEFAULT_CLASSIFIER_MODEL,
   RoutingTableSchema,
+  parseClassifierWinner,
+  resolveClassifierModel,
+  type ClassifierModelResolution,
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
@@ -44,21 +46,8 @@ const CONFIG_CACHE_TTL_MS = 60_000;
 
 type ClassifierConfigEnv = Pick<Env, 'AUTO_ROUTING_CONFIG'> & BenchmarkEnv;
 
-export type ClassifierModelInfo = {
-  // Effective model used by /decide: override ?? benchmark winner ?? default.
-  model: string;
-  override: string | null;
-  benchmarkWinner: string | null;
-};
-
-function parseClassifierWinner(raw: string): ClassifierWinner | null {
-  try {
-    const parsed = ClassifierWinnerSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
+// Effective model used by /decide: override ?? benchmark winner ?? default.
+export type ClassifierModelInfo = ClassifierModelResolution;
 
 /**
  * The loader's input: the env and the invocation that triggered the load, so a benchmark-origin
@@ -91,13 +80,7 @@ const classifierModelCache = ttlCached(
         return null;
       }),
     ]);
-    const override = configuredModel?.trim() || null;
-    const benchmarkWinner = winnerResult?.value.model ?? null;
-    return {
-      model: override ?? benchmarkWinner ?? DEFAULT_CLASSIFIER_MODEL,
-      override,
-      benchmarkWinner,
-    } satisfies ClassifierModelInfo;
+    return resolveClassifierModel(configuredModel, winnerResult?.value);
   }
 );
 

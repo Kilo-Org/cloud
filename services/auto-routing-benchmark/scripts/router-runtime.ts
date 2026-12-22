@@ -18,22 +18,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 import {
-  AUTO_ROUTERS,
   AutoRouterSchema,
   AutoRoutingDecisionResponseSchema,
-  CLASSIFIER_MODEL_CONFIG_KEY,
-  CLASSIFIER_WINNER_KV_KEY,
-  ClassifierWinnerSchema,
-  MODEL_CAPABILITIES_KV_KEY,
-  ModelCapabilitiesCacheRowSchema,
-  RoutingTableSchema,
+  RouterSnapshotVersionNameSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
-  routingTableKvKey,
+  resolveRouterSnapshot,
   type AutoRouter,
   type MirrorPayload,
-  type ModelCapabilitiesCacheRow,
+  type RouterSnapshot,
+  type RouterSnapshotVersionName as Version,
+  type RouterVersionSummary,
 } from '@kilocode/auto-routing-contracts';
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
@@ -70,33 +66,16 @@ const MAX_BODY_BYTES = 64 * 1000 * 1000;
 
 const EGRESS_SCRIPT = `export default { fetch: (request, env) => env.BROKER.fetch(request) };`;
 
-const VersionSchema = z.enum(['baseline', 'candidate']);
-type Version = z.infer<typeof VersionSchema>;
-
-const KvSchema = z.record(z.string(), z.string());
-const SnapshotSchema = z.object({
-  baseline: z.object({ kv: KvSchema }),
-  candidate: z.object({ kv: KvSchema }),
-});
-type Snapshot = z.infer<typeof SnapshotSchema>;
-
 const RunIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 const RouteRequestSchema = z.strictObject({
   runId: RunIdSchema,
-  version: VersionSchema,
+  version: RouterSnapshotVersionNameSchema,
   router: AutoRouterSchema,
   messages: z.array(z.looseObject({ role: z.string().min(1) })).min(1),
 });
 const CloseRequestSchema = z.strictObject({ runId: RunIdSchema });
 
 const UsageRecordSchema = z.object({ core: z.object({ id: z.string(), cost: z.number() }) });
-
-type VersionSummary = {
-  classifierModel: string;
-  classifierModelSource: typeof CLASSIFIER_MODEL_CONFIG_KEY | typeof CLASSIFIER_WINNER_KV_KEY;
-  routers: Record<string, { tableVersion: string; models: number }>;
-  tombstonedModels: string[];
-};
 
 class HttpError extends Error {
   constructor(
@@ -117,61 +96,6 @@ function parseJson(raw: string, label: string): unknown {
   } catch {
     return fail(`${label} is not valid JSON`);
   }
-}
-
-// Every value the Worker could otherwise fetch from the benchmark origin or Postgres must be in
-// the snapshot, so a decision can never degrade into an origin read.
-function validateVersion(version: Version, kv: Record<string, string>): VersionSummary {
-  const capabilitiesRaw = kv[MODEL_CAPABILITIES_KV_KEY];
-  if (capabilitiesRaw === undefined) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} missing`);
-  const capabilities = parseJson(capabilitiesRaw, `${version}: ${MODEL_CAPABILITIES_KV_KEY}`);
-  if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
-    fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
-  }
-  const capabilityRows = new Map<string, ModelCapabilitiesCacheRow>();
-  for (const [id, row] of Object.entries(capabilities)) {
-    const parsed = ModelCapabilitiesCacheRowSchema.safeParse(row);
-    if (!parsed.success) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} row ${id} is invalid`);
-    capabilityRows.set(id, parsed.data);
-  }
-
-  const routers: VersionSummary['routers'] = {};
-  const tombstoned = new Set<string>();
-  for (const router of AUTO_ROUTERS) {
-    const key = routingTableKvKey(router);
-    const raw = kv[key];
-    if (raw === undefined) fail(`${version}: ${key} missing`);
-    const table = RoutingTableSchema.safeParse(parseJson(raw, `${version}: ${key}`));
-    if (!table.success) fail(`${version}: ${key} fails RoutingTableSchema`);
-    const models = new Set<string>();
-    for (const route of Object.values(table.data.routes)) {
-      for (const candidate of route) models.add(candidate.model);
-    }
-    const missing = [...models].filter(id => !capabilityRows.has(id));
-    if (missing.length > 0) {
-      fail(`${version}: ${router} table models lack capability rows: ${missing.join(', ')}`);
-    }
-    for (const id of models) {
-      if (capabilityRows.get(id)?.absent === true) tombstoned.add(id);
-    }
-    routers[router] = { tableVersion: table.data.version, models: models.size };
-  }
-
-  const winnerRaw = kv[CLASSIFIER_WINNER_KV_KEY];
-  if (winnerRaw === undefined) fail(`${version}: ${CLASSIFIER_WINNER_KV_KEY} missing`);
-  const winner = ClassifierWinnerSchema.safeParse(
-    parseJson(winnerRaw, `${version}: ${CLASSIFIER_WINNER_KV_KEY}`)
-  );
-  if (!winner.success) fail(`${version}: ${CLASSIFIER_WINNER_KV_KEY} fails ClassifierWinnerSchema`);
-
-  const override = kv[CLASSIFIER_MODEL_CONFIG_KEY]?.trim() || null;
-  return {
-    classifierModel: override ?? winner.data.model,
-    classifierModelSource:
-      override === null ? CLASSIFIER_WINNER_KV_KEY : CLASSIFIER_MODEL_CONFIG_KEY,
-    routers,
-    tombstonedModels: [...tombstoned].sort(),
-  };
 }
 
 function normalizeBrokerUrl(raw: string): string {
@@ -567,8 +491,8 @@ type Runtime = {
 
 async function createRuntime(options: {
   snapshotBytes: Buffer;
-  snapshot: Snapshot;
-  summaries: Record<Version, VersionSummary>;
+  snapshot: RouterSnapshot;
+  summaries: Record<Version, RouterVersionSummary>;
   brokerUrl: string;
   bundles: Record<Version, WorkerBundle>;
   executionIdentity: ExecutionIdentity;
@@ -1002,13 +926,9 @@ async function main(preparedIdentity: unknown): Promise<void> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) fail('--port must be 0-65535');
 
   const snapshotBytes = await readFile(values.snapshot);
-  const snapshotResult = SnapshotSchema.safeParse(JSON.parse(snapshotBytes.toString('utf8')));
-  if (!snapshotResult.success) fail(`Snapshot is invalid: ${snapshotResult.error.message}`);
-  const snapshot = snapshotResult.data;
-  const summaries = {
-    baseline: validateVersion('baseline', snapshot.baseline.kv),
-    candidate: validateVersion('candidate', snapshot.candidate.kv),
-  };
+  const resolvedSnapshot = resolveRouterSnapshot(JSON.parse(snapshotBytes.toString('utf8')));
+  const snapshot = resolvedSnapshot.snapshot;
+  const summaries = resolvedSnapshot.versions;
 
   const suppliedPath = await realpath(path.resolve(values['prepared-execution']));
   const suppliedStat = await stat(suppliedPath);

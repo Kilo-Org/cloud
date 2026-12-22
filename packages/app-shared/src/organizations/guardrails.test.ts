@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  detectorChoice,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptGuardrailsFormDraftSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptReviseDetectorActionSchema,
+  hasBlockingDetector,
+  isEnkryptGuardrailsFormDraft,
   isKiloEncryptEnabled,
+  withInputDetectorChoice,
 } from './guardrails';
 
 describe('Enkrypt guardrail constants', () => {
@@ -32,5 +40,81 @@ describe('isKiloEncryptEnabled', () => {
     expect(isKiloEncryptEnabled({ kilo_encrypt: null })).toBe(false);
     expect(isKiloEncryptEnabled({ kilo_encrypt: false })).toBe(false);
     expect(isKiloEncryptEnabled({ kilo_encrypt: true })).toBe(true);
+  });
+});
+
+describe('Enkrypt detector contracts', () => {
+  it('declares the action vocabulary once', () => {
+    expect(ENKRYPT_REVISE_DETECTOR_ACTIONS).toEqual(['log', 'block']);
+    expect(EnkryptReviseDetectorActionSchema.options).toEqual(['log', 'block']);
+    expect(EnkryptPiiGroupSchema.options).toEqual([...ENKRYPT_PII_GROUPS]);
+  });
+
+  it('derives choices and preserves detector fields when toggling', () => {
+    const detectors = {
+      injection_attack: { enabled: true, action: 'log' as const },
+      pii: { enabled: false, action: 'block' as const, groups: ['api_key', 'credentials'] },
+    };
+    expect(detectorChoice(detectors.injection_attack)).toBe('log');
+    expect(detectorChoice({ enabled: false, action: 'block' })).toBe('off');
+
+    const piiOn = withInputDetectorChoice(detectors, 'pii', 'log');
+    expect(piiOn.pii).toEqual({
+      enabled: true,
+      action: 'log',
+      groups: ['api_key', 'credentials'],
+    });
+    const piiOff = withInputDetectorChoice(piiOn, 'pii', 'off');
+    expect(piiOff.pii).toEqual({
+      enabled: false,
+      action: 'log',
+      groups: ['api_key', 'credentials'],
+    });
+    const injectionOff = withInputDetectorChoice(piiOff, 'injection_attack', 'off');
+    expect(injectionOff.injection_attack).toEqual({ enabled: false, action: 'block' });
+    expect(hasBlockingDetector(injectionOff)).toBe(false);
+    expect(hasBlockingDetector(withInputDetectorChoice(piiOn, 'pii', 'block'))).toBe(true);
+  });
+
+  it('validates stored guardrails drafts and accepts renderable-but-unsaveable drafts', () => {
+    const draft = {
+      inputEnabled: true,
+      groupId: null,
+      detectors: {
+        injection_attack: { enabled: true, action: 'log' },
+        pii: { enabled: true, action: 'log', groups: [] },
+        keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
+        topic_detector: { enabled: false, topic: [] },
+        policy_violation: {
+          enabled: false,
+          action: 'block',
+          format: 'rules',
+          policy_text: '',
+          rules: [],
+        },
+        toxicity: { enabled: false },
+        nsfw: { enabled: false },
+        bias: { enabled: false, action: 'log' },
+        sponge_attack: { enabled: false },
+      },
+    };
+    expect(EnkryptGuardrailsFormDraftSchema.safeParse(draft).success).toBe(true);
+    expect(isEnkryptGuardrailsFormDraft({ ...draft, legacy: true })).toBe(true);
+    expect(isEnkryptGuardrailsFormDraft({ ...draft, inputEnabled: 'yes' })).toBe(false);
+    expect(
+      isEnkryptGuardrailsFormDraft({
+        ...draft,
+        detectors: {
+          ...draft.detectors,
+          pii: { ...draft.detectors.pii, groups: ['api_key', 'api_key'] },
+        },
+      })
+    ).toBe(false);
+    expect(
+      isEnkryptGuardrailsFormDraft({
+        ...draft,
+        detectors: { ...draft.detectors, injection_attack: { enabled: true, action: 'warn' } },
+      })
+    ).toBe(false);
   });
 });

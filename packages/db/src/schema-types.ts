@@ -17,6 +17,8 @@ import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/sec
 import {
   AUDIT_REGION_TAGS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptPiiGroupSchema,
   MODE_SLUG_MAX_LENGTH,
   MODE_SLUG_PATTERN,
   MODE_TOOL_GROUPS,
@@ -1507,8 +1509,7 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export { ENKRYPT_PII_GROUPS };
-export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
+export { ENKRYPT_PII_GROUPS, ENKRYPT_REVISE_DETECTOR_ACTIONS, EnkryptPiiGroupSchema };
 export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
 /*
@@ -1544,13 +1545,6 @@ export const ENKRYPT_RULE_FRAMEWORKS = [
 ] as const;
 
 export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
-
-/**
- * What a revise-type input detector or a configurable input detector does when it fires. The
- * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
- * to only log any of them.
- */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
 
 export const ENKRYPT_DETECTOR_LIMITS = {
   topics: 50,

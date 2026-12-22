@@ -23,6 +23,7 @@ import {
 import { consumeSignInTicket, readSignInTicketWithUserAndSsoAuthority } from '@/lib/auth/passkey';
 import {
   createOrUpdateUser,
+  findUserByEmail,
   findUserBySignInCodeEmail,
   SsoRequiredDomainError,
   type CreateOrUpdateUserArgs,
@@ -253,7 +254,8 @@ async function verifyProviderToken<T>(verify: () => Promise<T | Response>): Prom
 async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  { autoLinkToExistingUser }: { autoLinkToExistingUser: boolean }
 ): Promise<Response | undefined> {
   attempt.email = verified.email;
   // The domain eligibility and the linked-account lookup are independent
@@ -295,29 +297,37 @@ async function checkProviderIdentity(
     throw linkedResult.reason;
   }
   const presented = verified.email.toLowerCase();
+  const checkResolvedAccount = async (
+    user: Pick<User, 'id' | 'google_user_email' | 'blocked_at' | 'blocked_reason'>
+  ): Promise<Response | undefined> => {
+    attempt.userId = user.id;
+    attempt.email = user.google_user_email;
+    if (isBlockedAccount(user)) {
+      return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    }
+    const primary = user.google_user_email.toLowerCase();
+    if (primary !== presented) {
+      const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
+        knownExistingUser: { google_user_email: user.google_user_email },
+      });
+      if (!accountEligibility.ok) {
+        return eligibilityResponse(accountEligibility);
+      }
+    }
+    return undefined;
+  };
+
   const linked = linkedResult.value[0];
   if (!linked) {
-    return undefined;
+    if (!autoLinkToExistingUser) return undefined;
+    const emailUser = await findUserByEmail(verified.email);
+    return emailUser ? checkResolvedAccount(emailUser) : undefined;
   }
   const user = linked.user;
   if (!user) {
     throw new Error(`Auth provider references missing user ${linked.kiloUserId}`);
   }
-  attempt.userId = user.id;
-  attempt.email = user.google_user_email;
-  if (isBlockedAccount(user)) {
-    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
-  }
-  const primary = user.google_user_email.toLowerCase();
-  if (primary !== presented) {
-    const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
-      knownExistingUser: { google_user_email: user.google_user_email },
-    });
-    if (!accountEligibility.ok) {
-      return eligibilityResponse(accountEligibility);
-    }
-  }
-  return undefined;
+  return checkResolvedAccount(user);
 }
 
 /**
@@ -333,6 +343,8 @@ async function settleNativeSignIn(params: {
   autoLinkToExistingUser: boolean;
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
+  /** Account whose rate-limit allowance was already checked before admission. */
+  rateLimitAlreadyCheckedUserId?: string;
 }): Promise<StepResult<SettledSignIn>> {
   const { request, admission, attempt } = params;
   let result: CreateOrUpdateUserResult;
@@ -396,9 +408,11 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: admissionRequiredResponse() };
   }
 
-  const rateLimited = await userRateLimitResponse(request, result.user.id);
-  if (rateLimited) {
-    return { ok: false, response: rateLimited };
+  if (params.rateLimitAlreadyCheckedUserId !== result.user.id) {
+    const rateLimited = await userRateLimitResponse(request, result.user.id);
+    if (rateLimited) {
+      return { ok: false, response: rateLimited };
+    }
   }
   return { ok: true, value: result };
 }
@@ -834,7 +848,7 @@ async function runNativeTokenExchange(
   // each provider path: iOS verifies App Attest before provider identity, while
   // Android verifies the primary identity before charging Play Integrity.
   const parsedAdmission = parseNativeAdmissionOrRefuse(body, { telemetry });
-  if (parsedAdmission.kind !== 'parsed') {
+  if (parsedAdmission.kind === 'refused') {
     return parsedAdmission.response;
   }
   const admissionPayload = parsedAdmission.payload;
@@ -867,7 +881,9 @@ async function passkeySignIn(
   let admission: VerifyAdmissionOk | undefined;
   let signingSecret: Promise<string> | undefined;
   const rejectIdentity = (response: Response) => {
-    if (!admission) telemetry.requestRejected('identity_rejected');
+    if (!admission && response.status >= 400 && response.status < 500) {
+      telemetry.requestRejected('identity_rejected');
+    }
     return response;
   };
   const checkKeyOwnership = (verified: VerifyAdmissionOk, userId: string): Response | undefined => {
@@ -996,7 +1012,9 @@ async function emailCodeSignIn(
   let admission: VerifyAdmissionOk | undefined;
   let signingSecret: Promise<string> | undefined;
   const rejectIdentity = (response: Response) => {
-    if (!admission) telemetry.requestRejected('identity_rejected');
+    if (!admission && response.status >= 400 && response.status < 500) {
+      telemetry.requestRejected('identity_rejected');
+    }
     return response;
   };
 
@@ -1040,6 +1058,7 @@ async function emailCodeSignIn(
   // The session prepared for this request. It is created before the code is
   // finalized, so a request that ends without delivering it must revoke it.
   let preparedSessionId: string | undefined;
+  let rateLimitAlreadyCheckedUserId: string | undefined;
 
   try {
     if (lookup.status === 'rejected') throw lookup.reason;
@@ -1056,14 +1075,20 @@ async function emailCodeSignIn(
 
     let verifiedAdmission = admission;
     if (!verifiedAdmission) {
-      // An existing account's rate limit is an identity gate: reject before
-      // admission rather than settling a user and spending a decode.
+      // An existing account's blocked status and rate limit are identity
+      // gates: reject before admission rather than settling a user and
+      // spending a decode.
       if (existingUser) {
+        if (isBlockedAccount(existingUser)) {
+          phase = 'release';
+          return rejectIdentity(NextResponse.json({ error: 'BLOCKED' }, { status: 403 }));
+        }
         const rateLimited = await userRateLimitResponse(request, existingUser.id);
         if (rateLimited) {
           phase = 'release';
           return rejectIdentity(rateLimited);
         }
+        rateLimitAlreadyCheckedUserId = existingUser.id;
       }
       const verified = await verifyTokenAdmission(admissionPayload, telemetry);
       if (!verified.ok) {
@@ -1092,6 +1117,7 @@ async function emailCodeSignIn(
       autoLinkToExistingUser: true,
       admission: verifiedAdmission,
       attempt,
+      rateLimitAlreadyCheckedUserId,
     });
     if (!settled.ok) {
       phase = 'release';
@@ -1170,7 +1196,9 @@ async function verifyProviderIdentity(
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
     if (!verified.ok) return verified;
     const identity = verified.value;
-    const refusal = await checkProviderIdentity('apple', identity, attempt);
+    const refusal = await checkProviderIdentity('apple', identity, attempt, {
+      autoLinkToExistingUser: true,
+    });
     if (refusal) return { ok: false, response: refusal };
     return {
       ok: true,
@@ -1209,7 +1237,15 @@ async function verifyProviderIdentity(
   });
   if (!verified.ok) return verified;
   const identity = verified.value;
-  const refusal = await checkProviderIdentity('google', identity, attempt);
+  // A verified id token proves the address only where Google is authoritative for it: a
+  // Gmail address or a Workspace account (`hd`).
+  const autoLinkToExistingUser = googleEmailIsAuthoritative(
+    getDeliveredEmailAddress(identity.email),
+    !!identity.hd
+  );
+  const refusal = await checkProviderIdentity('google', identity, attempt, {
+    autoLinkToExistingUser,
+  });
   if (refusal) return { ok: false, response: refusal };
   return {
     ok: true,
@@ -1223,12 +1259,7 @@ async function verifyProviderIdentity(
         provider_account_id: identity.sub,
         display_name: null,
       },
-      // A verified id token proves the address only where Google is authoritative for it: a
-      // Gmail address or a Workspace account (`hd`).
-      autoLinkToExistingUser: googleEmailIsAuthoritative(
-        getDeliveredEmailAddress(identity.email),
-        !!identity.hd
-      ),
+      autoLinkToExistingUser,
     },
   };
 }
@@ -1243,7 +1274,9 @@ async function providerSignIn(
   let admission: VerifyAdmissionOk | undefined;
   let signingSecret: Promise<string> | undefined;
   const rejectIdentity = (response: Response) => {
-    if (!admission) telemetry.requestRejected('identity_rejected');
+    if (!admission && response.status >= 400 && response.status < 500) {
+      telemetry.requestRejected('identity_rejected');
+    }
     return response;
   };
 
@@ -1264,13 +1297,15 @@ async function providerSignIn(
   }
 
   let verifiedAdmission = admission;
+  let rateLimitAlreadyCheckedUserId: string | undefined;
+  // A resolved existing account's rate limit is an identity gate: refuse
+  // before admission (when still pending) and before settlement.
+  if (attempt.userId) {
+    const rateLimited = await userRateLimitResponse(request, attempt.userId);
+    if (rateLimited) return rejectIdentity(rateLimited);
+    rateLimitAlreadyCheckedUserId = attempt.userId;
+  }
   if (!verifiedAdmission) {
-    // A linked existing account's rate limit is an identity gate: refuse
-    // before admission instead of settling a user or spending a decode.
-    if (attempt.userId) {
-      const rateLimited = await userRateLimitResponse(request, attempt.userId);
-      if (rateLimited) return rejectIdentity(rateLimited);
-    }
     const verified = await verifyTokenAdmission(admissionPayload, telemetry);
     if (!verified.ok) return verified.response;
     verifiedAdmission = verified.value;
@@ -1285,6 +1320,7 @@ async function providerSignIn(
     ...identity.value,
     admission: verifiedAdmission,
     attempt,
+    rateLimitAlreadyCheckedUserId,
   });
   if (!settled.ok) {
     return settled.response;

@@ -13,7 +13,7 @@ import {
   consumeSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { consumeSignInTicket, readSignInTicketWithUserAndSsoAuthority } from '@/lib/auth/passkey';
-import { createOrUpdateUser, findUserBySignInCodeEmail } from '@/lib/user';
+import { createOrUpdateUser, findUserByEmail, findUserBySignInCodeEmail } from '@/lib/user';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import {
@@ -169,6 +169,7 @@ const mockReadSignInTicketWithUserAndSsoAuthority = jest.mocked(
   readSignInTicketWithUserAndSsoAuthority
 );
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
+const mockFindUserByEmail = jest.mocked(findUserByEmail);
 const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
 const mockGenerateApiToken = jest.mocked(generateApiToken);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
@@ -256,6 +257,7 @@ describe('POST /api/auth/native/token', () => {
     mockReadNextAuthSecret.mockReset().mockResolvedValue(SIGNING_SECRET);
     mockCreateDeviceSession.mockResolvedValue('session-1');
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
+    mockFindUserByEmail.mockResolvedValue(undefined);
     mockFindUserBySignInCodeEmail.mockResolvedValue(undefined);
     mockRequireAdmissionPayload.mockReturnValue({
       platform: 'ios',
@@ -2017,6 +2019,110 @@ describe('POST /api/auth/native/token', () => {
         expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
         expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
         expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+      });
+
+      it('rejects a blocked existing email account before verifying admission and releases the reservation', async () => {
+        mockFindUserBySignInCodeEmail.mockResolvedValue({
+          ...fakeUser,
+          blocked_reason: 'banned',
+        });
+
+        const response = await POST(
+          createRequest({
+            provider: 'email',
+            email: fakeUser.google_user_email,
+            code: '123456',
+            admission: { platform: 'android' },
+          })
+        );
+
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ error: 'BLOCKED' });
+        expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+        expect(mockIsNativeTokenUserRateLimited).not.toHaveBeenCalled();
+        expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
+        expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+      });
+
+      it('checks an existing Android email account rate limit only once', async () => {
+        mockFindUserBySignInCodeEmail.mockResolvedValue(fakeUser);
+        mockVerifyAdmissionAsync.mockResolvedValue({ ok: true, platform: 'android' });
+        mockCreateOrUpdateUser.mockResolvedValue({
+          success: true,
+          user: fakeUser,
+          isNew: false,
+        } as never);
+
+        const response = await POST(
+          createRequest({
+            provider: 'email',
+            email: fakeUser.google_user_email,
+            code: '123456',
+            admission: { platform: 'android' },
+          })
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockIsNativeTokenUserRateLimited).toHaveBeenCalledTimes(1);
+        expect(mockIsNativeTokenUserRateLimited).toHaveBeenCalledWith(
+          expect.any(Object),
+          fakeUser.id
+        );
+        expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+      });
+
+      it('rejects a blocked auto-link account before verifying admission', async () => {
+        mockVerifyNativeAppleIdToken.mockResolvedValue({
+          sub: `apple-sub-${crypto.randomUUID()}`,
+          email: `existing-${crypto.randomUUID()}@example.com`,
+        });
+        mockFindUserByEmail.mockResolvedValue({
+          ...fakeUser,
+          blocked_reason: 'banned',
+        });
+
+        const response = await POST(
+          createRequest({
+            provider: 'apple',
+            idToken: 'apple-id-token',
+            admission: { platform: 'android' },
+          })
+        );
+
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ error: 'BLOCKED' });
+        expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+        expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+      });
+
+      it('checks an auto-link account rate limit only once across admission and settlement', async () => {
+        mockVerifyNativeAppleIdToken.mockResolvedValue({
+          sub: `apple-sub-${crypto.randomUUID()}`,
+          email: `existing-${crypto.randomUUID()}@example.com`,
+        });
+        mockFindUserByEmail.mockResolvedValue(fakeUser);
+        mockVerifyAdmissionAsync.mockResolvedValue({ ok: true, platform: 'android' });
+        mockCreateOrUpdateUser.mockResolvedValue({
+          success: true,
+          user: fakeUser,
+          isNew: false,
+        } as never);
+
+        const response = await POST(
+          createRequest({
+            provider: 'apple',
+            idToken: 'apple-id-token',
+            admission: { platform: 'android' },
+          })
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockIsNativeTokenUserRateLimited).toHaveBeenCalledTimes(1);
+        expect(mockIsNativeTokenUserRateLimited).toHaveBeenCalledWith(
+          expect.any(Object),
+          fakeUser.id
+        );
+        expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
       });
     });
 
@@ -3807,6 +3913,28 @@ describe('POST /api/auth/native/token', () => {
         admission: 'provider_fault',
         outcome: 'admission_provider_fault',
       });
+    });
+
+    it('classifies a pre-admission infrastructure fault as failed, not identity_rejected', async () => {
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'challenge',
+        payload: 'integrity-token',
+      });
+      mockVerifyNativeAppleIdToken.mockRejectedValue(
+        new NonceStoreUnavailableError('Apple nonce store unavailable')
+      );
+
+      const response = await POST(mobileRequest({ provider: 'apple', idToken: 'apple-id-token' }));
+
+      expect(response.status).toBe(503);
+      expect(admissionRecords()[0]).toMatchObject({
+        admission: 'not_attempted',
+        outcome: 'failed',
+      });
+      expect(admissionRecords()[0]).not.toHaveProperty('reason');
+      expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
     });
 
     it('does not count a 403 after accepted admission as an admission refusal', async () => {

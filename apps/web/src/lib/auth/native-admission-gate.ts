@@ -77,12 +77,29 @@ export type NativeAdmissionParseOutcome =
   | { kind: 'parsed'; payload: AdmissionPayload }
   | { kind: 'refused'; response: NextResponse };
 
+export type NativeAdmissionParsedOrRefused = Exclude<
+  NativeAdmissionParseOutcome,
+  { kind: 'absent' }
+>;
+
 /**
  * Shape-only, in-memory admission validation: reads no credentials and runs no
  * challenge consumption or provider verification. A missing or malformed proof
  * is answered with the same 403 ADMISSION_REQUIRED response as the full gate,
  * so a route can reject junk bodies before touching identity state.
  */
+export function parseNativeAdmissionOrRefuse(
+  rawBody: unknown,
+  options: NativeAdmissionParseOptions & { allowAbsent: true }
+): NativeAdmissionParseOutcome;
+export function parseNativeAdmissionOrRefuse(
+  rawBody: unknown,
+  options?: NativeAdmissionParseOptions & { allowAbsent?: false }
+): NativeAdmissionParsedOrRefused;
+export function parseNativeAdmissionOrRefuse(
+  rawBody: unknown,
+  options: NativeAdmissionParseOptions
+): NativeAdmissionParseOutcome;
 export function parseNativeAdmissionOrRefuse(
   rawBody: unknown,
   { telemetry, allowAbsent = false }: NativeAdmissionParseOptions = {}

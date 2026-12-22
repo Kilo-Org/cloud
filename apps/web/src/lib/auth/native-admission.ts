@@ -868,23 +868,17 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  * The project-wide daily cap on web Play Integrity decodes, one budget day
  * being the Pacific day Google resets its quota on. A decode is charged
  * before Google is called and never refunded, whatever the verdict: the cap
- * bounds how much unauthenticated traffic can spend of Google's quota.
+ * bounds how much traffic can spend of Google's quota.
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
 /**
- * Daily cap for unauthenticated callers. Kept strictly below the verified cap
- * so unauthenticated routes (such as OTP issuance) that share the global
- * decode counter can spend only this slice and leave headroom for callers that
- * verified an identity credential first.
+ * Daily cap for the unauthenticated share of web Play Integrity decodes. Kept
+ * strictly below the project-wide cap and tracked separately so unauthenticated
+ * routes (such as OTP issuance) spend only this slice while verified callers
+ * retain the rest of the total budget.
  */
 export const PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP = 500;
-
-function playIntegrityDecodeBudgetCap(tier: PlayIntegrityBudgetTier): number {
-  return tier === 'verified'
-    ? PLAY_INTEGRITY_DECODE_BUDGET_CAP
-    : PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP;
-}
 
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
@@ -914,22 +908,34 @@ async function secondsUntilPacificMidnight(): Promise<number> {
 
 /**
  * Atomically charge one decode against today's Pacific-day budget. True when
- * the charge landed; false once the day's cap for `tier` is spent, charged by
- * no one. Callers that have not verified an identity credential default to the
- * fail-safe unauthenticated cap.
+ * the charge landed; false once the project-wide cap or, for unauthenticated
+ * callers, the unauthenticated share is spent, charged by no one. Callers that
+ * have not verified an identity credential default to the fail-safe
+ * unauthenticated tier.
  */
 async function reservePlayIntegrityDecode(
   tier: PlayIntegrityBudgetTier = 'unauthenticated'
 ): Promise<boolean> {
   const budget = play_integrity_decode_budget;
-  const cap = playIntegrityDecodeBudgetCap(tier);
+  const unauthenticated = tier === 'unauthenticated';
   const rows = await db
     .insert(budget)
-    .values({ budget_day: PACIFIC_BUDGET_DAY, decodes: 1 })
+    .values({
+      budget_day: PACIFIC_BUDGET_DAY,
+      decodes: 1,
+      unauthenticated_decodes: unauthenticated ? 1 : 0,
+    })
     .onConflictDoUpdate({
       target: budget.budget_day,
-      set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${cap}`,
+      set: {
+        decodes: sql`${budget.decodes} + 1`,
+        ...(unauthenticated
+          ? { unauthenticated_decodes: sql`${budget.unauthenticated_decodes} + 1` }
+          : {}),
+      },
+      setWhere: unauthenticated
+        ? sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP} and ${budget.unauthenticated_decodes} < ${PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP}`
+        : sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
     })
     .returning({ decodes: budget.decodes });
   return rows.length !== 0;

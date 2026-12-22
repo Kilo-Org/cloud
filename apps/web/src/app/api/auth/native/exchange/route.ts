@@ -110,7 +110,7 @@ async function exchangeForDeviceSession(
   // the caller's identity and account gates pass so junk requests cannot spend
   // the decode budget or consume a challenge.
   const parsedAdmission = parseNativeAdmissionOrRefuse(exchangeBody);
-  if (parsedAdmission.kind !== 'parsed') return parsedAdmission.response;
+  if (parsedAdmission.kind === 'refused') return parsedAdmission.response;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })

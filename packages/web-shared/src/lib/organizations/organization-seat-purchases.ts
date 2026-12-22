@@ -1,7 +1,7 @@
 import type { Organization, OrganizationSeatsPurchase } from '@kilocode/db/schema';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
 /** Purchase statuses that terminate a subscription's seat entitlement. */
 export const TERMINAL_SEAT_PURCHASE_STATUSES = ['ended', 'canceled', 'incomplete_expired'] as const;
@@ -90,6 +90,11 @@ async function deriveOrganizationSeatCount(
     .from(organization_seats_purchases)
     .where(
       and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
+    )
+    .orderBy(
+      desc(organization_seats_purchases.created_at),
+      asc(organization_seats_purchases.seat_count),
+      desc(organization_seats_purchases.id)
     );
 
   if (latestPeriodPurchases.length === 0) {
@@ -97,7 +102,7 @@ async function deriveOrganizationSeatCount(
   }
 
   return {
-    seatCount: Math.max(...latestPeriodPurchases.map(purchase => purchase.seatCount)),
+    seatCount: latestPeriodPurchases[0].seatCount,
     latestPeriodPurchaseCount: latestPeriodPurchases.length,
   };
 }

@@ -1,5 +1,8 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  handleSubscriptionEvent,
+} from '@/lib/organizations/organization-seats';
 import type { User, Organization } from '@kilocode/db/schema';
 import {
   organization_seats_purchases,
@@ -679,7 +682,7 @@ describe('Organization seat count tracking', () => {
     expect(updatedOrg.seat_count).toBe(15);
   });
 
-  test('should not downgrade seats until next billing cycle (more recent starts_at)', async () => {
+  test('should immediately apply same-period seat downgrades', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 
     const firstSubscription = createMockSubscription({
@@ -744,7 +747,7 @@ describe('Organization seat count tracking', () => {
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
-    expect(updatedOrg.seat_count).toBe(20);
+    expect(updatedOrg.seat_count).toBe(8);
 
     const nextBillingCycleSubscription = createMockSubscription({
       metadata: {
@@ -776,6 +779,69 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(8);
+  });
+
+  test('should immediately reject invites beyond capacity after a same-period downgrade', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+
+    const initialSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(initialSubscription, 'test-capacity-first-10-seats');
+
+    const downgradeSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '1',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 1,
+            current_period_start: baseTime, // Same billing period
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(downgradeSubscription, 'test-capacity-downgrade-1-seat');
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(1);
+
+    await expect(
+      db.transaction(tx => assertInviteSeatCapacity(tx, testOrganization.id, 'member'))
+    ).rejects.toThrow('This organization has no seats left');
   });
 
   test('should handle multiple subscription events and use most recent starts_at', async () => {
@@ -1029,17 +1095,13 @@ describe('Organization seat count tracking', () => {
     await handleSubscriptionEvent(firstSubscription, 'test-same-starts-1');
     await handleSubscriptionEvent(secondSubscription, 'test-same-starts-2');
 
-    // With same starts_at, the query will return one of them (database dependent)
-    // The important thing is that it uses the seat count from the most recent starts_at
     const updatedOrg = await db
       .select()
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
 
-    // Should be either 10 or 15, depending on which record the database returns first
-    // when multiple records have the same starts_at
-    expect([10, 15]).toContain(updatedOrg.seat_count);
+    expect(updatedOrg.seat_count).toBe(15);
   });
 
   test('should maintain seat count consistency across transaction', async () => {

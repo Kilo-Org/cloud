@@ -64,6 +64,7 @@ export async function revokeOpenSupportGrantsForActors(
       revoked_at: sql`now()`,
       revoked_by_kilo_user_id: params.performedByKiloUserId ?? null,
       revoke_reason: params.reason,
+      request_expires_at: null,
     })
     .where(
       and(

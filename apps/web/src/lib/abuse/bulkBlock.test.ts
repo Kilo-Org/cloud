@@ -411,6 +411,7 @@ describe('bulkBlockUsers (integration)', () => {
           status: 'pending',
           reason: 'bulk block pending support grant',
           requested_duration_seconds: 1800,
+          request_expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
         },
         {
           actor_kilo_user_id: other.id,
@@ -442,6 +443,7 @@ describe('bulkBlockUsers (integration)', () => {
         status: 'revoked',
         revoked_at: expect.any(String),
         revoked_by_kilo_user_id: admin.id,
+        request_expires_at: null,
       });
       expect(byId.get(id)?.revoke_reason).toBeTruthy();
     }

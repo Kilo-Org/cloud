@@ -562,6 +562,7 @@ describe('blockUser (integration)', () => {
           status: 'pending',
           reason: 'investigating another customer report',
           requested_duration_seconds: 1800,
+          request_expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
         },
         {
           actor_kilo_user_id: user.id,
@@ -608,6 +609,7 @@ describe('blockUser (integration)', () => {
         revoked_at: expect.any(String),
         revoked_by_kilo_user_id: actor.id,
         revoke_reason: 'actor account blocked',
+        request_expires_at: null,
       });
     }
     expect(byId.get(closedGrant!.id)).toMatchObject({

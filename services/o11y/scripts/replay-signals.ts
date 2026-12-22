@@ -10,24 +10,41 @@
  *
  * State starts empty, exactly as production did at go-live: findings stay
  * silent until the baseline completes (14 days of key-sighting backfill in
- * 90-minute slices per tick, plus one elapsed day). At the default
- * 15-minute tick that takes 56 hours of replayed time, so measure a day by
- * starting three days earlier and emitting from the day itself:
+ * 90-minute slices per tick, plus one elapsed day). A run whose lead-in
+ * cannot finish the baseline by `--emit-from` is refused, and a measured
+ * tick that still runs with an incomplete baseline (backfill failures can
+ * delay completion) is reported as `baselineIncomplete` and exits 3: a
+ * silent-baseline tick can emit nothing, so counting it as quiet would
+ * fabricate a clean result. At the production 5-minute cadence the
+ * baseline needs both 224 backfill ticks and 24 elapsed hours, so measure
+ * a day with a full day of lead-in:
  *
  *   pnpm exec tsx services/o11y/scripts/replay-signals.ts \
- *     --start 2026-01-01T00:00:00Z --end 2026-01-05T00:00:00Z \
- *     --emit-from 2026-01-04T00:00:00Z --interval-minutes 15 \
+ *     --start 2026-01-03T00:00:00Z --end 2026-01-05T00:00:00Z \
+ *     --emit-from 2026-01-04T00:00:00Z \
  *     --cache-dir /tmp/o11y-replay-cache --output /tmp/o11y-replay-2026-01-04.jsonl
  *
- * Note the cadence differs from production (5-minute ticks): episode
- * timing (three clean ticks to close) stretches by the interval ratio.
- * Detector thresholds and logic are production's, unmodified.
+ * That run is 576 ticks (288 lead-in + 288 measured). Each tick sends 4-5
+ * proxy requests (four detector reads, plus backfill until the baseline
+ * completes), up to 7 with release-delta reads — roughly 2,900 requests
+ * for the day, at most about 4,050, before bucket splits and retries. The
+ * read proxy admits 60 requests per minute per token, so requests are
+ * paced at least 1.05s apart (override with `--pace-ms`) and rate-limited
+ * attempts retry with backoff: budget at least an hour of wall time for a
+ * cold-cache day. Cache hits skip the proxy entirely.
+ *
+ * The tick cadence defaults to production's 5 minutes; intervals over 10
+ * minutes are rejected, because the repetition window is 10 minutes and a
+ * coarser replay would never read parts of it. `--end` must be at least 30
+ * minutes before now: an unsettled window can read short and would then be
+ * cached as if complete.
  *
  * Output (JSON lines): one `{atMs, at, payload}` per webhook payload, one
- * `{atMs, at, incomplete, detectors}` per tick whose reads were incomplete
- * (reported, never counted as quiet), and a final `{kind: "summary", ...}`
- * with ticks run, incomplete ticks and payload counts by detector.
- * Exit codes: 0 complete, 3 completed with incomplete ticks, 1 failed.
+ * `{atMs, at, incomplete, baselineIncomplete, detectors}` per measured tick
+ * that could not see fully (reported, never counted as quiet), and a final
+ * `{kind: "summary", ...}` with ticks run, incomplete and
+ * baseline-incomplete ticks, proxy requests sent, and payload counts by
+ * detector. Exit codes: 0 complete, 3 completed with unseen ticks, 1 failed.
  *
  * `--check-data` only reports, per dataset, whether the window has rows.
  * `--output` and `--cache-dir` must be outside this repo: payloads and
@@ -43,15 +60,19 @@ import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
-import { z } from 'zod';
-
 import { INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS } from '@kilocode/sts-contracts';
 
 import {
+  checkBaselineLeadIn,
   countDatasetRows,
   createDiskResponseCache,
+  createPacedTransport,
   createReplayAxiomClient,
   createReplaySignalState,
+  INGESTION_MARGIN_MS,
+  parseKiloReadResult,
+  ReplayTransportError,
+  replayWindowSettled,
   runReplayTick,
   type ReplayTransport,
 } from '../src/signals/replay-client';
@@ -62,8 +83,8 @@ const MINUTE_MS = 60 * 1000;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const USAGE = `Usage:
-  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--interval-minutes N] [--kilo-read PATH]
-  tsx services/o11y/scripts/replay-signals.ts --check-data --start ISO --end ISO [--datasets a,b] [--cache-dir DIR] [--kilo-read PATH]`;
+  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--interval-minutes N] [--pace-ms N] [--kilo-read PATH]
+  tsx services/o11y/scripts/replay-signals.ts --check-data --start ISO --end ISO [--datasets a,b] [--cache-dir DIR] [--pace-ms N] [--kilo-read PATH]`;
 
 function usageError(message: string): never {
   console.error(`${message}\n${USAGE}`);
@@ -86,15 +107,12 @@ function outsideRepo(path: string | undefined, flag: string): string {
   return resolved;
 }
 
-const KiloReadResultSchema = z.looseObject({
-  status: z.string(),
-  columns: z.array(z.looseObject({ name: z.string() })).optional(),
-  rows: z.array(z.array(z.unknown())).optional(),
-  truncated: z.boolean().optional(),
-  isPartial: z.boolean().optional(),
-});
-
-/** One `kilo-read apl --json` invocation; the CLI owns the proxy token lookup. */
+/**
+ * One `kilo-read apl --json` invocation; the CLI owns the proxy token lookup.
+ * A failed invocation keeps the first stderr line (the CLI reports the proxy
+ * status there, e.g. `Request failed (429): rate_limited (retry after 12s)`),
+ * so the paced transport can classify and retry rate limits.
+ */
 function kiloReadTransport(kiloRead: string): ReplayTransport {
   return async request => {
     let stdout: string;
@@ -115,26 +133,21 @@ function kiloReadTransport(kiloRead: string): ReplayTransport {
         { maxBuffer: 32 * 1024 * 1024 }
       ));
     } catch (error) {
-      throw new Error(`kilo-read apl failed (${error instanceof Error ? error.name : 'unknown'})`);
+      const stderr =
+        error !== null && typeof error === 'object' && 'stderr' in error
+          ? String(error.stderr)
+          : '';
+      const firstLine =
+        stderr
+          .split('\n')
+          .map(line => line.trim())
+          .find(line => line !== '') ?? (error instanceof Error ? error.name : 'unknown');
+      const failure = new ReplayTransportError(`kilo-read apl failed: ${firstLine.slice(0, 200)}`);
+      const retryAfter = /retry after (\d+)s/i.exec(stderr);
+      if (retryAfter !== null) failure.retryAfterSeconds = Number(retryAfter[1]);
+      throw failure;
     }
-    let body: unknown;
-    try {
-      body = JSON.parse(stdout);
-    } catch {
-      throw new Error('kilo-read apl returned non-JSON output');
-    }
-    const parsed = KiloReadResultSchema.safeParse(body);
-    if (!parsed.success || parsed.data.status !== 'ok') {
-      throw new Error(
-        `kilo-read apl status ${parsed.success ? parsed.data.status : 'unparseable'}`
-      );
-    }
-    return {
-      columns: (parsed.data.columns ?? []).map(column => column.name),
-      rows: parsed.data.rows ?? [],
-      truncated: parsed.data.truncated ?? false,
-      isPartial: parsed.data.isPartial ?? false,
-    };
+    return parseKiloReadResult(stdout);
   };
 }
 
@@ -144,7 +157,8 @@ async function main(): Promise<number> {
       start: { type: 'string' },
       end: { type: 'string' },
       'emit-from': { type: 'string' },
-      'interval-minutes': { type: 'string', default: '15' },
+      'interval-minutes': { type: 'string', default: '5' },
+      'pace-ms': { type: 'string', default: '1050' },
       output: { type: 'string' },
       'cache-dir': { type: 'string' },
       'kilo-read': { type: 'string', default: join(homedir(), '.local/bin/kilo-read') },
@@ -155,15 +169,29 @@ async function main(): Promise<number> {
   const startMs = parseTimeArg(values.start, '--start');
   const endMs = parseTimeArg(values.end, '--end');
   if (startMs >= endMs) usageError('--start must be before --end');
+  if (!replayWindowSettled(endMs, Date.now())) {
+    usageError(
+      `--end must be at least ${INGESTION_MARGIN_MS / MINUTE_MS} minutes before now: an unsettled window can read short and would be cached as complete`
+    );
+  }
   const intervalMinutes = Number(values['interval-minutes']);
-  if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1) {
-    usageError('--interval-minutes must be a positive integer');
+  if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 10) {
+    usageError(
+      '--interval-minutes must be an integer from 1 to 10 (production ticks every 5; the repetition window is 10, so a coarser replay never reads parts of it)'
+    );
+  }
+  const paceMs = Number(values['pace-ms']);
+  if (!Number.isInteger(paceMs) || paceMs < 0) {
+    usageError('--pace-ms must be a non-negative integer');
   }
   const cache =
     values['cache-dir'] === undefined
       ? undefined
       : createDiskResponseCache(outsideRepo(values['cache-dir'], '--cache-dir'));
-  const transport = kiloReadTransport(values['kilo-read']);
+  const paced = createPacedTransport(kiloReadTransport(values['kilo-read']), {
+    minIntervalMs: paceMs,
+  });
+  const transport = paced.transport;
 
   if (values['check-data']) {
     const datasets = (values.datasets ?? SIGNAL_DATASET).split(',').map(name => name.trim());
@@ -194,6 +222,9 @@ async function main(): Promise<number> {
   if (emitFromMs < startMs || emitFromMs > endMs) {
     usageError('--emit-from must lie inside [--start, --end]');
   }
+  const stepMs = intervalMinutes * MINUTE_MS;
+  const leadIn = checkBaselineLeadIn({ startMs, emitFromMs, stepMs });
+  if (!leadIn.ok) usageError(leadIn.reason);
   await mkdir(dirname(outputPath), { recursive: true });
   const out = createWriteStream(outputPath, { flags: 'w' });
   const writeLine = async (record: Record<string, unknown>) => {
@@ -213,11 +244,12 @@ async function main(): Promise<number> {
     warmupTicks: 0,
     incompleteTicks: 0,
     incompleteWarmupTicks: 0,
+    baselineIncompleteTicks: 0,
+    transportCalls: 0,
     payloads: 0,
     signalsByDetector: {} as Record<string, number>,
     opensByDetector: {} as Record<string, number>,
   };
-  const stepMs = intervalMinutes * MINUTE_MS;
   for (let atMs = startMs; atMs <= endMs; atMs += stepMs) {
     cutoffMs = atMs;
     const tick = await runReplayTick({ client, state, nowMs: atMs });
@@ -227,14 +259,18 @@ async function main(): Promise<number> {
     if (!tick.complete) {
       if (warmup) summary.incompleteWarmupTicks += 1;
       else summary.incompleteTicks += 1;
-      if (!warmup) {
-        await writeLine({
-          atMs,
-          at: new Date(atMs).toISOString(),
-          incomplete: true,
-          detectors: tick.detectorStatus,
-        });
-      }
+    }
+    // A measured tick under an incomplete baseline can emit nothing: report it
+    // like an incomplete read, never as a quiet tick.
+    if (!warmup && (!tick.complete || !tick.baselineComplete)) {
+      if (!tick.baselineComplete) summary.baselineIncompleteTicks += 1;
+      await writeLine({
+        atMs,
+        at: new Date(atMs).toISOString(),
+        incomplete: !tick.complete,
+        baselineIncomplete: !tick.baselineComplete,
+        detectors: tick.detectorStatus,
+      });
     }
     if (warmup) continue;
     for (const payload of tick.payloads) {
@@ -248,11 +284,15 @@ async function main(): Promise<number> {
       await writeLine({ atMs, at: new Date(atMs).toISOString(), payload });
     }
   }
+  summary.transportCalls = paced.callCount();
   await writeLine(summary);
   out.end();
   await finished(out);
   console.error(JSON.stringify(summary));
-  return summary.incompleteTicks + summary.incompleteWarmupTicks > 0 ? 3 : 0;
+  return summary.incompleteTicks + summary.incompleteWarmupTicks + summary.baselineIncompleteTicks >
+    0
+    ? 3
+    : 0;
 }
 
 const entry = process.argv[1];

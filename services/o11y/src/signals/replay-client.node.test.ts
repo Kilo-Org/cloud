@@ -5,15 +5,24 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';
 import {
+  ACTOR_IP_SOURCE,
+  ACTOR_SURROGATE,
+  BASELINE_LEAD_IN_TICKS,
+  checkBaselineLeadIn,
   countDatasetRows,
   createDiskResponseCache,
+  createPacedTransport,
   createReplayAxiomClient,
   createReplaySignalState,
+  parseKiloReadResult,
   ReplayCutoffError,
+  ReplayTransportError,
+  replayWindowSettled,
   runReplayTick,
   type ReplaySignalState,
   type ReplayTransport,
@@ -483,5 +492,281 @@ describe('countDatasetRows', () => {
     await expect(countDatasetRows(client, "x'] | take 1 //", T0, T0 + HOUR)).rejects.toThrow(
       /invalid dataset/
     );
+  });
+});
+
+describe('replay cutoff: second sources and todatetime', () => {
+  const cases: Array<[string, string]> = [
+    [
+      'union',
+      `['vercel'] | union (['vercel'] | where _time >= datetime(2026-01-01T00:00:00.000Z)) | summarize n = count() by route`,
+    ],
+    ['join', `['vercel'] | join kind=inner (['vercel']) on route | summarize n = count() by route`],
+    ['lookup', `['vercel'] | lookup (['vercel']) on route | summarize n = count() by route`],
+    [
+      'todatetime',
+      `['vercel'] | where _time < todatetime('2999-01-01T00:00:00.000Z') | summarize n = count() by route`,
+    ],
+  ];
+  it.each(cases)('rejects %s past the cutoff and sends nothing', async (_name, apl) => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: async request => {
+        sent.push(request.apl);
+        return okResult([]);
+      },
+    });
+    await expect(
+      client({ apl, startMs: T0 - HOUR, endMs: T0, rowSchema: RowSchema, maxRows: 100 })
+    ).rejects.toBeInstanceOf(ReplayCutoffError);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('actor identity through proxy redaction', () => {
+  // TEST-NET-2 documentation addresses, as the raw `actorId` values Axiom would return.
+  const RAW_ACTORS = ['198.51.100.1', '198.51.100.2', '198.51.100.3'];
+  const surrogateOf = (index: number) => `${'a'.repeat(63)}${index}`;
+
+  it('the proxy redaction collapses raw IPs and leaves a hash surrogate intact', () => {
+    expect(RAW_ACTORS.map(actor => redactSensitive(actor))).toEqual(['[ip]', '[ip]', '[ip]']);
+    expect(redactSensitive(surrogateOf(1))).toBe(surrogateOf(1));
+  });
+
+  /** Axiom plus the proxy: string cells pass the proxy's real redaction before returning. */
+  function proxyTransport(sent: string[]): ReplayTransport {
+    const viaProxy = (columns: string[], rows: unknown[][]): ReplayTransportResult => ({
+      columns,
+      rows: rows.map(row =>
+        row.map(cell => (typeof cell === 'string' ? redactSensitive(cell) : cell))
+      ),
+      truncated: false,
+      isPartial: false,
+    });
+    return async request => {
+      sent.push(request.apl);
+      if (request.apl.includes('failingActors')) {
+        return viaProxy(
+          ['project', 'surface', 'method', 'route', 'okCount', 'failCount', 'failingActors'],
+          []
+        );
+      }
+      if (request.apl.includes('recentRequests')) {
+        return viaProxy(['project', 'deploymentId', 'recentRequests', 'firstSeenMs'], []);
+      }
+      if (request.apl.includes('by project, surface, method, route, actorId')) {
+        const surrogated = request.apl.includes(ACTOR_SURROGATE);
+        return viaProxy(
+          ['project', 'surface', 'method', 'route', 'actorId', 'okCount', 'failCount'],
+          RAW_ACTORS.map((actor, index) => [
+            'kilocode-app',
+            'api',
+            'POST',
+            '/api/loop',
+            surrogated ? surrogateOf(index) : actor,
+            0,
+            40,
+          ])
+        );
+      }
+      return viaProxy(['project', 'surface', 'route', 'status', 'failCount', 'distinctActors'], []);
+    };
+  }
+
+  it('fires repetition_loop: sent APL surrogates the actor, three actors stay distinct', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: proxyTransport(sent),
+    });
+    const tick = await runReplayTick({
+      client,
+      state: createReplaySignalState(baselineCompleteSnapshot()),
+      nowMs: T0,
+    });
+    expect(tick.complete).toBe(true);
+    expect(tick.payloads).toHaveLength(1);
+    expect(tick.payloads[0]).toMatchObject({ detectorId: 'repetition_loop' });
+    expect(tick.payloads[0]?.evidence.distinctActors).toBe(3);
+    const actorQueries = sent.filter(apl =>
+      apl.includes('by project, surface, method, route, actorId')
+    );
+    expect(actorQueries.length).toBeGreaterThan(0);
+    for (const apl of actorQueries) {
+      expect(apl).toContain(ACTOR_SURROGATE);
+      expect(apl).not.toContain(ACTOR_IP_SOURCE);
+    }
+  });
+
+  it('fails a read closed when an actorId still arrives as a redaction placeholder', async () => {
+    const ActorSchema = z.object({ route: z.string(), actorId: z.string() });
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: async () =>
+        okResult([['/api/loop', redactSensitive(RAW_ACTORS[0] ?? '')]], ['route', 'actorId']),
+    });
+    const result = await client({
+      apl: `['vercel']\n| summarize n = count() by route, actorId`,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: ActorSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'unavailable', reason: 'invalid_response' });
+  });
+});
+
+describe('baseline lead-in', () => {
+  it('refuses lead-ins that cannot finish the baseline, accepts a full day at 5 minutes', () => {
+    expect(BASELINE_LEAD_IN_TICKS).toBe(224);
+    expect(checkBaselineLeadIn({ startMs: T0, emitFromMs: T0, stepMs: 5 * MINUTE }).ok).toBe(false);
+    expect(
+      checkBaselineLeadIn({ startMs: T0, emitFromMs: T0 + 12 * HOUR, stepMs: 5 * MINUTE }).ok
+    ).toBe(false);
+    // 56 hours at 30 minutes: enough elapsed days of backfill span, too few slices.
+    expect(
+      checkBaselineLeadIn({ startMs: T0, emitFromMs: T0 + 56 * HOUR, stepMs: 30 * MINUTE }).ok
+    ).toBe(false);
+    expect(checkBaselineLeadIn({ startMs: T0, emitFromMs: T0 + DAY, stepMs: 5 * MINUTE }).ok).toBe(
+      true
+    );
+  });
+
+  it('a cold tick reports baselineComplete=false, so the script cannot count it as quiet', async () => {
+    const empty: AxiomClient = async () => ({ status: 'ok', rows: [] });
+    const tick = await runReplayTick({
+      client: empty,
+      state: createReplaySignalState(),
+      nowMs: T0,
+    });
+    expect(tick.complete).toBe(true);
+    expect(tick.baselineComplete).toBe(false);
+    expect(tick.payloads).toEqual([]);
+  });
+});
+
+describe('settled replay window', () => {
+  it('requires the end at least 30 minutes before now', () => {
+    const now = T0 + 100 * DAY;
+    expect(replayWindowSettled(now - 29 * MINUTE, now)).toBe(false);
+    expect(replayWindowSettled(now - 30 * MINUTE, now)).toBe(true);
+    expect(replayWindowSettled(now + HOUR, now)).toBe(false);
+  });
+});
+
+describe('paced transport', () => {
+  it('paces request starts and retries rate limits honoring retry-after', async () => {
+    let now = 0;
+    const sleeps: number[] = [];
+    const starts: number[] = [];
+    let attempts = 0;
+    const inner: ReplayTransport = async () => {
+      starts.push(now);
+      attempts += 1;
+      if (attempts === 1) {
+        const error = new ReplayTransportError('kilo-read apl status rate_limited');
+        error.retryAfterSeconds = 3;
+        throw error;
+      }
+      if (attempts === 2)
+        throw new ReplayTransportError('kilo-read apl failed: Request failed (429): rate_limited');
+      return okResult([['/api/x', 1]]);
+    };
+    const paced = createPacedTransport(inner, {
+      minIntervalMs: 1_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        now += ms;
+      },
+      nowMs: () => now,
+    });
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport: paced.transport });
+    const result = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'ok', rows: [{ route: '/api/x', n: 1 }] });
+    expect(attempts).toBe(3);
+    expect(paced.callCount()).toBe(3);
+    expect(sleeps).toContain(3_000);
+    expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(1_000);
+    expect((starts[2] ?? 0) - (starts[1] ?? 0)).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('does not retry a non-rate-limit failure', async () => {
+    let attempts = 0;
+    const paced = createPacedTransport(
+      async () => {
+        attempts += 1;
+        throw new Error('boom');
+      },
+      { minIntervalMs: 0, sleep: async () => undefined, nowMs: () => 0 }
+    );
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport: paced.transport });
+    const result = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'unavailable', reason: 'fetch_failed' });
+    expect(attempts).toBe(1);
+  });
+});
+
+describe('parseKiloReadResult', () => {
+  const valid = {
+    status: 'ok',
+    columns: [
+      { name: 'route', type: 'string' },
+      { name: 'n', type: 'long' },
+    ],
+    rows: [['/api/a', 2]],
+    rowCount: 1,
+    truncated: false,
+    isPartial: false,
+    isEstimate: false,
+    durationMs: 3,
+  };
+
+  it('maps a contract-valid body', () => {
+    expect(parseKiloReadResult(JSON.stringify(valid))).toEqual({
+      columns: ['route', 'n'],
+      rows: [['/api/a', 2]],
+      truncated: false,
+      isPartial: false,
+    });
+  });
+
+  it('throws when completeness fields are missing, instead of reading quiet', () => {
+    expect(() => parseKiloReadResult(JSON.stringify({ status: 'ok' }))).toThrow(
+      ReplayTransportError
+    );
+  });
+
+  it('throws on a row-count or row-width mismatch', () => {
+    expect(() => parseKiloReadResult(JSON.stringify({ ...valid, rowCount: 2 }))).toThrow(
+      ReplayTransportError
+    );
+    expect(() => parseKiloReadResult(JSON.stringify({ ...valid, rows: [['/api/a']] }))).toThrow(
+      ReplayTransportError
+    );
+  });
+
+  it('throws a rate-limited status with its retry-after attached', () => {
+    let caught: unknown;
+    try {
+      parseKiloReadResult(JSON.stringify({ status: 'rate_limited', retryAfterSeconds: 9 }));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ReplayTransportError);
+    expect(caught).toMatchObject({ retryAfterSeconds: 9 });
+    expect(() => parseKiloReadResult('not json')).toThrow(ReplayTransportError);
   });
 });

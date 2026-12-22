@@ -13,7 +13,16 @@
  *   carries its own `_time` filter (an APL filter overrides the request
  *   window), so every query also gets `| where _time < datetime(<cutoff>)`
  *   inserted directly after the dataset head, and `now()` / `ago()` and any
- *   `datetime(...)` literal past the cutoff in the query text are refused.
+ *   `datetime(...)` / `todatetime(...)` literal past the cutoff in the query
+ *   text are refused. `union`, `join` and `lookup` are refused outright:
+ *   each carries a second source the single injected filter cannot bound.
+ *
+ * The proxy redacts IP-shaped cells to `[ip]`, which would collapse every
+ * actor to one and silence `repetition_loop`. The production prelude's
+ * `actorId = tostring(['request.ip'])` is therefore rewritten, in the sent
+ * APL only, to a `hash_sha256` surrogate computed inside Axiom (verified
+ * live: distinct actors stay distinct and unredacted). Any returned
+ * `actorId` that is still a redaction placeholder fails the read closed.
  *
  * The proxy returns at most 1,000 rows. Detector APL aggregates with
  * `summarize ... by <group keys>` and then caps rows, so a truncated result
@@ -39,6 +48,7 @@ import {
   type DetectorId,
   type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
+import { InternalReadProxyAxiomAplResultSchema } from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
 import { FLAP_WINDOW_MS } from './episode-machine';
@@ -59,7 +69,13 @@ import {
   type SignalStateSnapshot,
   type StoredEpisodeRecord,
 } from './state-types';
-import { deliverableRefusalSightings, evaluateSignals, isBaselineComplete } from './tick';
+import {
+  BACKFILL_SLICE_MS,
+  BASELINE_MIN_MS,
+  deliverableRefusalSightings,
+  evaluateSignals,
+  isBaselineComplete,
+} from './tick';
 
 /** The internal read proxy's per-request row cap (`INTERNAL_READ_PROXY_MAX_RESULT_ROWS`). */
 export const REPLAY_PROXY_MAX_ROWS = 1_000;
@@ -79,7 +95,9 @@ const DETECTORS: readonly DetectorId[] = [
 export class ReplayCutoffError extends Error {}
 
 const NOW_OR_AGO = /\b(?:now|ago)\s*\(/i;
-const DATETIME_LITERAL = /\bdatetime\s*\(\s*([^)]*?)\)/gi;
+const DATETIME_LITERAL = /\b(?:to)?datetime\s*\(\s*([^)]*?)\)/gi;
+/** Pipeline stages that introduce a second source the injected cutoff filter cannot bound. */
+const SECOND_SOURCE = /(?:^|\|)\s*(?:union|join|lookup)\b/i;
 const DATASET_HEAD = /^\s*(\[(?:'[^']*'|"[^"]*")\]|[A-Za-z_][\w-]*)/;
 
 /**
@@ -112,6 +130,11 @@ export function guardReplayQuery(
   }
   if (NOW_OR_AGO.test(apl)) {
     throw new ReplayCutoffError('replay query text uses now() or ago()');
+  }
+  if (SECOND_SOURCE.test(apl)) {
+    throw new ReplayCutoffError(
+      'replay query text uses union, join or lookup: a second source escapes the cutoff filter'
+    );
   }
   for (const match of apl.matchAll(DATETIME_LITERAL)) {
     const literalMs = Date.parse((match[1] ?? '').trim().replace(/^['"]|['"]$/g, ''));
@@ -196,6 +219,28 @@ function bucketApl(apl: string, keys: readonly string[], buckets: number, bucket
   return `${body}${filter}\n| take ${REPLAY_PROXY_MAX_ROWS + 1}`;
 }
 
+/** The production prelude fragment that binds the actor to the client IP (`requestPrelude`). */
+export const ACTOR_IP_SOURCE = "actorId = tostring(['request.ip'])";
+/**
+ * Its replay replacement: a one-way surrogate computed inside Axiom, before the proxy can
+ * redact the IP to `[ip]`. Distinct actors stay distinct (a hash collision would merge two
+ * actors, never invent one); the production query text is unchanged.
+ */
+export const ACTOR_SURROGATE = "actorId = hash_sha256(tostring(['request.ip']))";
+
+/** Redaction placeholders the internal read proxy substitutes into string cells. */
+export const REDACTION_PLACEHOLDERS: Readonly<Record<string, true>> = {
+  '[ip]': true,
+  '[secret]': true,
+  '[email]': true,
+  '[truncated]': true,
+};
+
+/** Rewrite the actor binding to its surrogate in APL about to be sent. No-op without the prelude. */
+export function surrogateActors(apl: string): string {
+  return apl.replaceAll(ACTOR_IP_SOURCE, ACTOR_SURROGATE);
+}
+
 /** One proxied Axiom response, rows still positional against `columns`. */
 export type ReplayTransportResult = {
   columns: string[];
@@ -215,6 +260,111 @@ export type ReplayTransport = (request: {
   endMs: number;
   maxRows: number;
 }) => Promise<ReplayTransportResult>;
+
+/** A transport failure; `retryAfterSeconds` is set when the proxy said when to retry. */
+export class ReplayTransportError extends Error {
+  retryAfterSeconds?: number;
+}
+
+/**
+ * Parse one `kilo-read apl --json` body with the proxy's own response
+ * contract (`InternalReadProxyAxiomAplResultSchema`): every completeness
+ * field (`columns`, `rows`, `truncated`, `isPartial`) is required and the
+ * row count and width are cross-checked, so a body that merely claims
+ * `ok` can never become a complete quiet read. Throws
+ * `ReplayTransportError` on any non-`ok` or malformed body.
+ */
+export function parseKiloReadResult(stdout: string): ReplayTransportResult {
+  let body: unknown;
+  try {
+    body = JSON.parse(stdout);
+  } catch {
+    throw new ReplayTransportError('kilo-read apl returned non-JSON output');
+  }
+  const parsed = InternalReadProxyAxiomAplResultSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new ReplayTransportError('kilo-read apl returned a body outside the proxy contract');
+  }
+  if (parsed.data.status !== 'ok') {
+    const error = new ReplayTransportError(`kilo-read apl status ${parsed.data.status}`);
+    if ('retryAfterSeconds' in parsed.data) error.retryAfterSeconds = parsed.data.retryAfterSeconds;
+    throw error;
+  }
+  return {
+    columns: parsed.data.columns.map(column => column.name),
+    rows: parsed.data.rows,
+    truncated: parsed.data.truncated,
+    isPartial: parsed.data.isPartial,
+  };
+}
+
+export type PacedTransport = {
+  transport: ReplayTransport;
+  /** Proxy requests attempted so far, retries included. */
+  callCount(): number;
+};
+
+const RATE_LIMITED = /rate_limited|\b429\b|too many/i;
+
+/**
+ * Serialize a transport, keep at least `minIntervalMs` between request
+ * starts (the read proxy admits 60 requests per minute per token) and
+ * retry rate-limited attempts with backoff, honouring `retryAfterSeconds`
+ * when the proxy sends it. Any other failure propagates at once.
+ */
+export function createPacedTransport(
+  inner: ReplayTransport,
+  options: {
+    minIntervalMs?: number;
+    maxRetries?: number;
+    sleep?: (ms: number) => Promise<void>;
+    nowMs?: () => number;
+  } = {}
+): PacedTransport {
+  const minIntervalMs = options.minIntervalMs ?? 1_050;
+  const maxRetries = options.maxRetries ?? 3;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, ms);
+      return promise;
+    });
+  const nowMs = options.nowMs ?? Date.now;
+  let tail: Promise<unknown> = Promise.resolve();
+  let lastStartMs = Number.NEGATIVE_INFINITY;
+  let calls = 0;
+
+  async function run(request: Parameters<ReplayTransport>[0]): Promise<ReplayTransportResult> {
+    for (let attempt = 0; ; attempt += 1) {
+      const waitMs = lastStartMs + minIntervalMs - nowMs();
+      if (waitMs > 0) await sleep(waitMs);
+      lastStartMs = nowMs();
+      calls += 1;
+      try {
+        return await inner(request);
+      } catch (error) {
+        const retryAfterSeconds =
+          error instanceof ReplayTransportError ? error.retryAfterSeconds : undefined;
+        const rateLimited =
+          retryAfterSeconds !== undefined ||
+          RATE_LIMITED.test(error instanceof Error ? error.message : '');
+        if (!rateLimited || attempt >= maxRetries) throw error;
+        const backoffMs = Math.min(30_000, 2_000 * 2 ** attempt);
+        await sleep(Math.max(backoffMs, (retryAfterSeconds ?? 0) * 1000));
+      }
+    }
+  }
+
+  return {
+    transport: request => {
+      const result = tail.then(() => run(request));
+      tail = result.catch(() => undefined);
+      return result;
+    },
+    callCount: () => calls,
+  };
+}
 
 export type ReplayResponseCache = {
   get(key: string): Promise<ReplayTransportResult | null>;
@@ -277,7 +427,9 @@ export function createReplayAxiomClient(deps: {
     maxRows: number;
   }): Promise<AxiomQueryResult<Row>> => {
     // Deliberately outside any catch: hindsight is a bug, and the replay aborts on it.
-    const guarded = guardReplayQuery(query.apl, query.startMs, query.endMs, deps.cutoffMs());
+    const guarded = surrogateActors(
+      guardReplayQuery(query.apl, query.startMs, query.endMs, deps.cutoffMs())
+    );
     const keys = groupKeysOf(guarded);
     for (const buckets of REPLAY_BUCKET_COUNTS) {
       if (buckets > 1 && keys === null) break;
@@ -315,6 +467,15 @@ export function createReplayAxiomClient(deps: {
           result.columns.forEach((column, index) => {
             record[column] = row[index];
           });
+          // A placeholder actor means redaction destroyed actor identity (the surrogate
+          // rewrite missed, e.g. the production prelude changed): fail closed, never
+          // judge distinct actors from a constant.
+          if (
+            typeof record.actorId === 'string' &&
+            REDACTION_PLACEHOLDERS[record.actorId] === true
+          ) {
+            return { status: 'unavailable', reason: 'invalid_response' };
+          }
           rawRows.push(record);
         }
       }
@@ -512,6 +673,50 @@ export function createReplaySignalState(initial?: SignalStateSnapshot): ReplaySi
         }
       }
     },
+  };
+}
+
+/**
+ * How far before the current time a replay window must end. Rows for a
+ * window that has not settled keep arriving, so an `ok` read can be a short
+ * read — and it would be cached as if history were immutable. The script
+ * refuses an unsettled `--end`.
+ */
+export const INGESTION_MARGIN_MS = 30 * 60 * 1000;
+
+export function replayWindowSettled(endMs: number, nowMs: number): boolean {
+  return endMs <= nowMs - INGESTION_MARGIN_MS;
+}
+
+/** Ticks whose 90-minute backfill slices cover the 14-day refusal lookback. */
+export const BASELINE_LEAD_IN_TICKS = Math.ceil(REFUSAL_KEY_RETENTION_MS / BACKFILL_SLICE_MS);
+
+/**
+ * Can the lead-in `[startMs, emitFromMs]` finish the production baseline
+ * (14 days backfilled and one day elapsed) by the first measured tick?
+ * Backfill failures can still delay completion past this bound; the script
+ * reports any measured tick that runs with an incomplete baseline.
+ */
+export function checkBaselineLeadIn(args: {
+  startMs: number;
+  emitFromMs: number;
+  stepMs: number;
+}): { ok: true } | { ok: false; reason: string } {
+  const ticksThroughEmit = Math.floor((args.emitFromMs - args.startMs) / args.stepMs) + 1;
+  const requiredLeadMs = Math.max(BASELINE_MIN_MS, (BASELINE_LEAD_IN_TICKS - 1) * args.stepMs);
+  if (
+    ticksThroughEmit >= BASELINE_LEAD_IN_TICKS &&
+    args.emitFromMs - args.startMs >= BASELINE_MIN_MS
+  ) {
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    reason:
+      `lead-in cannot finish the baseline: ${ticksThroughEmit} ticks and ` +
+      `${Math.round((args.emitFromMs - args.startMs) / 3_600_000)}h before the first measured tick, ` +
+      `needs ${BASELINE_LEAD_IN_TICKS} ticks and at least ${Math.round(requiredLeadMs / 3_600_000)}h ` +
+      `(start --start at least that much before --emit-from)`,
   };
 }
 

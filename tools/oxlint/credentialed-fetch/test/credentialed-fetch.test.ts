@@ -20,6 +20,7 @@ const oxlintBinary = path.join(
 type OxlintOutput = {
   readonly diagnostics: readonly {
     readonly code: string;
+    readonly message: string;
     readonly labels: readonly { readonly span: { readonly offset: number } }[];
   }[];
 };
@@ -54,7 +55,12 @@ test('reports exactly the credentialed fetches without redirect refusal', async 
   const report = JSON.parse(stdout) as OxlintOutput;
 
   assert.ok(
-    report.diagnostics.every(d => d.code === 'credentialed-fetch(require-redirect-refusal)')
+    report.diagnostics.every(
+      d =>
+        d.code === 'credentialed-fetch(require-redirect-refusal)' &&
+        d.message.includes("redirect: 'manual'") &&
+        d.message.includes('fetch_redirect_error')
+    )
   );
   assert.deepEqual(
     report.diagnostics

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { renderRuntimeTarget } from './runtime-target.js';
 import {
   buildE2eWorkerConfig,
+  buildE2eWorkersTestConfig,
   buildFakeLlmConfig,
 } from '../test/e2e/deploy/render-e2e-worker-config.mjs';
 import {
@@ -308,6 +309,67 @@ describe('deployed e2e Worker fence', () => {
       'vars.E2E_ACCESS_AUD: required with a route',
       'vars.E2E_ACCESS_TEAM_DOMAIN: required with a route',
     ]);
+  });
+});
+
+describe('Worker test config derivation', () => {
+  const testConfig = buildE2eWorkersTestConfig(source);
+
+  it('derives compatibility flags, rules, Hyperdrive and bindings from wrangler.jsonc', () => {
+    expect(testConfig.compatibility_date).toBe(source.compatibility_date);
+    expect(testConfig.compatibility_flags).toEqual([
+      ...new Set([...source.compatibility_flags, 'global_fetch_strictly_public']),
+    ]);
+    expect(testConfig.rules).toEqual(source.rules);
+    expect(testConfig.hyperdrive).toEqual(
+      source.hyperdrive.map((entry: { binding: string; localConnectionString: string }) => ({
+        binding: entry.binding,
+        id: '00000000000000000000000000000000',
+        localConnectionString: entry.localConnectionString,
+      }))
+    );
+    expect(testConfig.durable_objects).toEqual({
+      bindings: [
+        ...source.durable_objects.bindings,
+        { class_name: 'E2eCallbackSink', name: 'E2E_CALLBACK_SINK' },
+      ],
+    });
+  });
+
+  it('derives every production migration and adds only the callback sink migration', () => {
+    const v10Index = source.migrations.findIndex((entry: { tag: string }) => entry.tag === 'v10');
+    expect(v10Index).toBeGreaterThanOrEqual(0);
+    expect(testConfig.migrations).toEqual([
+      ...source.migrations.slice(0, v10Index + 1),
+      { new_sqlite_classes: ['E2eCallbackSink'], tag: 'v10-e2e' },
+      ...source.migrations.slice(v10Index + 1),
+    ]);
+  });
+
+  it('keeps test-only identity and vars while inheriting no production account resources', () => {
+    expect(testConfig).toMatchObject({
+      name: 'cloud-agent-e2e-workers-test',
+      main: '../src/e2e-entry.ts',
+      vars: {
+        ENVIRONMENT: 'development',
+        CLOUD_WAKEUP_ORG_IDS: '',
+        NEXTAUTH_SECRET: 'cloud-agent-e2e-workers-test-secret',
+        INTERNAL_API_SECRET: 'cloud-agent-e2e-workers-test-internal-secret',
+      },
+    });
+    for (const key of [
+      'account_id',
+      'routes',
+      'triggers',
+      'services',
+      'queues',
+      'r2_buckets',
+      'secrets_store_secrets',
+      'containers',
+      'env',
+    ]) {
+      expect(testConfig, key).not.toHaveProperty(key);
+    }
   });
 });
 

@@ -3879,13 +3879,6 @@
       "when": 1797944909588,
       "tag": "0553_drop_legacy_usage_metadata_fks",
       "breakpoints": true
-    },
-    {
-      "idx": 554,
-      "version": "7",
-      "when": 1797946575119,
-      "tag": "0554_backfill_raced_yearly_upgrade_issuance_source",
-      "breakpoints": true
     }
   ]
 }

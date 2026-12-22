@@ -200,28 +200,18 @@ export enum KiloPassScheduledChangeStatus {
 }
 
 // --- Kilo Pass for Organizations enums ---
+// Agreement states and processing conditions live in @kilocode/app-shared/commerce
+// so the database check constraints, web validation, and mobile presentation
+// derive from one contract.
 
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
+export {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_SUMMARY_STATES,
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type KiloPassOrgSummaryState,
+} from '@kilocode/app-shared/commerce';
 
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',

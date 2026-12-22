@@ -15,6 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
+import { KiloPassOrgAgreementState } from '@kilocode/app-shared/commerce';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { SSO_POLICY_MISCONFIGURATION_REASONS } from '@kilocode/app-shared/organizations/sso-policy';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or, sql, sum } from 'drizzle-orm';
@@ -321,7 +322,7 @@ async function getKiloPassCreditsState(parentOrganizationId: string, childIds: s
       .where(
         and(
           eq(kilo_pass_org_agreements.parent_organization_id, parentOrganizationId),
-          ne(kilo_pass_org_agreements.state, 'ended')
+          ne(kilo_pass_org_agreements.state, KiloPassOrgAgreementState.Ended)
         )
       )
       .limit(1);

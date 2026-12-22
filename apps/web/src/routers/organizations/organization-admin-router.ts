@@ -1,3 +1,8 @@
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KiloPassOrgProcessingCondition,
+} from '@kilocode/app-shared/commerce';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -247,15 +252,8 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
-      state: z.enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended']),
-      processingCondition: z.enum([
-        'ready',
-        'manual',
-        'blocked',
-        'overallocated',
-        'failed',
-        'suspended_for_review',
-      ]),
+      state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES),
+      processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(['tier_19', 'tier_49', 'tier_199']),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),
@@ -1141,7 +1139,10 @@ export const organizationAdminRouter = createTRPCRouter({
     .input(ClearKiloPassPaymentReviewInputSchema)
     .output(
       z.object({
-        processingCondition: z.enum(['ready', 'overallocated']),
+        processingCondition: z.enum([
+          KiloPassOrgProcessingCondition.Ready,
+          KiloPassOrgProcessingCondition.Overallocated,
+        ]),
       })
     )
     .mutation(({ input, ctx }) =>

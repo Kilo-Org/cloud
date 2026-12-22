@@ -5,6 +5,7 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_processing_runs,
 } from '@kilocode/db/schema';
+import { KiloPassOrgAgreementState } from '@kilocode/db/schema-types';
 import { and, asc, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -33,7 +34,7 @@ export async function assertOrganizationHierarchyChangeAllowed(
     .where(
       and(
         eq(kilo_pass_org_agreements.parent_organization_id, currentParentId),
-        ne(kilo_pass_org_agreements.state, 'ended')
+        ne(kilo_pass_org_agreements.state, KiloPassOrgAgreementState.Ended)
       )
     )
     .limit(1)

@@ -22,6 +22,7 @@ import {
   KiloPassOrgProcessingCondition,
   KiloPassOrgProcessingRunState,
   KiloPassOrgPurchaseChannel,
+  type KiloPassOrgSummaryState,
   KiloPassCadence,
   KiloPassTier,
 } from '@kilocode/db/schema-types';
@@ -51,26 +52,9 @@ import type {
   KiloPassTierValue,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
-export type OrganizationKiloPassState =
-  | 'unavailable'
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended'
-  | 'blocked'
-  | 'failed';
-export type OrganizationKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrganizationKiloPassProcessingCondition =
-  | 'ready'
-  | 'manual'
-  | 'blocked'
-  | 'overallocated'
-  | 'failed'
-  | 'suspended_for_review';
+export type OrganizationKiloPassState = KiloPassOrgSummaryState;
+export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
 type Tier = KiloPassTierValue;
 type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };
@@ -177,13 +161,13 @@ export type OrganizationKiloPassService = {
     },
     scheduleProviderCancellation: OrganizationKiloPassProviderOperations['scheduleCancellation']
   ): Promise<{
-    state: 'cancel_at_period_end';
+    state: typeof KiloPassOrgAgreementState.CancelAtPeriodEnd;
     effectiveAt: string;
   }>;
   resume(
     input: { organizationId: string; actorUserId: string },
     resumeProviderCancellation: OrganizationKiloPassProviderOperations['resumeCancellation']
-  ): Promise<{ state: 'active' }>;
+  ): Promise<{ state: typeof KiloPassOrgAgreementState.Active }>;
   retryRun(input: { organizationId: string; actorUserId: string; runId: string }): Promise<{
     runId: string;
     window: { startsAt: string; endsAt: string };
@@ -1779,7 +1763,9 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
   },
   async getUsage({ organizationId }) {
     const summary = await this.getSummary({ organizationId });
-    if (!summary.agreement || summary.commercialState === 'ended') return null;
+    if (!summary.agreement || summary.commercialState === KiloPassOrgAgreementState.Ended) {
+      return null;
+    }
     const detail = await this.getDetail({ organizationId });
     if (!detail.currentWindow) return null;
     return {
@@ -1922,14 +1908,16 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
       });
     });
     return {
-      state: 'cancel_at_period_end',
+      state: KiloPassOrgAgreementState.CancelAtPeriodEnd,
       effectiveAt: iso(row.agreement.paid_until) ?? new Date().toISOString(),
     };
   },
   async resume({ organizationId, actorUserId }, resumeProviderCancellation) {
     const row = await nonEndedAgreement(organizationId);
     if (!row) throw new Error('Kilo Pass organization agreement not found');
-    if (row.agreement.state === KiloPassOrgAgreementState.Active) return { state: 'active' };
+    if (row.agreement.state === KiloPassOrgAgreementState.Active) {
+      return { state: KiloPassOrgAgreementState.Active };
+    }
     if (row.agreement.state !== KiloPassOrgAgreementState.CancelAtPeriodEnd) {
       throw new Error('Kilo Pass organization agreement cannot be resumed');
     }
@@ -1955,7 +1943,7 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
         after: { state: KiloPassOrgAgreementState.Active },
       });
     });
-    return { state: 'active' };
+    return { state: KiloPassOrgAgreementState.Active };
   },
   async retryRun({ organizationId, runId, actorUserId }) {
     const row = await nonEndedAgreement(organizationId);

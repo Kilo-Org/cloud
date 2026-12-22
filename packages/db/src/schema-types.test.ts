@@ -1,4 +1,10 @@
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES as CANONICAL_KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS as CANONICAL_KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KiloPassOrgAgreementState as CANONICAL_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgProcessingCondition as CANONICAL_KILO_PASS_ORG_PROCESSING_CONDITION,
+} from '@kilocode/app-shared/commerce';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -36,6 +42,10 @@ import {
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
   EnkryptInputDetectorsSchema,
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
@@ -1786,6 +1796,32 @@ describe('organization browser control contract', () => {
     for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
       expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
     }
+  });
+});
+
+describe('organization Kilo Pass enum contract', () => {
+  it('re-exports the canonical commerce enum objects and tuples by reference', () => {
+    expect(KiloPassOrgAgreementState).toBe(CANONICAL_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgProcessingCondition).toBe(CANONICAL_KILO_PASS_ORG_PROCESSING_CONDITION);
+    expect(KILO_PASS_ORG_AGREEMENT_STATES).toBe(CANONICAL_KILO_PASS_ORG_AGREEMENT_STATES);
+    expect(KILO_PASS_ORG_PROCESSING_CONDITIONS).toBe(CANONICAL_KILO_PASS_ORG_PROCESSING_CONDITIONS);
+  });
+
+  it('keeps the stored check-constraint values in order', () => {
+    expect([...KILO_PASS_ORG_AGREEMENT_STATES]).toEqual([
+      'pending_payment',
+      'active',
+      'cancel_at_period_end',
+      'ended',
+    ]);
+    expect([...KILO_PASS_ORG_PROCESSING_CONDITIONS]).toEqual([
+      'ready',
+      'manual',
+      'blocked',
+      'overallocated',
+      'failed',
+      'suspended_for_review',
+    ]);
   });
 });
 

@@ -1,4 +1,10 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_SUMMARY_STATES,
+  KiloPassOrgAgreementState,
+} from '@kilocode/app-shared/commerce';
 import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
@@ -50,29 +56,9 @@ const BillingHistoryInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
 });
 
-const OrganizationKiloPassStateSchema = z.enum([
-  'unavailable',
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-  'blocked',
-  'failed',
-]);
-const CommercialStateSchema = z.enum([
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-]);
-const ProcessingConditionSchema = z.enum([
-  'ready',
-  'manual',
-  'blocked',
-  'overallocated',
-  'failed',
-  'suspended_for_review',
-]);
+const OrganizationKiloPassStateSchema = z.enum(KILO_PASS_ORG_SUMMARY_STATES);
+const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
+const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);
 const TermsSchema = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),
@@ -169,10 +155,10 @@ const UpdateAllocationOutputSchema = z.object({
   nextWindowStartsAt: TimestampSchema,
 });
 const CancelOutputSchema = z.object({
-  state: z.literal('cancel_at_period_end'),
+  state: z.literal(KiloPassOrgAgreementState.CancelAtPeriodEnd),
   effectiveAt: TimestampSchema,
 });
-const ResumeOutputSchema = z.object({ state: z.literal('active') });
+const ResumeOutputSchema = z.object({ state: z.literal(KiloPassOrgAgreementState.Active) });
 const RetryRunOutputSchema = z.object({
   runId: z.uuid(),
   window: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),

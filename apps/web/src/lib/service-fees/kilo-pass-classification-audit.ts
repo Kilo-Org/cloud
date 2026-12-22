@@ -1,3 +1,4 @@
+import { KiloPassOrgAgreementState } from '@kilocode/db/schema-types';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 
@@ -11,7 +12,10 @@ export const LIVE_PERSONAL_KILO_PASS_STATUSES = [
   'unpaid',
 ] as const;
 
-export const LIVE_ORG_KILO_PASS_STATES = ['active', 'cancel_at_period_end'] as const;
+export const LIVE_ORG_KILO_PASS_STATES = [
+  KiloPassOrgAgreementState.Active,
+  KiloPassOrgAgreementState.CancelAtPeriodEnd,
+] as const;
 
 export type StripeSubscriptionItemSnapshot = {
   id: string;

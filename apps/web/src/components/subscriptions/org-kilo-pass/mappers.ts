@@ -1,4 +1,5 @@
 import type { inferRouterOutputs } from '@trpc/server';
+import { KiloPassOrgProcessingCondition } from '@kilocode/app-shared/commerce';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import type { RootRouter } from '@/routers/root-router';
 import type {
@@ -10,41 +11,40 @@ import type {
 } from './types';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
-type ProcessingCondition =
-  RouterOutputs['organizations']['kiloPass']['summary']['processingCondition'];
+type ProcessingCondition = KiloPassOrgProcessingCondition | null;
 type CurrentAllocationResult =
   RouterOutputs['organizations']['kiloPass']['detail']['currentAllocations'][number];
 
 export function toCondition(condition: ProcessingCondition): OrgKiloPassCondition | undefined {
-  if (condition === 'manual') {
+  if (condition === KiloPassOrgProcessingCondition.Manual) {
     return {
       kind: 'manual',
       title: 'Pass processing needs attention',
       description: 'Kilo is reviewing the next Credit period. Current Credits are unaffected.',
     };
   }
-  if (condition === 'overallocated') {
+  if (condition === KiloPassOrgProcessingCondition.Overallocated) {
     return {
       kind: 'overallocated',
       title: 'Pass assignments exceed available passes',
       description: 'Update the next pass assignments before the next Credit period can begin.',
     };
   }
-  if (condition === 'blocked') {
+  if (condition === KiloPassOrgProcessingCondition.Blocked) {
     return {
       kind: 'blocked',
       title: 'Pass processing is blocked',
       description: 'Review the next pass assignments before the next Credit period can begin.',
     };
   }
-  if (condition === 'failed') {
+  if (condition === KiloPassOrgProcessingCondition.Failed) {
     return {
       kind: 'failed',
       title: 'Credit processing is delayed',
       description: 'Kilo is retrying automatically. No action is needed right now.',
     };
   }
-  if (condition === 'suspended_for_review') {
+  if (condition === KiloPassOrgProcessingCondition.SuspendedForReview) {
     return {
       kind: 'payment_review',
       title: 'Payment needs attention',

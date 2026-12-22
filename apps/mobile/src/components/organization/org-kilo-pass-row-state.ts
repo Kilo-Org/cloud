@@ -1,3 +1,8 @@
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type KiloPassOrgSummaryState,
+} from '@kilocode/app-shared/commerce';
 import { i18n } from '@/i18n';
 import { formatDate, formatNumber, formatPrefixedUsd } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
@@ -10,25 +15,9 @@ import { parseTimestamp } from '@/lib/utils';
  * real tRPC result; structural typing keeps the two in lockstep.
  */
 export type OrgKiloPassSummary = {
-  state:
-    | 'unavailable'
-    | 'pending_payment'
-    | 'requires_action'
-    | 'activating'
-    | 'active'
-    | 'cancel_at_period_end'
-    | 'ended'
-    | 'blocked'
-    | 'failed';
-  commercialState: 'pending_payment' | 'active' | 'cancel_at_period_end' | 'ended' | null;
-  processingCondition:
-    | 'ready'
-    | 'manual'
-    | 'blocked'
-    | 'overallocated'
-    | 'failed'
-    | 'suspended_for_review'
-    | null;
+  state: KiloPassOrgSummaryState | 'requires_action' | 'activating';
+  commercialState: KiloPassOrgAgreementState | null;
+  processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
     tier: 'tier_19' | 'tier_49' | 'tier_199';
     paidSeatCount: number;
@@ -126,19 +115,19 @@ function held(subtitle: string): OrgKiloPassRowState {
 function conditionRow(
   condition: OrgKiloPassSummary['processingCondition']
 ): OrgKiloPassRowState | null {
-  if (condition === 'suspended_for_review') {
+  if (condition === KiloPassOrgProcessingCondition.SuspendedForReview) {
     return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
   }
-  if (condition === 'manual') {
+  if (condition === KiloPassOrgProcessingCondition.Manual) {
     return settled(i18n.t('organization.kiloPass.processingNeedsReview'), true);
   }
-  if (condition === 'blocked') {
+  if (condition === KiloPassOrgProcessingCondition.Blocked) {
     return settled(i18n.t('organization.kiloPass.processingBlocked'), true);
   }
-  if (condition === 'overallocated') {
+  if (condition === KiloPassOrgProcessingCondition.Overallocated) {
     return settled(i18n.t('organization.kiloPass.overallocated'), true);
   }
-  if (condition === 'failed') {
+  if (condition === KiloPassOrgProcessingCondition.Failed) {
     return settled(i18n.t('organization.kiloPass.creditProcessingDelayed'), true);
   }
   return null;
@@ -187,13 +176,16 @@ export function getOrgKiloPassRowState(params: {
     return condition;
   }
 
-  if (data.commercialState === 'active') {
+  if (data.commercialState === KiloPassOrgAgreementState.Active) {
     return held(activeSubtitle(agreement));
   }
-  if (data.commercialState === 'cancel_at_period_end') {
+  if (data.commercialState === KiloPassOrgAgreementState.CancelAtPeriodEnd) {
     return held(cancelingSubtitle(agreement));
   }
-  if (data.commercialState === 'pending_payment' || data.state === 'pending_payment') {
+  if (
+    data.commercialState === KiloPassOrgAgreementState.PendingPayment ||
+    data.state === KiloPassOrgAgreementState.PendingPayment
+  ) {
     return held(i18n.t('organization.kiloPass.paymentPending'));
   }
   if (data.state === 'requires_action') {
@@ -202,7 +194,10 @@ export function getOrgKiloPassRowState(params: {
   if (data.state === 'activating') {
     return held(i18n.t('organization.kiloPass.activating'));
   }
-  if (data.commercialState === 'ended' || data.state === 'ended') {
+  if (
+    data.commercialState === KiloPassOrgAgreementState.Ended ||
+    data.state === KiloPassOrgAgreementState.Ended
+  ) {
     return settled(i18n.t('organization.kiloPass.ended'));
   }
   if (data.state === 'blocked') {

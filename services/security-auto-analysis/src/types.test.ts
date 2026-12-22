@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { AUTO_ANALYSIS_FAILURE_CODES } from '@kilocode/db/schema-types';
 import {
+  AutoAnalysisFailureCodeSchema,
   AutoAnalysisOwnerMessageSchema,
   DEFAULT_SECURITY_AGENT_CONFIG,
   resolveSecurityAgentModels,
+  type SecurityFindingAnalysis,
 } from './types.js';
+
+describe('AutoAnalysisFailureCodeSchema', () => {
+  it('matches the canonical failure code tuple', () => {
+    expect(AutoAnalysisFailureCodeSchema.options).toEqual([...AUTO_ANALYSIS_FAILURE_CODES]);
+  });
+});
+
+describe('SecurityFindingAnalysis', () => {
+  it('accepts manualTriageCommandId from the shared stored schema', () => {
+    const analysis: SecurityFindingAnalysis = {
+      analyzedAt: '2026-02-26T00:00:00.000Z',
+      manualTriageCommandId: 'cmd_123',
+    };
+
+    expect(analysis.manualTriageCommandId).toBe('cmd_123');
+  });
+});
 
 describe('AutoAnalysisOwnerMessageSchema', () => {
   it('accepts valid owner messages', () => {

@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
+import { downloadCsv } from '@/lib/admin-csv';
+import { generateSkippedRowsCsv, generateSponsorshipsCsv, type SkippedRow } from './oss-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -48,12 +50,6 @@ type CsvRow = {
   email: string;
   creditsDollars: number;
   tier: 1 | 2 | 3;
-};
-
-type SkippedRow = {
-  lineNumber: number;
-  rawLine: string;
-  reason: string;
 };
 
 type ImportResult = {
@@ -192,27 +188,6 @@ function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
   }
 
   return { rows, skippedRows };
-}
-
-function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
-  const header = 'Line Number,Raw Line,Reason';
-  const rows = skippedRows.map(
-    row =>
-      `${row.lineNumber},"${row.rawLine.replace(/"/g, '""')}","${row.reason.replace(/"/g, '""')}"`
-  );
-  return [header, ...rows].join('\n');
-}
-
-function downloadCsv(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
 function CsvUploadSection() {
@@ -866,43 +841,7 @@ function SponsorshipsTable() {
   };
 
   const handleExportCsv = () => {
-    const headers = [
-      'Organization Name',
-      'Organization ID',
-      'Owner Email',
-      'Kilo User ID',
-      'Has Kilo Account',
-      'GitHub Integration',
-      'Code Reviews Enabled',
-      'Onboarding Complete',
-      'Has Completed Code Review',
-      'Has KiloClaw Instance',
-      'Last Code Review Date',
-      'Tier',
-      'Monthly Credits (USD)',
-      'Current Balance (USD)',
-      'Created At',
-    ];
-
-    const rows = filteredAndSortedSponsorships.map(s => [
-      `"${s.organizationName.replace(/"/g, '""')}"`,
-      s.organizationId,
-      s.email || '',
-      s.kiloUserId || '',
-      s.hasKiloAccount ? 'Yes' : 'No',
-      s.hasGitHubIntegration ? 'Yes' : 'No',
-      s.hasCodeReviewsEnabled ? 'Yes' : 'No',
-      s.isOnboardingComplete ? 'Yes' : 'No',
-      s.hasCompletedCodeReview ? 'Yes' : 'No',
-      s.hasKiloClawInstance ? 'Yes' : 'No',
-      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-      getTierName(s.tier),
-      s.monthlyCreditsUsd?.toFixed(2) || '0',
-      s.currentBalanceUsd?.toFixed(2) || '0',
-      new Date(s.createdAt).toISOString(),
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+    const csvContent = generateSponsorshipsCsv(filteredAndSortedSponsorships);
     downloadCsv(csvContent, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
     toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
   };

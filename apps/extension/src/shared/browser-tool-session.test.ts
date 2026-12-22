@@ -333,14 +333,15 @@ const createGate = (): { readonly release: () => void; readonly wait: Promise<vo
  * is exercised without a real page.
  */
 const createScriptingApi = (
-  resultForCode: (code: string) => unknown = () => 'ok'
+  resultForCode: (code: string) => unknown = () => 'ok',
+  beforeExecute?: () => Promise<void>
 ): {
   readonly api: BrowserScriptingApi;
   readonly codes: string[];
 } => {
   const codes: string[] = [];
   const api: BrowserScriptingApi = {
-    executeScript: <InjectionResult>(details: {
+    executeScript: async <InjectionResult>(details: {
       readonly args: string[];
       readonly func: (...args: string[]) => InjectionResult;
       readonly target: { readonly tabId: number; readonly documentIds?: string[] };
@@ -352,9 +353,11 @@ const createScriptingApi = (
 
       const payload = resultForCode(code);
 
-      return Promise.resolve([
+      await beforeExecute?.();
+
+      return [
         { documentId: 'doc-1', result: { ok: true, value: { done: true, result: payload } } },
-      ]);
+      ];
     },
   };
 
@@ -2890,6 +2893,102 @@ describe('browser tool session scripting backend', () => {
     // Enter must reach the field's own document: the top document's <iframe> element would swallow it.
     expect(pressedIn()).toStrictEqual(['pay']);
     expect(mainWorldFrames).toStrictEqual([4]);
+  });
+
+  it('does not restore focus state when a type call settles after its caller is disposed without cancellation', async () => {
+    const scriptReached = Promise.withResolvers<void>();
+    const scriptGate = Promise.withResolvers<void>();
+    const scriptingApi = createScriptingApi(
+      () => 'ok',
+      async () => {
+        scriptReached.resolve();
+        await scriptGate.promise;
+      }
+    );
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: scriptingApi.api,
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    const view = session.bindCaller('agent:session-1', { cancelled: () => false });
+
+    view.registerRefs([{ frameId: 4, ref: 'e4', selector: '#name' }]);
+
+    const typed = view.callTool('browser_type', { target: 'e4', text: 'Ada' });
+
+    await scriptReached.promise;
+    session.disposeCallers(key => key === 'agent:session-1');
+    scriptGate.resolve();
+
+    await expect(typed).resolves.toMatchObject({ ok: true });
+    expect(session.hasCallerState()).toBe(false);
+  });
+
+  it('does not restore focus state when a cancelled type call settles after its caller is disposed', async () => {
+    const scriptReached = Promise.withResolvers<void>();
+    const scriptGate = Promise.withResolvers<void>();
+    const scriptingApi = createScriptingApi(
+      () => 'ok',
+      async () => {
+        scriptReached.resolve();
+        await scriptGate.promise;
+      }
+    );
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: scriptingApi.api,
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    const cancelled = { value: false };
+    const view = session.bindCaller('agent:session-1', { cancelled: () => cancelled.value });
+
+    view.registerRefs([{ frameId: 4, ref: 'e4', selector: '#name' }]);
+
+    const typed = view.callTool('browser_type', { target: 'e4', text: 'Ada' });
+
+    await scriptReached.promise;
+    cancelled.value = true;
+    session.disposeCallers(key => key === 'agent:session-1');
+    scriptGate.resolve();
+
+    await expect(typed).resolves.toMatchObject({ ok: true });
+    expect(session.hasCallerState()).toBe(false);
+  });
+
+  it('does not restore focus state when a type call settles after its caller refs were dropped', async () => {
+    const scriptReached = Promise.withResolvers<void>();
+    const scriptGate = Promise.withResolvers<void>();
+    const scriptingApi = createScriptingApi(
+      () => 'ok',
+      async () => {
+        scriptReached.resolve();
+        await scriptGate.promise;
+      }
+    );
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: scriptingApi.api,
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    const view = session.bindCaller('agent:session-1', { cancelled: () => false });
+
+    session.disposeCallers(key => key === 'agent:session-1');
+    view.registerRefs([{ frameId: 4, ref: 'e4', selector: '#name' }]);
+
+    const typed = view.callTool('browser_type', { target: 'e4', text: 'Ada' });
+
+    await scriptReached.promise;
+    session.disposeCallers(key => key === 'agent:session-1');
+    scriptGate.resolve();
+
+    await expect(typed).resolves.toMatchObject({ ok: true });
+    expect(session.hasCallerState()).toBe(false);
   });
 
   it('keeps the previous focus when a type call fails', async () => {

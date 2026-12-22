@@ -49,9 +49,11 @@ export const mergeSession = ({
       !detached.has(tab.tabId) && existing?.tabs.some(entry => entry.tabId === tab.tabId) !== true
   );
   const live = (existing?.tabs ?? []).filter(tab => !detached.has(tab.tabId));
+  const keptNeed = (need: HoldState[string]['need']): HoldState[string]['need'] =>
+    need !== undefined && !(need.kind === 'armed' && detached.has(need.tabId)) ? need : undefined;
 
   return {
-    need: existing?.need ?? stored.need,
+    need: keptNeed(existing?.need) ?? keptNeed(stored.need),
     owed: [...stored.owed, ...(existing?.owed ?? [])],
     tabs: [...recorded, ...live],
   };
@@ -64,12 +66,14 @@ export const mergeSession = ({
  * registered and armed before this read is therefore never replaced by the older record.
  */
 export const restoreSessions = ({
+  cleared,
   closed,
   detached,
   hold,
   state,
   stored,
 }: {
+  readonly cleared?: ((session: string, tabId: number) => boolean) | undefined;
   readonly closed: ReadonlySet<string>;
   readonly detached: ReadonlySet<number>;
   readonly hold: Pick<DownloadHold, 'arm' | 'needOf' | 'tab'>;
@@ -80,7 +84,11 @@ export const restoreSessions = ({
     // A session closed before the record was read is gone for good: its tabs and its need died with it.
     if (!closed.has(session)) {
       const existing = state[session];
-      const merged = mergeSession({ detached, existing, stored: record });
+      const storedRecord =
+        record.need !== undefined && cleared?.(session, record.need.tabId) === true
+          ? { owed: record.owed, tabs: record.tabs }
+          : record;
+      const merged = mergeSession({ detached, existing, stored: storedRecord });
 
       state[session] = merged;
 
@@ -100,10 +108,12 @@ export const restoreSessions = ({
       // The hold itself answers an approval the waking call armed: the record's is only the tie when it has none. A
       // Mirror alone would say nothing, because the call's need is in both by then while the hold may have dropped an
       // Older token as expired.
-      if (record.need !== undefined && hold.needOf(session) === undefined) {
+      const { need } = merged;
+
+      if (need !== undefined && hold.needOf(session) === undefined) {
         hold.arm({
-          ...record.need,
-          step: record.need.step === undefined ? undefined : { ...record.need.step },
+          ...need,
+          step: need.step === undefined ? undefined : { ...need.step },
         });
       }
     }

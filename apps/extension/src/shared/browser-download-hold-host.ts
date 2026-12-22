@@ -84,6 +84,9 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   const closed = new Set<string>();
   /** Tabs this worker forgot before its record was read: restoring one would re-register a page that is gone. */
   const detached = new Set<number>();
+  /** Approvals cleared before the record was read, so the record's copy cannot arm them again. */
+  const clearedNeeds = new Set<string>();
+  const needKey = (session: string, tabId: number): string => `${session}\u0000${String(tabId)}`;
   /** A registration made before the record was read; a close or detach since then wins over it (see `applyPending`). */
   const pending: { apply: () => boolean; session: string; tabId?: number }[] = [];
   /** Restored once, before the first write: a write must not erase a record this worker has not read yet. */
@@ -180,6 +183,22 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     }
   };
 
+  /** Drops armed approvals bound to one tab from the mirror, except the session that keeps the tab. */
+  const clearArmedNeedsForTab = (tabId: number, keepSession?: string): boolean => {
+    let changed = false;
+
+    for (const [session, record] of Object.entries(state)) {
+      const { need } = record;
+
+      if (session !== keepSession && need?.kind === 'armed' && need.tabId === tabId) {
+        delete record.need;
+        changed = true;
+      }
+    }
+
+    return changed;
+  };
+
   const hold = createDownloadHold({
     cancel: async itemId => {
       const api = globals.downloads();
@@ -243,25 +262,39 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
 
   void (async (): Promise<void> => {
     let stored: HoldState = {};
+    let clearedStoredNeed = false;
 
     try {
       stored = await readState(storageOf());
+      clearedStoredNeed = Object.entries(stored).some(
+        ([session, record]) =>
+          record.need !== undefined && clearedNeeds.has(needKey(session, record.need.tabId))
+      );
 
       // A registration that arrived while the record was being read is this worker's newest fact, so it lands first
       // And the record merges into it — never over it. The drain reads `closed`/`detached` again, so a close or a
       // Detach during the read still wins over a call that started before it.
       applyPending();
-      restoreSessions({ closed, detached, hold, state, stored });
+      restoreSessions({
+        cleared: (session, tabId) => clearedNeeds.has(needKey(session, tabId)),
+        closed,
+        detached,
+        hold,
+        state,
+        stored,
+      });
     } catch {
       // A record that cannot be applied leaves the live hold: fewer tabs are owned, never more.
     } finally {
       // Whatever was registered while the record was applied lands last, over the record's older copy.
       applyPending();
       // A record that already matches the mirror is left alone: a worker that only restored has nothing new to save.
-      if (!sameValue(state, stored)) {
+      // An approval cleared while the record was still loading still has to replace its stored copy.
+      if (clearedStoredNeed || !sameValue(state, stored)) {
         void write();
       }
       detached.clear();
+      clearedNeeds.clear();
 
       // Whatever the record said, the hold is answerable now: a decision may wait no longer than the read, and never
       // Hangs on one that threw.
@@ -275,24 +308,48 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
       hold.announce(download);
     },
     arm: need => {
-      // A closed session holds no approval, and keeps none in the record.
-      if (closed.has(need.session)) {
+      // A closed session holds no approval, and keeps none in the record; a tab detached before the record was read
+      // Takes no approval with it either.
+      if (closed.has(need.session) || (decision.kind === 'restoring' && detached.has(need.tabId))) {
         return;
       }
 
       hold.arm(need);
+      clearedNeeds.delete(needKey(need.session, need.tabId));
 
-      register(need.session, () => {
-        const record = recordOf(need.session);
+      register(
+        need.session,
+        () => {
+          if (clearedNeeds.has(needKey(need.session, need.tabId))) {
+            return false;
+          }
 
-        if (record === undefined || sameValue(record.need, need)) {
-          return false;
-        }
+          const record = recordOf(need.session);
 
-        record.need = need;
+          if (record === undefined || sameValue(record.need, need)) {
+            return false;
+          }
 
-        return true;
-      });
+          record.need = need;
+
+          return true;
+        },
+        need.tabId
+      );
+    },
+    clearNeed: (session, tabId) => {
+      hold.clearNeed?.(session, tabId);
+
+      if (decision.kind === 'restoring') {
+        clearedNeeds.add(needKey(session, tabId));
+      }
+
+      const record = state[session];
+
+      if (record?.need?.tabId === tabId) {
+        delete record.need;
+        void write();
+      }
     },
     closeSession: session => {
       hold.closeSession(session);
@@ -342,7 +399,7 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
           detached.add(input.detach);
         }
 
-        let changed = false;
+        let changed = clearArmedNeedsForTab(input.detach);
 
         for (const record of Object.values(state)) {
           if (record.tabs.some(tab => tab.tabId === input.detach)) {
@@ -363,7 +420,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
       // The hold learns the tab now, and the install runs again: a download is attributed the moment the tool runs,
       // And a registration the browser refused earlier has no other edge before this file. The mirror waits for the
       // Record only when the record has not been read, so the session's other tabs are never replaced by this one.
+      let changed = false;
+
       if (!closed.has(input.session)) {
+        changed = clearArmedNeedsForTab(input.tabId, input.session);
         hold.tab(input);
       }
 
@@ -389,6 +449,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
         },
         input.tabId
       );
+
+      if (changed) {
+        void write();
+      }
     },
     tracked: itemId => hold.tracked(itemId),
   };

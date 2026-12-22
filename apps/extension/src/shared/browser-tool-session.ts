@@ -1266,9 +1266,17 @@ interface FocusedFrame {
   frameId: number | undefined;
 }
 
+/** One in-flight scripting call, marked when its caller state is disposed before the call unwinds. */
+interface ActiveCallerCall {
+  disposed: boolean;
+}
+
 interface ScriptingCallContext {
   /** The caller's focus for this tab; kept beside its refs so it outlives one call's view. */
   readonly callerKey: string;
+  /** Whether this call's caller view was disposed while the call was still unwinding. */
+  readonly callerDisposed?: (() => boolean) | undefined;
+  readonly guard?: BrowserToolCallGuard | undefined;
   readonly refs: Map<string, BrowserToolRefEntry>;
   readonly scope?: BrowserToolCallScope | undefined;
 }
@@ -1677,6 +1685,56 @@ export const createBrowserToolSession = ({
 
   // The frame each caller's last successful `browser_type` focused, so its next `browser_press_key` types there. It lives beside the caller's refs because a view is rebuilt per call.
   const focusedFrames = new Map<string, FocusedFrame>();
+  /** In-flight scripting calls by caller key: disposing a caller marks them so a call still unwinding writes no state back. */
+  const activeCallerCalls = new Map<string, Set<ActiveCallerCall>>();
+
+  const beginCallerCall = (callerKey: string): ActiveCallerCall => {
+    const call: ActiveCallerCall = { disposed: false };
+    const active = activeCallerCalls.get(callerKey) ?? new Set<ActiveCallerCall>();
+
+    active.add(call);
+    activeCallerCalls.set(callerKey, active);
+
+    return call;
+  };
+
+  const endCallerCall = (callerKey: string, call: ActiveCallerCall): void => {
+    const active = activeCallerCalls.get(callerKey);
+
+    if (active === undefined) {
+      return;
+    }
+
+    active.delete(call);
+
+    if (active.size === 0) {
+      activeCallerCalls.delete(callerKey);
+    }
+  };
+
+  const disposeCallerCalls = (callerKey: string): void => {
+    const active = activeCallerCalls.get(callerKey);
+
+    if (active === undefined) {
+      return;
+    }
+
+    for (const call of active) {
+      call.disposed = true;
+    }
+
+    activeCallerCalls.delete(callerKey);
+  };
+
+  const disposeAllCallerCalls = (): void => {
+    for (const active of activeCallerCalls.values()) {
+      for (const call of active) {
+        call.disposed = true;
+      }
+    }
+
+    activeCallerCalls.clear();
+  };
 
   const callerFocus = (callerKey: string): FocusedFrame => {
     const existing = focusedFrames.get(callerKey);
@@ -1719,6 +1777,7 @@ export const createBrowserToolSession = ({
   };
 
   const disposeCallerState = (callerKey: string): void => {
+    disposeCallerCalls(callerKey);
     refsByCaller.get(callerKey)?.clear();
     refsByCaller.delete(callerKey);
     focusedFrames.delete(callerKey);
@@ -1726,10 +1785,15 @@ export const createBrowserToolSession = ({
 
   const disposeCallers = (shouldDispose: (callerKey: string) => boolean): void => {
     if (shouldDispose(UNBOUND_CALLER_KEY)) {
+      disposeCallerCalls(UNBOUND_CALLER_KEY);
       defaultRefs.clear();
     }
 
-    for (const callerKey of new Set([...refsByCaller.keys(), ...focusedFrames.keys()])) {
+    for (const callerKey of new Set([
+      ...refsByCaller.keys(),
+      ...focusedFrames.keys(),
+      ...activeCallerCalls.keys(),
+    ])) {
       if (shouldDispose(callerKey)) {
         disposeCallerState(callerKey);
       }
@@ -1737,6 +1801,7 @@ export const createBrowserToolSession = ({
   };
 
   const clearRefs = (): void => {
+    disposeAllCallerCalls();
     defaultRefs.clear();
     // A caller view holds its own map by reference, so clear each one before dropping it: a view bound before the navigation must not keep resolving a ref of the old document.
     for (const refs of refsByCaller.values()) {
@@ -3886,7 +3951,7 @@ export const createBrowserToolSession = ({
 
         // The key goes to the document that holds the focus: the frame of the last successful type, else the tab's own.
         return runPageTool(buildPressKeyPageScript({ key: parsed.data.key }), {
-          frameId: callerFocus(call.callerKey).frameId,
+          frameId: focusedFrames.get(call.callerKey)?.frameId,
         });
       }
 
@@ -4037,8 +4102,8 @@ export const createBrowserToolSession = ({
           { frameId: resolved.frameId }
         );
 
-        // A following `browser_press_key` (Enter to submit, Tab to move on) belongs to this field's document, not the top one. A type that failed moved no focus, so the previous target stands.
-        if (typed.ok) {
+        // A following `browser_press_key` (Enter to submit, Tab to move on) belongs to this field's document, not the top one. A type that failed moved no focus, so the previous target stands. A call whose tab was taken over or whose caller was disposed writes no focus back.
+        if (typed.ok && call.guard?.cancelled() !== true && call.callerDisposed?.() !== true) {
           callerFocus(call.callerKey).frameId = resolved.frameId;
         }
 
@@ -4278,7 +4343,21 @@ export const createBrowserToolSession = ({
       callTool: (toolName, args, scope) => {
         throwIfCancelled();
 
-        return trackOperation(() => runCallTool(toolName, args ?? {}, { callerKey, refs, scope }));
+        const callerCall = beginCallerCall(callerKey);
+
+        return trackOperation(async () => {
+          try {
+            return await runCallTool(toolName, args ?? {}, {
+              callerDisposed: () => callerCall.disposed,
+              callerKey,
+              ...(guard === undefined ? {} : { guard }),
+              refs,
+              scope,
+            });
+          } finally {
+            endCallerCall(callerKey, callerCall);
+          }
+        });
       },
       captureViewportImage: (format, options, callGuard) => {
         throwIfCancelled();
@@ -4290,9 +4369,7 @@ export const createBrowserToolSession = ({
       discoverWebMcpTools,
       // A caller view owns only its ref registry: disposing it must not detach the tab's shared attachment.
       dispose: () => {
-        refs.clear();
-        refsByCaller.delete(callerKey);
-        focusedFrames.delete(callerKey);
+        disposeCallerState(callerKey);
         return Promise.resolve();
       },
       disposeCaller: disposeCallerState,
@@ -4342,14 +4419,22 @@ export const createBrowserToolSession = ({
     backend,
     ...isolatedProbeMember,
     bindCaller: (callerKey, guard) => createCallerView(callerKey, callerRefs(callerKey), guard),
-    callTool: (toolName, args, scope) =>
-      trackOperation(() =>
-        runCallTool(toolName, args ?? {}, {
-          callerKey: UNBOUND_CALLER_KEY,
-          refs: defaultRefs,
-          scope,
-        })
-      ),
+    callTool: (toolName, args, scope) => {
+      const callerCall = beginCallerCall(UNBOUND_CALLER_KEY);
+
+      return trackOperation(async () => {
+        try {
+          return await runCallTool(toolName, args ?? {}, {
+            callerDisposed: () => callerCall.disposed,
+            callerKey: UNBOUND_CALLER_KEY,
+            refs: defaultRefs,
+            scope,
+          });
+        } finally {
+          endCallerCall(UNBOUND_CALLER_KEY, callerCall);
+        }
+      });
+    },
     captureViewportImage: trackedCaptureViewportImage,
     childFrames: () => new Map(childFrames),
     consoleMessages: () => [...consoleBuffer],

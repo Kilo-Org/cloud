@@ -268,6 +268,8 @@ export interface DownloadHold {
   readonly announce: (download: DownloadHoldAnnouncement) => void;
   /** Arms the need a redeemed step token carries, replacing the session's earlier one. */
   readonly arm: (need: ApprovalNeed) => void;
+  /** Drops the session's live approval when it names this tab, leaving any other tab's approval alone. */
+  readonly clearNeed?: (session: string, tabId: number) => void;
   readonly closeSession: (session: string) => void;
   /** The reports this session owes, drained: a refused file is named once, on the session's next call. */
   readonly drain: (session: string) => readonly DownloadHoldReport[];
@@ -772,6 +774,15 @@ export const createDownloadHold = ({
     }
   };
 
+  /** Drops armed approvals bound to one tab, except `keepSession`'s when the tab stays its own. */
+  const clearArmedNeedsForTab = (tabId: number, keepSession?: string): void => {
+    for (const [session, need] of needs) {
+      if (session !== keepSession && need.kind === 'armed' && need.tabId === tabId) {
+        needs.delete(session);
+      }
+    }
+  };
+
   /** Marks the need spent: the approval bought this one item and no other. */
   const spend = (need: ApprovalNeed, itemId: number, filename: string): ApprovalNeed => {
     const spent: ApprovalNeed = {
@@ -1113,6 +1124,11 @@ export const createDownloadHold = ({
     arm: need => {
       needs.set(need.session, need);
     },
+    clearNeed: (session, tabId) => {
+      if (needs.get(session)?.tabId === tabId) {
+        needs.delete(session);
+      }
+    },
     closeSession: session => {
       needs.delete(session);
       owed.delete(session);
@@ -1262,10 +1278,12 @@ export const createDownloadHold = ({
         settledFiles.delete(input.detach);
         tabs.delete(input.detach);
         navigations.delete(input.detach);
+        clearArmedNeedsForTab(input.detach);
 
         return;
       }
 
+      clearArmedNeedsForTab(input.tabId, input.session);
       tabs.set(input.tabId, input);
     },
     tracked: itemId => tracked.get(itemId),

@@ -1306,6 +1306,137 @@ describe('the recorded state', () => {
     expect(storage.recordKeys()).toStrictEqual([]);
   });
 
+  it('clears an armed approval bound to a detached tab so re-registering the tab cannot spend it', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+
+    hold.tab({ detach: 7 });
+    expect(hold.needOf('session-1')).toBeUndefined();
+
+    hold.tab(agentTab());
+    expect(hold.handle({ id: 1, referrer: page, url: attachment }, () => {})).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    expect(downloads.order).toContain('cancel');
+  });
+
+  it('keeps a detached tab approval out of the record across a restart', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab({ detach: 7 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(JSON.stringify(storage.store())).not.toContain(attachment);
+
+    const second = makeDownloads();
+    const secondHold = startChrome(second, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(secondHold.needOf('session-1')).toBeUndefined();
+  });
+
+  it('does not restore an approval from the record for a tab detached before it was read', async () => {
+    const attachment = 'https://app.example/reports/q4.pdf';
+    const storage = makeStorage({
+      deferred: true,
+      initial: {
+        'session-1': {
+          need: armedNeed({ url: attachment }),
+          owed: [],
+          tabs: [agentTab()],
+        },
+      },
+    });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    hold.tab({ detach: 7 });
+    storage.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.needOf('session-1')).toBeUndefined();
+  });
+
+  it('drops an approval cleared before the deferred record is read, also across a restart', async () => {
+    const attachment = 'https://app.example/reports/q4.pdf';
+    const storage = makeStorage({
+      deferred: true,
+      initial: {
+        'session-1': {
+          need: armedNeed({ url: attachment }),
+          owed: [],
+          tabs: [agentTab()],
+        },
+      },
+    });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    hold.clearNeed?.('session-1', 7);
+    storage.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.needOf('session-1')).toBeUndefined();
+    expect(JSON.stringify(storage.store())).not.toContain(attachment);
+
+    const secondHold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(secondHold.needOf('session-1')).toBeUndefined();
+  });
+
+  it('clears only the approval bound to the tab it names', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    hold.clearNeed?.('session-1', 99);
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+
+    hold.clearNeed?.('session-1', 7);
+    expect(hold.needOf('session-1')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(JSON.stringify(storage.store())).not.toContain(attachment);
+  });
+
+  it('does not restore an approval armed during the read for a tab detached before it was applied', async () => {
+    const attachment = 'https://app.example/reports/q4.pdf';
+    const storage = makeStorage({ deferred: true, initial: {} });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    hold.tab({ detach: 7 });
+    storage.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.needOf('session-1')).toBeUndefined();
+    expect(JSON.stringify(storage.store())).not.toContain(attachment);
+  });
+
   it('keeps what this worker decided when a slower record would say otherwise', async () => {
     const storage = makeStorage({
       deferred: true,

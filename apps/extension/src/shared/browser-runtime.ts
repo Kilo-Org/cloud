@@ -1521,6 +1521,8 @@ const armDownloadGuard = (
     readonly exempt?: ((item: BrowserDownloadItem) => boolean) | undefined;
     /** The same file before the browser names it: an announcement of its url is its own, and never a stop's. */
     readonly exemptUrl?: ((url: string, tabId: number) => boolean) | undefined;
+    /** Whether this call still owns its tab well enough to stay armed for a late download. */
+    readonly canLinger?: (() => boolean) | undefined;
   }
 ): DownloadGuard => {
   const { exempt, exemptUrl, ledger, linger } = hooks;
@@ -1764,6 +1766,15 @@ const armDownloadGuard = (
 
       /** Keeps the guard listening for a late item, and hands the runtime a way to end it at the next guarded call. */
       const lingerOn = (): void => {
+        if (hooks.canLinger?.() === false) {
+          // The call no longer owns the tab: nothing it leaves behind may keep listening or searching for a file.
+          disarm();
+          stopWatching?.();
+          stopWatching = undefined;
+
+          return;
+        }
+
         // Nothing of this call's was stopped, so the call does not pay for a window it may never need. The listener
         // Stays armed so a download whose headers arrive late is deleted too; the runtime ends it at the tab's next
         // Download-capable call, which is why an approved repeat's file is never cancelled by the guard that asked.
@@ -4012,6 +4023,24 @@ export const createBrowserRuntime = ({
       downloadHold?.tab({ detach: tabId });
     }
 
+    for (const session of revokedSessions) {
+      downloadHold?.clearNeed?.(session, tabId);
+
+      const records = downloadRecords.get(session);
+
+      if (records !== undefined) {
+        for (const [key, record] of records) {
+          if (record.tabId === tabId) {
+            records.delete(key);
+          }
+        }
+
+        if (records.size === 0) {
+          downloadRecords.delete(session);
+        }
+      }
+    }
+
     const openWatch = openWatches.get(tabId);
 
     if (openWatch !== undefined && revokedSessions.has(openWatch.session)) {
@@ -4310,6 +4339,7 @@ export const createBrowserRuntime = ({
     api: BrowserDownloadsApi,
     attribution: DownloadAttribution,
     options: {
+      readonly canLinger?: (() => boolean) | undefined;
       readonly exempt?: (item: BrowserDownloadItem) => boolean;
       readonly exemptUrl?: (url: string, tabId: number) => boolean;
     } = {}
@@ -4318,6 +4348,7 @@ export const createBrowserRuntime = ({
 
     return armDownloadGuard(api, attribution, {
       attempt,
+      ...(options.canLinger === undefined ? {} : { canLinger: options.canLinger }),
       ...(options.exempt === undefined ? {} : { exempt: options.exempt }),
       ...(options.exemptUrl === undefined ? {} : { exemptUrl: options.exemptUrl }),
       ledger,
@@ -5672,13 +5703,20 @@ export const createBrowserRuntime = ({
                     watchAnnounced: listener => runSession.watchDownloads(listener),
                   },
                 },
-                downloadApproved
-                  ? {
-                      exempt: (item: BrowserDownloadItem) => approvedItem(sessionKey, item),
-                      exemptUrl: (url: string, urlTabId: number) =>
-                        approvedNeedUrl(sessionKey, url, urlTabId),
-                    }
-                  : {}
+                {
+                  canLinger: () =>
+                    !taken &&
+                    !sessionClosed() &&
+                    sessions.has(runTabId) &&
+                    !accessWithdrawn(runTabId),
+                  ...(downloadApproved
+                    ? {
+                        exempt: (item: BrowserDownloadItem) => approvedItem(sessionKey, item),
+                        exemptUrl: (url: string, urlTabId: number) =>
+                          approvedNeedUrl(sessionKey, url, urlTabId),
+                      }
+                    : {}),
+                }
               );
 
         // Without an item guard nothing can hold or cancel a download: the pause on the tab's own session fails
@@ -6725,7 +6763,7 @@ export const createBrowserRuntime = ({
         return result;
       }
 
-      const revoked = new Set([result.retiredSessionHandle]);
+      const revoked = new Set([result.retiredSessionHandle, input.sessionHandle]);
 
       await Promise.all(result.droppedTabs.map(tabId => withdrawTabAccess(tabId, revoked)));
 

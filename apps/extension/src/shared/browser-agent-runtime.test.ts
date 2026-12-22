@@ -9199,6 +9199,67 @@ describe('agent browser calls', () => {
     warn.mockRestore();
   });
 
+  it('clears the adopting session tab state when an adopted group cannot be verified', async () => {
+    // eslint-disable-next-line unicorn/no-useless-undefined, vitest/prefer-mock-return-shorthand -- the rejected update logs before the group is dropped
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const adoptionReached = Promise.withResolvers<void>();
+    const adoptionGate = Promise.withResolvers<void>();
+    let adoptDropsGroup = false;
+    const controller = createBrowserTabGroupController({
+      api: {
+        get: async groupId => (groupId === 42 && !adoptDropsGroup ? { id: 42 } : undefined),
+        group: async () => 42,
+        queryGroup: async () => [{ id: 42 }],
+        tabQuery: async () => [{ active: true, id: TAB_ID, windowId: 1 }],
+        update: async (_groupId, props) => {
+          if (adoptDropsGroup && props.collapsed === false) {
+            adoptionReached.resolve();
+            await adoptionGate.promise;
+            throw new Error('No group with id: 42');
+          }
+        },
+      },
+    });
+    const { cdp, leases, runtime } = await createHarness({
+      downloadsGranted: false,
+      share: false,
+      tabGroups: controller,
+    });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    adoptDropsGroup = true;
+
+    const adoption = runtime.adoptEnded({ sessionHandle: 'session-2' });
+
+    await adoptionReached.promise;
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent('session-2'),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(leases.holder(TAB_ID)?.caller).toStrictEqual(agent('session-2'));
+
+    adoptionGate.resolve();
+    await expect(adoption).resolves.toStrictEqual({ kind: 'adopted' });
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 'session-2', tabs: [], title: 'Work' },
+    ]);
+    expect(cdp.attachedTabs()).not.toContain(TAB_ID);
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(leases.holder(TAB_ID)).toBeUndefined();
+    warn.mockRestore();
+  });
+
   it('drops an ended group without disturbing a side-panel session or adopting its tabs', async () => {
     const { controller } = createGroups();
     const { cdp, leases, runtime } = await createHarness({
@@ -9600,6 +9661,236 @@ describe('agent browser calls', () => {
         toolName: 'browser_snapshot',
       })
     ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+  });
+
+  it('stops a cancelled guard from keeping a late-download listener after its tab leaves the group', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const downloads = createFakeDownloads();
+      const { controller } = createGroups();
+      const { cdp, leases, runtime } = await createHarness({
+        downloadsApi: downloads.api,
+        share: false,
+        tabGroups: controller,
+      });
+      const agentCaller = agent();
+      const panelCaller = panel();
+
+      await runtime.openSession({
+        controllerId: 'controller-1',
+        sessionHandle: 'session-1',
+        title: 'Work',
+      });
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+      const reached = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let parked = false;
+
+      cdp.setHandlers({
+        'Input.dispatchMouseEvent': async () => {
+          if (!parked) {
+            parked = true;
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return {};
+        },
+      });
+
+      const clicked = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agentCaller,
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+      await reached.promise;
+      leases.release(TAB_ID, agentCaller);
+      await expect(leases.acquire(TAB_ID, panelCaller)).resolves.toMatchObject({
+        kind: 'granted',
+      });
+
+      await runtime.noteTabGroupChanged(TAB_ID, -1);
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(clicked).resolves.toMatchObject({
+        kind: 'result',
+        result: { error: TAB_TAKEN_ERROR, ok: false },
+      });
+      expect(downloads.live()).toBe(0);
+
+      downloads.emit({ id: 701, tabId: TAB_ID, url: `${MAIN_ORIGIN}/panel.txt` });
+      expect(downloads.cancelled).not.toContain(701);
+
+      gate.resolve();
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears an armed download approval when a session loses a shared tab', async () => {
+    const downloads = createFakeDownloads();
+    const hold = createDownloadHold({
+      cancel: async itemId => downloads.api.cancel?.(itemId),
+      onReport: () => {},
+      search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+    });
+    const clearedNeeds: string[] = [];
+    const trackedHold: DownloadHold = {
+      ...hold,
+      clearNeed: (session, tabId) => {
+        clearedNeeds.push(`${session}:${String(tabId)}`);
+        hold.clearNeed?.(session, tabId);
+      },
+    };
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({
+      downloadHold: trackedHold,
+      downloadsApi: downloads.api,
+      share: false,
+      tabGroups: controller,
+    });
+    const agentCaller = agent();
+    const panelCaller = panel();
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const url = `${MAIN_ORIGIN}/report.txt`;
+    let nextId = 81;
+    let launches = false;
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] !== 'mousePressed' || !launches) {
+          return {};
+        }
+
+        const id = nextId;
+
+        nextId += 1;
+        hold.handle({ id, referrer: dashboard, url }, () => {});
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[]) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agentCaller,
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    launches = true;
+
+    const refused = await click([]);
+
+    expect(refused.kind).toBe('needs_permission');
+    expect(downloads.cancelled).toContain(81);
+
+    // The approved repeat starts no file, so its approval stays armed on the tab.
+    launches = false;
+    await click([expectStepToken(refused)]);
+    expect(hold.needOf('session-1')?.kind).toBe('armed');
+
+    leases.release(TAB_ID, agentCaller);
+    await expect(leases.acquire(TAB_ID, panelCaller)).resolves.toMatchObject({
+      kind: 'granted',
+    });
+    await runtime.noteTabGroupChanged(TAB_ID, -1);
+
+    expect(clearedNeeds).toContain('session-1:7');
+    expect(hold.needOf('session-1')).toBeUndefined();
+
+    leases.release(TAB_ID, panelCaller);
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+    launches = true;
+    const again = await click([]);
+
+    expect(again.kind).toBe('needs_permission');
+    expect(downloads.cancelled).toContain(82);
+  });
+
+  it('drops tab download records when a session loses a shared tab', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const downloads = createFakeDownloads();
+      const { controller } = createGroups();
+      const { cdp, leases, runtime } = await createHarness({
+        downloadsApi: downloads.api,
+        share: false,
+        tabGroups: controller,
+      });
+      const agentCaller = agent();
+      const panelCaller = panel();
+
+      await runtime.openSession({
+        controllerId: 'controller-1',
+        sessionHandle: 'session-1',
+        title: 'Work',
+      });
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+      cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+      const clicked = await runTimed(
+        runtime.runTool({
+          agent: { authorized: [readGrant, actGrant] },
+          arguments: { target: '#pay' },
+          caller: agentCaller,
+          tabId: TAB_ID,
+          toolName: 'browser_click',
+        })
+      );
+
+      expect(clicked).toMatchObject({ kind: 'result', result: { ok: true } });
+      expect(downloads.live()).toBe(1);
+
+      leases.release(TAB_ID, agentCaller);
+      await expect(leases.acquire(TAB_ID, panelCaller)).resolves.toMatchObject({
+        kind: 'granted',
+      });
+
+      cdp.emit('Browser.downloadWillBegin', {
+        guid: 'download-late',
+        suggestedFilename: 'report.txt',
+        url: `${MAIN_ORIGIN}/report.txt`,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await runtime.noteTabGroupChanged(TAB_ID, -1);
+
+      leases.release(TAB_ID, panelCaller);
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+      const next = await runTimed(
+        runtime.runTool({
+          agent: { authorized: [readGrant] },
+          arguments: {},
+          caller: agent(),
+          tabId: TAB_ID,
+          toolName: 'browser_snapshot',
+        }),
+        0
+      );
+
+      expect(next).toMatchObject({ kind: 'result', result: { ok: true } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps a side-panel call and its tab state when a live session group is dissolved', async () => {
@@ -12078,6 +12369,11 @@ describe('a download call slower than its settle window', () => {
       announce: () => {},
       arm: need => {
         needs.set(need.session, need);
+      },
+      clearNeed: (session, tabId) => {
+        if (needs.get(session)?.tabId === tabId) {
+          needs.delete(session);
+        }
       },
       closeSession: session => {
         needs.delete(session);

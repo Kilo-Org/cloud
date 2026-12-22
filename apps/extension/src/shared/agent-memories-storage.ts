@@ -1,6 +1,9 @@
 import type { z } from 'zod';
+import { ACCOUNT_STORES_LOCK, readOwner, readPendingCleanup } from './account-lifecycle';
+import type { MarkerStorageArea } from './account-lifecycle';
 import {
   ACCOUNT_STORE_KEYS,
+  AccountScopeChangedError,
   accountScopeGeneration,
   accountStoreKey,
   scopedStoreKey,
@@ -76,19 +79,29 @@ const loadMemoriesFromKey = async (
   return accountScopeGeneration() === generation ? normalizeAgentMemories(raw) : [];
 };
 
+// eslint-disable-next-line max-params -- storage area, key, generation fence and memories stay explicit.
 const saveMemoriesToKey = async (
   storageArea: AgentMemoriesStorageArea,
   key: AgentMemoriesStorageKey,
   generation: number,
   memories: readonly AgentMemory[]
-): Promise<void> => {
+): Promise<boolean> => {
   if (accountScopeGeneration() !== generation) {
-    return;
+    return false;
   }
   await storageArea.setItem(key, normalizeAgentMemories(memories));
+  if (accountScopeGeneration() !== generation) {
+    try {
+      await storageArea.removeItem(key);
+    } catch {
+      // Best effort: the account's cleanup also removes this key.
+    }
+    return false;
+  }
+  return true;
 };
 
-export const loadAgentMemories = async (
+export const loadAgentMemories = (
   storageArea: AgentMemoriesStorageArea
 ): Promise<AgentMemory[]> => {
   const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
@@ -130,7 +143,10 @@ export const addAgentMemory = async (
   };
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
-  await saveMemoriesToKey(storageArea, key, generation, [...memories, memory]);
+  const persisted = await saveMemoriesToKey(storageArea, key, generation, [...memories, memory]);
+  if (!persisted) {
+    throw new AccountScopeChangedError();
+  }
   return memory;
 };
 
@@ -173,6 +189,37 @@ export const savePendingAgentMemoryDraftForAccount = async (
     accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, subject),
     parsed
   );
+};
+
+/**
+ * Write a pending draft for the account that was active when the capture began.
+ * The owner check and write share the account-stores lock with cleanup, so a
+ * sign-out or switch cannot delete the draft and have this write recreate it.
+ */
+export const savePendingAgentMemoryDraftForActiveOwner = async (
+  storageArea: AgentMemoriesStorageArea & MarkerStorageArea,
+  draft: PendingAgentMemoryDraft
+): Promise<boolean> => {
+  const owner = await readOwner(storageArea);
+  if (owner === null) {
+    return false;
+  }
+  return navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+    const [currentOwner, pendingCleanup] = await Promise.all([
+      readOwner(storageArea),
+      readPendingCleanup(storageArea),
+    ]);
+    if (
+      pendingCleanup !== null ||
+      currentOwner === null ||
+      currentOwner.grantId !== owner.grantId ||
+      currentOwner.subject !== owner.subject
+    ) {
+      return false;
+    }
+    await savePendingAgentMemoryDraftForAccount(storageArea, owner.subject, draft);
+    return true;
+  });
 };
 
 export const loadPendingAgentMemoryDraft = async (

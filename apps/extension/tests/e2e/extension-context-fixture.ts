@@ -458,64 +458,122 @@ const installUtsRoutes = (
   return state.ready;
 };
 
+/**
+ * The subject whose scoped stores this page reads or seeds: the seeded test identity when present,
+ * otherwise the persisted account owner marker, falling back to the default fixture subject.
+ */
+export const readExtensionAccountSubject = async (page: Page): Promise<string> => {
+  const resolved = await page.evaluate(
+    () =>
+      new Promise<string | null>(resolve => {
+        const seeded = (globalThis as typeof globalThis & { __kiloE2eSubject?: string })
+          .__kiloE2eSubject;
+        if (typeof seeded === 'string' && seeded.length > 0) {
+          resolve(seeded);
+          return;
+        }
+        const storage = (
+          globalThis as typeof globalThis & {
+            chrome?: {
+              storage?: {
+                local?: {
+                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
+                };
+              };
+            };
+          }
+        ).chrome?.storage?.local;
+        if (storage === undefined) {
+          resolve(null);
+          return;
+        }
+        storage.get(['kiloAccountOwner'], items => {
+          const raw = items['kiloAccountOwner'];
+          let parsed: unknown = raw;
+          if (typeof raw === 'string') {
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              parsed = null;
+            }
+          }
+          if (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'subject' in parsed &&
+            typeof parsed.subject === 'string' &&
+            parsed.subject.length > 0
+          ) {
+            resolve(parsed.subject);
+            return;
+          }
+          resolve(null);
+        });
+      })
+  );
+  return resolved ?? 'user-1';
+};
+
 /** Seeds storage and reloads in the same page task, so the live panel cannot write its own
  * in-memory defaults over the seed before the reload. */
 export const seedExtensionStorageAndReload = async (
   page: Page,
   items: Record<string, unknown>
 ): Promise<void> => {
-  await page.evaluate(async storageItems => {
-    const subject =
-      (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-      'user-1';
-    const scoped = new Set([
-      'kiloAgentConversation',
-      'kiloAgentConversations',
-      'kiloAgentDrafts',
-      'kiloAgentMemories',
-      'kiloAgentWorkflows',
-      'kiloAgentWorkflowsIndex',
-      'kiloAgentWorkflowsIndexRevision',
-      'kiloMemorySettings',
-      'kiloPendingAgentMemoryDraft',
-      'kiloPendingWorkflowSave',
-      'kiloRemoteMcpServers',
-      'kiloWebMcpSettings',
-      'kiloWorkflowSettings',
-    ]);
-    const mirrored: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(storageItems)) {
-      if (scoped.has(key)) {
-        mirrored[`${key}:${subject}`] = value;
-      } else if (key.startsWith('kiloAgentConversationItem::')) {
-        mirrored[
-          `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
-        ] = value;
-      } else {
-        mirrored[key] = value;
+  const accountSubject = await readExtensionAccountSubject(page);
+  await page.evaluate(
+    async ({ items: storageItems, subject }) => {
+      const scoped = new Set([
+        'kiloAgentConversation',
+        'kiloAgentConversations',
+        'kiloAgentDrafts',
+        'kiloAgentMemories',
+        'kiloAgentWorkflows',
+        'kiloAgentWorkflowsIndex',
+        'kiloAgentWorkflowsIndexRevision',
+        'kiloMemorySettings',
+        'kiloPendingAgentMemoryDraft',
+        'kiloPendingWorkflowSave',
+        'kiloRemoteMcpServers',
+        'kiloWebMcpSettings',
+        'kiloWorkflowSettings',
+      ]);
+      const mirrored: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(storageItems)) {
+        if (scoped.has(key)) {
+          mirrored[`${key}:${subject}`] = value;
+        } else if (key.startsWith('kiloAgentConversationItem::')) {
+          mirrored[
+            `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
+          ] = value;
+        } else {
+          mirrored[key] = value;
+        }
       }
-    }
-    const local = (
-      globalThis as typeof globalThis & {
-        chrome?: {
-          storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
-        };
+      const local = (
+        globalThis as typeof globalThis & {
+          chrome?: {
+            storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
+          };
+        }
+      ).chrome?.storage?.local;
+      if (local === undefined) {
+        throw new Error('Extension runtime storage is unavailable.');
       }
-    ).chrome?.storage?.local;
-    if (local === undefined) {
-      throw new Error('Extension runtime storage is unavailable.');
-    }
-    await local.set(mirrored);
-    globalThis.location.reload();
-  }, items);
+      await local.set(mirrored);
+      globalThis.location.reload();
+    },
+    { items, subject: accountSubject }
+  );
 };
 
 export const setExtensionStorage = async (
   page: Page,
   items: Record<string, unknown>
 ): Promise<void> => {
+  const accountSubject = await readExtensionAccountSubject(page);
   await page.evaluate(
-    storageItems =>
+    ({ items: storageItems, subject }) =>
       new Promise<void>((resolve, reject) => {
         const chromeApi = (
           globalThis as typeof globalThis & {
@@ -538,9 +596,6 @@ export const setExtensionStorage = async (
           return;
         }
 
-        const subject =
-          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-          'user-1';
         const scoped = new Set([
           'kiloAgentConversation',
           'kiloAgentConversations',
@@ -580,7 +635,7 @@ export const setExtensionStorage = async (
           resolve();
         });
       }),
-    items
+    { items, subject: accountSubject }
   );
 };
 
@@ -774,9 +829,6 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
           return;
         }
 
-        const subject =
-          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-          'user-1';
         const scoped = new Set([
           'kiloAgentConversation',
           'kiloAgentConversations',
@@ -792,8 +844,33 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
           'kiloWebMcpSettings',
           'kiloWorkflowSettings',
         ]);
-        const scopedKey = scoped.has(storageKey) ? `${storageKey}:${subject}` : storageKey;
-        storage.get([scopedKey, storageKey], items => {
+
+        const readWithSubject = (subject: string | null): void => {
+          const scopedKey =
+            subject !== null && scoped.has(storageKey) ? `${storageKey}:${subject}` : storageKey;
+          storage.get([scopedKey, storageKey], items => {
+            const message = runtime.lastError?.message;
+
+            if (message !== undefined && message !== '') {
+              reject(new Error(message));
+              return;
+            }
+
+            resolve(items[scopedKey] ?? items[storageKey]);
+          });
+        };
+
+        const seeded = (globalThis as typeof globalThis & { __kiloE2eSubject?: string })
+          .__kiloE2eSubject;
+        if (typeof seeded === 'string' && seeded.length > 0) {
+          readWithSubject(seeded);
+          return;
+        }
+        if (!scoped.has(storageKey)) {
+          readWithSubject(null);
+          return;
+        }
+        storage.get(['kiloAccountOwner'], items => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -801,7 +878,24 @@ export const readExtensionLocalStorage = (page: Page, key: string): Promise<unkn
             return;
           }
 
-          resolve(items[scopedKey] ?? items[storageKey]);
+          const raw = items['kiloAccountOwner'];
+          let parsed: unknown = raw;
+          if (typeof raw === 'string') {
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              parsed = null;
+            }
+          }
+          const subject =
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'subject' in parsed &&
+            typeof parsed.subject === 'string' &&
+            parsed.subject.length > 0
+              ? parsed.subject
+              : 'user-1';
+          readWithSubject(subject);
         });
       }),
     key

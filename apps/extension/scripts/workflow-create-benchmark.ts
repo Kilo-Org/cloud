@@ -1048,7 +1048,13 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversationItem', 'kiloAgentConversations'],
+    prefixes: [
+      'kiloAgentConversationItem',
+      'kiloAgentConversations',
+      'kiloAgentWorkflows',
+      'kiloPendingWorkflowSave',
+      'kiloWorkflowSettings',
+    ],
   });
 };
 

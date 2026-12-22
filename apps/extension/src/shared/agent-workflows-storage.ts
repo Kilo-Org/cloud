@@ -1,6 +1,11 @@
 /* eslint-disable max-lines -- Cache, storage, and index invariants stay together in one module. */
 import type { z } from 'zod';
-import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
+import {
+  ACCOUNT_STORE_KEYS,
+  AccountScopeChangedError,
+  accountScopeGeneration,
+  scopedStoreKey,
+} from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -311,6 +316,7 @@ export const invalidateAgentWorkflowsCache = (storageArea?: AgentWorkflowsStorag
   }
 };
 
+// eslint-disable-next-line max-params -- storage area, cache entry, keys and account generation stay explicit.
 const loadWorkflowsWithEntry = async (
   storageArea: AgentWorkflowsStorageArea,
   entry: WorkflowCacheEntry,
@@ -541,6 +547,7 @@ const areWorkflowListsEqual = (
     return other !== undefined && areWorkflowsEqual(workflow, other);
   });
 
+// eslint-disable-next-line max-params -- storage area, keys, generation fence and workflows stay explicit.
 const isCanonicalPersisted = async (
   storageArea: AgentWorkflowsStorageArea,
   keys: WorkflowStorageKeys,
@@ -601,16 +608,17 @@ const cacheWrittenWorkflows = (
   entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
 };
 
-const writeWorkflowStore = async (
+// eslint-disable-next-line max-params -- storage area, workflows, previous list, keys and generation fence stay explicit.
+const writeWorkflowStore = (
   storageArea: AgentWorkflowsStorageArea,
   workflows: AgentWorkflow[],
   previousWorkflows: readonly AgentWorkflow[] | undefined,
   keys: WorkflowStorageKeys,
   accountGeneration: number
-): Promise<void> => {
-  await enqueueWrite(storageArea, async () => {
+): Promise<boolean> =>
+  enqueueWrite(storageArea, async (): Promise<boolean> => {
     if (accountScopeGeneration() !== accountGeneration) {
-      return;
+      return false;
     }
     const entry = getCacheEntry(storageArea, keys, accountGeneration);
     invalidateEntry(entry);
@@ -627,10 +635,21 @@ const writeWorkflowStore = async (
     const canonicalPersistedByThisWrite = async (): Promise<boolean> =>
       writeChangesCanonical &&
       (await isCanonicalPersisted(storageArea, keys, accountGeneration, workflows));
+    const clearSupersededKeys = async (): Promise<void> => {
+      await Promise.all(
+        [keys.index, keys.indexRevision, keys.workflows].map(async key => {
+          try {
+            await storageArea.removeItem(key);
+          } catch {
+            // Best effort: the account's cleanup also removes these keys.
+          }
+        })
+      );
+    };
 
     await detachStaleIndex(storageArea, keys, revision);
     if (accountScopeGeneration() !== accountGeneration) {
-      return;
+      return false;
     }
 
     if (storageArea.setItems !== undefined) {
@@ -644,10 +663,11 @@ const writeWorkflowStore = async (
         if (await canonicalPersistedByThisWrite()) {
           // A partial batch persisted canonical storage; the derived index failure is non-fatal.
           cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
-          return;
+          return true;
         }
         if (accountScopeGeneration() !== accountGeneration) {
-          return;
+          await clearSupersededKeys();
+          return false;
         }
 
         // The derived index may be what exceeded quota.
@@ -658,19 +678,30 @@ const writeWorkflowStore = async (
             { key: keys.workflows, value: workflows },
           ]);
         } catch {
-          if (!(await canonicalPersistedByThisWrite())) {
-            if (accountScopeGeneration() === accountGeneration) {
-              invalidateCachedEntry(storageArea);
-            }
+          if (await canonicalPersistedByThisWrite()) {
+            // Canonical storage survived the batch failure; the derived index may be rebuilt.
+          } else if (accountScopeGeneration() === accountGeneration) {
+            invalidateCachedEntry(storageArea);
             throw error;
+          } else {
+            await clearSupersededKeys();
+            return false;
           }
         }
+        if (accountScopeGeneration() !== accountGeneration) {
+          await clearSupersededKeys();
+          return false;
+        }
         cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
-        return;
+        return true;
       }
 
+      if (accountScopeGeneration() !== accountGeneration) {
+        await clearSupersededKeys();
+        return false;
+      }
       cacheWrittenWorkflows(storageArea, { entry, generation, indexValue, metadata, workflows });
-      return;
+      return true;
     }
 
     // Without an atomic batch, canonical and the derived index cannot be kept consistent across contexts.
@@ -679,15 +710,21 @@ const writeWorkflowStore = async (
     try {
       await storageArea.setItem(keys.workflows, workflows);
     } catch (error) {
-      if (accountScopeGeneration() === accountGeneration) {
-        invalidateCachedEntry(storageArea);
+      if (accountScopeGeneration() !== accountGeneration) {
+        await clearSupersededKeys();
+        return false;
       }
+      invalidateCachedEntry(storageArea);
       throw error;
+    }
+    if (accountScopeGeneration() !== accountGeneration) {
+      await clearSupersededKeys();
+      return false;
     }
 
     cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
+    return true;
   });
-};
 
 export const saveAgentWorkflows = async (
   storageArea: AgentWorkflowsStorageArea,
@@ -712,6 +749,9 @@ export const addAgentWorkflow = async (
   const generation = accountScopeGeneration();
   const parsedInput = agentWorkflowInputSchema.parse(input);
   const workflows = await loadWorkflowsWithScope(storageArea, keys, generation);
+  if (accountScopeGeneration() !== generation) {
+    throw new AccountScopeChangedError();
+  }
 
   if (workflows.length >= MAX_WORKFLOW_COUNT) {
     throw new AgentWorkflowStoreFullError();
@@ -735,7 +775,16 @@ export const addAgentWorkflow = async (
   };
 
   const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
-  await writeWorkflowStore(storageArea, [...workflows, workflow], workflows, keys, generation);
+  const written = await writeWorkflowStore(
+    storageArea,
+    [...workflows, workflow],
+    workflows,
+    keys,
+    generation
+  );
+  if (!written) {
+    throw new AccountScopeChangedError();
+  }
   return workflow;
 };
 
@@ -747,6 +796,9 @@ export const updateAgentWorkflow = async (
   const keys = currentWorkflowStorageKeys();
   const generation = accountScopeGeneration();
   const workflows = await loadWorkflowsWithScope(storageArea, keys, generation);
+  if (accountScopeGeneration() !== generation) {
+    throw new AccountScopeChangedError();
+  }
   const existing = workflows.find(workflow => workflow.id === id);
   if (existing === undefined) {
     throw new Error('Workflow not found.');
@@ -783,7 +835,10 @@ export const updateAgentWorkflow = async (
 
   const validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
   const replaced = workflows.map(workflow => (workflow.id === id ? validated : workflow));
-  await writeWorkflowStore(storageArea, replaced, workflows, keys, generation);
+  const written = await writeWorkflowStore(storageArea, replaced, workflows, keys, generation);
+  if (!written) {
+    throw new AccountScopeChangedError();
+  }
   return validated;
 };
 
@@ -794,18 +849,24 @@ export const deleteAgentWorkflow = async (
   const keys = currentWorkflowStorageKeys();
   const generation = accountScopeGeneration();
   const workflows = await loadWorkflowsWithScope(storageArea, keys, generation);
+  if (accountScopeGeneration() !== generation) {
+    throw new AccountScopeChangedError();
+  }
   const deleted = workflows.find(workflow => workflow.id === id);
   if (deleted === undefined) {
     return undefined;
   }
 
-  await writeWorkflowStore(
+  const written = await writeWorkflowStore(
     storageArea,
     workflows.filter(workflow => workflow.id !== id),
     workflows,
     keys,
     generation
   );
+  if (!written) {
+    throw new AccountScopeChangedError();
+  }
   return deleted;
 };
 

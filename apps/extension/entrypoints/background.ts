@@ -1,8 +1,7 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
-import { readOwner, readPendingCleanup } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
-import { savePendingAgentMemoryDraftForAccount } from '@/src/shared/agent-memories-storage';
+import { savePendingAgentMemoryDraftForActiveOwner } from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
@@ -450,14 +449,7 @@ const persistPendingMemoryDraft = async (
   draft: NonNullable<ReturnType<typeof buildPendingMemoryDraft>>
 ): Promise<void> => {
   try {
-    const [owner, pendingCleanup] = await Promise.all([
-      readOwner(storage),
-      readPendingCleanup(storage),
-    ]);
-    if (pendingCleanup !== null || owner === null) {
-      return;
-    }
-    await savePendingAgentMemoryDraftForAccount(storage, owner.subject, draft);
+    await savePendingAgentMemoryDraftForActiveOwner(storage, draft);
   } catch (error) {
     console.warn('Failed to save pending agent memory draft:', error);
   }

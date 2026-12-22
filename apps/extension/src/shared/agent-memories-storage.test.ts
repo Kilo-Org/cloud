@@ -1,5 +1,8 @@
+/* eslint-disable vitest/max-expects, vitest/no-conditional-in-test -- The account-isolation cases assert writes, reads, and drafts together, and the owner-marker fake branches on keys. */
 import { describe, expect, it } from 'vitest';
-import { setAccountScope } from './account-scope';
+import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from './account-lifecycle';
+import type { MarkerStorageArea } from './account-lifecycle';
+import { AccountScopeChangedError, setAccountScope } from './account-scope';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH, agentMemoryInputSchema } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
@@ -13,6 +16,7 @@ import {
   loadPendingAgentMemoryDraft,
   saveAgentMemories,
   savePendingAgentMemoryDraft,
+  savePendingAgentMemoryDraftForActiveOwner,
 } from './agent-memories-storage';
 import type { AgentMemoriesStorageArea } from './agent-memories-storage';
 
@@ -215,10 +219,69 @@ describe('agent memories storage', () => {
       const pendingAdd = addAgentMemory(storage, baseInput);
       setAccountScope('account-b');
       resolveLoad([]);
-      await pendingAdd;
+      await expect(pendingAdd).rejects.toBeInstanceOf(AccountScopeChangedError);
       expect(sets.calls).toBe(0);
     } finally {
       setAccountScope(null);
     }
+  });
+
+  it('writes a pending draft only while the captured owner still owns the stores', async () => {
+    const grantId = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+    const draft: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'Draft',
+      pageUrl: 'https://example.test',
+      text: 'account a draft',
+    };
+    const values = new Map<string, unknown>();
+    const ownerRead = Promise.withResolvers<void>();
+    let ownerReads = 0;
+    const storage: AgentMemoriesStorageArea & MarkerStorageArea = {
+      getItem: (key: string) => {
+        if (key === ACCOUNT_OWNER_KEY && ownerReads === 0) {
+          ownerReads += 1;
+          ownerRead.resolve();
+        }
+        const value = values.get(key);
+        return typeof value === 'string' ||
+          typeof value === 'boolean' ||
+          value === null ||
+          value === undefined
+          ? value
+          : undefined;
+      },
+      removeItem: (key: string) => {
+        values.delete(key);
+      },
+      setItem: (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+    };
+    values.set(ACCOUNT_OWNER_KEY, JSON.stringify({ grantId, subject: 'account-a' }));
+
+    const lockAcquired = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const holder = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockAcquired.resolve();
+      await releaseLock.promise;
+    });
+    await lockAcquired.promise;
+
+    const pending = savePendingAgentMemoryDraftForActiveOwner(storage, draft);
+    await ownerRead.promise;
+    await Promise.resolve();
+    values.delete(ACCOUNT_OWNER_KEY);
+    values.set(ACCOUNT_CLEANUP_KEY, JSON.stringify({ grant: grantId, reason: 'switch' }));
+    releaseLock.resolve();
+    await holder;
+
+    await expect(pending).resolves.toBe(false);
+    expect(values.has(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-a`)).toBe(false);
+
+    values.set(ACCOUNT_OWNER_KEY, JSON.stringify({ grantId, subject: 'account-a' }));
+    values.delete(ACCOUNT_CLEANUP_KEY);
+    await expect(savePendingAgentMemoryDraftForActiveOwner(storage, draft)).resolves.toBe(true);
+    expect(values.get(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-a`)).toStrictEqual(draft);
   });
 });

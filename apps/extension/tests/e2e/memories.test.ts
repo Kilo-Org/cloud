@@ -9,6 +9,7 @@ import {
   openSettings,
   extensionPath,
   launchExtensionContext,
+  readExtensionLocalStorage,
   seedExtensionAuth,
   setExtensionStorage,
   startFixtureServer,
@@ -102,47 +103,15 @@ const openAuthenticatedSidePanel = async (
 const memoryListPreview = (text: string): string =>
   text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);
 
-const readExtensionStorage = (
+const readExtensionStorage = async (
   page: Page,
   keys: readonly string[]
-): Promise<Record<string, unknown>> =>
-  page.evaluate(
-    storageKeys =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome?: {
-              runtime?: { lastError?: { message?: string } };
-              storage?: {
-                local?: {
-                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
-                };
-              };
-            };
-          }
-        ).chrome;
-
-        const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.local;
-
-        if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension runtime storage is unavailable.'));
-          return;
-        }
-
-        storage.get([...storageKeys], items => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
-
-          resolve(items);
-        });
-      }),
-    keys
+): Promise<Record<string, unknown>> => {
+  const entries = await Promise.all(
+    keys.map(async key => [key, await readExtensionLocalStorage(page, key)] as const)
   );
+  return Object.fromEntries(entries);
+};
 
 const makeDraft = ({
   text = 'Selected text about the API key rotation policy.',

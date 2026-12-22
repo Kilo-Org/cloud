@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Request, persistence, and auto-approve share one lock and one settle contract. */
 import { atom, getDefaultStore } from 'jotai';
+import { accountScopeGeneration, isAccountScopeChangedError } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { loadMemorySettings } from '@/src/shared/agent-memory-settings';
 import type { AgentMemorySettingsStorageArea } from '@/src/shared/agent-memory-settings';
@@ -213,6 +214,7 @@ export const applyApprovalDecision = async (
   draft: ApprovalDraft,
   approved: boolean
 ): Promise<ApprovalOutcome> => {
+  const generation = accountScopeGeneration();
   if (!approved) {
     try {
       await clearDraft(storage, kind);
@@ -239,9 +241,18 @@ export const applyApprovalDecision = async (
     };
     try {
       const saved = await addAgentMemory(storage, input);
+      if (accountScopeGeneration() !== generation) {
+        return { status: 'aborted' };
+      }
       await clearPendingAgentMemoryDraft(storage);
+      if (accountScopeGeneration() !== generation) {
+        return { status: 'aborted' };
+      }
       return { autoApproved: false, savedId: saved.id, status: 'approved' };
     } catch (error) {
+      if (isAccountScopeChangedError(error)) {
+        return { status: 'aborted' };
+      }
       if (isStoreFullError(error)) {
         return { code: 'store_full', reason: 'Memory store is full.', status: 'failed' };
       }
@@ -257,6 +268,9 @@ export const applyApprovalDecision = async (
   }
   const workflowDraft = draft;
   const approvedScriptHash = await hashWorkflowScript(workflowDraft.script);
+  if (accountScopeGeneration() !== generation) {
+    return { status: 'aborted' };
+  }
   const input: AgentWorkflowInput = {
     approvedScriptHash,
     description: workflowDraft.description,
@@ -280,14 +294,29 @@ export const applyApprovalDecision = async (
   try {
     if (workflowDraft.workflowId !== undefined) {
       const updated = await updateAgentWorkflow(storage, workflowDraft.workflowId, input);
+      if (accountScopeGeneration() !== generation) {
+        return { status: 'aborted' };
+      }
       await clearPendingWorkflowDraft(storage);
+      if (accountScopeGeneration() !== generation) {
+        return { status: 'aborted' };
+      }
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }
 
     const saved = await addAgentWorkflow(storage, input);
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'aborted' };
+    }
     await clearPendingWorkflowDraft(storage);
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'aborted' };
+    }
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
+    if (isAccountScopeChangedError(error)) {
+      return { status: 'aborted' };
+    }
     if (isStoreFullError(error)) {
       return { code: 'store_full', reason: 'Workflow store is full.', status: 'failed' };
     }

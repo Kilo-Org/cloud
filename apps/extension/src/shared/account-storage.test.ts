@@ -90,6 +90,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-1': { conversations: ['old'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      kiloAgentDrafts: { unscoped: 'legacy' },
+      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'old' }],
       'kiloAgentMemories:user-2': [{ id: 'kept' }],
       'kiloAgentWorkflows:user-1': [{ id: 'old' }],
@@ -99,14 +101,12 @@ describe('account storage on sign-out', () => {
       'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
       'kiloPendingAgentMemoryDraft:user-1': { text: 'old' },
       'kiloPendingWorkflowSave:user-1': { name: 'old' },
-      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
-      'kiloWorkflowSettings:user-1': { allowWorkflowsInSafeMode: true },
-      'kiloWorkflowSettings:user-2': { allowWorkflowsInSafeMode: false },
-      kiloAgentDrafts: { unscoped: 'legacy' },
-      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
+      'kiloWorkflowSettings:user-1': { allowWorkflowsInSafeMode: true },
+      'kiloWorkflowSettings:user-2': { allowWorkflowsInSafeMode: false },
     });
 
     await clearAccountStorage(storage, 'user-1');

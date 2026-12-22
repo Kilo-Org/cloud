@@ -1,6 +1,6 @@
-/* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
+/* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/max-expects, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, tests capture arrow-function methods to inject failures, and the account-isolation case asserts writes, reads, and drafts together. */
 import { describe, expect, it, vi } from 'vitest';
-import { setAccountScope } from './account-scope';
+import { AccountScopeChangedError, setAccountScope } from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -1048,7 +1048,7 @@ describe('workflow metadata index and cache', () => {
       const pendingAdd = addAgentWorkflow(storage, { ...baseInput, name: 'Stale write' });
       setAccountScope('account-b');
       resolveLoad([]);
-      await pendingAdd;
+      await expect(pendingAdd).rejects.toBeInstanceOf(AccountScopeChangedError);
       expect(sets).not.toHaveBeenCalled();
       await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
     } finally {

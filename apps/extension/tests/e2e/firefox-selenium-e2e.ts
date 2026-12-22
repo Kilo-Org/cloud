@@ -76,6 +76,31 @@ const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
 
+const FIREFOX_ACCOUNT_SUBJECT = 'user-1';
+const FIREFOX_SCOPED_STORAGE_KEYS = new Set([
+  'kiloAgentConversation',
+  'kiloAgentConversations',
+  'kiloAgentDrafts',
+  'kiloAgentMemories',
+  'kiloAgentWorkflows',
+  'kiloAgentWorkflowsIndex',
+  'kiloAgentWorkflowsIndexRevision',
+  'kiloMemorySettings',
+  'kiloPendingAgentMemoryDraft',
+  'kiloPendingWorkflowSave',
+  'kiloRemoteMcpServers',
+  'kiloRemoteMcpTools',
+  'kiloWebMcpSettings',
+  'kiloWorkflowSettings',
+]);
+
+const scopedFirefoxStorageKey = (key: string): string => {
+  if (key.startsWith('kiloAgentConversationItem::')) {
+    return `kiloAgentConversationItem:${encodeURIComponent(FIREFOX_ACCOUNT_SUBJECT)}${key.slice('kiloAgentConversationItem'.length)}`;
+  }
+  return FIREFOX_SCOPED_STORAGE_KEYS.has(key) ? `${key}:${FIREFOX_ACCOUNT_SUBJECT}` : key;
+};
+
 interface ServerHandle {
   readonly close: () => Promise<void>;
   readonly url: string;
@@ -714,7 +739,7 @@ const seedFirefoxStorage = async (
           done(error instanceof Error ? error.message : String(error));
         });
     },
-    key,
+    scopedFirefoxStorageKey(key),
     value
   );
 
@@ -725,8 +750,9 @@ const readFirefoxStorage = async (
   driver: WebDriver,
   keys: readonly string[]
 ): Promise<Record<string, unknown>> => {
+  const entries = keys.map(key => ({ actual: scopedFirefoxStorageKey(key), requested: key }));
   const result = await driver.executeAsyncScript(
-    (storageKeys: string[], done: (value: unknown) => void) => {
+    (requestedEntries: { actual: string; requested: string }[], done: (value: unknown) => void) => {
       const browserApi = (
         globalThis as typeof globalThis & {
           browser?: {
@@ -739,17 +765,22 @@ const readFirefoxStorage = async (
         }
       ).browser;
 
+      const actualKeys = [...new Set(requestedEntries.map(entry => entry.actual))];
       browserApi?.storage?.local
-        ?.get(storageKeys)
+        ?.get(actualKeys)
         .then(items => {
-          done(items);
+          const mapped: Record<string, unknown> = {};
+          for (const entry of requestedEntries) {
+            mapped[entry.requested] = items[entry.actual];
+          }
+          done(mapped);
           return null;
         })
         .catch((error: unknown) => {
           done({ __error: error instanceof Error ? error.message : String(error) });
         });
     },
-    [...keys]
+    entries
   );
 
   assert.ok(isRecord(result));
@@ -763,12 +794,13 @@ const seedFirefoxConversation = async (
   events: unknown[],
   model?: string
 ): Promise<void> => {
+  const conversationsKey = scopedFirefoxStorageKey('kiloAgentConversations');
   const result = await driver.executeAsyncScript(
     (
-      conversationEvents: unknown[],
-      conversationModel: string | null,
+      payload: { events: unknown[]; model: string | null; storageKey: string },
       done: (value: unknown) => void
     ) => {
+      const { events: conversationEvents, model: conversationModel, storageKey } = payload;
       const browserApi = (
         globalThis as typeof globalThis & {
           browser?: {
@@ -783,7 +815,7 @@ const seedFirefoxConversation = async (
 
       browserApi?.storage?.local
         ?.set({
-          kiloAgentConversations: {
+          [storageKey]: {
             activeConversationId: 'conversation-1',
             conversations: [
               {
@@ -803,8 +835,7 @@ const seedFirefoxConversation = async (
           done(error instanceof Error ? error.message : String(error));
         });
     },
-    events,
-    model ?? null
+    { events, model: model ?? null, storageKey: conversationsKey }
   );
 
   assert.equal(result, 'ok');

@@ -79,6 +79,17 @@ export const accountStoreKey = <Key extends string>(
   subject: string
 ): `${Key}:${string}` => `${key}:${subject}`;
 
+/** Thrown by a load-modify-save whose account changed before it could persist. */
+export class AccountScopeChangedError extends Error {
+  constructor(message = 'The account changed before the write completed.') {
+    super(message);
+    this.name = 'AccountScopeChangedError';
+  }
+}
+
+export const isAccountScopeChangedError = (error: unknown): error is AccountScopeChangedError =>
+  error instanceof Error && error.name === 'AccountScopeChangedError';
+
 const decodeAccountSubject = (value: string): string => {
   try {
     return decodeURIComponent(value);

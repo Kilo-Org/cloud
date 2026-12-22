@@ -1,6 +1,7 @@
-/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
+/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/no-conditional-in-test, vitest/prefer-expect-type-of -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
+import { setAccountScope } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { DEFAULT_WORKFLOW_SETTINGS, MAX_WORKFLOW_COUNT } from '@/src/shared/agent-workflows';
 import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
@@ -487,6 +488,63 @@ describe(applyApprovalDecision, () => {
     const genFail = await applyApprovalDecision(badStorage, 'memory', draft2, true);
     expect(genFail.status).toBe('failed');
     expect(genFail).not.toStrictEqual(storeFull);
+  });
+
+  it('keeps the next account pending draft when a memory save crosses an account change', async () => {
+    const storage = createStorage();
+    const nextDraft = memoryDraft({ text: 'draft for the next account' });
+    storage.values.set('local:kiloPendingAgentMemoryDraft:account-b', nextDraft);
+    const load = Promise.withResolvers<unknown>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = key =>
+      key === 'local:kiloAgentMemories:account-a' ? load.promise : getItem(key);
+
+    setAccountScope('account-a');
+    try {
+      const pending = applyApprovalDecision(storage, 'memory', memoryDraft(), true);
+      setAccountScope('account-b');
+      load.resolve([]);
+
+      await expect(pending).resolves.toStrictEqual({ status: 'aborted' });
+      expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(
+        nextDraft
+      );
+      expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('keeps the next account pending draft when a workflow save crosses an account change', async () => {
+    const storage = createStorage();
+    const nextDraft = workflowDraft({ name: 'Next account draft' });
+    storage.values.set('local:kiloPendingWorkflowSave:account-b', nextDraft);
+    const load = Promise.withResolvers<unknown>();
+    const loadStarted = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = key => {
+      if (key === 'local:kiloAgentWorkflows:account-a') {
+        loadStarted.resolve();
+        return load.promise;
+      }
+      return getItem(key);
+    };
+
+    setAccountScope('account-a');
+    try {
+      const pending = applyApprovalDecision(storage, 'workflow', workflowDraft(), true);
+      await loadStarted.promise;
+      setAccountScope('account-b');
+      load.resolve([]);
+
+      await expect(pending).resolves.toStrictEqual({ status: 'aborted' });
+      expect(storage.values.get('local:kiloPendingWorkflowSave:account-b')).toStrictEqual(
+        nextDraft
+      );
+      expect(storage.values.has('local:kiloAgentWorkflows:account-b')).toBe(false);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });
 

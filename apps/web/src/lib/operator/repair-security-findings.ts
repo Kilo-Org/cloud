@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import {
@@ -116,6 +116,7 @@ export async function runRepairSecurityFindingsBatch(
     close_updated: 0,
     close_skipped_not_found: 0,
     close_skipped_not_open: 0,
+    close_skipped_concurrent_change: 0,
     rename_requested: renames.length,
     rename_eligible: 0,
     rename_updated: 0,
@@ -123,6 +124,7 @@ export async function runRepairSecurityFindingsBatch(
     rename_skipped_repo_mismatch: 0,
     rename_skipped_provider_id_mismatch: 0,
     rename_skipped_conflict: 0,
+    rename_skipped_concurrent_change: 0,
   };
 
   if (allIds.length === 0) {
@@ -144,6 +146,8 @@ export async function runRepairSecurityFindingsBatch(
 
     // Evaluate and apply renames before closes so any finding that is both renamed and closed
     // records its updated repository coordinates in the close audit snapshot.
+    const plannedRepoTargets = new Set<string>();
+    const plannedProviderTargets = new Set<string>();
     for (const item of renames) {
       const existing = byId.get(item.findingId);
       if (!existing) {
@@ -162,13 +166,23 @@ export async function runRepairSecurityFindingsBatch(
         continue;
       }
 
+      const repoTargetKey = `${item.targetRepoFullName}\0${existing.source}\0${existing.source_id}`;
+      const providerTargetKey = `${item.targetProviderRepositoryId}\0${existing.source}\0${existing.source_id}`;
+      if (plannedRepoTargets.has(repoTargetKey) || plannedProviderTargets.has(providerTargetKey)) {
+        counts.rename_skipped_conflict += 1;
+        continue;
+      }
+
       const [conflict] = await tx
         .select({ id: security_findings.id })
         .from(security_findings)
         .where(
           and(
             ownerCondition(owner),
-            eq(security_findings.repo_full_name, item.targetRepoFullName),
+            or(
+              eq(security_findings.repo_full_name, item.targetRepoFullName),
+              eq(security_findings.provider_repository_id, item.targetProviderRepositoryId)
+            ),
             eq(security_findings.source, existing.source),
             eq(security_findings.source_id, existing.source_id),
             sql`${security_findings.id} <> ${existing.id}`
@@ -180,8 +194,12 @@ export async function runRepairSecurityFindingsBatch(
         continue;
       }
 
-      counts.rename_eligible += 1;
-      if (context.mode !== 'apply') continue;
+      if (context.mode !== 'apply') {
+        plannedRepoTargets.add(repoTargetKey);
+        plannedProviderTargets.add(providerTargetKey);
+        counts.rename_eligible += 1;
+        continue;
+      }
 
       const nextHtmlUrl =
         existing.dependabot_html_url !== null
@@ -202,7 +220,10 @@ export async function runRepairSecurityFindingsBatch(
           AND NOT EXISTS (
             SELECT 1
             FROM ${security_findings} AS holder
-            WHERE holder.repo_full_name = ${item.targetRepoFullName}
+            WHERE (
+                holder.repo_full_name = ${item.targetRepoFullName}
+                OR holder.provider_repository_id = ${item.targetProviderRepositoryId}
+              )
               AND holder.source = ${security_findings.source}
               AND holder.source_id = ${security_findings.source_id}
               AND holder.owned_by_user_id IS NOT DISTINCT FROM ${security_findings.owned_by_user_id}
@@ -212,6 +233,9 @@ export async function runRepairSecurityFindingsBatch(
         RETURNING ${security_findings.id} AS id
       `);
       if (updated.rows.length === 1) {
+        plannedRepoTargets.add(repoTargetKey);
+        plannedProviderTargets.add(providerTargetKey);
+        counts.rename_eligible += 1;
         counts.rename_updated += 1;
         byId.set(existing.id, {
           ...existing,
@@ -220,7 +244,7 @@ export async function runRepairSecurityFindingsBatch(
           dependabot_html_url: nextHtmlUrl,
         });
       } else {
-        counts.rename_skipped_conflict += 1;
+        counts.rename_skipped_concurrent_change += 1;
       }
     }
 
@@ -242,8 +266,10 @@ export async function runRepairSecurityFindingsBatch(
         continue;
       }
 
-      counts.close_eligible += 1;
-      if (context.mode !== 'apply') continue;
+      if (context.mode !== 'apply') {
+        counts.close_eligible += 1;
+        continue;
+      }
 
       const occurredAt = new Date().toISOString();
       const updated = await tx
@@ -265,9 +291,10 @@ export async function runRepairSecurityFindingsBatch(
         .returning({ id: security_findings.id });
 
       if (updated.length !== 1) {
-        counts.close_skipped_not_open += 1;
+        counts.close_skipped_concurrent_change += 1;
         continue;
       }
+      counts.close_eligible += 1;
 
       await insertSecurityFindingAuditEvent(tx, {
         owner: auditOwner,

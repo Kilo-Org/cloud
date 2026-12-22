@@ -132,6 +132,7 @@ describe('runRepairSecurityFindingsBatch', () => {
         close_updated: 0,
         close_skipped_not_found: 1,
         close_skipped_not_open: 1,
+        close_skipped_concurrent_change: 0,
         rename_requested: 1,
         rename_eligible: 1,
         rename_updated: 0,
@@ -139,6 +140,7 @@ describe('runRepairSecurityFindingsBatch', () => {
         rename_skipped_repo_mismatch: 0,
         rename_skipped_provider_id_mismatch: 0,
         rename_skipped_conflict: 0,
+        rename_skipped_concurrent_change: 0,
       },
     });
 
@@ -194,6 +196,29 @@ describe('runRepairSecurityFindingsBatch', () => {
       status: 'fixed',
     });
 
+    // Another row holds the target provider_repository_id under a different repo_full_name.
+    const providerIdCollisionOld = await seedFinding({
+      owned_by_user_id: ownerUserId,
+      repo_full_name: 'acme/old-app',
+      source_id: '47',
+      status: 'fixed',
+    });
+    await seedFinding({
+      owned_by_user_id: ownerUserId,
+      repo_full_name: 'acme/renamed-elsewhere',
+      source_id: '47',
+      provider_repository_id: '1250230415',
+      status: 'fixed',
+    });
+
+    // Intra-batch collision: two legacy rows targeting the same (repo, source_id).
+    const intraBatchDuplicate = await seedFinding({
+      owned_by_user_id: ownerUserId,
+      repo_full_name: 'acme/other-old-app',
+      source_id: '44',
+      status: 'fixed',
+    });
+
     const args = RepairSecurityFindingsArgsSchema.parse({
       ownerUserId,
       closeWithdrawnFindingIds: [renameAndClose.id],
@@ -216,7 +241,33 @@ describe('runRepairSecurityFindingsBatch', () => {
           targetRepoFullName: 'acme/new-app',
           targetProviderRepositoryId: '1250230415',
         },
+        {
+          findingId: providerIdCollisionOld.id,
+          expectedRepoFullName: 'acme/old-app',
+          targetRepoFullName: 'acme/new-app',
+          targetProviderRepositoryId: '1250230415',
+        },
+        {
+          findingId: intraBatchDuplicate.id,
+          expectedRepoFullName: 'acme/other-old-app',
+          targetRepoFullName: 'acme/new-app',
+          targetProviderRepositoryId: '1250230415',
+        },
       ],
+    });
+
+    // Dry-run and apply must report identical eligible/conflict counts including intra-batch collisions.
+    const preview = await runRepairSecurityFindingsBatch({
+      mode: 'dry-run',
+      args,
+      cursor: null,
+    });
+    expect(preview.counts).toMatchObject({
+      rename_requested: 5,
+      rename_eligible: 1,
+      rename_updated: 0,
+      rename_skipped_provider_id_mismatch: 1,
+      rename_skipped_conflict: 3,
     });
 
     const applied = await runRepairSecurityFindingsBatch({
@@ -229,11 +280,11 @@ describe('runRepairSecurityFindingsBatch', () => {
       close_requested: 1,
       close_eligible: 1,
       close_updated: 1,
-      rename_requested: 3,
+      rename_requested: 5,
       rename_eligible: 1,
       rename_updated: 1,
       rename_skipped_provider_id_mismatch: 1,
-      rename_skipped_conflict: 1,
+      rename_skipped_conflict: 3,
     });
 
     const [updated] = await db

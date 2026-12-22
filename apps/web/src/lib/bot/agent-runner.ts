@@ -211,8 +211,8 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);
-  const promptReconnect = async () => {
-    if (!sourceMessage) return;
+  const promptReconnect = async (): Promise<boolean> => {
+    if (!sourceMessage) return false;
     await botPlatform.withAuthContext({
       platformIntegration: params.platformIntegration,
       fn: async () =>
@@ -227,6 +227,13 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
           state: getBotState(),
         }),
     });
+    return botPlatform.postsLinkPromptToThread === true;
+  };
+  const reconnectReply = (error: Error, postedToThread: boolean): string => {
+    if (postedToThread) return '';
+    return sourceMessage
+      ? error.message
+      : 'Mention Kilo again to get a link to reconnect your Kilo account.';
   };
   const headers: Record<string, string> = {
     'X-KiloCode-Version': BOT_VERSION,
@@ -306,11 +313,9 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   if (!authorizationResult.ok) {
     const error = authorizationResult.error;
     if (!(error instanceof BotInferenceReconnectRequired)) throw error;
-    await promptReconnect();
+    const postedToThread = await promptReconnect();
     return {
-      finalText: sourceMessage
-        ? error.message
-        : 'Mention Kilo again to get a link to reconnect your Kilo account.',
+      finalText: reconnectReply(error, postedToThread),
       startedCloudAgentSession: false,
       collectedSteps: params.initialSteps ?? [],
       responseTimeMs: Date.now() - startedAt,
@@ -339,6 +344,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const spawnGroupId = randomUUID();
   const collectedSteps: BotRequestStep[] = [];
   let startedCloudAgentSession = false;
+  let postedReconnectPromptToThread = false;
 
   updateBotRequest(params.botRequestId, { modelUsed: modelSlug });
 
@@ -419,7 +425,8 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
               ));
           } catch (error) {
             if (error instanceof BotCloudAgentReconnectRequired) {
-              await promptReconnect();
+              postedReconnectPromptToThread =
+                (await promptReconnect()) || postedReconnectPromptToThread;
               return { response: error.message };
             }
             throw error;
@@ -502,8 +509,11 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
     finalText = (await agent.generate({ prompt: promptWithAttachmentContext })).text;
   } catch (error) {
     if (!(error instanceof BotInferenceReconnectRequired)) throw error;
-    await promptReconnect();
-    finalText = error.message;
+    const postedToThread = await promptReconnect();
+    finalText = reconnectReply(error, postedToThread);
+  }
+  if (postedReconnectPromptToThread && !startedCloudAgentSession) {
+    finalText = '';
   }
 
   return {

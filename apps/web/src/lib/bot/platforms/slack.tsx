@@ -248,6 +248,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
     platform: PLATFORM.SLACK,
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
     usesGenericLinkAccountRoute: true,
+    postsLinkPromptToThread: false,
     async getIdentity({ message }) {
       const { team_id, team } = (message as Message<SlackEvent>).raw;
       const teamId = team_id ?? team;

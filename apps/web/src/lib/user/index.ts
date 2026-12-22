@@ -3510,8 +3510,9 @@ async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
     });
     await deleteBotIdentityLinkPurge(db, userId);
   } catch {
-    // The deletion transaction already committed a retryable outbox marker;
-    // the bot-identity purge drainer owns the retry.
+    // Record a durable retry even when the deletion path did not commit a
+    // marker (for example a held mutation whose plan returned null).
+    await enqueueBotIdentityLinkPurge(db, userId);
   }
 }
 

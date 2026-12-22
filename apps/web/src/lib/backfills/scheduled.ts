@@ -14,6 +14,9 @@ type ScheduledBackfill = {
   run: (deadlineAt: number) => Promise<BackfillBatchResult>;
 };
 
+/** Caps the recurring Redis keyspace scan so it cannot starve later work. */
+const BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS = 20_000;
+
 // Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
   { name: 'normalized_email', run: () => backfillNormalizedEmailBatch() },
@@ -29,6 +32,7 @@ const scheduledBackfills: ScheduledBackfill[] = [
   },
   { name: 'blocked_at', run: () => backfillBlockedAtBatch() },
   { name: 'blocked_user_pepper', run: () => backfillBlockedUserPepperBatch() },
+  { name: 'safety_identifiers', run: () => backfillSafetyIdentifiersBatch() },
   {
     name: 'bot_identity_ttl',
     run: async deadlineAt => {
@@ -36,11 +40,11 @@ const scheduledBackfills: ScheduledBackfill[] = [
         import('@/lib/bot-identity'),
         import('@/lib/bot/state'),
       ]);
-      const result = await backfillKiloUserLinkTtls(getBotState(), { deadlineMs: deadlineAt });
+      const budgetDeadline = Math.min(deadlineAt, Date.now() + BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS);
+      const result = await backfillKiloUserLinkTtls(getBotState(), { deadlineMs: budgetDeadline });
       return { processed: result.processed, remaining: result.remaining };
     },
   },
-  { name: 'safety_identifiers', run: () => backfillSafetyIdentifiersBatch() },
 ];
 
 export type ScheduledBackfillOutcome = { name: string } & (

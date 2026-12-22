@@ -19,7 +19,10 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { catalogForVersion, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
-import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
+  USER_DELETION_CATALOG_VERSION,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deleteOwnedByUserIdPage,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -240,6 +243,30 @@ describe('handleAnonymize', () => {
       expect.objectContaining({
         signal: expect.anything(),
         deadlineMs: expect.any(Number),
+      })
+    );
+  });
+
+  it('passes the handler deadline to bot-identity cleanup after loading modules', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-bot-identity-deadline-${crypto.randomUUID()}@example.com`
+    );
+    const deadlineAt = Date.now() + 60_000;
+    const context = {
+      ...handlerContext(request.id, claimToken),
+      deadlineAt,
+      remainingMs: () => 60 * 60 * 1000,
+    };
+
+    const outcome = await handleAnonymize({ request, step, context });
+
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+      mockGetBotState(),
+      user.id,
+      expect.objectContaining({
+        signal: expect.anything(),
+        deadlineMs: deadlineAt - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
       })
     );
   });

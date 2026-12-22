@@ -147,6 +147,29 @@ test('renews the TTL when resolving an existing link', async () => {
   expect(state.set).not.toHaveBeenCalled();
 });
 
+test('throttles repeated TTL renewal for the same link', async () => {
+  const throttleIdentity = { ...identity, userId: 'member-throttle-fixture' };
+  const key = botIdentityRedisKey(
+    throttleIdentity.platform,
+    throttleIdentity.teamId,
+    throttleIdentity.userId
+  );
+  const expire = jest.fn(async () => true);
+  const getClient = jest.fn(async () => ({ expire }));
+  const state = {
+    get: jest.fn(async () => targetKiloUserId),
+    set: jest.fn(async () => {}),
+    getClient,
+  };
+
+  await expect(resolveKiloUserId(state as never, throttleIdentity)).resolves.toBe(targetKiloUserId);
+  await expect(resolveKiloUserId(state as never, throttleIdentity)).resolves.toBe(targetKiloUserId);
+  expect(expire).toHaveBeenCalledTimes(1);
+  expect(expire).toHaveBeenCalledWith(`chat-sdk:cache:${key}`, 90 * 24 * 60 * 60);
+  expect(getClient).toHaveBeenCalledTimes(1);
+  expect(state.set).not.toHaveBeenCalled();
+});
+
 test('backfills TTL only for identity links missing an expiry', async () => {
   const targetRawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
   const otherRawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-b')}`;
@@ -173,6 +196,24 @@ test('backfills TTL only for identity links missing an expiry', async () => {
   expect(expire).toHaveBeenCalledWith(targetRawKey, 90 * 24 * 60 * 60);
   expect(expire).toHaveBeenCalledWith(otherRawKey, 90 * 24 * 60 * 60);
   expect(expire).not.toHaveBeenCalledWith(alreadyExpiringRawKey, expect.anything());
+  expect(state.set).toHaveBeenCalledWith('backfill:bot-identity-ttl:v1', '1', expect.any(Number));
+});
+
+test('skips the TTL keyspace scan after completion was recorded', async () => {
+  const scanIterator = jest.fn(async function* () {
+    yield `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  });
+  const state = {
+    get: jest.fn(async () => '1'),
+    set: jest.fn(async () => {}),
+    getClient: async () => ({ scanIterator }),
+  };
+
+  await expect(backfillKiloUserLinkTtls(state as never)).resolves.toEqual({
+    processed: 0,
+    remaining: false,
+  });
+  expect(scanIterator).not.toHaveBeenCalled();
 });
 
 test('does not delete a link re-pointed to another user during purge', async () => {
@@ -228,9 +269,14 @@ test('stops scanning at the caller deadline', async () => {
     }),
   };
 
-  await expect(
-    purgeKiloUserLinks(state as never, targetKiloUserId, { deadlineMs: Date.now() - 1 })
-  ).rejects.toBeInstanceOf(BotIdentityPurgeError);
+  let caught: unknown;
+  try {
+    await purgeKiloUserLinks(state as never, targetKiloUserId, { deadlineMs: Date.now() - 1 });
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(BotIdentityPurgeError);
+  expect((caught as BotIdentityPurgeError).reason).toBe('deadline');
   expect(get).not.toHaveBeenCalled();
   expect(del).not.toHaveBeenCalled();
 });
@@ -276,6 +322,7 @@ test('surfaces a fixed purge error without identity data', async () => {
   }
   expect(caught).toBeInstanceOf(BotIdentityPurgeError);
   expect((caught as BotIdentityPurgeError).code).toBe('bot_identity_purge_failed');
+  expect((caught as BotIdentityPurgeError).reason).toBe('redis');
   expect(String(caught)).not.toContain(canary);
   expect(String(caught)).not.toContain(targetKiloUserId);
 });

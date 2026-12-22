@@ -10,6 +10,10 @@ jest.mock('@/lib/auth/apple-jwks', () => ({
   verifyAppleJwtWithJwks: jest.fn(),
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: (...args: unknown[]) => mockPurgeKiloUserLinks(...args),
+}));
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
@@ -42,6 +46,8 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { z } from 'zod';
 import {
+  external_side_effect_outbox,
+  kilocode_users,
   passkey_credentials,
   user_auth_provider,
   uts_web_authority_intents,
@@ -49,6 +55,8 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
+import { botIdentityPurgeOutboxId } from '@kilocode/db/external-side-effect-outbox';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -283,6 +291,40 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
     expect(await effectsOf(mode, user.id)).toContainEqual(
       effect('revoke', { reason: 'account_deleted' })
     );
+  });
+});
+
+describe('held account deletion skipped by its plan', () => {
+  it('records a bot-identity purge marker when cleanup fails without a committed marker', async () => {
+    const user = await seedAccount('held');
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: createSoftDeletedBlockedReason() })
+      .where(eq(kilocode_users.id, user.id));
+    mockPurgeKiloUserLinks.mockRejectedValueOnce(new Error('synthetic redis failure'));
+    try {
+      await withAuthority('held', () => expect(softDeleteUser(user.id)).resolves.toBeUndefined());
+
+      const markers = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(
+          and(
+            eq(external_side_effect_outbox.operation, 'purge_bot_identity_links'),
+            eq(external_side_effect_outbox.invitation_id, botIdentityPurgeOutboxId(user.id))
+          )
+        );
+      expect(markers).toEqual([
+        expect.objectContaining({
+          status: 'pending',
+          payload: { userId: user.id },
+        }),
+      ]);
+    } finally {
+      await db
+        .delete(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, botIdentityPurgeOutboxId(user.id)));
+    }
   });
 });
 

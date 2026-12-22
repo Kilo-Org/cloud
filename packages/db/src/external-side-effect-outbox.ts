@@ -411,3 +411,57 @@ export async function reclaimStaleBotIdentityLinkPurges(
     )
     .returning();
 }
+
+/**
+ * Returns a bot identity purge claim to `pending` without consuming an
+ * attempt. Used when the Redis scan stops at the caller's deadline so the next
+ * invocation can retry instead of exhausting the attempt cap.
+ */
+export async function releaseBotIdentityLinkPurgeClaim(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.id, input.id),
+        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
+/**
+ * Re-arms terminal `failed` bot identity purge rows after a cooldown so a
+ * transient Redis outage cannot permanently abandon a deleted user's link
+ * cleanup. Malformed markers with no user id are excluded.
+ */
+export async function rearmFailedBotIdentityLinkPurges(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'failed'),
+        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
+        sql`${external_side_effect_outbox.last_error} is distinct from 'bot_identity_purge_malformed'`
+      )
+    )
+    .returning();
+}

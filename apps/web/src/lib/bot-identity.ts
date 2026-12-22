@@ -14,6 +14,32 @@ const BOT_IDENTITY_TTL_SECONDS = Math.floor(BOT_IDENTITY_TTL_MS / 1000);
 const BOT_IDENTITY_KEY_PATTERN = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
+const BOT_IDENTITY_RENEWAL_THROTTLE_MS = 24 * 60 * 60 * 1000;
+const MAX_RENEWAL_THROTTLE_ENTRIES = 10_000;
+const BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY = 'backfill:bot-identity-ttl:v1';
+const BOT_IDENTITY_TTL_BACKFILL_MARKER_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+const lastBotIdentityRenewalAt = new Map<string, number>();
+
+function claimBotIdentityRenewal(rawKey: string): boolean {
+  const now = Date.now();
+  const lastRenewal = lastBotIdentityRenewalAt.get(rawKey);
+  if (lastRenewal !== undefined && now - lastRenewal < BOT_IDENTITY_RENEWAL_THROTTLE_MS) {
+    return false;
+  }
+  if (lastBotIdentityRenewalAt.size >= MAX_RENEWAL_THROTTLE_ENTRIES) {
+    for (const [key, renewedAt] of lastBotIdentityRenewalAt) {
+      if (now - renewedAt >= BOT_IDENTITY_RENEWAL_THROTTLE_MS) {
+        lastBotIdentityRenewalAt.delete(key);
+      }
+    }
+    if (lastBotIdentityRenewalAt.size >= MAX_RENEWAL_THROTTLE_ENTRIES) {
+      lastBotIdentityRenewalAt.clear();
+    }
+  }
+  lastBotIdentityRenewalAt.set(rawKey, now);
+  return true;
+}
 
 const COMPARE_AND_DELETE_SCRIPT = `
 local deleted = 0
@@ -62,12 +88,16 @@ function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClie
   return 'getClient' in state && typeof state.getClient === 'function';
 }
 
+export type BotIdentityPurgeFailureReason = 'deadline' | 'redis';
+
 /** Fixed failure for Redis identity cleanup; carries no keys, platform IDs, or user IDs. */
 export class BotIdentityPurgeError extends Error {
   readonly code = 'bot_identity_purge_failed';
-  constructor() {
+  readonly reason: BotIdentityPurgeFailureReason;
+  constructor(reason: BotIdentityPurgeFailureReason = 'redis') {
     super('Bot identity purge failed');
     this.name = 'BotIdentityPurgeError';
+    this.reason = reason;
   }
 }
 
@@ -113,17 +143,22 @@ export async function resolveKiloUserId(
 
   // Renew an active link's idle expiry without rewriting the value: a plain
   // EXPIRE cannot resurrect a link deleted between the read and this call.
+  // Throttle renewals per key so the message hot path does not write or open a
+  // client connection on every lookup.
+  const rawKey = rawBotIdentityCacheKey(key);
+  if (!claimBotIdentityRenewal(rawKey)) return kiloUserId;
   try {
     if (hasRedisClient(state)) {
       const client = await state.getClient();
       if (client && typeof client.expire === 'function') {
-        await client.expire(rawBotIdentityCacheKey(key), BOT_IDENTITY_TTL_SECONDS);
+        await client.expire(rawKey, BOT_IDENTITY_TTL_SECONDS);
         return kiloUserId;
       }
     }
     await state.set(key, kiloUserId, BOT_IDENTITY_TTL_MS);
   } catch {
-    // Expiry renewal is best effort; the link remains usable for this request.
+    // Expiry renewal is best effort; allow a later lookup to try again.
+    lastBotIdentityRenewalAt.delete(rawKey);
   }
   return kiloUserId;
 }
@@ -165,9 +200,9 @@ export async function purgeKiloUserLinksForUsers(
     if (!client) return 0;
 
     const assertWithinBudget = (): void => {
-      if (options.signal?.aborted) throw new BotIdentityPurgeError();
+      if (options.signal?.aborted) throw new BotIdentityPurgeError('deadline');
       if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-        throw new BotIdentityPurgeError();
+        throw new BotIdentityPurgeError('deadline');
       }
     };
 
@@ -264,8 +299,9 @@ export async function purgeKiloUserLinksForUsers(
       await processBatch(pendingKeys);
     }
     return deletedKeys;
-  } catch {
-    throw new BotIdentityPurgeError();
+  } catch (error) {
+    if (error instanceof BotIdentityPurgeError) throw error;
+    throw new BotIdentityPurgeError('redis');
   }
 }
 
@@ -282,7 +318,8 @@ export async function purgeKiloUserLinks(
 
 /**
  * Backfills the idle TTL on bot identity links written before TTLs shipped.
- * Existing keys with an expiry are left untouched.
+ * Existing keys with an expiry are left untouched. Completion is recorded in
+ * Redis so later cron runs skip the full keyspace scan.
  */
 export async function backfillKiloUserLinkTtls(
   state: StateAdapter,
@@ -294,6 +331,9 @@ export async function backfillKiloUserLinkTtls(
 
   const client = await state.getClient();
   if (!client) return { processed: 0, remaining: false };
+
+  const completed = await state.get<string>(BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY);
+  if (completed) return { processed: 0, remaining: false };
 
   const withinBudget = (): boolean => {
     if (options.signal?.aborted) return false;
@@ -359,6 +399,18 @@ export async function backfillKiloUserLinkTtls(
       remaining = true;
     } else {
       await processBatch(pendingKeys);
+    }
+  }
+
+  if (!remaining) {
+    try {
+      await state.set(
+        BOT_IDENTITY_TTL_BACKFILL_MARKER_KEY,
+        '1',
+        BOT_IDENTITY_TTL_BACKFILL_MARKER_TTL_MS
+      );
+    } catch {
+      // Best effort: a later run rescans and records completion again.
     }
   }
 

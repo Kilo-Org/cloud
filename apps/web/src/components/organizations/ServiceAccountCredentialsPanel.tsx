@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -318,7 +319,7 @@ export function ServiceAccountCredentialsPanel({
         body: JSON.stringify({
           name: keyName.trim(),
           expires_in_days: days,
-          scope: 'kilo-gateway:inference',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
           bot_user_id: botUserId,
         }),
       });

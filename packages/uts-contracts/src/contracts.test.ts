@@ -78,6 +78,9 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
 } from './scopes';
@@ -136,6 +139,7 @@ import {
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
 import {
+  audienceOfScope,
   UTS_ACCESS_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsClientAccessTokenClaimsSchema,
@@ -461,6 +465,20 @@ describe('the AI gateway resource', () => {
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
     expect(utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+
+  it('keeps the canonical service scope constants aligned with their registry entries', () => {
+    expect(EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    expect(LATENCY_INGEST_TELEMETRY_WRITE_SCOPE).toBe('latency-ingest:telemetry.write');
+    expect(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE).toBe('session-sync:grants.exchange');
+    for (const scope of [
+      EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+      LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+      SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]) {
+      expect(utsScopeEntry(scope)?.audience).toBe(audienceOfScope(scope));
+    }
   });
 
   it.each([

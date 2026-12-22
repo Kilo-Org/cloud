@@ -164,6 +164,45 @@ describe('SignableClaimsSchema', () => {
     expect(accepts(claims({ dlg: '96e54677-4ce1-448f-9bdd-d6fed6443364' }))).toBe(false);
   });
 
+  it('requires the exact kilo-gateway audience and inference scope on an automation lease', () => {
+    const sid = '123e4567-e89b-12d3-a456-426614174000';
+    const lease = claims({
+      client_id: 'kilo-web',
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      exp: 1_800_000_300,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      workflow_grant: true,
+      workflow_root: '123e4567-e89b-12d3-a456-426614174001',
+      workflow_source: '123e4567-e89b-12d3-a456-426614174002',
+      automation_runtime: true,
+      sid,
+      target: `workspace_${sid}`,
+    });
+    expect(accepts(lease)).toBe(true);
+    expect(accepts({ ...lease, aud: 'kilo-api' })).toBe(false);
+    expect(accepts({ ...lease, aud: 'gateway' })).toBe(false);
+    expect(accepts({ ...lease, scope: 'kilo-gateway:profile.read' })).toBe(false);
+    expect(accepts({ ...lease, scope: 'kilo-api:profile.read' })).toBe(false);
+  });
+
+  it('refuses a lifetime over 5 minutes on a workflow lease', () => {
+    const workflowBound = claims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      exp: 1_800_000_300,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      sid: '123e4567-e89b-12d3-a456-426614174000',
+      workflow_grant: true,
+      workflow_root: '123e4567-e89b-12d3-a456-426614174001',
+      target: 'workspace_123e4567-e89b-12d3-a456-426614174000',
+    });
+    expect(accepts(workflowBound)).toBe(true);
+    expect(accepts({ ...workflowBound, exp: 1_800_000_301 })).toBe(false);
+  });
+
   it('refuses a lifetime over 1 hour and an exp not after iat', () => {
     expect(accepts(claims({ exp: 1_800_003_600 }))).toBe(true);
     expect(accepts(claims({ exp: 1_800_003_601 }))).toBe(false);

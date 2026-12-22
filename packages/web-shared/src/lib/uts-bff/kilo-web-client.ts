@@ -18,6 +18,7 @@ import {
   DeviceListSchema,
   DeviceRevokeSchema,
   SessionHandleSchema,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -512,7 +513,7 @@ export function createKiloWebClient(config: {
     // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
-      target.scope === 'session-sync:grants.exchange';
+      target.scope === SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
     const allowed = developmentOnly
       ? config.environment === 'development'
       : BROWSER_SESSION_MINT_SCOPES.has(target.scope);

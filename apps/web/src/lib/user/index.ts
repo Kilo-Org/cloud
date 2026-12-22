@@ -61,6 +61,7 @@ import {
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
@@ -1369,6 +1370,7 @@ export async function createOrUpdateUser(
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
+        evictBotInferenceTokens({ subject: settled.user.id });
         await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
@@ -3533,6 +3535,7 @@ export async function softDeleteUser(userId: string) {
       },
     });
     invalidateOpenAiChatGptConnectorCache(userId);
+    evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
@@ -3544,6 +3547,7 @@ export async function softDeleteUser(userId: string) {
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
   invalidateOpenAiChatGptConnectorCache(userId);
+  evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
 }
 

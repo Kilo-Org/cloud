@@ -29,28 +29,26 @@ export function validateEmbeddingDimensions(
 }
 
 /**
- * Build the upstream request body for the target provider from an explicit
- * allowlist of supported fields. Deprecated `user`, native Mistral fields
- * (OpenRouter and Vercel don't understand them), client/routing controls
- * (`providerOptions`, `models`, `fallbacks`), paid server features, and any
- * unknown caller properties are never forwarded upstream.
- * Catalog dimensions for fixed-width models describe local storage shape only.
+ * Forward new provider fields by default. The gateway controls routing and usage
+ * reporting, replaces `user` with `safety_identifier`, and doesn't send native
+ * Mistral options to OpenRouter or Vercel.
  */
 export function buildUpstreamBody(
   body: EmbeddingProxyRequest & { user?: string },
   requestedModel = body.model
 ): Record<string, unknown> {
-  const fixedDimensions = getKiloEmbeddingModel(requestedModel)?.dimensionMode === 'fixed';
-  const upstreamBody: Record<string, unknown> = {
-    model: body.model,
-    input: body.input,
-  };
-  if (body.encoding_format !== undefined) upstreamBody.encoding_format = body.encoding_format;
-  if (!fixedDimensions && body.dimensions !== undefined) upstreamBody.dimensions = body.dimensions;
-  if (body.safety_identifier !== undefined) {
-    upstreamBody.safety_identifier = body.safety_identifier;
+  const upstreamBody: Record<string, unknown> = { ...body };
+  delete upstreamBody.providerOptions;
+  delete upstreamBody.models;
+  delete upstreamBody.fallbacks;
+  delete upstreamBody.usage;
+  delete upstreamBody.user;
+  delete upstreamBody.output_dtype;
+  delete upstreamBody.output_dimension;
+
+  // Catalog dimensions for fixed-width models describe local storage shape only.
+  if (getKiloEmbeddingModel(requestedModel)?.dimensionMode === 'fixed') {
+    delete upstreamBody.dimensions;
   }
-  if (body.provider !== undefined) upstreamBody.provider = body.provider;
-  if (body.input_type !== undefined) upstreamBody.input_type = body.input_type;
   return upstreamBody;
 }

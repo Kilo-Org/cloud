@@ -1363,7 +1363,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
-  describe('unsupported caller fields', () => {
+  describe('embedding request extensions', () => {
     it.each([
       {
         label: 'OpenRouter',
@@ -1376,19 +1376,21 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         hasGatewayOptions: true,
       },
     ])(
-      'does not forward plugins, tools, tool_choice, or unknown fields on $label',
+      'forwards session_id, trace and new request fields on $label',
       async ({ route, hasGatewayOptions }) => {
         mockedGetEmbeddingProvider.mockResolvedValue(route);
 
         const { handleEmbeddingsRequest } = await import('./embeddings');
+        const fields = {
+          session_id: 'session-1',
+          trace: { trace_id: 'trace-1', metadata: { tags: ['search'] } },
+          future_field: { enabled: false },
+          encoding_format: 'float',
+          dimensions: 512,
+          input_type: 'search_query',
+        };
         const response = await handleEmbeddingsRequest(
-          makeRequest({
-            plugins: [{ id: 'web' }],
-            tools: [{ type: 'function' }],
-            tool_choice: 'auto',
-            unknown_field: 'value',
-            encoding_format: 'float',
-          })
+          makeRequest({ ...fields, usage: { include: false } })
         );
 
         expect(response.status).toBe(200);
@@ -1396,7 +1398,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         expect(upstreamBody).toEqual({
           model,
           input: 'hello world',
-          encoding_format: 'float',
+          ...fields,
           safety_identifier: expect.any(String),
           ...(hasGatewayOptions ? { providerOptions: { gateway: expect.any(Object) } } : {}),
         });

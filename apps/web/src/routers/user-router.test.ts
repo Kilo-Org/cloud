@@ -37,6 +37,7 @@ import {
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
+import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -3795,6 +3796,17 @@ describe('user router - account deletion', () => {
     await expect(
       caller.user.requestAccountDeletion({ challengeId, code: devCode as string })
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    expect(mockPerformGdprRemoval).not.toHaveBeenCalled();
+  });
+
+  it('rejects a sign_in_code OTP when redeeming account deletion', async () => {
+    const caller = await createCallerForUser(deletionUser.id);
+    const signIn = await createSignInCode(deletionUser.google_user_email);
+
+    await expect(
+      caller.user.requestAccountDeletion({ challengeId: signIn.challengeId, code: signIn.code })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
     expect(mockPerformGdprRemoval).not.toHaveBeenCalled();
   });

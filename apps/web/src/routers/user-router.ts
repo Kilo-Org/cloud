@@ -2468,7 +2468,9 @@ export const userRouter = createTRPCRouter({
         });
       }
 
-      const { code, challengeId } = await createSignInCode(userEmail);
+      const { code, challengeId } = await createSignInCode(userEmail, {
+        purpose: 'account_deletion',
+      });
       const sendResult = await sendSignInCodeEmail(userEmail, code);
       const includeDevCode = process.env.NODE_ENV !== 'production';
 
@@ -2486,7 +2488,7 @@ export const userRouter = createTRPCRouter({
         // treat this like any other send failure: discard the code and fail so
         // the user is not left stuck with a cooldown and no code.
         if (!includeDevCode) {
-          await deleteSignInCode(userEmail, code);
+          await deleteSignInCode(userEmail, code, 'account_deletion');
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to send confirmation code. Please try again.',
@@ -2501,7 +2503,7 @@ export const userRouter = createTRPCRouter({
 
       // Discard the code and leave the stamp untouched so a retry / resend
       // stays available.
-      await deleteSignInCode(userEmail, code);
+      await deleteSignInCode(userEmail, code, 'account_deletion');
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Failed to send confirmation code. Please try again.',
@@ -2557,7 +2559,12 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
-      const reserveResult = await reserveSignInCode(userEmail, input.code, input.challengeId);
+      const reserveResult = await reserveSignInCode(
+        userEmail,
+        input.code,
+        input.challengeId,
+        'account_deletion'
+      );
       if (reserveResult === 'invalid') {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid confirmation code' });
       }
@@ -2587,7 +2594,7 @@ export const userRouter = createTRPCRouter({
           },
         });
       } catch (error) {
-        await releaseSignInCode(userEmail, input.code, input.challengeId);
+        await releaseSignInCode(userEmail, input.code, input.challengeId, 'account_deletion');
         // A precondition race inside performGdprRemoval (re-asserted there) maps
         // to the same PRECONDITION_FAILED surface.
         if (error instanceof SoftDeletePreconditionError) {
@@ -2596,7 +2603,7 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
-      await consumeSignInCode(userEmail, input.code, input.challengeId);
+      await consumeSignInCode(userEmail, input.code, input.challengeId, 'account_deletion');
 
       return { status: 'deleted' as const };
     }),

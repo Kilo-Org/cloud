@@ -6796,6 +6796,9 @@ export const magic_link_tokens = pgTable(
         | 'data_export_download'
         | 'sign_in_method_change'
         | 'passkey_enrollment'
+        | 'account_deletion'
+        | 'account_link'
+        | 'passkey_management'
       >(),
     challenge_id: uuid(),
   },
@@ -6812,7 +6815,7 @@ export const magic_link_tokens = pgTable(
     // without this constraint the union above is a compile-time fiction.
     check(
       'check_magic_link_tokens_purpose',
-      sql`${table.purpose} IN ('magic_link', 'sign_in_code', 'data_export_download', 'sign_in_method_change', 'passkey_enrollment')`
+      sql`${table.purpose} IN ('magic_link', 'sign_in_code', 'data_export_download', 'sign_in_method_change', 'passkey_enrollment', 'account_deletion', 'account_link', 'passkey_management')`
     ),
   ]
 );

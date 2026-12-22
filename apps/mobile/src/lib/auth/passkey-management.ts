@@ -10,6 +10,8 @@ import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
 /** The route that exchanges fresh primary proof for a management authorization. */
 const AUTHORIZE_ROUTE = '/api/auth/passkey/management/authorize';
+/** The authenticated route that emails a purpose-bound passkey-management code. */
+const EMAIL_CODE_ROUTE = '/api/auth/passkey/management/email-code';
 /** Leg 1: bind a pending SSO approval request to this native session. */
 const SSO_START_ROUTE = '/api/auth/passkey/management/sso/start';
 /** Leg 2: collect the grant once the browser leg has approved. */
@@ -173,27 +175,28 @@ async function mintAuthorization(
 }
 
 /**
- * Send a sign-in code to the account's own address, for the email proof. The
- * code is the person's primary credential at the address the account already
- * owns; the reuse of the sign-in route keeps one delivery path, one expiry and
- * one attempt budget for both signing in and managing passkeys.
+ * Send a purpose-bound passkey-management code to the account's own address.
+ * Calling the authenticated management route prevents unauthenticated callers
+ * from requesting or overwriting passkey-management codes and binds the issued
+ * OTP to `passkey_management` so it cannot be redeemed for sign-in or other flows.
  */
-export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
+export async function requestManagementCode(_email: string): Promise<ManagementCodeRequestResult> {
   const admissionBody = await resolveAdmission().catch(() => null);
   if (!admissionBody) {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'retryable', reported: true };
   }
   if (!admissionBody.admission) {
-    // The OTP route still accepts a proofless legacy request during the
-    // admission rollout, so an incapable device must stop here with the
-    // terminal admission refusal instead of silently sending one.
     return { status: 'error', failure: 'admission-required' };
   }
-  const result = await postAuth('/api/auth/native/otp', {
-    email,
-    admission: admissionBody.admission,
-  });
+  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const result = await postAuth(
+    EMAIL_CODE_ROUTE,
+    {
+      admission: admissionBody.admission,
+    },
+    headers
+  );
   if (!result.ok) {
     if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
       return { status: 'error', failure: 'too-many-attempts' };
@@ -206,7 +209,11 @@ export async function requestManagementCode(email: string): Promise<ManagementCo
     return {
       status: 'error',
       failure:
-        failure === 'sso-required' || failure === 'failed' || failure === 'admission-required'
+        failure === 'sso-required' ||
+        failure === 'failed' ||
+        failure === 'admission-required' ||
+        failure === 'session-ended' ||
+        failure === 'device-unsupported'
           ? failure
           : 'retryable',
     };

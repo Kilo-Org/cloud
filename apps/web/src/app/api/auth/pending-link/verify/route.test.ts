@@ -143,7 +143,12 @@ describe('POST /api/auth/pending-link/verify', () => {
     const response = await POST(verifyRequest());
 
     expect(response.status).toBe(200);
-    expect(mockReserve).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
+    expect(mockReserve).toHaveBeenCalledWith(
+      'user@example.com',
+      '123456',
+      'challenge-1',
+      'account_link'
+    );
     expect(await response.json()).toMatchObject({ token: 'magic-1' });
   });
 
@@ -171,7 +176,12 @@ describe('POST /api/auth/pending-link/verify', () => {
 
     await expect(POST(verifyRequest())).rejects.toThrow('settlement db down');
 
-    expect(mockRelease).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
+    expect(mockRelease).toHaveBeenCalledWith(
+      'user@example.com',
+      '123456',
+      'challenge-1',
+      'account_link'
+    );
     expect(mockConsume).not.toHaveBeenCalled();
     expect(mockComplete).not.toHaveBeenCalled();
   });

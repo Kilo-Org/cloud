@@ -5,6 +5,7 @@ import {
   consumeSignInCode,
   commitSignInCode,
   deleteSignInCode,
+  findEmailCodeChallengePurpose,
   getMagicLinkUrl,
   releaseSignInCode,
   reserveSignInCode,
@@ -1128,6 +1129,74 @@ describe('Magic Link Tokens', () => {
 
       expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('invalid');
       expect(await verifyAndConsumeMagicLinkToken(magicLink.plaintext_token)).not.toBeNull();
+    });
+  });
+
+  describe('purpose isolation', () => {
+    it('rejects cross-purpose redemption and keeps live codes isolated per purpose', async () => {
+      const signIn = await createSignInCode(testEmail, { purpose: 'sign_in_code' });
+      const deletion = await createSignInCode(testEmail, { purpose: 'account_deletion' });
+      const link = await createSignInCode(testEmail, { purpose: 'account_link' });
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      // Cross-purpose attempts must all fail.
+      expect(
+        await reserveSignInCode(testEmail, deletion.code, deletion.challengeId, 'sign_in_code')
+      ).toBe('invalid');
+      expect(await reserveSignInCode(testEmail, link.code, link.challengeId, 'sign_in_code')).toBe(
+        'invalid'
+      );
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'sign_in_code')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'account_deletion')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'account_link')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'passkey_management')
+      ).toBe('invalid');
+
+      // Each code remains usable strictly under its own purpose.
+      expect(
+        await findEmailCodeChallengePurpose(testEmail, passkey.challengeId, [
+          'passkey_management',
+          'sign_in_code',
+        ])
+      ).toBe('passkey_management');
+      expect(
+        await findEmailCodeChallengePurpose(testEmail, deletion.challengeId, [
+          'passkey_management',
+          'sign_in_code',
+        ])
+      ).toBeNull();
+
+      expect(
+        await reserveSignInCode(testEmail, deletion.code, deletion.challengeId, 'account_deletion')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, deletion.code, deletion.challengeId, 'account_deletion')
+      ).toBe(true);
+      expect(await reserveSignInCode(testEmail, link.code, link.challengeId, 'account_link')).toBe(
+        'ok'
+      );
+      expect(await commitSignInCode(testEmail, link.code, link.challengeId, 'account_link')).toBe(
+        true
+      );
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe(true);
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
+      ).toBe(true);
     });
   });
 });

@@ -866,4 +866,56 @@ describe('POST /api/auth/passkey/management/authorize', () => {
 
     await expect(grantCount(user.id)).resolves.toBe(0);
   });
+
+  it('authorizes a passkey_management email code and rejects account_deletion/account_link codes', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
+
+    const deletion = await createSignInCode(user.google_user_email, {
+      purpose: 'account_deletion',
+    });
+    const link = await createSignInCode(user.google_user_email, { purpose: 'account_link' });
+    const mgmt = await createSignInCode(user.google_user_email, { purpose: 'passkey_management' });
+
+    const refusedDeletion = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'enroll',
+        email: user.google_user_email,
+        code: deletion.code,
+        challengeId: deletion.challengeId,
+        admission,
+      })
+    );
+    expect(refusedDeletion.status).toBe(401);
+    await expect(refusedDeletion.json()).resolves.toEqual({ error: 'INVALID_CODE' });
+
+    const refusedLink = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'enroll',
+        email: user.google_user_email,
+        code: link.code,
+        challengeId: link.challengeId,
+        admission,
+      })
+    );
+    expect(refusedLink.status).toBe(401);
+    await expect(refusedLink.json()).resolves.toEqual({ error: 'INVALID_CODE' });
+
+    const accepted = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'enroll',
+        email: user.google_user_email,
+        code: mgmt.code,
+        challengeId: mgmt.challengeId,
+        admission,
+      })
+    );
+    expect(accepted.status).toBe(200);
+    await expect(grantCount(user.id)).resolves.toBe(1);
+  });
 });

@@ -111,10 +111,13 @@ describe('management proof refusals', () => {
       challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
     });
 
-    expect(postAuthMock).toHaveBeenCalledWith('/api/auth/native/otp', {
-      email: 'person@example.com',
-      admission: ADMISSION,
-    });
+    expect(postAuthMock).toHaveBeenCalledWith(
+      '/api/auth/passkey/management/email-code',
+      {
+        admission: ADMISSION,
+      },
+      {}
+    );
   });
 
   it('sends no proofless OTP request when the device cannot attest', async () => {

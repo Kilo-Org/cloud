@@ -101,7 +101,12 @@ async function verifyPendingLinkCode(
     return NextResponse.json({ error: 'CODE_NOT_REQUESTED' }, { status: 409 });
   }
   const challengeId = row.email_code_challenge_id;
-  const reserve = await reserveSignInCode(user.google_user_email, parsed.data.code, challengeId);
+  const reserve = await reserveSignInCode(
+    user.google_user_email,
+    parsed.data.code,
+    challengeId,
+    'account_link'
+  );
   if (reserve === 'invalid') {
     return NextResponse.json(
       { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
@@ -121,15 +126,31 @@ async function verifyPendingLinkCode(
   // exactly as the sibling complete route spends its proof first.
   let settled: boolean;
   try {
-    const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    const committed = await commitSignInCode(
+      user.google_user_email,
+      parsed.data.code,
+      challengeId,
+      'account_link'
+    );
     settled =
-      committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+      committed ||
+      (await consumeSignInCode(
+        user.google_user_email,
+        parsed.data.code,
+        challengeId,
+        'account_link'
+      ));
   } catch (error) {
-    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId).catch(() => {});
+    await releaseSignInCode(
+      user.google_user_email,
+      parsed.data.code,
+      challengeId,
+      'account_link'
+    ).catch(() => {});
     throw error;
   }
   if (!settled) {
-    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId, 'account_link');
     return NextResponse.json(
       { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
       { status: 401 }

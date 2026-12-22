@@ -41,6 +41,8 @@ const config: UtsConfig = {
   jurisdiction: 'eu',
   relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
   staffAccountIds: new Set([ACCOUNT]),
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
 };
 
 describe('staff admission step-up purpose wiring', () => {

@@ -145,3 +145,14 @@
  * is visibly stale rather than quietly wrong.
  */
 export const EXPORT_FILE_SCHEMA_VERSION = 11;
+
+/**
+ * Canonical export queue/download message contract, re-exported through this existing
+ * package entrypoint so the Worker, web app, and database share one definition without
+ * a separate package export.
+ */
+export {
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+  type ExportMessageOperation,
+} from './user-data-export-contract';

@@ -161,7 +161,10 @@ describe('POST /api/auth/passkey/management/email-code', () => {
   });
 
   it('returns 403 ADMISSION_REQUIRED when device admission is refused', async () => {
-    mockVerifyAdmissionAsync.mockResolvedValue({ ok: false, reason: 'invalid_proof' } as never);
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+    } as never);
 
     const response = await POST(createRequest({ admission }));
     expect(response.status).toBe(403);

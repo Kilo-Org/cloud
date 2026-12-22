@@ -38,6 +38,7 @@ export {
   CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
   attachmentExtensionSchema,
   attachmentFilenameSchema,
+  attachmentMessageUuidSchema,
   AttachmentsSchema,
   isDeniedAttachmentExtension,
   isActiveAttachmentContentType,
@@ -49,7 +50,12 @@ export {
   type CloudAgentAttachmentDeniedExtension,
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 
-export type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
+export {
+  CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE,
+  cloudAgentAttachmentKey,
+  type CloudAgentAttachmentService,
+  type CloudAgentAttachments,
+} from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Maximum prompt length (in characters) accepted by the cloud agent. Defined

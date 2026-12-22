@@ -13,9 +13,35 @@ import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
   CLOUD_AGENT_MIN_BALANCE_DOLLARS,
   CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   meetsCloudAgentMinimumBalance,
 } from './cloud-agent';
+
+describe('cloudAgentAttachmentKey', () => {
+  it('interpolates the default cloud-agent service segment without altering inputs', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'oauth/user-1',
+        messageUuid: 'message-1',
+        filename: 'notes.txt',
+      })
+    ).toBe('oauth/user-1/cloud-agent/message-1/notes.txt');
+  });
+
+  it('keeps an explicit service segment for app-builder sessions', () => {
+    expect(
+      cloudAgentAttachmentKey({
+        userId: 'user-1',
+        messageUuid: '123e4567-e89b-12d3-a456-426614174000',
+        filename: '123e4567-e89b-12d3-a456-426614174001.png',
+        service: 'app-builder',
+      })
+    ).toBe(
+      'user-1/app-builder/123e4567-e89b-12d3-a456-426614174000/123e4567-e89b-12d3-a456-426614174001.png'
+    );
+  });
+});
 
 describe('cloudAgentFileLabel', () => {
   it('strips a personal session workspace root', () => {

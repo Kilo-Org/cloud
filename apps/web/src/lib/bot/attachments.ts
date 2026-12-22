@@ -5,6 +5,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
+  cloudAgentAttachmentKey,
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
   type CloudAgentImageAllowedType,
@@ -358,7 +359,6 @@ export async function extractAndUploadAttachments(
   if (uploadableAttachments.length === 0) return undefined;
 
   const messageUuid = randomUUID();
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
   const slots: AttachmentUploadSlot[] = uploadableAttachments.map(({ attachment, mimeType }) => {
     const attachmentId = randomUUID();
     const extension = CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[mimeType];
@@ -368,8 +368,12 @@ export async function extractAndUploadAttachments(
       mimeType,
       attachmentId,
       label: attachment.name ?? filename,
-      objectKey: `${keyPrefix}/${filename}`,
-      freshObjectKey: `${keyPrefix}/${randomUUID()}.${extension}`,
+      objectKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
+      freshObjectKey: cloudAgentAttachmentKey({
+        userId,
+        messageUuid,
+        filename: `${randomUUID()}.${extension}`,
+      }),
       declaredSize:
         typeof attachment.size === 'number' && Number.isFinite(attachment.size)
           ? attachment.size

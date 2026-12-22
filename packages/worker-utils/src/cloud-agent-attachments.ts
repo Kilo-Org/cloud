@@ -62,6 +62,12 @@ export const CLOUD_AGENT_ATTACHMENT_MAX_COUNT = 5;
 export const CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
 
 /**
+ * Canonical message-UUID schema shared by upload validation and worker
+ * download validation.
+ */
+export const attachmentMessageUuidSchema = z.uuid();
+
+/**
  * Server-stored filename regex: a UUID with a 1-16 character lowercase
  * alphanumeric extension. The deny-list is enforced separately.
  */
@@ -105,7 +111,7 @@ export const attachmentFilenameSchema = z
   });
 
 export const AttachmentsSchema = z.object({
-  path: z.uuid(),
+  path: attachmentMessageUuidSchema,
   files: z.array(attachmentFilenameSchema).min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
 });
 

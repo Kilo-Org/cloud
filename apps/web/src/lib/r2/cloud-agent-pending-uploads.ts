@@ -10,6 +10,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
   CLOUD_AGENT_PENDING_UPLOAD_PURGE_BATCH,
   CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT,
+  cloudAgentAttachmentKey,
 } from '@/lib/cloud-agent/constants';
 import {
   pendingUploadAccountQuotaRefusal,
@@ -510,7 +511,13 @@ export function attachmentObjectKeys(
   kiloUserId: string,
   attachments: DispatchAttachments
 ): string[] {
-  return attachments.files.map(file => `${kiloUserId}/cloud-agent/${attachments.path}/${file}`);
+  return attachments.files.map(file =>
+    cloudAgentAttachmentKey({
+      userId: kiloUserId,
+      messageUuid: attachments.path,
+      filename: file,
+    })
+  );
 }
 
 /**

@@ -15,6 +15,31 @@ export type CloudAgentAttachments = {
   files: string[];
 };
 
+/** The storage service segment used unless a session opts into another one. */
+export const CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE = 'cloud-agent';
+
+export type CloudAgentAttachmentService = 'cloud-agent' | 'app-builder';
+
+/**
+ * Canonical R2 object key for a Cloud Agent attachment.
+ *
+ * The helper only interpolates its inputs: user IDs, message paths, and
+ * filenames are stored exactly as passed, matching the existing key layout.
+ */
+export function cloudAgentAttachmentKey({
+  userId,
+  messageUuid,
+  filename,
+  service = CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE,
+}: {
+  userId: string;
+  messageUuid: string;
+  filename: string;
+  service?: CloudAgentAttachmentService;
+}): string {
+  return `${userId}/${service}/${messageUuid}/${filename}`;
+}
+
 /**
  * Cloud Agent workspaces put the repo inside an absolute, account-scoped
  * directory: `/workspace/<userId>/sessions/<sessionId>` for a session

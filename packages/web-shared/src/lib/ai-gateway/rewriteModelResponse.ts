@@ -13,6 +13,10 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  MAX_JSON_RESPONSE_BYTES,
+  UpstreamResponseTooLargeError,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -217,6 +221,37 @@ async function createRequestLogCapture(
   };
 }
 
+async function readBoundedUnrewrittenText(response: Response): Promise<string> {
+  const body = response.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
+        const error = new UpstreamResponseTooLargeError(
+          `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`
+        );
+        void reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader may already be released by cancellation.
+    }
+  }
+}
+
 /** For paths where the upstream response is not passed through rewriteModelResponse. */
 export async function logUnrewrittenResponse({
   response,
@@ -226,10 +261,16 @@ export async function logUnrewrittenResponse({
 }: LogUnrewrittenResponseParams): Promise<void> {
   const capture = await createRequestLogCapture(response, model, logging, error);
   if (!capture) {
+    // The replacement response is returned to the client; release the upstream body.
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Cancellation only releases resources; a failure must not break the answer.
+    }
     return;
   }
   try {
-    capture.setBody(await response.text());
+    capture.setBody(await readBoundedUnrewrittenText(response));
   } catch (error) {
     capture.setReadError(error);
   }

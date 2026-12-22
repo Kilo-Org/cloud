@@ -6,6 +6,7 @@ import {
   UTS_EMAIL_START_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_CHOICE_PARAM,
+  canonicalizeDomainToAscii,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
@@ -346,9 +347,11 @@ export async function handleEmailRequest(
       // lookup window first: its own window, so the start it may lead to still has its own slot.
       const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_domain_lookup');
       if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
+      const rawDomain = email.slice(email.lastIndexOf('@') + 1);
+      const domain = canonicalizeDomainToAscii(rawDomain) ?? rawDomain.toLowerCase();
       let dispatch;
       try {
-        dispatch = await methods.ssoDispatchOf(email.split('@')[1]);
+        dispatch = await methods.ssoDispatchOf(domain);
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }

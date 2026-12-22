@@ -16,6 +16,7 @@ describe('normalizeEmail', () => {
     ['user@mu\u0308nchen.de', 'user@xn--mnchen-3ya.de'],
     ['user@xn--mnchen-3ya.de', 'user@xn--mnchen-3ya.de'],
     ['user@example.рф', 'user@example.xn--p1ai'],
+    ['user@example.ΣΣ', 'user@example.xn--3xab'],
     ['user@example.com/path', 'user@example.com/path'],
     ['user@１２７.１', 'user@１２７.１'],
     ['not-an-email', 'not-an-email'],

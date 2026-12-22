@@ -182,6 +182,25 @@ describe('lookupRequiredSso', () => {
 });
 
 describe('lookupWorkosConnection', () => {
+  test('canonicalizes unicode verified domains to their A-label', async () => {
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: 'org_workos',
+      externalId: 'app-org',
+      domains: [{ domain: 'MÜNCHEN.de', state: OrganizationDomainState.Verified }],
+    });
+    mockGetConnection.mockResolvedValue({
+      id: 'conn_target',
+      state: 'active',
+      organizationId: 'org_workos',
+    });
+
+    await expect(lookupWorkosConnection('app-org', 'conn_target')).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: ['conn_target'],
+      verifiedDomains: ['xn--mnchen-3ya.de'],
+    });
+  });
+
   test('verifies a single active connection directly without paging listConnections', async () => {
     mockGetConnection.mockResolvedValue({
       id: 'conn_target',

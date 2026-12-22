@@ -223,7 +223,7 @@ async function resolveDomain(
         : {
             kind: 'required',
             sourceOrganizationId: authorityForDomain.sourceOrganizationId,
-            policyDomains: [domain],
+            policyDomains: [authorityForDomain.domain],
             orgName: authorityForDomain.orgName,
             organizationAuthorityVersion: authorityForDomain.organizationAuthorityVersion,
           };

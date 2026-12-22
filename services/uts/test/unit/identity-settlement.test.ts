@@ -5,8 +5,10 @@ import { createUtsDb } from '../../src/db/client';
 import {
   openBrowserSession,
   signInWithMethod,
+  ssoDomain,
   ssoRequiredForSignIn,
 } from '../../src/signin/identity-settlement';
+import { mailboxDomain } from '../../src/subjects/credential-authority';
 
 const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const METHOD = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -128,6 +130,20 @@ function cteBody(text: string, name: string): string {
   }
   throw new Error(`unterminated CTE ${name}`);
 }
+
+describe('canonical sign-in domains', () => {
+  it('canonicalizes unicode mailbox domains', () => {
+    expect(mailboxDomain('member@münchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(mailboxDomain('member@example.ΣΣ')).toBe('example.xn--3xab');
+  });
+
+  it('canonicalizes unicode SSO domains', () => {
+    expect(ssoDomain('member@münchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(ssoDomain('member@example.ΣΣ')).toBe('example.xn--3xab');
+    expect(ssoDomain(null)).toBe('');
+    expect(ssoDomain('no-domain')).toBe('');
+  });
+});
 
 const sessionInput: {
   environment: 'development' | 'production';

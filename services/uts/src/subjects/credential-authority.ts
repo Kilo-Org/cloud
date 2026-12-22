@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalizeDomainToAscii } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { advisoryLockSql } from '../db/advisory-locks';
@@ -15,7 +16,10 @@ import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
 import { blockInFeed, revokeEverything } from './revoke-store';
 
-export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
+export const mailboxDomain = (email: string) => {
+  const domain = email.slice(email.indexOf('@') + 1);
+  return canonicalizeDomainToAscii(domain) ?? domain.toLowerCase();
+};
 
 /** A live authority read that failed: the removal may retry rather than decide on a guess. */
 export function remainingAuthorityUnavailable() {

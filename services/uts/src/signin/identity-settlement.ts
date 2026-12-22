@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { canonicalizeDomainToAscii, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
@@ -66,7 +66,9 @@ export const col = ({ name }: { name: string }) => sql.identifier(name);
 export function ssoDomain(email: string | null) {
   if (email === null) return '';
   const at = email.lastIndexOf('@');
-  return at === -1 ? '' : email.slice(at + 1).toLowerCase();
+  if (at === -1) return '';
+  const domain = email.slice(at + 1);
+  return canonicalizeDomainToAscii(domain) ?? domain.toLowerCase();
 }
 
 /** A live authority read that failed: the caller may retry the whole request. */

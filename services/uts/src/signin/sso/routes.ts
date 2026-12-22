@@ -2,6 +2,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_SSO_CALLBACK_PATH,
   UTS_SSO_START_PATH,
+  canonicalizeDomainToAscii,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
 import {
@@ -45,6 +46,10 @@ export async function startSso(
   failureReturnTo: string | null = null
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
+  const at = email.lastIndexOf('@');
+  const rawDomain = at === -1 ? null : email.slice(at + 1);
+  const ssoDomain =
+    rawDomain === null ? null : (canonicalizeDomainToAscii(rawDomain) ?? rawDomain.toLowerCase());
   return await beginFlow(
     request,
     methods,
@@ -54,7 +59,7 @@ export async function startSso(
       returnTo: deviceRenewal === null ? returnTo : deviceRenewalReturnTo(returnTo, deviceRenewal),
       intent: form.get('intent'),
       gatePass: form.get('gate_pass'),
-      ssoDomain: email.split('@')[1],
+      ssoDomain,
       answer: 'page',
       deviceRecoveryApprovalSession,
       clearDeviceCode: deviceRenewal !== null,

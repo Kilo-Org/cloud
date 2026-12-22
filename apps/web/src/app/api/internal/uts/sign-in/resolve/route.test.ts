@@ -1289,6 +1289,46 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
   expect(await (await call(input)).json()).toEqual(response);
 });
 
+it('provisions a first-time WorkOS user when the sign-in carries a unicode domain', async () => {
+  const appOrganizationId = randomUUID();
+  organizationIds.push(appOrganizationId);
+  await db
+    .insert(organizations)
+    .values({ id: appOrganizationId, name: 'IDN SSO Fixture', require_seats: false });
+  await db
+    .insert(organization_sso_domains)
+    .values({ organization_id: appOrganizationId, domain: 'xn--mnchen-3ya.de' });
+  const input = {
+    provider: 'workos' as const,
+    subject: randomUUID(),
+    connection: 'conn_test',
+    organization: 'org_test',
+    clientIp: '203.0.113.92',
+    domain: 'münchen.de',
+    email: 'member@xn--mnchen-3ya.de',
+    appOrganizationId,
+    clientId: 'client_test',
+  };
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
+    id: input.organization,
+    connectionIds: [input.connection],
+    verifiedDomains: [input.domain],
+  });
+
+  const response = await (await call(input)).json();
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(await workosProofOf(response.accountId)).toMatchObject({
+    provider: 'workos',
+    subject: input.subject,
+  });
+  const [provisioned] = await db
+    .select({ hosted_domain: kilocode_users.hosted_domain })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, response.accountId));
+  expect(provisioned?.hosted_domain).toBe('xn--mnchen-3ya.de');
+});
+
 it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {
   const input = await seedWorkosSignup();
   jest.mocked(lookupWorkosConnection).mockResolvedValue({

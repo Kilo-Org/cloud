@@ -43,6 +43,7 @@ import {
   UtsMailboxRecoveryClaimsSchema,
   UtsMailboxRecoveryHeaderSchema,
   UtsOAuthProviderSchema,
+  canonicalizeDomainToAscii,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
@@ -520,8 +521,9 @@ type ExistingAccount = {
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
-  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const policy = await resolveSsoAuthorityForDomain(input.domain);
+  const domain = canonicalizeDomainToAscii(input.domain) ?? input.domain.toLowerCase();
+  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== domain) return null;
+  const policy = await resolveSsoAuthorityForDomain(domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
@@ -529,7 +531,9 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
     !workos ||
     workos.id !== input.organization ||
     !workos.connectionIds.includes(input.connection) ||
-    !workos.verifiedDomains.includes(input.domain)
+    !workos.verifiedDomains.some(
+      verified => (canonicalizeDomainToAscii(verified) ?? verified.toLowerCase()) === domain
+    )
   )
     return null;
   return utsAuthMethodProofSchema.parse({
@@ -1300,6 +1304,10 @@ export async function POST(request: Request): Promise<Response> {
   const providerObservedAt = observedAtOf(rawObservedAt);
   const rawRecovery = request.headers.get(UTS_MAILBOX_RECOVERY_HEADER);
   let input = parsed.data;
+  if (input.provider === 'workos') {
+    const domain = canonicalizeDomainToAscii(input.domain) ?? input.domain.toLowerCase();
+    if (domain !== input.domain) input = { ...input, domain };
+  }
   let recovery: RecoveryOwner | undefined;
   if (rawRecovery !== null) {
     const provider = UtsOAuthProviderSchema.safeParse(input.provider);

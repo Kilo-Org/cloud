@@ -17,7 +17,10 @@ import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import {
+  OrganizationSSODomainSchema,
+  normalizeSsoDomain,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
   type OrganizationSsoStatusView,
@@ -508,9 +511,12 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
+        const normalizedClaimedDomains = claimedDomains.map(
+          claimed => normalizeSsoDomain(claimed) ?? claimed.toLowerCase()
+        );
         if (
-          claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
+          normalizedClaimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
+          !normalizedClaimedDomains.includes(domain)
         ) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -522,8 +528,10 @@ export const organizationSsoRouter = createTRPCRouter({
         // organization's sign-in is one WorkOS must have verified.
         if (
           provider &&
-          ![...new Set([...claimedDomains, domain])].every(claimed =>
-            provider.verifiedDomains.includes(claimed)
+          ![...new Set([...normalizedClaimedDomains, domain])].every(claimed =>
+            provider.verifiedDomains.some(
+              verified => (normalizeSsoDomain(verified) ?? verified.toLowerCase()) === claimed
+            )
           )
         ) {
           throw new TRPCError({
@@ -548,6 +556,9 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
+
+        // A legacy U-label row canonicalizes to the same domain; adding it again is a no-op.
+        if (normalizedClaimedDomains.includes(domain)) return;
 
         // The authority read answered `unmatched` when the only row belongs to a
         // soft-deleted organization, so the insert's unique conflict is the

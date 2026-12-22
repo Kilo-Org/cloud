@@ -258,6 +258,11 @@ describe('isDomainOnBlacklist', () => {
     expect(isDomainOnBlacklist('MAILINATOR.COM', ['mailinator.com'])).toBe(true);
   });
 
+  it('matches canonicalized IDN domains and entries', () => {
+    expect(isDomainOnBlacklist('sub.münchen.de', ['xn--mnchen-3ya.de'])).toBe(true);
+    expect(isDomainOnBlacklist('example.ΣΣ', ['example.σς'])).toBe(true);
+  });
+
   it('does not match unrelated domains', () => {
     expect(isDomainOnBlacklist('legit.com', ['mailinator.com'])).toBe(false);
   });
@@ -1084,6 +1089,27 @@ describe('admin.blacklistDomains.set', () => {
     });
 
     await expect(isEmailBlacklisted('user@mailinator.com')).resolves.toBe(true);
+  });
+
+  it('does not re-add a legacy unicode domain that canonicalizes to the same A-label', async () => {
+    await insertBlacklistedDomains(['münchen.de']);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+    const result = await caller.admin.blacklistDomains.set({
+      domains: ['xn--mnchen-3ya.de'],
+      expected_version: version,
+    });
+
+    expect(result.domains).toEqual(['xn--mnchen-3ya.de']);
+    expect(await tableDomains()).toEqual(['xn--mnchen-3ya.de']);
+    expect(result.backfill).toEqual({
+      blocked: 0,
+      remaining: false,
+      failed: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(mockedBackfill).not.toHaveBeenCalled();
   });
 
   it('replaces the full normalized list but only backfills newly added domains', async () => {

@@ -427,10 +427,9 @@ const MAX_DOMAIN_LENGTH = 253;
  * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
  */
 export function emailDomainSuffixes(email: string): string[] {
-  const normalizedEmail = email.toLowerCase();
-  const at = normalizedEmail.lastIndexOf('@');
-  const rawHost = normalizedEmail.slice(at + 1);
-  const host = canonicalizeDomainToAscii(rawHost) ?? rawHost;
+  const at = email.lastIndexOf('@');
+  const rawHost = at === -1 ? email : email.slice(at + 1);
+  const host = canonicalizeDomainToAscii(rawHost) ?? rawHost.toLowerCase();
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
   if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
@@ -454,7 +453,25 @@ export async function findBlacklistedDomains(
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
     .where(inArray(blacklisted_domains.domain, [...domains]));
-  return new Set(rows.map(row => row.domain));
+  const found = new Set(rows.map(row => row.domain));
+  const missingIdn = domains.filter(
+    domain => !found.has(domain) && domain.split('.').some(label => label.startsWith('xn--'))
+  );
+  if (missingIdn.length === 0) return found;
+
+  // Rows written before domains were stored as ASCII A-labels keep matching by canonical form.
+  const missing = new Set(missingIdn);
+  const legacyRows = await db
+    .select({ domain: blacklisted_domains.domain })
+    .from(blacklisted_domains)
+    .where(
+      sql`octet_length(${blacklisted_domains.domain}) <> length(${blacklisted_domains.domain})`
+    );
+  for (const row of legacyRows) {
+    const canonical = canonicalizeDomainToAscii(row.domain) ?? row.domain.toLowerCase();
+    if (missing.has(canonical)) found.add(canonical);
+  }
+  return found;
 }
 
 // Access checks may lag an admin change by this long, as they did when every process cached

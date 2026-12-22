@@ -1,5 +1,6 @@
 import {
   SubjectSchema,
+  canonicalizeDomainToAscii,
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
@@ -1501,7 +1502,14 @@ export async function finishFlow(
         let result;
         if (provider === 'workos') {
           const workos = methods.settings.sso;
-          const domain = proved.email?.split('@')[1];
+          const rawDomain =
+            proved.email === null
+              ? undefined
+              : proved.email.slice(proved.email.lastIndexOf('@') + 1);
+          const domain =
+            rawDomain === undefined
+              ? undefined
+              : (canonicalizeDomainToAscii(rawDomain) ?? rawDomain.toLowerCase());
           if (
             workos.status !== 'on' ||
             !domain ||

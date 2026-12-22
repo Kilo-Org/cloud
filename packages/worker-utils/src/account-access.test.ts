@@ -162,6 +162,7 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@mu\u0308nchen.de', ['xn--mnchen-3ya.de'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@example.рф', ['xn--p1ai'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@spam。shop', ['spam.shop'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.ΣΣ', ['example.ΣΣ'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@example.com/path', ['example.com'])).toBe(false);
   });
 });
@@ -242,6 +243,7 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('user@mu\u0308nchen.de')).toEqual(['xn--mnchen-3ya.de', 'de']);
     expect(emailDomainSuffixes('user@spam。shop')).toEqual(['spam.shop', 'shop']);
     expect(emailDomainSuffixes('user@example.рф')).toEqual(['example.xn--p1ai', 'xn--p1ai']);
+    expect(emailDomainSuffixes('user@example.ΣΣ')).toEqual(['example.xn--3xab', 'xn--3xab']);
   });
 
   it('lists the host and its label-boundary suffixes, longest first and lowercased', () => {
@@ -329,6 +331,26 @@ describe('email domain blacklist lookups', () => {
     );
     expect(lookups).toHaveLength(1);
     expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+  });
+
+  it('matches a legacy unicode stored row by its canonical A-label', async () => {
+    const lookups: string[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async (condition: SQL) => {
+            const query = dialect.sqlToQuery(condition);
+            lookups.push(query.sql);
+            return query.sql.includes('octet_length') ? [{ domain: 'münchen.de' }] : [];
+          },
+        }),
+      }),
+    } as never;
+
+    expect(await findBlacklistedDomains(db, ['xn--mnchen-3ya.de'])).toEqual(
+      new Set(['xn--mnchen-3ya.de'])
+    );
+    expect(lookups).toHaveLength(2);
   });
 });
 

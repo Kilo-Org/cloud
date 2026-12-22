@@ -1,22 +1,34 @@
 // Characters that WHATWG URL would strip, reinterpret as host/path/credentials, or
 // percent-decode. Reject them so malformed input cannot silently become another domain.
-const FORBIDDEN_DOMAIN_CHARS = /[\u0000-\u0020\u007f-\u009f\s/?#:@\\\[\]%]/;
-const ASCII_ONLY = /^[\x00-\x7f]*$/;
+const FORBIDDEN_DOMAIN_CHARS = '/?#:@\\[]%';
+const ASCII_ONLY = /^[\p{ASCII}]*$/u;
 const IPV4_HOSTNAME = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function hasForbiddenDomainChar(domain: string): boolean {
+  for (const char of domain) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+    if (FORBIDDEN_DOMAIN_CHARS.includes(char) || /\s/.test(char)) return true;
+  }
+  return false;
+}
 
 /**
  * Canonicalizes a bare domain to lowercase ASCII Punycode (IDNA A-label) using the
  * platform-agnostic WHATWG URL parser (UTS #46 ToASCII). ASCII input takes the fast path
- * and keeps the existing lowercase-only behavior. Returns null for empty input, URL-like
- * characters, or hosts the URL parser would rewrite through its IPv4 parser.
+ * and keeps the existing lowercase-only behavior. The case fold happens before IDNA
+ * conversion so every caller produces the same A-label for one domain. Returns null for
+ * empty input, URL-like characters, or hosts the URL parser would rewrite through its
+ * IPv4 parser.
  */
 export function canonicalizeDomainToAscii(domain: string): string | null {
-  if (!domain || FORBIDDEN_DOMAIN_CHARS.test(domain)) return null;
-  if (ASCII_ONLY.test(domain)) return domain.toLowerCase();
+  if (!domain || hasForbiddenDomainChar(domain)) return null;
+  const folded = domain.toLowerCase();
+  if (ASCII_ONLY.test(folded)) return folded;
 
   let hostname: string;
   try {
-    hostname = new URL(`http://${domain}`).hostname;
+    hostname = new URL(`http://${folded}`).hostname;
   } catch {
     return null;
   }

@@ -143,6 +143,7 @@ describe('flow values', () => {
 
   it('normalize an address to the identity store form', () => {
     expect(normalizeEmail(' Someone@Example.COM ')).toBe('someone@example.com');
+    expect(normalizeEmail(' Member@MÜNCHEN.de ')).toBe('member@xn--mnchen-3ya.de');
     expect(normalizeEmail('no-at-sign')).toBeNull();
     expect(normalizeEmail(`${'a'.repeat(320)}@example.com`)).toBeNull();
     expect(normalizeEmail(undefined)).toBeNull();

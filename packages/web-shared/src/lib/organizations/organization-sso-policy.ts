@@ -69,11 +69,25 @@ function domainClaimProjection() {
   };
 }
 
+/** Canonicalizes a stored claim the same way every other SSO domain path does. */
+function canonicalClaimDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.toLowerCase();
+}
+
+/** Whether an ASCII domain carries a Punycode label. */
+function hasPunycodeLabel(domain: string): boolean {
+  return domain.split('.').some(label => label.startsWith('xn--'));
+}
+
+/** Non-ASCII rows written before domains were stored as ASCII A-labels. */
+function legacyIdnDomainPredicate() {
+  return sql`octet_length(${organization_sso_domains.domain}) <> length(${organization_sso_domains.domain})`;
+}
+
 function liveDomainClaimPredicate(domains: readonly string[]) {
-  return and(
-    inArray(organization_sso_domains.domain, [...domains]),
-    isNull(organizations.deleted_at)
-  );
+  const exact = inArray(organization_sso_domains.domain, [...domains]);
+  const match = domains.some(hasPunycodeLabel) ? or(exact, legacyIdnDomainPredicate()) : exact;
+  return and(match, isNull(organizations.deleted_at));
 }
 
 function organizationStreamVersionJoin() {
@@ -97,11 +111,15 @@ async function loadLiveDomainAuthorities(
     return [];
   }
 
-  return dbOrTx
+  const wanted = new Set(domains);
+  const rows = await dbOrTx
     .select(domainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(liveDomainClaimPredicate(domains));
+  return rows
+    .map(row => ({ ...row, matchedDomain: canonicalClaimDomain(row.domain) }))
+    .filter(row => wanted.has(row.matchedDomain));
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -164,25 +182,27 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     };
   }
 
-  const rows = await dbOrTx
-    .select({
-      ...domainClaimProjection(),
-      orgName: organizations.name,
-      sourceVersion: uts_web_authority_versions.source_version,
-    })
-    .from(organization_sso_domains)
-    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .leftJoin(uts_web_authority_versions, organizationStreamVersionJoin())
-    .where(liveDomainClaimPredicate([normalizedDomain]));
+  const snapshotProjection = {
+    ...domainClaimProjection(),
+    orgName: organizations.name,
+    sourceVersion: uts_web_authority_versions.source_version,
+  };
+  const rows = (
+    await dbOrTx
+      .select(snapshotProjection)
+      .from(organization_sso_domains)
+      .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
+      .leftJoin(uts_web_authority_versions, organizationStreamVersionJoin())
+      .where(liveDomainClaimPredicate([normalizedDomain]))
+  ).filter(row => canonicalClaimDomain(row.domain) === normalizedDomain);
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
     domain: row.domain,
-    matchedDomain: row.matchedDomain,
+    matchedDomain: canonicalClaimDomain(row.domain),
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
   const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {

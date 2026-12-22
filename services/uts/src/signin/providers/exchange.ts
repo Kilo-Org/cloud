@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
+import {
+  canonicalizeDomainToAscii,
+  googleEmailIsAuthoritative,
+  UTS_APPLE_ISSUER,
+} from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
   type JWTVerifyGetKey,
@@ -359,10 +363,19 @@ async function tokenRequest(
 
 const EMAIL = /^[^@\s]+@[^@\s]+$/;
 
-/** The address in the identity store's form (lower case, at most 320 characters), or null. */
+/**
+ * The address in the identity store's form (lower case, ASCII A-label domain, at most 320
+ * characters), or null.
+ */
 export function normalizeEmail(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
-  const email = value.trim().toLowerCase();
+  const trimmed = value.trim();
+  const at = trimmed.lastIndexOf('@');
+  if (at === -1) return null;
+  const local = trimmed.slice(0, at).toLowerCase();
+  const rawDomain = trimmed.slice(at + 1);
+  const domain = canonicalizeDomainToAscii(rawDomain) ?? rawDomain.toLowerCase();
+  const email = `${local}@${domain}`;
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 

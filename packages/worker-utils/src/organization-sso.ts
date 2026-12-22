@@ -14,7 +14,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -28,6 +28,32 @@ type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 
 const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
 
+function canonicalClaimDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.toLowerCase();
+}
+
+function hasPunycodeLabel(domain: string): boolean {
+  return domain.split('.').some(label => label.startsWith('xn--'));
+}
+
+function legacyIdnDomainPredicate() {
+  return sql`octet_length(${organization_sso_domains.domain}) <> length(${organization_sso_domains.domain})`;
+}
+
+function liveDomainClaimPredicate(domains: readonly string[]) {
+  const exact = inArray(organization_sso_domains.domain, [...domains]);
+  const match = domains.some(hasPunycodeLabel) ? or(exact, legacyIdnDomainPredicate()) : exact;
+  return and(match, isNull(organizations.deleted_at));
+}
+
+const domainAuthorityProjection = {
+  id: organizations.id,
+  domain: organization_sso_domains.domain,
+  matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
+  parentOrganizationId: organizations.parent_organization_id,
+  workosOrganizationId: organizations.external_org_id,
+};
+
 /**
  * The live organization claims for each of the given normalized domains, as the shared policy
  * decision reads them. A soft-deleted organization claims nothing.
@@ -38,19 +64,15 @@ async function loadLiveDomainAuthorities(
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
-  return db
-    .select({
-      id: organizations.id,
-      domain: organization_sso_domains.domain,
-      matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
-      parentOrganizationId: organizations.parent_organization_id,
-      workosOrganizationId: organizations.external_org_id,
-    })
+  const wanted = new Set(domains);
+  const rows = await db
+    .select(domainAuthorityProjection)
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
-    );
+    .where(liveDomainClaimPredicate(domains));
+  return rows
+    .map(row => ({ ...row, matchedDomain: canonicalClaimDomain(row.domain) }))
+    .filter(row => wanted.has(row.matchedDomain));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {

@@ -139,7 +139,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
               message: 'Blacklist changed. Reload the complete list before saving.',
             });
           }
-          const previousDomains = new Set(previous.domains);
+          const previousDomains = canonicalBlacklistEntries(previous.domains);
           const addedDomains = normalizedDomains.filter(domain => !previousDomains.has(domain));
           const settings = {
             blocked_signup_tlds: normalizeSignupTlds(
@@ -226,7 +226,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
   }),
 
   suspicious: adminProcedure.input(SuspiciousDomainsInputSchema).query(async ({ input }) => {
-    const normalizedBlacklist = await listBlacklistedDomains(readDb);
+    const normalizedBlacklist = canonicalBlacklistEntries(await listBlacklistedDomains(readDb));
     const hideLegitimateProviders = input?.hideLegitimateProviders ?? true;
 
     const blockedCountExpr = sql<number>`count(*) FILTER (WHERE ${kilocode_users.blocked_reason} IS NOT NULL)`;
@@ -261,21 +261,33 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
           : Math.round((10000 * row.blocked_account_count) / row.account_count) / 100,
       firstSeen: row.first_seen,
       lastSeen: row.last_seen,
-      isBlacklisted: isDomainOnBlacklist(row.email_domain ?? '', normalizedBlacklist),
+      isBlacklisted: matchesCanonicalBlacklist(row.email_domain ?? '', normalizedBlacklist),
     }));
 
     return { domains };
   }),
 });
 
+/** Canonicalizes a blacklist once so matching many domains does not repeat IDNA work. */
+function canonicalBlacklistEntries(domains: readonly string[]): Set<string> {
+  return new Set(domains.map(domain => canonicalizeDomainToAscii(domain) ?? domain.toLowerCase()));
+}
+
+function matchesCanonicalBlacklist(
+  domain: string,
+  normalizedBlacklist: ReadonlySet<string>
+): boolean {
+  const lower = canonicalizeDomainToAscii(domain) ?? domain.toLowerCase();
+  for (const entry of normalizedBlacklist) {
+    if (lower === entry || lower.endsWith('.' + entry)) return true;
+  }
+  return false;
+}
+
 // Mirrors the suffix semantics of emailDomainSuffixes, but operates
 // directly on a domain string (e.g. the value stored in email_domain). A
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = canonicalizeDomainToAscii(domain) ?? domain.toLowerCase();
-  return normalizedBlacklist.some(entry => {
-    const normalizedEntry = canonicalizeDomainToAscii(entry) ?? entry.toLowerCase();
-    return lower === normalizedEntry || lower.endsWith('.' + normalizedEntry);
-  });
+  return matchesCanonicalBlacklist(domain, canonicalBlacklistEntries(normalizedBlacklist));
 }

@@ -1,5 +1,4 @@
-// The four severities the tRPC output reports.
-type Severity = 'critical' | 'high' | 'medium' | 'low';
+import type { SecuritySeverity as Severity } from './filters';
 
 // Structural shape of the `securityAgent.getDashboardStats` tRPC output —
 // only the fields this module and mobile's localized metrics read. Verified

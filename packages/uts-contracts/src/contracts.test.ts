@@ -74,6 +74,9 @@ import {
   UtsNativeEmailStartRequestSchema,
 } from './native-signin';
 import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_AUDIENCE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
@@ -526,6 +529,30 @@ describe('the AI gateway resource', () => {
     );
     expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
     expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
+  });
+});
+
+describe('the AI attribution resource', () => {
+  it('keeps the audience, scopes and origins on one canonical audience value', () => {
+    expect(AI_ATTRIBUTION_AUDIENCE).toBe('ai-attribution');
+    expect(AI_ATTRIBUTION_IDENTITY_READ_SCOPE).toBe('ai-attribution:identity.read');
+    expect(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE).toBe('ai-attribution:attributions.write');
+    expect(resourceOriginOf('production', AI_ATTRIBUTION_AUDIENCE)).toBe(
+      'https://ai-attribution.kiloapps.io'
+    );
+    const developmentOrigin = resourceOriginOf('development', AI_ATTRIBUTION_AUDIENCE);
+    expect(audienceOfResource('https://ai-attribution.kiloapps.io', 'production')).toBe(
+      AI_ATTRIBUTION_AUDIENCE
+    );
+    if (developmentOrigin === null) throw new Error('expected a development origin');
+    expect(audienceOfResource(developmentOrigin, 'development')).toBe(AI_ATTRIBUTION_AUDIENCE);
+    for (const scope of [
+      AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+      AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+    ]) {
+      expect(utsScopeEntry(scope)?.audience).toBe(AI_ATTRIBUTION_AUDIENCE);
+      expect(BFF_RESOURCE_SCOPES.has(scope)).toBe(true);
+    }
   });
 });
 

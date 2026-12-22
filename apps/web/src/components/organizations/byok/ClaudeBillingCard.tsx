@@ -43,7 +43,7 @@ const CREDITS_NOTE =
 const EMAIL_NOTE =
   'Anthropic usually emails your Claude organization’s owners, admins, and billing members when Kilo is linked or unlinked, and emails admins when usage reaches 80% and 100% of a spend limit.';
 const DATA_NOTE =
-  'Linking changes only who pays. Requests still run in Kilo’s Anthropic organization under Kilo’s data terms with Anthropic, so your organization’s BAA, customer-managed keys, and data retention settings do not apply.';
+  'Linking changes only who pays. Requests still run in Kilo’s Anthropic organization under Kilo’s data terms with Anthropic, so HIPAA-covered organizations are not supported and your organization’s BAA, customer-managed keys, and data retention settings do not apply. Use a direct Anthropic API key instead if you need HIPAA or a BAA.';
 const REFUSED_BILLING_NOTE =
   'If Anthropic declines billing, Claude requests pause unless "Fall back to Kilo credits" is turned on.';
 

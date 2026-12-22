@@ -12,6 +12,7 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from './internal-read-proxy';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
@@ -203,13 +204,13 @@ export const STS_SCOPE_WORKLOADS = {
  * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
  * `GET /admin/attributions` take the same scope. Only the `web` workload may send it.
  */
-export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope('ai-attribution', 'admin.read');
+export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.read');
 
 /**
  * The same debug page deletes one attribution and its line records
  * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
  */
-export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope('ai-attribution', 'admin.write');
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.write');
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = stsScope('security-sync', 'manual-sync.enqueue');

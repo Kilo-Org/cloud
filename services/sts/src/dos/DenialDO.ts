@@ -21,7 +21,7 @@ import {
   type DenialCount,
 } from '../audit/denials';
 import { deniedEvent } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AlarmTracker, AuditLog } from '../audit/log';
 import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -45,6 +45,16 @@ const MINUTE_MS = 60 * 1000;
 
 /** An isolate's count older than this is filed under the current minute instead. */
 const MAX_CLAIMED_MINUTE_AGE_MS = 60 * MINUTE_MS;
+
+/** Milliseconds at which a minute's window can be flushed: the minute end plus a 1s grace. */
+function windowEndAt(minute: string): number {
+  return Date.parse(`${minute}:00.000Z`) + MINUTE_MS + 1_000;
+}
+
+/** When the alarm should fire for the earliest open window. */
+function windowAlarmAt(windowEnd: number, now: number, failed: boolean): number {
+  return windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+}
 
 /**
  * Files a count under the minute the isolate saw it in, so the event's `windowStart` is right.
@@ -72,13 +82,17 @@ export class DenialDO extends DurableObject<Env> {
   readonly #config: StsConfig;
   readonly #db: DenialDatabase;
   readonly #audit: AuditLog;
+  readonly #alarm: AlarmTracker;
   readonly #stream: string;
+  /** The earliest open window's flush time, or null when no window is open in this isolate. */
+  #earliestWindowEnd: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    this.#alarm = new AlarmTracker(ctx.storage);
     this.#stream = `sts:${this.#config.environment}:denials`;
     void ctx.blockConcurrencyWhile(async () => {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
@@ -111,8 +125,10 @@ export class DenialDO extends DurableObject<Env> {
       { total: number; byActorChannel: Map<string, number> }
     >();
     const overflowBuckets = new Map<string, Set<string>>();
+    let earliestMinute: string | null = null;
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
+      if (earliestMinute === null || minute < earliestMinute) earliestMinute = minute;
       if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
         this.#addOverflow(minute, denial, count, overflowBuckets);
         continue;
@@ -138,7 +154,11 @@ export class DenialDO extends DurableObject<Env> {
         this.#addOverflow(minute, denial, count, overflowBuckets);
       }
     }
-    await this.#scheduleAlarm(now, false);
+    const windowEnd = windowEndAt(earliestMinute ?? utcMinute(now));
+    const earliestWindowEnd =
+      this.#earliestWindowEnd === null ? windowEnd : Math.min(this.#earliestWindowEnd, windowEnd);
+    this.#earliestWindowEnd = earliestWindowEnd;
+    await this.#alarm.scheduleAt(windowAlarmAt(earliestWindowEnd, now, false));
     return { ok: true };
   }
 
@@ -197,6 +217,7 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.#alarm.clear();
     const now = Date.now();
     let failed = !(await this.#flushClosedWindows(now));
     try {
@@ -320,10 +341,13 @@ export class DenialDO extends DurableObject<Env> {
     let target = this.#audit.nextAlarmAt(now, failed);
     const oldest = this.#oldestWindow();
     if (oldest !== null) {
-      const windowEnd = Date.parse(`${oldest}:00.000Z`) + MINUTE_MS + 1_000;
-      const windowTarget = windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+      const windowEnd = windowEndAt(oldest);
+      this.#earliestWindowEnd = windowEnd;
+      const windowTarget = windowAlarmAt(windowEnd, now, failed);
       target = target === null ? windowTarget : Math.min(target, windowTarget);
+    } else {
+      this.#earliestWindowEnd = null;
     }
-    await scheduleAlarmAt(this.ctx.storage, target);
+    if (target !== null) await this.#alarm.replaceAt(target);
   }
 }

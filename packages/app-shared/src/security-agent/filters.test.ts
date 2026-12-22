@@ -8,6 +8,8 @@ import {
   SECURITY_SEVERITIES,
   getNextSecurityFindingsOffset,
   hasActiveSecurityFindingFilters,
+  isSecurityFindingDbStatus,
+  isSecuritySeverity,
   mapDependabotAlertStateToFindingStatus,
   parseSecurityFindingFilters,
   selectSecurityFindingOutcome,
@@ -248,6 +250,20 @@ describe('canonical security finding contracts', () => {
     expect(SECURITY_FINDING_DB_STATUSES).toEqual(['open', 'fixed', 'ignored']);
     expect(SECURITY_SEVERITIES).toEqual(['critical', 'high', 'medium', 'low']);
     expect(DEPENDABOT_ALERT_STATES).toEqual(['open', 'fixed', 'dismissed', 'auto_dismissed']);
+  });
+
+  it('checks severity and DB-status membership from the canonical contracts', () => {
+    for (const severity of SECURITY_SEVERITIES) {
+      expect(isSecuritySeverity(severity)).toBe(true);
+    }
+    for (const status of SECURITY_FINDING_DB_STATUSES) {
+      expect(isSecurityFindingDbStatus(status)).toBe(true);
+    }
+
+    expect(isSecuritySeverity('unknown')).toBe(false);
+    expect(isSecuritySeverity('constructor')).toBe(false);
+    expect(isSecurityFindingDbStatus('closed')).toBe(false);
+    expect(isSecurityFindingDbStatus('unknown')).toBe(false);
   });
 
   it.each([

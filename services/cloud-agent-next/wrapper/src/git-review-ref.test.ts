@@ -401,6 +401,35 @@ describe('git review refs', () => {
     expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/merge-requests/7/head']]);
   });
 
+  it('keeps git_branch_missing for a no-such-remote-ref fetch failure without fallback', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: async args => {
+          calls.push(args);
+          if (args[0] === 'fetch') {
+            return result(128, '', 'fatal: no such remote ref refs/merge-requests/7/head');
+          }
+          return result(0, `${expectedHeadSha}\n`);
+        },
+        workspacePath: '/workspace',
+        branchName: 'refs/merge-requests/7/head',
+        expectedHeadSha,
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({
+      subtype: 'git_branch_missing',
+      retryable: false,
+      detail: expect.stringContaining('output: fatal: no such remote ref'),
+    });
+    expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/merge-requests/7/head']]);
+  });
+
   it('rejects a mismatched-width tag name in a real SHA-1 repository', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-review-ref-real-'));
     const workspace = path.join(root, 'workspace');

@@ -249,10 +249,12 @@ export function managerAuthObjectId(env: Env, config: UtsConfig): DurableObjectI
 
 export function getManagerAuthStub(
   env: Env,
-  config: UtsConfig
+  config: UtsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsManagerAuthDO> {
   return managerAuthNamespace(env, config).getByName(managerAuthObjectName(config.environment), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
+    ...options,
   });
 }
 

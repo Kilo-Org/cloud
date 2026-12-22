@@ -3,18 +3,22 @@ import { security_findings } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityReviewOwner } from '../core/types';
-
-type Severity = 'critical' | 'high' | 'medium' | 'low';
+import {
+  SecurityFindingStatus,
+  SecuritySeverity,
+  isSecurityFindingDbStatus,
+  isSecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 
 export type DashboardStats = {
   sla: {
     overall: { total: number; withinSla: number; overdue: number };
-    bySeverity: Record<Severity, { total: number; withinSla: number; overdue: number }>;
+    bySeverity: Record<SecuritySeverity, { total: number; withinSla: number; overdue: number }>;
     dueSoon: { total: number; exploitable: number };
     untrackedCount: number;
   };
-  severity: Record<Severity, number>;
-  status: { open: number; fixed: number; ignored: number };
+  severity: Record<SecuritySeverity, number>;
+  status: Record<SecurityFindingStatus, number>;
   analysis: {
     total: number;
     analyzed: number;
@@ -29,7 +33,7 @@ export type DashboardStats = {
   };
   mttr: {
     bySeverity: Record<
-      Severity,
+      SecuritySeverity,
       {
         avgDays: number | null;
         medianDays: number | null;
@@ -184,16 +188,12 @@ type GetDashboardStatsParams = {
   };
 };
 
-function isSeverity(s: string): s is Severity {
-  return s === 'critical' || s === 'high' || s === 'medium' || s === 'low';
-}
-
-function emptySeverityRecord<T>(defaultValue: () => T): Record<Severity, T> {
+function emptySeverityRecord<T>(defaultValue: () => T): Record<SecuritySeverity, T> {
   return {
-    critical: defaultValue(),
-    high: defaultValue(),
-    medium: defaultValue(),
-    low: defaultValue(),
+    [SecuritySeverity.CRITICAL]: defaultValue(),
+    [SecuritySeverity.HIGH]: defaultValue(),
+    [SecuritySeverity.MEDIUM]: defaultValue(),
+    [SecuritySeverity.LOW]: defaultValue(),
   };
 }
 
@@ -458,7 +458,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
 
     for (const row of stats.sla) {
       const sev = row.severity;
-      if (isSeverity(sev)) {
+      if (isSecuritySeverity(sev)) {
         slaBySeverity[sev] = {
           total: row.total,
           withinSla: row.within_sla,
@@ -475,15 +475,19 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
 
     const severityCounts = emptySeverityRecord(() => 0);
     for (const row of stats.severity) {
-      if (isSeverity(row.severity)) {
+      if (isSecuritySeverity(row.severity)) {
         severityCounts[row.severity] = row.count;
       }
     }
 
-    const statusCounts = { open: 0, fixed: 0, ignored: 0 };
+    const statusCounts: Record<SecurityFindingStatus, number> = {
+      [SecurityFindingStatus.OPEN]: 0,
+      [SecurityFindingStatus.FIXED]: 0,
+      [SecurityFindingStatus.IGNORED]: 0,
+    };
     for (const row of stats.status) {
       const s = row.status;
-      if (s === 'open' || s === 'fixed' || s === 'ignored') {
+      if (isSecurityFindingDbStatus(s)) {
         statusCounts[s] = row.count;
       }
     }
@@ -515,24 +519,44 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
           failed: 0,
         };
 
-    const slaDaysMap: Record<Severity, number> = {
-      critical: slaConfig.slaCriticalDays,
-      high: slaConfig.slaHighDays,
-      medium: slaConfig.slaMediumDays,
-      low: slaConfig.slaLowDays,
+    const slaDaysMap: Record<SecuritySeverity, number> = {
+      [SecuritySeverity.CRITICAL]: slaConfig.slaCriticalDays,
+      [SecuritySeverity.HIGH]: slaConfig.slaHighDays,
+      [SecuritySeverity.MEDIUM]: slaConfig.slaMediumDays,
+      [SecuritySeverity.LOW]: slaConfig.slaLowDays,
     };
 
     const mttrBySeverity: Record<
-      Severity,
+      SecuritySeverity,
       { avgDays: number | null; medianDays: number | null; count: number; slaDays: number }
     > = {
-      critical: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.critical },
-      high: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.high },
-      medium: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.medium },
-      low: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.low },
+      [SecuritySeverity.CRITICAL]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.CRITICAL],
+      },
+      [SecuritySeverity.HIGH]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.HIGH],
+      },
+      [SecuritySeverity.MEDIUM]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.MEDIUM],
+      },
+      [SecuritySeverity.LOW]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.LOW],
+      },
     };
     for (const row of stats.mttr) {
-      if (isSeverity(row.severity)) {
+      if (isSecuritySeverity(row.severity)) {
         mttrBySeverity[row.severity] = {
           avgDays: row.avg_days !== null ? Math.round(row.avg_days * 10) / 10 : null,
           medianDays: row.median_days !== null ? Math.round(row.median_days * 10) / 10 : null,

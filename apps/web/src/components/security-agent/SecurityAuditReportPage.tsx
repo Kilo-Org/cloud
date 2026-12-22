@@ -46,6 +46,13 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  SECURITY_SEVERITIES,
+  isSecurityFindingDbStatus,
+  isSecuritySeverity,
+  type SecurityFindingStatus,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -62,8 +69,8 @@ type DateRange = {
   endDate: string;
 };
 
-type AuditReportSeverityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
-type AuditReportStateFilter = 'all' | 'open' | 'fixed' | 'ignored' | 'superseded' | 'deleted';
+type AuditReportSeverityFilter = 'all' | SecuritySeverity;
+type AuditReportStateFilter = 'all' | SecurityFindingStatus | 'superseded' | 'deleted';
 
 export type AuditReportFilters = {
   severity: AuditReportSeverityFilter;
@@ -111,7 +118,7 @@ type AuditReportControlsAction =
       type: 'clear-filters';
     };
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
+const SEVERITY_ORDER = SECURITY_SEVERITIES;
 const FINDING_SUPERSEDED_ACTION = 'security.finding.superseded';
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
@@ -1331,20 +1338,13 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
 }
 
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {
-  if (value === 'critical' || value === 'high' || value === 'medium' || value === 'low') {
-    return value;
-  }
+  if (value !== null && isSecuritySeverity(value)) return value;
   return 'all';
 }
 
 function parseAuditReportStateFilter(value: string | null): AuditReportStateFilter {
-  if (
-    value === 'open' ||
-    value === 'fixed' ||
-    value === 'ignored' ||
-    value === 'superseded' ||
-    value === 'deleted'
-  ) {
+  if (value === null) return 'all';
+  if (isSecurityFindingDbStatus(value) || value === 'superseded' || value === 'deleted') {
     return value;
   }
   return 'all';
@@ -1394,12 +1394,9 @@ export function filterSecurityAgentAuditReport(
       filters.repository === null || finding.repository === filters.repository;
     return matchesSeverity && matchesState && matchesRepository;
   });
-  const bySeverity = {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-  } satisfies SecurityAgentAuditReport['summary']['bySeverity'];
+  const bySeverity = Object.fromEntries(
+    SECURITY_SEVERITIES.map(severity => [severity, 0])
+  ) as SecurityAgentAuditReport['summary']['bySeverity'];
   const byAction: Record<string, number> = {};
   let activityCount = 0;
 

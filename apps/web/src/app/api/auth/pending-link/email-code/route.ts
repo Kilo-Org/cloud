@@ -67,7 +67,9 @@ export const POST = withRestTiming(
       );
     }
 
-    const { code, challengeId } = await createSignInCode(user.google_user_email);
+    const { code, challengeId } = await createSignInCode(user.google_user_email, {
+      purpose: 'account_link',
+    });
     await setPendingLinkEmailChallenge(secret, challengeId);
     const result = await sendAccountLinkCodeEmail(
       user.google_user_email,
@@ -76,7 +78,7 @@ export const POST = withRestTiming(
     );
     if (!result.sent) {
       await releaseEmailCodeSend(secret);
-      await deleteSignInCode(user.google_user_email, code);
+      await deleteSignInCode(user.google_user_email, code, 'account_link');
       return NextResponse.json(
         { error: 'EMAIL_DELIVERY_FAILED', message: 'The code could not be sent. Try again.' },
         { status: 502 }

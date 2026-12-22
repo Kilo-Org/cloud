@@ -1,8 +1,9 @@
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import type { SecuritySeverity } from '@kilocode/app-shared/security-agent';
 
 type SeverityBadgeProps = {
-  severity: 'critical' | 'high' | 'medium' | 'low';
+  severity: SecuritySeverity;
   size?: 'sm' | 'md';
   className?: string;
 };
@@ -24,7 +25,7 @@ const severityConfig = {
     label: 'Low',
     className: 'bg-blue-500/20 text-blue-400 ring-1 ring-blue-500/20',
   },
-} as const;
+} as const satisfies Record<SecuritySeverity, { label: string; className: string }>;
 
 export function SeverityBadge({ severity, size = 'md', className }: SeverityBadgeProps) {
   const config = severityConfig[severity];

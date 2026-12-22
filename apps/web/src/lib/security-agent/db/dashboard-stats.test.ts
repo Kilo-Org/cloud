@@ -53,6 +53,18 @@ function analysis({
   };
 }
 
+type SqlChunk = { value?: unknown; queryChunks?: unknown[]; name?: unknown };
+
+function flattenSqlText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(flattenSqlText).join('');
+  if (!value || typeof value !== 'object') return '';
+  const chunk = value as SqlChunk;
+  if (Array.isArray(chunk.queryChunks)) return flattenSqlText(chunk.queryChunks);
+  if (chunk.value !== undefined) return flattenSqlText(chunk.value);
+  return typeof chunk.name === 'string' ? chunk.name : '';
+}
+
 describe('getDashboardStats', () => {
   it('returns guided urgency, priority, and repository action data within owner scope', async () => {
     const user = await insertTestUser();
@@ -177,6 +189,90 @@ describe('getDashboardStats', () => {
       repoFullName: 'Kilo-Org/web',
       title: 'Finding needing analysis',
       analysisStatus: null,
+    });
+  });
+
+  it('extracts analysis fields once in the shared base CTE', async () => {
+    const user = await insertTestUser();
+    await db
+      .insert(security_findings)
+      .values(finding(user.id, 'dashboard-analysis-extraction', {}));
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const queryText = flattenSqlText(executeSpy.mock.calls[0]?.[0]).replace(/\s+/g, ' ');
+      expect(queryText).toContain(
+        "(analysis->'sandboxAnalysis'->>'isExploitable') AS is_exploitable"
+      );
+      expect(queryText).toContain(
+        "(analysis->'triage'->>'suggestedAction') AS triage_suggested_action"
+      );
+      expect(queryText).toMatch(
+        /COALESCE\( analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction' \) AS suggested_action/
+      );
+      expect(queryText).not.toMatch(/\bAS analysis\b/);
+      expect(queryText.match(/analysis->/g) ?? []).toHaveLength(4);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('uses triage suggested actions when sandbox analysis is absent', async () => {
+    const user = await insertTestUser();
+    const triageAnalysis = (
+      suggestedAction: 'manual_review' | 'analyze_codebase' | 'dismiss'
+    ): SecurityFindingAnalysis => ({
+      analyzedAt: '2026-06-17T00:00:00.000Z',
+      triage: {
+        needsSandboxAnalysis: true,
+        needsSandboxReasoning: 'Test reasoning',
+        suggestedAction,
+        confidence: 'high',
+        triageAt: '2026-06-17T00:00:00.000Z',
+      },
+    });
+
+    await db.insert(security_findings).values([
+      finding(user.id, 'dashboard-triage-manual', {
+        analysis_status: 'completed',
+        analysis: triageAnalysis('manual_review'),
+      }),
+      finding(user.id, 'dashboard-triage-analyze', {
+        severity: 'low',
+        analysis_status: 'completed',
+        analysis: triageAnalysis('analyze_codebase'),
+      }),
+      finding(user.id, 'dashboard-triage-dismiss', {
+        severity: 'medium',
+        analysis_status: 'completed',
+        analysis: triageAnalysis('dismiss'),
+      }),
+    ]);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.analysis).toMatchObject({
+      total: 3,
+      analyzed: 3,
+      triageComplete: 1,
+      safeToDismiss: 1,
+      needsReview: 1,
+    });
+    expect(result.priorityFinding).toMatchObject({
+      title: 'Security Finding dashboard-triage-manual',
+      isExploitable: null,
+      suggestedAction: 'manual_review',
     });
   });
 

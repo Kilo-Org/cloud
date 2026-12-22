@@ -9900,6 +9900,14 @@ export const security_findings = pgTable(
     index('idx_security_findings_user_analysis_in_flight')
       .on(table.owned_by_user_id, table.analysis_status)
       .where(sql`${table.analysis_status} IN ('pending', 'running')`),
+    index('idx_security_findings_org_status_repo')
+      .on(table.owned_by_organization_id, table.status, table.repo_full_name)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('idx_security_findings_user_status_repo')
+      .on(table.owned_by_user_id, table.status, table.repo_full_name)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     // Owner check constraint
     check(
       'security_findings_owner_check',

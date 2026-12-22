@@ -65,18 +65,16 @@ export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
 }
 
 /**
- * Gateways bill plugins (web search, PDF parsing with OCR) and server tools
- * (`openrouter:*`, `vercel:*`, and aliases such as `web_search_20250305`) to
- * Kilo's account, even when the model itself is free or inference is billed to
- * the user's own key. Requests Kilo does not charge for, free-model and
- * user-BYOK requests, keep only free plugins and tools the client executes
- * itself.
+ * Free models, user inference keys and public custom LLMs restrict paid plugins
+ * and typed server tools. Only free models also restrict Gemini built-ins and
+ * web_search_options. The upstream payer and the model's free status are distinct.
  */
 export function removePaidServerFeatures(
   provider: Provider,
   requestedModel: string,
   requestToMutate: GatewayRequest,
-  userId: string
+  userId: string,
+  { isFree }: { isFree: boolean }
 ) {
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
   const body: {
@@ -98,7 +96,7 @@ export function removePaidServerFeatures(
 
   let removedToolCount = 0;
   if (requestToMutate.kind === 'generate_content') {
-    if (Array.isArray(tools)) {
+    if (isFree && Array.isArray(tools)) {
       const keptTools: unknown[] = [];
       for (const tool of tools) {
         const serverKeys = getGenerateContentServerToolKeys(tool);
@@ -146,7 +144,7 @@ export function removePaidServerFeatures(
   }
 
   const removedWebSearchOptions =
-    body.web_search_options !== undefined && body.web_search_options !== null;
+    isFree && body.web_search_options !== undefined && body.web_search_options !== null;
   if (removedWebSearchOptions) {
     delete body.web_search_options;
   }
@@ -154,15 +152,12 @@ export function removePaidServerFeatures(
   if (removedPluginCount === 0 && removedToolCount === 0 && !removedWebSearchOptions) {
     return;
   }
-  console.warn(
-    '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-    {
-      userId,
-      model: requestedModel,
-      requestKind: requestToMutate.kind,
-      removedPluginCount,
-      removedToolCount,
-      ...(removedWebSearchOptions ? { removedWebSearchOptions: true } : {}),
-    }
-  );
+  console.warn('[applyProviderSpecificLogic] Removed paid server features', {
+    userId,
+    model: requestedModel,
+    requestKind: requestToMutate.kind,
+    removedPluginCount,
+    removedToolCount,
+    ...(removedWebSearchOptions ? { removedWebSearchOptions: true } : {}),
+  });
 }

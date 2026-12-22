@@ -63,27 +63,24 @@ describe('removePaidServerFeatures', () => {
       tools: [{ type: 'openrouter:web_search' }, functionTool, { type: 'openrouter:advisor' }],
     });
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.plugins).toEqual([{ id: 'response-healing' }, FREE_PDF_PARSER]);
     expect(request.body.tools).toEqual([functionTool]);
-    expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      {
-        userId: 'user-1',
-        model: MODEL,
-        requestKind: 'chat_completions',
-        removedPluginCount: 2,
-        removedToolCount: 2,
-      }
-    );
+    expect(warn).toHaveBeenCalledWith('[applyProviderSpecificLogic] Removed paid server features', {
+      userId: 'user-1',
+      model: MODEL,
+      requestKind: 'chat_completions',
+      removedPluginCount: 2,
+      removedToolCount: 2,
+    });
   });
 
   it('keeps free plugins, including a disabled one, without logging', () => {
     const freePlugins = [{ id: 'response-healing' }, { id: 'context-compression', enabled: false }];
     const request = makeChatRequest({ plugins: freePlugins });
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.plugins).toEqual([...freePlugins, FREE_PDF_PARSER]);
     expect(warn).not.toHaveBeenCalled();
@@ -92,7 +89,7 @@ describe('removePaidServerFeatures', () => {
   it('adds no PDF parser for providers other than OpenRouter', () => {
     const request = makeChatRequest({ plugins: [{ id: 'web' }] });
 
-    removePaidServerFeatures(makeProvider('vercel'), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider('vercel'), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body).not.toHaveProperty('plugins');
   });
@@ -103,7 +100,7 @@ describe('removePaidServerFeatures', () => {
       tool_choice: 'required',
     });
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body).not.toHaveProperty('tools');
     expect(request.body).not.toHaveProperty('tool_choice');
@@ -126,7 +123,7 @@ describe('removePaidServerFeatures', () => {
       },
     };
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.tools).toEqual([lookupTool]);
     expect(request.body).not.toHaveProperty('tool_choice');
@@ -149,7 +146,7 @@ describe('removePaidServerFeatures', () => {
       },
     };
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.tools).toEqual([customTool, { type: 'custom', ...customTool }]);
     expect(request.body.tool_choice).toEqual({ type: 'tool', name: 'lookup' });
@@ -158,7 +155,7 @@ describe('removePaidServerFeatures', () => {
   it('does not log when there is nothing to remove', () => {
     const request = makeChatRequest({ tools: [functionTool] });
 
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.tools).toEqual([functionTool]);
     expect(request.body.plugins).toEqual([FREE_PDF_PARSER]);
@@ -169,20 +166,17 @@ describe('removePaidServerFeatures', () => {
     const request = makeChatRequest({ plugins: [[{ id: 'web' }]] });
 
     expect(requestsPaidServerFeatures(request)).toBe(true);
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     // The nested array is the element the predicate calls paid, and the mutator drops it whole.
     expect(request.body.plugins).toEqual([FREE_PDF_PARSER]);
-    expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      {
-        userId: 'user-1',
-        model: MODEL,
-        requestKind: 'chat_completions',
-        removedPluginCount: 1,
-        removedToolCount: 0,
-      }
-    );
+    expect(warn).toHaveBeenCalledWith('[applyProviderSpecificLogic] Removed paid server features', {
+      userId: 'user-1',
+      model: MODEL,
+      requestKind: 'chat_completions',
+      removedPluginCount: 1,
+      removedToolCount: 0,
+    });
   });
 
   it.each(['googleSearch', 'codeExecution', 'urlContext', 'googleMaps', 'googleSearchRetrieval'])(
@@ -194,12 +188,12 @@ describe('removePaidServerFeatures', () => {
       });
 
       expect(requestsPaidServerFeatures(request)).toBe(true);
-      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
       expect(request.body).not.toHaveProperty('tools');
       expect(request.body).not.toHaveProperty('toolConfig');
       expect(warn).toHaveBeenCalledWith(
-        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+        '[applyProviderSpecificLogic] Removed paid server features',
         {
           userId: 'user-1',
           model: MODEL,
@@ -219,7 +213,7 @@ describe('removePaidServerFeatures', () => {
     });
 
     expect(requestsPaidServerFeatures(request)).toBe(true);
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.tools).toEqual([{ functionDeclarations: declarations }]);
     expect(request.body.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
@@ -230,7 +224,7 @@ describe('removePaidServerFeatures', () => {
     const request = makeGenerateContentRequest({ tools });
 
     expect(requestsPaidServerFeatures(request)).toBe(false);
-    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
     expect(request.body.tools).toEqual(tools);
     expect(warn).not.toHaveBeenCalled();
@@ -242,11 +236,11 @@ describe('removePaidServerFeatures', () => {
       const request = makeChatRequest({ web_search_options: webSearchOptions });
 
       expect(requestsPaidServerFeatures(request)).toBe(true);
-      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1', { isFree: true });
 
       expect(request.body).not.toHaveProperty('web_search_options');
       expect(warn).toHaveBeenCalledWith(
-        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+        '[applyProviderSpecificLogic] Removed paid server features',
         {
           userId: 'user-1',
           model: MODEL,

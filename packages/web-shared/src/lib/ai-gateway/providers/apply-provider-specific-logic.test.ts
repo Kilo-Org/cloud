@@ -1386,7 +1386,11 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
     'keeps paid server features for a $providerId key, which bills the user account',
     async ({ providerId, provider, tool }) => {
       const request = makeRequest(requestedModel);
-      const serverFeatures = { plugins: [{ id: 'web' }], tools: [{ type: tool }] };
+      const serverFeatures = {
+        plugins: [{ id: 'web' }],
+        tools: [{ type: tool }],
+        web_search_options: {},
+      };
       Object.assign(request.body, structuredClone(serverFeatures));
 
       await applyProviderSpecificLogic({
@@ -1567,6 +1571,7 @@ describe('applyProviderSpecificLogic whitespace-only messages', () => {
 
 describe('applyProviderSpecificLogic paid server features', () => {
   const fields = {
+    web_search_options: { search_context_size: 'high' },
     plugins: [{ id: 'web' }],
     tools: [
       { type: 'openrouter:web_search' },
@@ -1576,12 +1581,14 @@ describe('applyProviderSpecificLogic paid server features', () => {
 
   const userByok: BYOKResult[] = [{ providerId: 'anthropic', decryptedAPIKey: 'key' }];
 
-  async function applyTo(model: string, byok: BYOKResult[] | null = null) {
-    const request = makeRequest(model);
-    Object.assign(request.body, structuredClone(fields));
+  async function applyToRequest(
+    request: Extract<GatewayRequest, { kind: 'chat_completions' | 'generate_content' }>,
+    byok: BYOKResult[] | null,
+    provider = makeProvider(null)
+  ) {
     await applyProviderSpecificLogic({
-      provider: makeProvider(null),
-      requestedModel: model,
+      provider,
+      requestedModel: request.body.model,
       requestToMutate: request,
       extraHeaders: {},
       userByok: byok,
@@ -1593,6 +1600,12 @@ describe('applyProviderSpecificLogic paid server features', () => {
       isNonTrialEnterprise: false,
       dataRegion: null,
     });
+  }
+
+  async function applyTo(model: string, byok: BYOKResult[] | null = null) {
+    const request = makeRequest(model);
+    Object.assign(request.body, structuredClone(fields));
+    await applyToRequest(request, byok);
     return request.body;
   }
 
@@ -1601,6 +1614,7 @@ describe('applyProviderSpecificLogic paid server features', () => {
 
     const body = await applyTo('vendor/model:free');
 
+    expect(body).not.toHaveProperty('web_search_options');
     expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
     expect(body.tools).toEqual([fields.tools[1]]);
     warn.mockRestore();
@@ -1621,14 +1635,34 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it('removes them from paid model requests with user BYOK', async () => {
+  it('keeps web_search_options but removes paid plugins and typed server tools with inference BYOK', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const body = await applyTo('vendor/model', userByok);
 
+    expect(body).toHaveProperty('web_search_options', fields.web_search_options);
     expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
     expect(body.tools).toEqual([fields.tools[1]]);
     warn.mockRestore();
+  });
+
+  it('forwards Gemini built-ins alongside client functions on direct BYOK', async () => {
+    const tools = [
+      { googleSearch: {}, functionDeclarations: [{ name: 'lookup' }] },
+      { urlContext: {} },
+    ];
+    const request: GatewayRequest = {
+      kind: 'generate_content',
+      body: { model: 'opencode-go/gemini-4-argon', contents: [], tools: structuredClone(tools) },
+    };
+
+    await applyToRequest(request, [{ providerId: 'opencode-go', decryptedAPIKey: 'key' }], {
+      ...makeProvider(null),
+      type: 'direct-byok',
+      supportedChatApis: ['generate_content'],
+    });
+
+    expect(request.body.tools).toEqual(tools);
   });
 
   it('removes Vercel server tools from user BYOK requests routed through Vercel', async () => {
@@ -1636,30 +1670,19 @@ describe('applyProviderSpecificLogic paid server features', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
     Object.assign(request.body, {
+      web_search_options: {},
       tools: [{ type: 'vercel:perplexity_search' }, structuredClone(fields.tools[1])],
       tool_choice: { type: 'vercel:perplexity_search' },
     });
 
-    await applyProviderSpecificLogic({
-      provider: VERCEL_AI_GATEWAY,
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyToRequest(request, userByok, VERCEL_AI_GATEWAY);
 
+    expect(request.body).toHaveProperty('web_search_options', {});
     expect(request.body.tools).toEqual([fields.tools[1]]);
     expect(request.body).not.toHaveProperty('tool_choice');
     expect(request.body).not.toHaveProperty('plugins');
     expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+      '[applyProviderSpecificLogic] Removed paid server features',
       expect.objectContaining({ model, removedToolCount: 1 })
     );
     warn.mockRestore();

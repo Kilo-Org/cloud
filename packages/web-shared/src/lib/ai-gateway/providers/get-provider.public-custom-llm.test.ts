@@ -55,7 +55,7 @@ describe('getProvider with public custom LLMs', () => {
   beforeAll(async () => {
     await insertCustomLlmForTest(
       'acme/public-model-free',
-      publicCustomLlmDefinition(['acme']),
+      publicCustomLlmDefinition(['acme'], { api_kinds: ['chat_completions', 'generate_content'] }),
       encryptedApiKey
     );
     await insertCustomLlmForTest(
@@ -96,7 +96,10 @@ describe('getProvider with public custom LLMs', () => {
     );
     await insertCustomLlmForTest(
       'acme/priced-public-model',
-      publicCustomLlmDefinition(['acme'], { pricing }),
+      publicCustomLlmDefinition(['acme'], {
+        pricing,
+        api_kinds: ['chat_completions', 'generate_content'],
+      }),
       encryptedApiKey
     );
     await insertCustomLlmForTest(
@@ -191,7 +194,7 @@ describe('getProvider with public custom LLMs', () => {
       getProviderInput(providerInput('acme/multi-api-model', user, undefined))
     );
     const single = await getProvider(
-      getProviderInput(providerInput('acme/public-model-free', user, undefined))
+      getProviderInput(providerInput('acme/unpriced-public-model', user, undefined))
     );
 
     expect(await onlyRoute(multi)).toMatchObject({
@@ -326,22 +329,15 @@ describe('getProvider with public custom LLMs', () => {
     ).resolves.toEqual({ kind: 'custom-llm-unavailable' });
   });
 
-  async function upstreamBody(
-    requestedModel: string,
+  async function transform(
+    request: Extract<GatewayRequest, { kind: 'chat_completions' | 'generate_content' }>,
     caller: User | ReturnType<typeof createAnonymousContext>,
     organizationId: string | undefined
   ) {
-    const input = providerInput(requestedModel, caller, organizationId);
-    const request: GatewayRequest = { kind: 'chat_completions', body: { ...input.request.body } };
-    // Server tool types are not part of the declared request types.
-    Object.assign(request.body, {
-      plugins: [{ id: 'web' }],
-      tools: [
-        { type: 'openrouter:web_search' },
-        { type: 'function', function: { name: 'read_file', parameters: {} } },
-      ],
-    });
-    const result = await onlyRoute(await getProvider(getProviderInput({ ...input, request })));
+    const requestedModel = request.body.model;
+    const result = await onlyRoute(
+      await getProvider(getProviderInput({ requestedModel, user: caller, organizationId, request }))
+    );
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     await applyProviderSpecificLogic({
       provider: result.provider,
@@ -357,20 +353,68 @@ describe('getProvider with public custom LLMs', () => {
       isNonTrialEnterprise: false,
       dataRegion: null,
     });
+  }
+
+  async function upstreamBody(
+    requestedModel: string,
+    caller: User | ReturnType<typeof createAnonymousContext>,
+    organizationId: string | undefined
+  ) {
+    const request: GatewayRequest = providerInput(requestedModel, caller, organizationId).request;
+    // Server tool types are not part of the declared request types.
+    Object.assign(request.body, {
+      web_search_options: {},
+      plugins: [{ id: 'web' }],
+      tools: [
+        { type: 'openrouter:web_search' },
+        { type: 'function', function: { name: 'read_file', parameters: {} } },
+      ],
+    });
+    await transform(request, caller, organizationId);
     return request.body;
   }
 
-  test('strips paid server features from a public custom LLM request', async () => {
+  test('strips paid server features from a free public custom LLM request', async () => {
     const body = await upstreamBody(
       'acme/public-model-free',
       createAnonymousContext('127.0.0.1'),
       undefined
     );
 
+    expect(body).not.toHaveProperty('web_search_options');
     expect(body).not.toHaveProperty('plugins');
     expect(body.tools).toEqual([
       { type: 'function', function: { name: 'read_file', parameters: {} } },
     ]);
+  });
+
+  test.each(['acme/priced-public-model', 'acme/unpriced-public-model'])(
+    'keeps web_search_options but filters paid plugins and typed server tools on %s',
+    async model => {
+      const body = await upstreamBody(model, user, undefined);
+
+      expect(body).toHaveProperty('web_search_options', {});
+      expect(body).not.toHaveProperty('plugins');
+      expect(body.tools).toEqual([
+        { type: 'function', function: { name: 'read_file', parameters: {} } },
+      ]);
+    }
+  );
+
+  test.each([
+    { model: 'acme/public-model-free', keepSearch: false },
+    { model: 'acme/priced-public-model', keepSearch: true },
+  ])('filters Gemini built-ins by model on $model', async ({ model, keepSearch }) => {
+    const clientTool = { functionDeclarations: [{ name: 'lookup' }] };
+    const tools = [{ googleSearch: {} }, clientTool];
+    const request: GatewayRequest = {
+      kind: 'generate_content',
+      body: { model, contents: [], tools: structuredClone(tools) },
+    };
+
+    await transform(request, user, undefined);
+
+    expect(request.body.tools).toEqual(keepSearch ? tools : [clientTool]);
   });
 
   test('keeps plugins that a public custom LLM definition adds itself', async () => {

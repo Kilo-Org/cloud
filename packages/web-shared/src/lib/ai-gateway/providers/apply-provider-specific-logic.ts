@@ -291,11 +291,10 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Kilo's paid server features are removed for a free model, and for a user BYOK
-  // key that is not a gateway key. A user gateway key keeps them: the gateway
-  // runs them on that account's key.
-  if (isFree || payer === 'user_byok') {
-    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
+  // Filter client options before a custom LLM applies its own extra_body. A user's
+  // gateway key pays for its own plugins and tools on non-free models.
+  if (isFree || payer === 'user_byok' || provider.type === 'custom-public') {
+    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId, { isFree });
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 

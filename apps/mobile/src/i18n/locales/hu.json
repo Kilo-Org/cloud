@@ -4975,6 +4975,23 @@
       "page": "{{page}}. oldal · Legfeljebb 100 sor",
       "previous": "Előző",
       "next": "Következő"
+    },
+    "filters": {
+      "title": "Használat szűrése",
+      "open": "Szűrő hozzáadása",
+      "dimensionPicker": "Szűrés dimenziója",
+      "directionPicker": "Szűrés iránya",
+      "exclude": "Kizárás",
+      "searchPlaceholder": "Értékek keresése",
+      "emptyTitle": "Nincs egyező érték",
+      "emptyDescription": "Próbálj másik keresést vagy dimenziót.",
+      "activeFilters": "Aktív szűrők",
+      "removeFilter": "{{filter}} szűrő eltávolítása",
+      "chipInclude": "Bevonás: {{dimension}}: {{value}}",
+      "chipExclude": "Kizárás: {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkció"
+      }
     }
   },
   "integrations": {

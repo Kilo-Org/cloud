@@ -4975,6 +4975,23 @@
       "page": "પૃષ્ઠ {{page}} · વધુમાં વધુ 100 પંક્તિઓ",
       "previous": "પાછલું",
       "next": "આગલું"
+    },
+    "filters": {
+      "title": "વપરાશ ફિલ્ટર કરો",
+      "open": "ફિલ્ટર ઉમેરો",
+      "dimensionPicker": "ફિલ્ટર પરિમાણ",
+      "directionPicker": "ફિલ્ટર દિશા",
+      "exclude": "બાકાત કરો",
+      "searchPlaceholder": "મૂલ્યો શોધો",
+      "emptyTitle": "કોઈ મેળ ખાતાં મૂલ્યો નથી",
+      "emptyDescription": "અલગ શોધ અથવા પરિમાણ અજમાવો.",
+      "activeFilters": "સક્રિય ફિલ્ટર્સ",
+      "removeFilter": "ફિલ્ટર {{filter}} દૂર કરો",
+      "chipInclude": "{{dimension}} સમાવો: {{value}}",
+      "chipExclude": "{{dimension}} બાકાત કરો: {{value}}",
+      "dimensions": {
+        "feature": "સુવિધા"
+      }
     }
   },
   "integrations": {

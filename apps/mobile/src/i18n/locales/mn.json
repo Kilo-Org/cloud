@@ -4975,6 +4975,23 @@
       "page": "Хуудас {{page}} · Хамгийн ихдээ 100 мөр",
       "previous": "Өмнөх",
       "next": "Дараах"
+    },
+    "filters": {
+      "title": "Ашиглалтыг шүүх",
+      "open": "Шүүлтүүр нэмэх",
+      "dimensionPicker": "Шүүлтийн хэмжээс",
+      "directionPicker": "Шүүлтийн чиглэл",
+      "exclude": "Хасах",
+      "searchPlaceholder": "Утга хайх",
+      "emptyTitle": "Тохирох утга алга",
+      "emptyDescription": "Өөр хайлт эсвэл хэмжээс сонгож үзнэ үү.",
+      "activeFilters": "Идэвхтэй шүүлтүүр",
+      "removeFilter": "{{filter}} шүүлтүүрийг хасах",
+      "chipInclude": "Оруулах {{dimension}}: {{value}}",
+      "chipExclude": "Хасах {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Боломж"
+      }
     }
   },
   "integrations": {

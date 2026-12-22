@@ -4975,6 +4975,23 @@
       "page": "Leht {{page}} · Kuni 100 rida",
       "previous": "Eelmine",
       "next": "Järgmine"
+    },
+    "filters": {
+      "title": "Filtreeri kasutust",
+      "open": "Lisa filter",
+      "dimensionPicker": "Filtri mõõde",
+      "directionPicker": "Filtri suund",
+      "exclude": "Välista",
+      "searchPlaceholder": "Otsi väärtusi",
+      "emptyTitle": "Sobivaid väärtusi pole",
+      "emptyDescription": "Proovi teistsugust otsingut või mõõdet.",
+      "activeFilters": "Aktiivsed filtrid",
+      "removeFilter": "Eemalda filter {{filter}}",
+      "chipInclude": "Kaasa {{dimension}}: {{value}}",
+      "chipExclude": "Välista {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funktsioon"
+      }
     }
   },
   "integrations": {

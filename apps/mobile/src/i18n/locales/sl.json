@@ -5163,6 +5163,23 @@
       "page": "Stran {{page}} · do 100 vrstic",
       "previous": "Prejšnja",
       "next": "Naslednja"
+    },
+    "filters": {
+      "title": "Filtriranje porabe",
+      "open": "Dodaj filter",
+      "dimensionPicker": "Razsežnost filtra",
+      "directionPicker": "Smer filtra",
+      "exclude": "Izključi",
+      "searchPlaceholder": "Iskanje vrednosti",
+      "emptyTitle": "Ni ujemajočih se vrednosti",
+      "emptyDescription": "Poskusite z drugim iskanjem ali razsežnostjo.",
+      "activeFilters": "Aktivni filtri",
+      "removeFilter": "Odstrani filter {{filter}}",
+      "chipInclude": "Vključi {{dimension}}: {{value}}",
+      "chipExclude": "Izključi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcija"
+      }
     }
   },
   "integrations": {

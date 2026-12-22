@@ -5257,6 +5257,23 @@
       "page": "Leathanach {{page}} · Suas le 100 ró",
       "previous": "Roimhe seo",
       "next": "Ar aghaidh"
+    },
+    "filters": {
+      "title": "Scag úsáid",
+      "open": "Cuir scagaire leis",
+      "dimensionPicker": "Toise scagaire",
+      "directionPicker": "Treo an scagaire",
+      "exclude": "Eisigh",
+      "searchPlaceholder": "Cuardaigh luachanna",
+      "emptyTitle": "Níl aon luachanna comhoiriúnacha",
+      "emptyDescription": "Bain triail as cuardach nó toise eile.",
+      "activeFilters": "Scagairí gníomhacha",
+      "removeFilter": "Bain scagaire {{filter}}",
+      "chipInclude": "Áirigh {{dimension}}: {{value}}",
+      "chipExclude": "Eisigh {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Gné"
+      }
     }
   },
   "integrations": {

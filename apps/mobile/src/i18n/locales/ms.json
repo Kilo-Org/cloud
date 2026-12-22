@@ -4889,6 +4889,23 @@
       "page": "Halaman {{page}} · Sehingga 100 baris",
       "previous": "Sebelumnya",
       "next": "Seterusnya"
+    },
+    "filters": {
+      "title": "Tapis penggunaan",
+      "open": "Tambah penapis",
+      "dimensionPicker": "Dimensi penapis",
+      "directionPicker": "Arah penapis",
+      "exclude": "Kecualikan",
+      "searchPlaceholder": "Cari nilai",
+      "emptyTitle": "Tiada nilai sepadan",
+      "emptyDescription": "Cuba carian atau dimensi lain.",
+      "activeFilters": "Penapis aktif",
+      "removeFilter": "Alih keluar penapis {{filter}}",
+      "chipInclude": "Sertakan {{dimension}}: {{value}}",
+      "chipExclude": "Kecualikan {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Ciri"
+      }
     }
   },
   "integrations": {

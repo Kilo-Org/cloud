@@ -4891,6 +4891,23 @@
       "page": "Halaman {{page}} · Hingga 100 baris",
       "previous": "Sebelumnya",
       "next": "Berikutnya"
+    },
+    "filters": {
+      "title": "Filter penggunaan",
+      "open": "Tambah filter",
+      "dimensionPicker": "Dimensi filter",
+      "directionPicker": "Arah filter",
+      "exclude": "Kecualikan",
+      "searchPlaceholder": "Cari nilai",
+      "emptyTitle": "Tidak ada nilai yang cocok",
+      "emptyDescription": "Coba pencarian atau dimensi lain.",
+      "activeFilters": "Filter aktif",
+      "removeFilter": "Hapus filter {{filter}}",
+      "chipInclude": "Sertakan {{dimension}}: {{value}}",
+      "chipExclude": "Kecualikan {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Fitur"
+      }
     }
   },
   "integrations": {

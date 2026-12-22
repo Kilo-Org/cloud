@@ -4975,6 +4975,23 @@
       "page": "Страница {{page}} · До 100 редови",
       "previous": "Претходно",
       "next": "Следно"
+    },
+    "filters": {
+      "title": "Филтрирај го користењето",
+      "open": "Додај филтер",
+      "dimensionPicker": "Димензија за филтрирање",
+      "directionPicker": "Насока на филтерот",
+      "exclude": "Исклучи",
+      "searchPlaceholder": "Пребарувај вредности",
+      "emptyTitle": "Нема соодветни вредности",
+      "emptyDescription": "Обидете се со друго пребарување или димензија.",
+      "activeFilters": "Активни филтри",
+      "removeFilter": "Отстрани филтер {{filter}}",
+      "chipInclude": "Вклучи {{dimension}}: {{value}}",
+      "chipExclude": "Исклучи {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функција"
+      }
     }
   },
   "integrations": {

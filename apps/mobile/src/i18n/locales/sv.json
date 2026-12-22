@@ -4975,6 +4975,23 @@
       "page": "Sida {{page}} · Upp till 100 rader",
       "previous": "Föregående",
       "next": "Nästa"
+    },
+    "filters": {
+      "title": "Filtrera användning",
+      "open": "Lägg till filter",
+      "dimensionPicker": "Filterdimension",
+      "directionPicker": "Filterriktning",
+      "exclude": "Uteslut",
+      "searchPlaceholder": "Sök värden",
+      "emptyTitle": "Inga matchande värden",
+      "emptyDescription": "Prova en annan sökning eller dimension.",
+      "activeFilters": "Aktiva filter",
+      "removeFilter": "Ta bort filter {{filter}}",
+      "chipInclude": "Inkludera {{dimension}}: {{value}}",
+      "chipExclude": "Uteslut {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funktion"
+      }
     }
   },
   "integrations": {

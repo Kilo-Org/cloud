@@ -4975,6 +4975,23 @@
       "page": "پاڼه {{page}} · تر ۱۰۰ قطارونو پورې",
       "previous": "مخکینی",
       "next": "بل"
+    },
+    "filters": {
+      "title": "کارونه فلټر کړئ",
+      "open": "فلټر اضافه کړئ",
+      "dimensionPicker": "د فلټر اړخ",
+      "directionPicker": "د فلټر لوری",
+      "exclude": "مستثنی کول",
+      "searchPlaceholder": "ارزښتونه ولټوئ",
+      "emptyTitle": "هیڅ مطابق ارزښتونه نشته",
+      "emptyDescription": "بل لټون یا اړخ هڅه وکړئ.",
+      "activeFilters": "فعال فلټرونه",
+      "removeFilter": "فلټر {{filter}} لرې کړئ",
+      "chipInclude": "شامل کړئ {{dimension}}: {{value}}",
+      "chipExclude": "مستثنی کړئ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ځانګړنه"
+      }
     }
   },
   "integrations": {

@@ -4975,6 +4975,23 @@
       "page": "Sayfa {{page}} · En fazla 100 satır",
       "previous": "Önceki",
       "next": "Sonraki"
+    },
+    "filters": {
+      "title": "Kullanımı filtrele",
+      "open": "Filtre ekle",
+      "dimensionPicker": "Filtre boyutu",
+      "directionPicker": "Filtre yönü",
+      "exclude": "Hariç tut",
+      "searchPlaceholder": "Değer ara",
+      "emptyTitle": "Eşleşen değer yok",
+      "emptyDescription": "Farklı bir arama veya boyut deneyin.",
+      "activeFilters": "Etkin filtreler",
+      "removeFilter": "{{filter}} filtresini kaldır",
+      "chipInclude": "{{dimension}} dahil: {{value}}",
+      "chipExclude": "{{dimension}} hariç: {{value}}",
+      "dimensions": {
+        "feature": "Özellik"
+      }
     }
   },
   "integrations": {

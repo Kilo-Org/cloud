@@ -5069,6 +5069,23 @@
       "page": "Strana {{page}} · do 100 redova",
       "previous": "Prethodna",
       "next": "Sledeća"
+    },
+    "filters": {
+      "title": "Filtriraj korišćenje",
+      "open": "Dodaj filter",
+      "dimensionPicker": "Dimenzija filtera",
+      "directionPicker": "Smer filtera",
+      "exclude": "Isključi",
+      "searchPlaceholder": "Pretraži vrednosti",
+      "emptyTitle": "Nema odgovarajućih vrednosti",
+      "emptyDescription": "Pokušajte drugu pretragu ili dimenziju.",
+      "activeFilters": "Aktivni filteri",
+      "removeFilter": "Ukloni filter {{filter}}",
+      "chipInclude": "Uključi {{dimension}}: {{value}}",
+      "chipExclude": "Isključi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcija"
+      }
     }
   },
   "integrations": {

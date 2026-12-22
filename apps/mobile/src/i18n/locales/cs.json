@@ -5163,6 +5163,23 @@
       "page": "Strana {{page}} · Až 100 řádků",
       "previous": "Předchozí",
       "next": "Další"
+    },
+    "filters": {
+      "title": "Filtrovat využití",
+      "open": "Přidat filtr",
+      "dimensionPicker": "Dimenze filtru",
+      "directionPicker": "Směr filtru",
+      "exclude": "Vyloučit",
+      "searchPlaceholder": "Hledat hodnoty",
+      "emptyTitle": "Žádné odpovídající hodnoty",
+      "emptyDescription": "Zkuste jiné vyhledávání nebo dimenzi.",
+      "activeFilters": "Aktivní filtry",
+      "removeFilter": "Odebrat filtr {{filter}}",
+      "chipInclude": "Zahrnout {{dimension}}: {{value}}",
+      "chipExclude": "Vyloučit {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkce"
+      }
     }
   },
   "integrations": {

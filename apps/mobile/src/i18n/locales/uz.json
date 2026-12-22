@@ -4975,6 +4975,23 @@
       "page": "Sahifa {{page}} · 100 qatorgacha",
       "previous": "Oldingi",
       "next": "Keyingi"
+    },
+    "filters": {
+      "title": "Foydalanish filtri",
+      "open": "Filtr qo'shish",
+      "dimensionPicker": "Filtr o'lchovi",
+      "directionPicker": "Filtr yo'nalishi",
+      "exclude": "Istisno qilish",
+      "searchPlaceholder": "Qiymatlarni qidirish",
+      "emptyTitle": "Mos qiymatlar yo'q",
+      "emptyDescription": "Boshqa qidiruv yoki o'lchovni sinab ko'ring.",
+      "activeFilters": "Faol filtrlar",
+      "removeFilter": "{{filter}} filtrini olib tashlash",
+      "chipInclude": "Kiritish — {{dimension}}: {{value}}",
+      "chipExclude": "Istisno qilish — {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funksiya"
+      }
     }
   },
   "integrations": {

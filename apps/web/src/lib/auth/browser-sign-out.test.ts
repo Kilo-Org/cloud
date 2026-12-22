@@ -511,6 +511,81 @@ describe('finishPendingBrowserEnd finishes only the sign-out this browser still 
     expect(assign).not.toHaveBeenCalled();
   });
 
+  // Real `fetch` rejects with the signal's reason once it aborts mid-flight.
+  function sentUntilAborted() {
+    const sent = Promise.withResolvers<void>();
+    return {
+      sent: sent.promise,
+      fetch: (_input: unknown, init?: RequestInit) => {
+        sent.resolve();
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        return promise;
+      },
+    };
+  }
+
+  test('a prepare aborted in flight rejects with the abort reason', async () => {
+    const prepare = sentUntilAborted();
+    fetchSpy.mockImplementationOnce(prepare.fetch);
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await prepare.sent;
+    controller.abort(reason);
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('a commit aborted in flight rejects with the abort reason', async () => {
+    const commit = sentUntilAborted();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(commit.fetch);
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commit.sent;
+    controller.abort(reason);
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['nothing pending', () => Response.json({ status: 'nothing_pending' }, { status: 409 })],
+    ['a refusal', () => Response.json({ status: 'forbidden' }, { status: 403 })],
+    ['a 502', () => new Response('{}', { status: 502 })],
+  ])(
+    'a prepare answering %s after its page aborted rejects with the abort reason',
+    async (_label, reply) => {
+      const prepare = deferredResponse();
+      fetchSpy.mockReturnValueOnce(prepare.promise);
+      const controller = new AbortController();
+      const reason = new Error('page left');
+      const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+      controller.abort(reason);
+      prepare.resolve(reply());
+      await expect(finishing).rejects.toBe(reason);
+      expect(assign).not.toHaveBeenCalled();
+    }
+  );
+
+  test('a commit answering 503 after its page aborted rejects with the abort reason', async () => {
+    const commit = deferredResponse();
+    const commitSent = Promise.withResolvers<void>();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(() => {
+      commitSent.resolve();
+      return commit.promise;
+    });
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commitSent.promise;
+    controller.abort(reason);
+    commit.resolve(answer(503, { 'Retry-After': '3' }));
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   test('a refused prepare is final and navigates nowhere', async () => {
     fetchSpy.mockResolvedValueOnce(
       Response.json({ status: 'fresh_action_required' }, { status: 409 })

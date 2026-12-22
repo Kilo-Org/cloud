@@ -176,6 +176,7 @@ async function finishBrowserEnd(
 ): Promise<void> {
   const resume = () => finishBrowserEnd(receipt, callbackUrl, signal);
   const response = await postEnd({ action: 'commit', receipt }, signal).catch(() => null);
+  signal?.throwIfAborted();
   if (response === null) throw new SignOutUnfinishedError(null, resume);
   if (!response.ok) {
     throw new SignOutUnfinishedError(
@@ -184,10 +185,10 @@ async function finishBrowserEnd(
     );
   }
   const body: unknown = await response.json().catch(() => null);
+  signal?.throwIfAborted();
   if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
     throw new SignOutUnfinishedError(null, resume);
   }
-  signal?.throwIfAborted();
   finishConfirmedSignOut(callbackUrl);
 }
 
@@ -343,17 +344,18 @@ export async function finishPendingBrowserEnd(
     { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true },
     signal
   ).catch(() => null);
+  signal?.throwIfAborted();
   if (response === null) throw new SignOutUnfinishedError(null);
   if (response.status >= 500) {
     throw new SignOutUnfinishedError(response.status === 503 ? retryAfterSeconds(response) : null);
   }
   const body: unknown = await response.json().catch(() => null);
+  signal?.throwIfAborted();
   if (response.status === 409 && nothingPendingSchema.safeParse(body).success) {
     return 'nothing_pending';
   }
   if (!response.ok) return 'refused';
   if (response.status === 200 && endedEndSchema.safeParse(body).success) {
-    signal?.throwIfAborted();
     finishConfirmedSignOut(callbackUrl);
     return 'ended';
   }

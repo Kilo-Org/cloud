@@ -240,6 +240,38 @@ describe('start route sign-in mode', () => {
       expect(store).not.toHaveBeenCalled();
     });
 
+    it('in production sends a browser that lost its credential to wait out a rotated end_all still in flight', async () => {
+      mockProduction = true;
+      read.mockResolvedValue({
+        kind: 'missing_credential',
+        authority: authority({
+          reservation_action: 'end_all',
+          reservation_rotated: true,
+          reservation_expires_at: new Date(Date.now() + 90_000).toISOString(),
+        }),
+      });
+      const response = await GET(sameOrigin('GET'));
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(FINISH);
+      expect(response.headers.getSetCookie().some(c => c.startsWith('kilo-web-tx-'))).toBe(false);
+      expect(store).not.toHaveBeenCalled();
+    });
+
+    it('still starts a sign-in for a browser that lost its credential under a live issue', async () => {
+      mockProduction = true;
+      read.mockResolvedValue({
+        kind: 'missing_credential',
+        authority: authority({
+          reservation_action: 'issue',
+          reservation_rotated: false,
+          reservation_expires_at: new Date(Date.now() + 90_000).toISOString(),
+        }),
+      });
+      const response = await GET(sameOrigin('GET'));
+      expect(response.headers.get('location') ?? '').not.toContain('/users/finish-sign-out');
+      expect(store).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['a rotated end_all outside production', expiredRotatedEndAll, false],
       ['a plain end in production', expiredEnd, true],

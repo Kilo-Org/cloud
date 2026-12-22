@@ -5797,7 +5797,7 @@ describe('handleKiloPassInvoicePaid', () => {
         deleted_at: null,
       });
 
-      const release = jest.fn(async () => ({}));
+      const release = jest.fn(async (_scheduleId: string) => ({}));
       const stripe = {
         subscriptionSchedules: { release },
       };
@@ -5887,7 +5887,7 @@ describe('handleKiloPassInvoicePaid', () => {
         deleted_at: null,
       });
 
-      const release = jest.fn(async () => ({}));
+      const release = jest.fn(async (_scheduleId: string) => ({}));
       const meta = kiloPassMetadata({
         kiloUserId: user.id,
         tier: KiloPassTier.Tier49,

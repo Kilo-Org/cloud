@@ -711,9 +711,11 @@ export async function captureIdleWorkspaceSnapshot(input: {
   signal?: AbortSignal;
   /**
    * Client-side bound on one provider capture. A stalled provider that ignores
-   * the abort signal still fails the capture when this deadline passes.
+   * the abort signal still fails the capture when this deadline passes. A
+   * function is evaluated at admission and again right before the timer starts,
+   * so a deadline clamped to an absolute time stays strict across queue delay.
    */
-  timeoutMs?: number;
+  timeoutMs?: number | (() => number);
   /**
    * Rechecked inside the queued fence before the attempt is recorded, so two
    * overlapping idle calls cannot both claim the in-flight capture.
@@ -740,9 +742,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
   stopCapture?: boolean;
   stored(): Promise<void>;
 }): Promise<'stored' | 'skipped' | 'failed'> {
-  const providerCapture = input.provider.capture;
-  if (!providerCapture) return 'skipped';
-  if (input.timeoutMs !== undefined && input.timeoutMs <= 0) return 'failed';
+  const providerCapture = input.provider.capture?.bind(input.provider);
+  if (providerCapture === undefined) return 'skipped';
   const logCapture = (
     phase: string,
     fields: Record<string, string | number | boolean | null | undefined>
@@ -759,6 +760,19 @@ export async function captureIdleWorkspaceSnapshot(input: {
         ? { coalesceIdentity: `workspace_snapshot_capture_skip:${input.sandboxId}` }
         : undefined
     );
+  const readTimeoutMs = () =>
+    typeof input.timeoutMs === 'function' ? input.timeoutMs() : input.timeoutMs;
+  const invalidTimeoutReason = (timeoutMs: number): string | undefined => {
+    if (!Number.isFinite(timeoutMs)) return 'invalid_timeout';
+    return timeoutMs <= 0 ? 'deadline_expired' : undefined;
+  };
+  const initialTimeoutMs = readTimeoutMs();
+  const initialTimeoutReason =
+    initialTimeoutMs === undefined ? undefined : invalidTimeoutReason(initialTimeoutMs);
+  if (initialTimeoutReason !== undefined) {
+    logCapture('provider_result', { status: 'failed', reason: initialTimeoutReason });
+    return 'failed';
+  }
   const precheck = async () => {
     const { state, routes: pendingRoutes, capable } = await input.read();
     const disk = readWorkspaceSnapshotAllocation(input.db);
@@ -843,6 +857,17 @@ export async function captureIdleWorkspaceSnapshot(input: {
     return current;
   });
   if (fence === null) return 'skipped';
+  const timeoutMs = readTimeoutMs();
+  const timeoutReason = timeoutMs === undefined ? undefined : invalidTimeoutReason(timeoutMs);
+  if (timeoutReason !== undefined) {
+    logCapture('provider_result', {
+      status: 'failed',
+      reason: timeoutReason,
+      allocationId: fence.state.allocationId,
+      workspaceId: fence.disk.owner.workspaceId,
+    });
+    return 'failed';
+  }
   logCapture('started', {
     allocationId: fence.state.allocationId,
     connectionId: fence.state.connectionId,
@@ -873,53 +898,65 @@ export async function captureIdleWorkspaceSnapshot(input: {
   };
   const captureBounded = async (
     boundedSignal: AbortSignal
-  ): Promise<SnapshotCaptureResult | null> => {
-    if (boundedSignal.aborted) return null;
+  ): Promise<
+    { kind: 'result'; result: SnapshotCaptureResult } | { kind: 'aborted'; reason: unknown }
+  > => {
+    if (boundedSignal.aborted) return { kind: 'aborted', reason: boundedSignal.reason };
     const pending = providerCapture(fence.providerRef, {
       captureId,
       workspace: fence.disk.owner,
       allocationId: fence.allocationId,
       connectionId: fence.connectionId,
       signal: boundedSignal,
-      isCurrent: () => input.enqueue(async () => changed(await candidate()) === undefined),
+      isCurrent: () => {
+        if (boundedSignal.aborted) return Promise.resolve(false);
+        return input.enqueue(async () => {
+          if (boundedSignal.aborted) return false;
+          const current = await candidate();
+          if (boundedSignal.aborted) return false;
+          return changed(current) === undefined;
+        });
+      },
     });
     // A stalled provider ignores its signal; race the abort as well and keep a
     // rejection handler on the abandoned promise so it cannot go unhandled.
     const settled = pending.then(
       result => ({ kind: 'result' as const, result }),
-      error => ({ kind: 'error' as const, error })
+      (error: unknown) => ({ kind: 'error' as const, error })
     );
     let onAbort: (() => void) | undefined;
-    const aborted = new Promise<{ kind: 'aborted' }>(resolve => {
+    const aborted = new Promise<{ kind: 'aborted'; reason: unknown }>(resolve => {
       if (boundedSignal.aborted) {
-        resolve({ kind: 'aborted' });
+        resolve({ kind: 'aborted', reason: boundedSignal.reason });
         return;
       }
-      onAbort = () => resolve({ kind: 'aborted' });
+      onAbort = () => resolve({ kind: 'aborted', reason: boundedSignal.reason });
       boundedSignal.addEventListener('abort', onAbort, { once: true });
     });
     try {
       const outcome = await Promise.race([settled, aborted]);
-      if (outcome.kind === 'aborted') return null;
+      if (outcome.kind === 'aborted') return outcome;
       if (outcome.kind === 'error') throw outcome.error;
-      return outcome.result;
+      return { kind: 'result', result: outcome.result };
     } finally {
       if (onAbort !== undefined) boundedSignal.removeEventListener('abort', onAbort);
     }
   };
-  const result =
-    input.timeoutMs === undefined
+  const outcome =
+    timeoutMs === undefined
       ? await captureBounded(signal)
-      : await withTimeoutSignal(input.timeoutMs, captureBounded, signal);
-  if (result === null) {
+      : await withTimeoutSignal(timeoutMs, captureBounded, signal);
+  if (outcome.kind === 'aborted') {
+    const timedOut = outcome.reason instanceof Error && outcome.reason.name === 'TimeoutError';
     logCapture('provider_result', {
       status: 'failed',
-      reason: 'aborted',
+      reason: timedOut ? 'timeout' : 'aborted',
       allocationId: fence.state.allocationId,
       workspaceId: fence.disk.owner.workspaceId,
     });
     return 'failed';
   }
+  const result = outcome.result;
   logCapture('provider_result', {
     status: result.status,
     reason: result.status === 'failed' ? result.reason : undefined,

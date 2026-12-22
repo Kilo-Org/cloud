@@ -949,7 +949,7 @@ async function captureAndStopWorkspace(
           idleMs: 0,
           stopCapture: true,
           allowNoRoutes: true,
-          timeoutMs: stopCaptureTimeoutMs(platform, owners, reason),
+          timeoutMs: () => stopCaptureTimeoutMs(platform, owners, reason),
           activate: () => {
             captureSignal = owners.snapshots.beginCapture();
             return captureSignal;

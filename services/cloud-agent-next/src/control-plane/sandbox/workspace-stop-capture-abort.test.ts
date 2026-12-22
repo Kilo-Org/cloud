@@ -120,7 +120,7 @@ function observe<T>(promise: Promise<T>) {
     value: undefined as T | undefined,
     error: undefined as unknown,
   };
-  promise.then(
+  void promise.then(
     value => {
       result.settled = true;
       result.value = value;
@@ -244,22 +244,31 @@ async function fixture(options: { snapshotCaptureMs?: number; factoryGrantId?: s
     dispatch: vi.fn(async (event: { type?: string }, commit?: () => void) => {
       commit?.();
       if (event.type === 'stop-requested') {
+        // Production enters `stopping` here; stop records clear only when the
+        // allocation reaches `stopped` on a confirmed stop result.
         state = {
-          ...initialAllocationState(),
-          kind: 'stopped',
-          allocationId: ALLOCATION_ID,
-          providerRef: PROVIDER_REF,
+          ...state,
+          kind: 'stopping',
+          stopAt: Date.now(),
         };
-        const lease = stop.lease();
-        if (lease !== undefined) stop.setLease(null);
-        const factory = stop.factory();
-        if (factory !== undefined && factory.forceAt !== null)
-          stop.setFactory({ ...factory, forceAt: null });
       }
       return state;
     }),
     reschedule: vi.fn(async () => {}),
     armBy: vi.fn(async () => {}),
+  };
+
+  const confirmStopped = () => {
+    const previousAllocationId = state.allocationId;
+    state = initialAllocationState();
+    if (stop.lease() !== undefined) stop.setLease(null);
+    const factory = stop.factory();
+    if (
+      factory !== undefined &&
+      factory.allocationId === previousAllocationId &&
+      factory.forceAt !== null
+    )
+      stop.setFactory({ ...factory, forceAt: null });
   };
 
   return {
@@ -273,6 +282,7 @@ async function fixture(options: { snapshotCaptureMs?: number; factoryGrantId?: s
     capture,
     requests,
     captureStarted,
+    confirmStopped,
     getState: () => state,
   };
 }
@@ -306,8 +316,12 @@ describe('workspace stop capture abort and deadline', () => {
     expect(f.requests[0]?.signal.aborted).toBe(true);
     expect(flight.settled).toBe(true);
     await expect(flight.promise).resolves.toBe(false);
-    expect(f.stop.inFlight()).toBe(false);
+    expect(f.getState().kind).toBe('stopping');
+    expect(f.stop.inFlight()).toBe(true);
     expect(readWorkspaceSpec(f.db)?.desiredState).toBe('stopped');
+
+    f.confirmStopped();
+    expect(f.stop.inFlight()).toBe(false);
   });
 
   it('aborts a stalled stop-time capture on a forced factory stop and releases the stop flight', async () => {
@@ -342,6 +356,11 @@ describe('workspace stop capture abort and deadline', () => {
     expect(f.requests[0]?.signal.aborted).toBe(true);
     expect(flight.settled).toBe(true);
     await expect(flight.promise).resolves.toBe(false);
+    expect(f.getState().kind).toBe('stopping');
+    expect(f.stop.inFlight()).toBe(true);
+    expect(f.stop.factory()?.forceAt).toBe(forceAt);
+
+    f.confirmStopped();
     expect(f.stop.inFlight()).toBe(false);
     expect(f.stop.factory()?.forceAt).toBeNull();
   });
@@ -408,6 +427,49 @@ describe('workspace stop capture abort and deadline', () => {
     vi.setSystemTime(forceAt);
     await forceWorkspaceLeaseStop(f.platform as never, f.db, f.owners as never, f.getState());
     await flush(f.platform);
+    expect(f.stop.inFlight()).toBe(true);
+    f.confirmStopped();
+    expect(f.stop.inFlight()).toBe(false);
+  });
+
+  it('recomputes a lease stop capture deadline after the queued activation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const f = await fixture({ snapshotCaptureMs: 10_000 });
+    const forceAt = NOW + 1_000;
+    f.stop.setLease({ allocationId: ALLOCATION_ID, forceAt });
+    const beginCapture = f.snapshots.beginCapture.bind(f.snapshots);
+    f.snapshots.beginCapture = () => {
+      vi.setSystemTime(NOW + 600);
+      return beginCapture();
+    };
+
+    const flight = observe(
+      startWorkspaceStop(f.platform as never, f.db, f.owners as never, {
+        kind: 'lease',
+        allocationId: ALLOCATION_ID,
+      })
+    );
+    await flush(f.platform);
+    await f.captureStarted;
+    expect(flight.settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(399);
+    await flush(f.platform);
+    expect(flight.settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flush(f.platform);
+    expect(flight.settled).toBe(true);
+    await expect(flight.promise).resolves.toBe(false);
+    expect(f.requests[0]?.signal.aborted).toBe(true);
+    expect(f.stop.lease()).toEqual({ allocationId: ALLOCATION_ID, forceAt });
+
+    vi.setSystemTime(forceAt);
+    await forceWorkspaceLeaseStop(f.platform as never, f.db, f.owners as never, f.getState());
+    await flush(f.platform);
+    expect(f.stop.inFlight()).toBe(true);
+    f.confirmStopped();
     expect(f.stop.inFlight()).toBe(false);
   });
 
@@ -433,6 +495,8 @@ describe('workspace stop capture abort and deadline', () => {
 
     await forceWorkspaceLeaseStop(f.platform as never, f.db, f.owners as never, f.getState());
     await flush(f.platform);
+    expect(f.stop.inFlight()).toBe(true);
+    f.confirmStopped();
     expect(f.stop.inFlight()).toBe(false);
   });
 });

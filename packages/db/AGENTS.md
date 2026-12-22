@@ -147,9 +147,8 @@ resulting partitioning.
 `microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
 for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
 is an incomplete shadow ledger: one row per inference, partitioned by UTC
-`created_at` month. The paced historical copy is operator-controlled; see
-`docs/usage-v2-backfill.md`. Read cutover and retiring legacy writes are separate
-future changes. Do not use v2 as a read fallback.
+`created_at` month. Read cutover and retiring legacy writes are separate future
+changes. Do not use v2 as a read fallback.
 
 - Mirror every insert, update, delete and reset of either legacy table in the
   same statement or transaction, including demo and seed code. Match the core
@@ -180,6 +179,22 @@ future changes. Do not use v2 as a read fallback.
   Measure incremental bytes with `pg_column_size` and justify any index with a
   query. Keep per-leaf vacuum settings in sync between migration and
   `apps/web/src/lib/usage-partitions.ts`.
+
+### Temporary v2 backfill
+
+- An operator starts the idle cron with `INSERT INTO microdollar_usage_v2_backfill DEFAULT VALUES;`
+  on the primary. It prepares one leaf index per run, then copies from March 1,
+  2025 up to **but not including December 23, 2026 UTC**, once the cutoff is 24 hours old.
+- Pause with `UPDATE microdollar_usage_v2_backfill SET paused = true;` and set it
+  to `false` to resume after recovery. Unhealthy or missing replica probes,
+  ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
+  v2 leaf pause the job. Replicas supply health signals only.
+- Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
+  in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
+  checking replica lag, WAL and vacuum progress. Never ramp automatically.
+- To replay a gap, pause, rewind `cursor_at` and clear `cursor_id`. Existing
+  `(id, created_at)` rows are skipped. At `cursor_at = end_at`, verify parity
+  and remove the temporary cron by PR.
 
 ## Usage rollups
 

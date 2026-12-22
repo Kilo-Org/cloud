@@ -10,7 +10,7 @@ import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas
 import { collectReplicationHealth } from '@/lib/replication-health';
 import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 
-// Change only by review after observing freeze cycles. See docs/usage-v2-backfill.md.
+// Change only by review after observing freeze cycles. See packages/db/AGENTS.md.
 const BATCH_ROWS = 500;
 const MIN_START_INTERVAL_MS = 5_000;
 const RUN_BUDGET_MS = 50_000;

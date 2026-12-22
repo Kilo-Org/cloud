@@ -17,6 +17,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: automation
+  requireRefProtected: true
   refs:
     - refs/heads/v2
   jobWorkflowRefs:

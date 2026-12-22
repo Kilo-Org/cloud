@@ -1277,8 +1277,9 @@ How a token finds its policy, in this order:
    `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A policy with
    `requireRefProtected: true` also requires `ref_protected` to be the string `"true"` (the ref has
    branch protection or a ruleset); every production Kilo-Org/cloud policy on `refs/heads/main`
-   sets it. The flag is not part of the policy identity digest, so enabling it does not revoke
-   tokens already minted. A failure is refused
+   and every production Kilo-Org/kilocode policy (on `main` and `v2`) sets it. The flag is not
+   part of the policy identity digest, so enabling it does not revoke tokens already minted. A
+   failure is refused
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.

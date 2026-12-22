@@ -145,6 +145,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
     event_name: event,
     job_workflow_ref: ref,
     workflow_ref: ref,
+    ref_protected: 'true',
     run_id: '4242',
   };
 }
@@ -395,6 +396,7 @@ describe('cross-policy resolution', () => {
       ...claims(publish),
       environment: 'release-keys',
       sub: 'repo:Kilo-Org/kilocode:environment:release-keys',
+      ref_protected: 'true',
     };
     expect(await verify(production, releaseKeys)).toMatchObject({
       status: 'verified',

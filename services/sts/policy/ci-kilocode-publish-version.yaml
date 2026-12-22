@@ -10,6 +10,7 @@ identity:
   repositoryId: '946087422'
   repositoryOwnerId: '201822503'
   environment: release-draft
+  requireRefProtected: true
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main]
   events: [workflow_dispatch]

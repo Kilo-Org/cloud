@@ -1267,6 +1267,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     identity.repositoryId === KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID &&
     identity.repositoryOwnerId === KILOCODE_RELEASE_COMMITTER_OWNER_ID &&
     identity.environment === KILOCODE_RELEASE_COMMITTER_ENVIRONMENT &&
+    identity.requireRefProtected === true &&
     identity.jobWorkflowRefs?.length === 1 &&
     identity.jobWorkflowRefs[0] === KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF &&
     identity.events?.length === 1 &&

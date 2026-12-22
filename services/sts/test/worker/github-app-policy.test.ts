@@ -647,6 +647,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: ${environment}
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events:
@@ -671,6 +672,18 @@ ${permissions}
         )
       )
     ).toEqual([]);
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        ).replace('  requireRefProtected: true\n', '')
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
     expect(
       problems(
         releasePushPolicy(

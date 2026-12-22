@@ -844,6 +844,7 @@ describe('lazy policy index', () => {
       event_name: 'workflow_dispatch',
       job_workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
       workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+      ref_protected: 'true',
       run_id: '9001',
     });
     const parseSpy = vi.spyOn(PolicySchema, 'safeParse');

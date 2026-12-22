@@ -6,6 +6,7 @@ identity:
   repositoryId: '946087422'
   repositoryOwnerId: '201822503'
   environment: agent
+  requireRefProtected: true
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main]
   events: [push, workflow_dispatch]

@@ -227,12 +227,13 @@ function claims(
     event_name: event,
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(file, ref),
+    ref_protected: 'true',
     run_id: '4242',
   };
 }
 
 async function fixture(environment: 'production' | 'development'): Promise<{
-  verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
+  verify: (claims: Record<string, unknown>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
@@ -286,6 +287,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
           refs: [expected.ref],
           jobWorkflowRefs: expected.workflows.map(file => pinned(file, expected.ref)),
           events: expected.events,
+          requireRefProtected: true,
           legacySubject: true,
         },
       });
@@ -315,6 +317,28 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       run: { jobWorkflowRef: pinned(file, policy.ref), runId: '4242' },
     });
   });
+
+  it.each(cases)(
+    'refuses %s for %s on %s when ref_protected is not the exact string "true"',
+    async (workload, file, event, policy) => {
+      const { verify } = await fixture('production');
+      const base = claims(policy.environment, file, event, policy.ref);
+      const { ref_protected: _omitted, ...missing } = base;
+      const malformed: Record<string, unknown>[] = [
+        missing,
+        { ...base, ref_protected: 'false' },
+        { ...base, ref_protected: true },
+        { ...base, ref_protected: 'TRUE' },
+      ];
+      for (const body of malformed) {
+        expect(await verify(body), JSON.stringify(body.ref_protected)).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload },
+        });
+      }
+    }
+  );
 
   it.each(cases)('refuses %s for %s on another ref', async (workload, file, event, policy) => {
     const { verify } = await fixture('production');

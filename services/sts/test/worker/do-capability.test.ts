@@ -303,6 +303,105 @@ describe('capability verdicts', () => {
       await mintDoCapability(configured, ...args, now);
       expect(sign).toHaveBeenCalledTimes(2);
     });
+
+    const uncachedVerification = (env: DoCapabilityEnv) =>
+      verifyDoCapability(env, 'BundleDO', 'getBundle', 'production:o11y', undefined, now);
+
+    // Reading the key fields from `env` is a structural work counter: a cache hit only derives the
+    // config cache key (one read per key field), while a miss parses the keys again.
+    function countedEnv(base: DoCapabilityEnv, reads: { count: number }): DoCapabilityEnv {
+      const env: DoCapabilityEnv = {};
+      for (const field of [
+        'STS_DO_CAPABILITY_KEY',
+        'STS_DO_CAPABILITY_KEY_PREVIOUS',
+        'STS_ENVIRONMENT',
+        'STS_ISSUER',
+      ] as const) {
+        Object.defineProperty(env, field, {
+          enumerable: true,
+          get() {
+            reads.count += 1;
+            return base[field];
+          },
+        });
+      }
+      return env;
+    }
+
+    it('reuses parsed key configuration across mint and verify calls', async () => {
+      const reads = { count: 0 };
+      const env = countedEnv(configured, reads);
+      await expect(uncachedVerification(env)).resolves.toEqual({ mode: 'refused' });
+      expect(reads.count).toBe(4);
+      const token = await mintDoCapability(env, ...args, now);
+      expect(reads.count).toBe(6);
+      await expect(verifyDoCapability(env, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      expect(reads.count).toBe(8);
+    });
+
+    it('re-parses immediately when keys rotate or become malformed', async () => {
+      const reads = { count: 0 };
+      await uncachedVerification(countedEnv(configured, reads));
+      expect(reads.count).toBe(4);
+      const rotated = {
+        STS_DO_CAPABILITY_KEY: 'rotated-key-that-is-long-enough-0123456789abcd',
+        STS_DO_CAPABILITY_KEY_PREVIOUS: configured.STS_DO_CAPABILITY_KEY,
+      };
+      await uncachedVerification(countedEnv(rotated, reads));
+      expect(reads.count).toBe(8);
+      const malformed = { ...configured, STS_DO_CAPABILITY_KEY_PREVIOUS: 'too-short' };
+      await expect(uncachedVerification(countedEnv(malformed, reads))).resolves.toEqual({
+        mode: 'refused',
+      });
+      expect(reads.count).toBe(12);
+      await uncachedVerification(countedEnv(configured, reads));
+      expect(reads.count).toBe(14);
+    });
+
+    it('expires cached key configuration after three bucket widths', async () => {
+      let clock = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const reads = { count: 0 };
+      const env = countedEnv(configured, reads);
+      await uncachedVerification(env);
+      expect(reads.count).toBe(4);
+      clock += 3 * DO_CAPABILITY_BUCKET_MS;
+      await uncachedVerification(env);
+      expect(reads.count).toBe(8);
+    });
+
+    it('bounds cached key configuration by evicting the oldest entries', async () => {
+      const reads = { count: 0 };
+      const configFor = (index: number): DoCapabilityEnv =>
+        countedEnv(
+          {
+            STS_DO_CAPABILITY_KEY: `current-key-${String(index).padStart(2, '0')}-long-enough-0123456789`,
+          },
+          reads
+        );
+      for (let index = 0; index < 16; index += 1) {
+        await uncachedVerification(configFor(index));
+      }
+      expect(reads.count).toBe(64);
+      await uncachedVerification(configFor(0));
+      expect(reads.count).toBe(66);
+      await uncachedVerification(configFor(16));
+      expect(reads.count).toBe(70);
+      await uncachedVerification(configFor(0));
+      expect(reads.count).toBe(74);
+    });
+
+    it('clears cached key configuration explicitly', async () => {
+      const reads = { count: 0 };
+      const env = countedEnv(configured, reads);
+      await uncachedVerification(env);
+      expect(reads.count).toBe(4);
+      clearDoCapabilityCache();
+      await uncachedVerification(env);
+      expect(reads.count).toBe(8);
+    });
   });
 });
 

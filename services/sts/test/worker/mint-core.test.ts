@@ -10,6 +10,7 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
+import { clearDoCapabilityCache } from '../../src/dos/capability-auth';
 import {
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   TOKEN_SIGNER_SHARDS,
@@ -199,6 +200,70 @@ describe('worker-binding mint', () => {
     );
     const denials = await flushedDenials();
     expect(denials.map(event => event.data.attributes.workload)).toEqual(['probe']);
+  });
+
+  it('mints the capability while the policy identity digest is still pending', async () => {
+    clearDoCapabilityCache();
+    const capabilityEnv = Object.assign(
+      Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
+      { STS_DO_CAPABILITY_KEY: 'parallel-capability-key-that-is-long-enough-012345' }
+    ) as typeof env;
+    const freshAuthority: MintAuthority = {
+      scopes: authority.scopes,
+      policies: loadPolicies(
+        {
+          'parallel-probe.yaml': `workload: parallel-probe
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+scopes: ['aud-1:read']
+`,
+        },
+        { scopeRegistry: authority.scopes }
+      ),
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const digestStarted = Promise.withResolvers<void>();
+    const digestGate = Promise.withResolvers<void>();
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args) => {
+      digestStarted.resolve();
+      await digestGate.promise;
+      return await originalDigest(...args);
+    });
+    const signStarted = Promise.withResolvers<void>();
+    vi.spyOn(crypto.subtle, 'importKey').mockResolvedValue({} as CryptoKey);
+    vi.spyOn(crypto.subtle, 'sign').mockImplementation(async () => {
+      signStarted.resolve();
+      return new Uint8Array(48).buffer;
+    });
+    let signed = false;
+    void signStarted.promise.then(() => {
+      signed = true;
+    });
+    const pending = serveMint(capabilityEnv, config, {
+      caller: {
+        channel: 'http',
+        workload: 'parallel-probe',
+        identity: 'worker-binding',
+        attestationExp: null,
+        claims: {},
+      },
+      request: { tokens: [{ audience: 'aud-1', scope: 'aud-1:read' }] },
+      waitUntil: () => undefined,
+      authority: freshAuthority,
+    });
+    try {
+      await digestStarted.promise;
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      expect(signed).toBe(true);
+    } finally {
+      clearDoCapabilityCache();
+      digestGate.reject(new Error('test finished'));
+      await pending.catch(() => undefined);
+      vi.restoreAllMocks();
+    }
   });
 
   it('denies an audience the policy does not grant, audits the denial, and issues the rest', async () => {

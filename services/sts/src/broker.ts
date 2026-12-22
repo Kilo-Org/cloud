@@ -325,24 +325,25 @@ export async function serveBundle(
   // Rollout step 2: bind the digest of the exact policy that admitted this caller. A caller
   // with no policy here sends none; the object denies it on its own policy lookup as before.
   const policy = (options.policies ?? policyIndex).get(config.environment, workload);
-  const identityDigest = policy === null ? undefined : await policyIdentityDigest(policy);
-  const outcome = await callWithDeadline(
-    async () =>
-      await getBundleStub(env, config, workload).getBundle(
-        workload,
-        config.environment,
-        request,
-        options.run ?? null,
-        identityDigest,
-        await mintDoCapability(
-          env,
-          'BundleDO',
-          'getBundle',
-          bundleObjectName(config.environment, workload)
-        )
+  const outcome = await callWithDeadline(async () => {
+    const [identityDigest, capability] = await Promise.all([
+      policy === null ? Promise.resolve(undefined) : policyIdentityDigest(policy),
+      mintDoCapability(
+        env,
+        'BundleDO',
+        'getBundle',
+        bundleObjectName(config.environment, workload)
       ),
-    options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
-  );
+    ]);
+    return await getBundleStub(env, config, workload).getBundle(
+      workload,
+      config.environment,
+      request,
+      options.run ?? null,
+      identityDigest,
+      capability
+    );
+  }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;
   const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {

@@ -2,9 +2,12 @@ import { mintBrokerCallerProof, type BundleResult } from '@kilocode/sts-contract
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { serveBundle } from '../../src/broker';
 import { SecretsBroker } from '../fixtures/worker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
+import { clearDoCapabilityCache } from '../../src/dos/capability-auth';
 import type { BundleDO } from '../../src/dos/BundleDO';
+import { loadPolicies } from '../../src/policy/load';
 import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
@@ -282,6 +285,52 @@ describe('SecretsBroker', () => {
     );
     expect(answer).toEqual(OK_BUNDLE);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('mints the capability while the policy identity digest is still pending', async () => {
+    clearDoCapabilityCache();
+    const capabilityEnv = Object.assign(
+      Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
+      { STS_DO_CAPABILITY_KEY: 'parallel-capability-key-that-is-long-enough-012345' }
+    ) as Env;
+    const policies = loadPolicies({
+      'o11y.yaml': `workload: o11y
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const digestStarted = Promise.withResolvers<void>();
+    const digestGate = Promise.withResolvers<void>();
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args) => {
+      digestStarted.resolve();
+      await digestGate.promise;
+      return await originalDigest(...args);
+    });
+    const signStarted = Promise.withResolvers<void>();
+    vi.spyOn(crypto.subtle, 'importKey').mockResolvedValue({} as CryptoKey);
+    vi.spyOn(crypto.subtle, 'sign').mockImplementation(async () => {
+      signStarted.resolve();
+      return new Uint8Array(48).buffer;
+    });
+    let signed = false;
+    void signStarted.promise.then(() => {
+      signed = true;
+    });
+    const pending = serveBundle(capabilityEnv, config, 'o11y', {}, { channel: 'http', policies });
+    try {
+      await digestStarted.promise;
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      expect(signed).toBe(true);
+    } finally {
+      clearDoCapabilityCache();
+      digestGate.reject(new Error('test finished'));
+      await pending.catch(() => undefined);
+      vi.restoreAllMocks();
+    }
   });
 });
 

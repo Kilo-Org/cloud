@@ -45,11 +45,11 @@ const CapabilityKeySchema = z.string().min(32).max(512);
 type Version = 'v1' | 'v2';
 
 // v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
-const PresentedCapabilitySchema = z
-  .string()
-  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
+const PRESENTED_CAPABILITY_PATTERN =
+  /^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/;
 
 const TEXT_ENCODER = new TextEncoder();
+const NEIGHBOURING_BUCKETS = [0, -1, 1] as const;
 
 /** Imported HMAC keys by secret text; rotation keeps at most the current and previous. */
 const importedKeys = new Map<string, Promise<CryptoKey>>();
@@ -58,10 +58,13 @@ let warnedInvalidKey = false;
 /** Per-bucket capability MACs; a bucket stays usable for three bucket widths. */
 const CAPABILITY_CACHE_MAX_ENTRIES = 256;
 const CAPABILITY_CACHE_TTL_MS = 3 * DO_CAPABILITY_BUCKET_MS;
+const CAPABILITY_CONFIG_CACHE_MAX_ENTRIES = 16;
 
 type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number };
+type CapabilityConfigCacheEntry = { config: CapabilityConfig; expiresAt: number };
 
 const capabilityCache = new Map<string, CapabilityCacheEntry>();
+const capabilityConfigCache = new Map<string, CapabilityConfigCacheEntry>();
 
 function capabilityCacheKey(
   version: Version,
@@ -72,15 +75,13 @@ function capabilityCacheKey(
   bucket: number
 ): string {
   // Length-prefix every component so no separator can appear inside a field and collide.
-  return [version, secret, doClass, method, objectName]
-    .map(part => `${part.length}:${part}`)
-    .concat(String(bucket))
-    .join('|');
+  return `${version.length}:${version}|${secret.length}:${secret}|${doClass.length}:${doClass}|${method.length}:${method}|${objectName.length}:${objectName}|${bucket}`;
 }
 
 /** Clears cached per-bucket capability MACs and tokens. */
 export function clearDoCapabilityCache(): void {
   capabilityCache.clear();
+  capabilityConfigCache.clear();
 }
 
 function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
@@ -98,13 +99,15 @@ function cachedCapability(key: string, now: number): CapabilityCacheEntry | unde
 
 function storeCapability(key: string, entry: CapabilityCacheEntry, now: number): void {
   if (capabilityCache.has(key)) capabilityCache.delete(key);
-  for (const [cachedKey, cached] of capabilityCache) {
-    if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
-  }
-  while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
-    const oldest = capabilityCache.keys().next().value;
-    if (oldest === undefined) break;
-    capabilityCache.delete(oldest);
+  if (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+    for (const [cachedKey, cached] of capabilityCache) {
+      if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
+    }
+    while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+      const oldest = capabilityCache.keys().next().value;
+      if (oldest === undefined) break;
+      capabilityCache.delete(oldest);
+    }
   }
   capabilityCache.set(key, entry);
 }
@@ -114,13 +117,28 @@ type CapabilityConfig =
   | { kind: 'malformed' }
   | { kind: 'configured'; current: string | null; secrets: string[] };
 
-function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+function configKeyField(value: unknown): string {
+  if (typeof value === 'string') return `s${value.length}:${value}`;
+  // Undefined and non-string values all fail closed as malformed; key only on their type so a
+  // later valid key never hits a cached malformed config.
+  return value === undefined ? 'u' : `x:${typeof value}`;
+}
+
+function capabilityConfigKey(env: DoCapabilityEnv): string {
+  const current = env.STS_DO_CAPABILITY_KEY;
+  const previous = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  if (current === undefined && previous === undefined) {
+    return `issuer|e${configKeyField(env.STS_ENVIRONMENT)}|i${configKeyField(env.STS_ISSUER)}`;
+  }
+  return `keys|k${configKeyField(current)}|p${configKeyField(previous)}`;
+}
+
+function parseCapabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
   const secrets: string[] = [];
   let current: string | null = null;
-  for (const [index, raw] of [
-    env.STS_DO_CAPABILITY_KEY,
-    env.STS_DO_CAPABILITY_KEY_PREVIOUS,
-  ].entries()) {
+  const rawKeys = [env.STS_DO_CAPABILITY_KEY, env.STS_DO_CAPABILITY_KEY_PREVIOUS];
+  for (let index = 0; index < rawKeys.length; index += 1) {
+    const raw = rawKeys[index];
     if (raw === undefined) continue;
     const parsed = CapabilityKeySchema.safeParse(raw);
     // Present but unusable is a failed provisioning, never the pre-provisioning state:
@@ -137,6 +155,32 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
       : { kind: 'malformed' };
   }
   return { kind: 'configured', current, secrets };
+}
+
+function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const cacheKey = capabilityConfigKey(env);
+  const now = Date.now();
+  const cached = capabilityConfigCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) return cached.config;
+    capabilityConfigCache.delete(cacheKey);
+  }
+  const config = parseCapabilityConfig(env);
+  if (capabilityConfigCache.size >= CAPABILITY_CONFIG_CACHE_MAX_ENTRIES) {
+    for (const [key, entry] of capabilityConfigCache) {
+      if (entry.expiresAt <= now) capabilityConfigCache.delete(key);
+    }
+    while (capabilityConfigCache.size >= CAPABILITY_CONFIG_CACHE_MAX_ENTRIES) {
+      const oldest = capabilityConfigCache.keys().next().value;
+      if (oldest === undefined) break;
+      capabilityConfigCache.delete(oldest);
+    }
+  }
+  capabilityConfigCache.set(cacheKey, {
+    config,
+    expiresAt: now + CAPABILITY_CACHE_TTL_MS,
+  });
+  return config;
 }
 
 function logMalformedConfig(): void {
@@ -256,21 +300,20 @@ export async function verifyDoCapability(
     });
     return { mode: 'refused' };
   }
-  const parsed = PresentedCapabilitySchema.safeParse(presented);
-  if (parsed.success) {
-    const version = parsed.data.startsWith('v2.') ? 'v2' : 'v1';
-    const tag = version === 'v2' ? parsed.data.slice(3) : parsed.data;
+  if (typeof presented === 'string' && PRESENTED_CAPABILITY_PATTERN.test(presented)) {
+    const version = presented.startsWith('v2.') ? 'v2' : 'v1';
+    const tag = version === 'v2' ? presented.slice(3) : presented;
     const presentedBytes = new Uint8Array(base64urlToBytes(tag));
     const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
     for (const secret of config.secrets) {
-      for (const candidate of [bucket, bucket - 1, bucket + 1]) {
+      for (const candidate of NEIGHBOURING_BUCKETS) {
         const { mac: expected } = await capabilityMac(
           version,
           secret,
           doClass,
           method,
           objectName,
-          candidate
+          bucket + candidate
         );
         if (
           expected.byteLength === presentedBytes.byteLength &&

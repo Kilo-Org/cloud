@@ -2,7 +2,10 @@ import { describe, expect, it } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createControlDiagnosticProjector } from '../../../src/shared/control-diagnostics.js';
+import {
+  CONTROL_LOG_MAX_BUFFER_RECORDS,
+  createControlDiagnosticProjector,
+} from '../../../src/shared/control-diagnostics.js';
 import { createControlDiagnostics } from './diagnostics.js';
 import { createControlFileLogUploader } from './file-log-uploader.js';
 
@@ -171,6 +174,56 @@ describe('native upload episode projection', () => {
     expect(batch.droppedTerminalRecords).toBe(1);
     expect(batch.records[0]?.event).toBe('session.execution');
     expect(batch.records[0]?.fields.phase).toBe('deadline_expired');
+  });
+
+  it('retains terminal diagnostics over non-terminal records and accounts only non-terminal drops', async () => {
+    const bodies: string[] = [];
+    const { projector } = collectLines();
+    const diagnostics = createControlDiagnostics({
+      uploadUrl: UPLOAD_URL,
+      uploadGrant: UPLOAD_GRANT,
+      projector,
+      fetch: (_url, init) => {
+        bodies.push(typeof init.body === 'string' ? init.body : '');
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+      now: () => 1,
+    });
+    for (let index = 0; index < CONTROL_LOG_MAX_BUFFER_RECORDS; index += 1) {
+      diagnostics.onDiagnostic('wrapper.status', { phase: 'status' });
+    }
+    diagnostics.onDiagnostic('session.execution', { phase: 'deadline_expired' });
+    diagnostics.onDiagnostic('wrapper.status', { phase: 'status' });
+
+    await diagnostics.finalize();
+
+    const batches = bodies.map(
+      body =>
+        JSON.parse(body) as {
+          droppedRecords: number;
+          droppedTerminalRecords: number;
+          records: Array<{ event: string; fields: { phase?: string } }>;
+        }
+    );
+    expect(batches.length).toBeGreaterThan(0);
+    expect(batches[0]?.droppedRecords).toBe(2);
+    expect(batches[0]?.droppedTerminalRecords).toBe(0);
+    const records = batches.flatMap(batch => batch.records);
+    expect(records).toHaveLength(CONTROL_LOG_MAX_BUFFER_RECORDS);
+    expect(
+      records.filter(
+        record => record.event === 'session.execution' && record.fields.phase === 'deadline_expired'
+      )
+    ).toHaveLength(1);
+    expect(
+      records.filter(
+        record => record.event === 'wrapper.status' && record.fields.phase === 'status'
+      )
+    ).toHaveLength(CONTROL_LOG_MAX_BUFFER_RECORDS - 1);
+    for (const batch of batches.slice(1)) {
+      expect(batch.droppedRecords).toBe(0);
+      expect(batch.droppedTerminalRecords).toBe(0);
+    }
   });
 
   it('keeps the per-attempt console line when the gate is unset', async () => {

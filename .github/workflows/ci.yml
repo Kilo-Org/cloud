@@ -99,8 +99,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
+            git diff --name-only HEAD^1 HEAD -- scripts/ci/ scripts/affected-workspaces.mjs .github/workflows/ci.yml | grep -q .; then
+            echo '{"reused":false,"reason":"verifier-or-workflow-changed"}'
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           res=$(node scripts/ci/verify-kwf-receipt.mjs)
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"

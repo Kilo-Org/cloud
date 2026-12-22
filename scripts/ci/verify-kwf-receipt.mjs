@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 
+import { execFileSync } from 'node:child_process';
+
 import { loadFilters, matchesFilterPattern } from './match-path-filters.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TRAILER_RE = /^Kwf-Verified: v1 base=([0-9a-f]{40}) patch=([0-9a-f]{16}) scopes=(\S+)$/gm;
 const ROOT_DOCS_RE = /^[^/]+\.mdx?$/i;
 const DOCS_TREE_RE = /^(?:docs|\.specs)\//;
-const CODE_EXT_RE = /\.(?:ts|tsx|mts|js|mjs|json|yml|yaml)$/;
+const DOCS_CODE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|yml|yaml)$/;
 
 export const CANONICAL_REPO = 'Kilo-Org/cloud';
 export const PUBLISHER_APP_LOGIN = 'kilo-kwf-publisher[bot]';
@@ -16,13 +18,13 @@ export const MAX_MAIN_AHEAD_COMMITS = 50;
 export const MAX_PR_COMMITS = 100;
 
 const REQUEST_TIMEOUT_MS = 15_000;
-const MAX_COMPARE_FILES = 300;
+const MAX_PR_FILES = 300;
+const FILES_PER_PAGE = 100;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
 
-// Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs
-// (wiring, cargo, Playwright mermaid host, dual-Postgres lease, script suites,
-// gateway/SDK builds). Any changed path matching one fails closed to full PR CI.
+// Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs.
+// Any changed path matching one fails closed to full PR CI.
 const FAIL_CLOSED_FILTERS = [
   'wiring',
   'mobile_ssh_rust',
@@ -34,53 +36,30 @@ const FAIL_CLOSED_FILTERS = [
   'harness_sdk',
   'ai_gateway_secure_proxy',
   'ai_gateway',
+  'cloud_agent_next',
 ];
 
-const PREFIX_SCOPES = [
-  [
-    ['apps/web/'],
-    [
-      'apps/web/package.json#test',
-      'apps/web/package.json#build',
-      'package.json#web:dependency-cycle-check',
-    ],
+// Self-contained workspaces whose full PR CI requirements are represented by
+// explicit scope IDs. Any affected workspace (including cross-workspace readers
+// returned by scripts/affected-workspaces.mjs) outside this map fails closed.
+const WORKSPACE_SCOPES = {
+  'apps/web': [
+    'apps/web/package.json#test',
+    'apps/web/package.json#build',
+    'package.json#web:dependency-cycle-check',
   ],
-  [['apps/extension/'], ['apps/extension/package.json#test']],
-  [['apps/mobile/'], ['apps/mobile/package.json#test']],
-  [
-    ['services/uts/', 'packages/uts-contracts/'],
-    [
-      'services/uts/package.json#test:postgres',
-      'services/uts/package.json#test',
-      'services/uts/package.json#test:migration-gate',
-      'services/uts/package.json#test:issuance-receipts',
-    ],
+  'apps/extension': ['apps/extension/package.json#test'],
+  'apps/mobile': ['apps/mobile/package.json#test'],
+  'services/uts': [
+    'services/uts/package.json#test:postgres',
+    'services/uts/package.json#test',
+    'services/uts/package.json#test:migration-gate',
+    'services/uts/package.json#test:issuance-receipts',
   ],
-  [['services/sts/', 'packages/sts-contracts/'], ['services/sts/package.json#test']],
-  [
-    ['services/cloud-agent-next/src/'],
-    [
-      'services/cloud-agent-next/package.json#test:all',
-      'services/cloud-agent-next/package.json#check:duplication',
-      'services/cloud-agent-next/package.json#build:wrapper',
-      'services/webhook-agent-ingest/package.json#test',
-    ],
-  ],
-  [
-    ['services/cloud-agent-next/test/unit/', 'services/cloud-agent-next/wrapper/'],
-    [
-      'services/cloud-agent-next/package.json#test:all',
-      'services/cloud-agent-next/package.json#check:duplication',
-      'services/cloud-agent-next/package.json#build:wrapper',
-    ],
-  ],
-];
+};
 
-// Exempt only root markdown files and non-code files inside docs/ or .specs/.
-// Markdown inside workspace trees (e.g. runtime templates or Next.js .mdx)
-// stays subject to its owning workspace's required scopes.
 function isDocsOnlyFile(file) {
-  return ROOT_DOCS_RE.test(file) || (DOCS_TREE_RE.test(file) && !CODE_EXT_RE.test(file));
+  return ROOT_DOCS_RE.test(file) || (DOCS_TREE_RE.test(file) && !DOCS_CODE_EXT_RE.test(file));
 }
 
 function graphqlUrl(apiBase) {
@@ -116,21 +95,61 @@ async function fetchGraphql(url, token, fetchImpl, query) {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) return null;
-  const data = await response.json();
-  if (!data || Array.isArray(data.errors)) return null;
-  return data;
+  return response.json();
+}
+
+function defaultDetectAffected(baseSha) {
+  try {
+    const out = execFileSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return JSON.parse(out);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAllPrFiles(repoBase, prNumberText, expectedCount, token, fetchImpl) {
+  const collected = [];
+  const maxPages = Math.ceil(MAX_PR_FILES / FILES_PER_PAGE);
+  for (let page = 1; page <= maxPages; page += 1) {
+    const batch = await fetchJson(
+      `${repoBase}/pulls/${prNumberText}/files?per_page=${FILES_PER_PAGE}&page=${page}`,
+      token,
+      fetchImpl
+    );
+    if (!Array.isArray(batch)) return { ok: false, reason: 'api-error' };
+    collected.push(...batch);
+    if (collected.length >= MAX_PR_FILES) return { ok: false, reason: 'too-many-files' };
+    if (batch.length < FILES_PER_PAGE) break;
+    if (page === maxPages) return { ok: false, reason: 'too-many-files' };
+  }
+  if (collected.length !== expectedCount) return { ok: false, reason: 'too-many-files' };
+  const changedFiles = [];
+  for (const entry of collected) {
+    if (typeof entry?.filename !== 'string' || entry.filename.length === 0) {
+      return { ok: false, reason: 'api-error' };
+    }
+    changedFiles.push(entry.filename);
+    if (entry.previous_filename !== undefined && entry.previous_filename !== null) {
+      if (typeof entry.previous_filename !== 'string' || entry.previous_filename.length === 0) {
+        return { ok: false, reason: 'api-error' };
+      }
+      changedFiles.push(entry.previous_filename);
+    }
+  }
+  return { ok: true, changedFiles };
 }
 
 /**
- * Verify a KWF verification receipt on a `pull_request` run.
+ * Verify whether a canonical `pull_request` on `Kilo-Org/cloud` authored by
+ * `kilo-kwf-publisher[bot]` carries a valid GPG-signed `Kwf-Verified:` commit
+ * trailer covering every affected workspace and static check.
  *
- * The receipt is the GPG-signed HEAD commit of a PR opened by the pinned
- * publisher app: GitHub must report every PR commit as signature-valid for
- * the pinned signer, and the HEAD commit message must carry exactly one
- * `Kwf-Verified: v1` trailer naming the exact merge base KWF verified
- * against and the test scopes it ran. Fails closed (`{ reused: false,
- * reason }`) on any mismatch, missing token, non-PR event, stale base,
- * uncovered changed path, or API error so every doubt runs full CI.
+ * Always returns `{ reused: false, reason }` for `merge_group`, `push`, fork
+ * PRs, unsigned/foreign commits, stale or mismatched bases, filter-gated paths,
+ * cross-workspace consumers outside WORKSPACE_SCOPES, or any API error.
  */
 export async function verifyKwfReceipt(
   {
@@ -141,100 +160,121 @@ export async function verifyKwfReceipt(
     prHeadSha = process.env.PR_HEAD_SHA ?? '',
     apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
   } = {},
-  { fetchImpl = globalThis.fetch } = {}
+  { fetchImpl = fetch, detectAffected = defaultDetectAffected, filtersLoader = loadFilters } = {}
 ) {
-  try {
-    if (eventName !== 'pull_request') {
-      return { reused: false, reason: 'not-pull-request' };
-    }
-    if (repository !== CANONICAL_REPO) {
-      return { reused: false, reason: 'not-canonical-repo' };
-    }
-    if (!token) {
-      return { reused: false, reason: 'missing-token' };
-    }
-    const prNumberText = String(prNumber);
-    if (!/^\d+$/.test(prNumberText) || Number(prNumberText) <= 0) {
-      return { reused: false, reason: 'invalid-pr-number' };
-    }
-    if (!SHA_RE.test(prHeadSha)) {
-      return { reused: false, reason: 'invalid-pr-head-sha' };
-    }
-    const repoBase = `${apiBase}/repos/${CANONICAL_REPO}`;
+  if (eventName !== 'pull_request') {
+    return { reused: false, reason: 'not-pull-request' };
+  }
+  if (repository !== CANONICAL_REPO) {
+    return { reused: false, reason: 'non-canonical-repo' };
+  }
+  if (!token) {
+    return { reused: false, reason: 'missing-token' };
+  }
+  const prNumberText = String(prNumber).trim();
+  if (!/^[1-9]\d*$/.test(prNumberText)) {
+    return { reused: false, reason: 'invalid-pr-number' };
+  }
+  if (!SHA_RE.test(prHeadSha)) {
+    return { reused: false, reason: 'invalid-head-sha' };
+  }
 
+  const base = String(apiBase).replace(/\/+$/, '');
+  const repoBase = `${base}/repos/${CANONICAL_REPO}`;
+
+  try {
     const pr = await fetchJson(`${repoBase}/pulls/${prNumberText}`, token, fetchImpl);
     if (!pr) return { reused: false, reason: 'api-error' };
-    if (
-      pr.user?.login !== PUBLISHER_APP_LOGIN ||
-      pr.head?.repo?.full_name !== CANONICAL_REPO ||
-      pr.head?.sha !== prHeadSha ||
-      pr.base?.ref !== 'main' ||
-      !SHA_RE.test(pr.base?.sha ?? '')
-    ) {
-      return { reused: false, reason: 'pr-mismatch' };
+    if (pr.user?.login !== PUBLISHER_APP_LOGIN) {
+      return { reused: false, reason: 'non-publisher-author' };
     }
-    const baseSha = pr.base.sha;
+    if (pr.head?.repo?.full_name !== CANONICAL_REPO) {
+      return { reused: false, reason: 'fork-head-repo' };
+    }
+    if (pr.head?.sha !== prHeadSha) {
+      return { reused: false, reason: 'head-sha-mismatch' };
+    }
+    if (pr.base?.ref !== 'main' || !SHA_RE.test(pr.base?.sha ?? '')) {
+      return { reused: false, reason: 'non-main-base' };
+    }
+    if (
+      !Number.isInteger(pr.changed_files) ||
+      pr.changed_files <= 0 ||
+      pr.changed_files >= MAX_PR_FILES
+    ) {
+      return { reused: false, reason: 'too-many-files' };
+    }
 
     const commits = await fetchJson(
-      `${repoBase}/pulls/${prNumberText}/commits?per_page=100`,
+      `${repoBase}/pulls/${prNumberText}/commits?per_page=${MAX_PR_COMMITS}`,
       token,
       fetchImpl
     );
     if (!Array.isArray(commits) || commits.length === 0 || commits.length > MAX_PR_COMMITS) {
-      return { reused: false, reason: 'invalid-pr-commits' };
+      return { reused: false, reason: 'invalid-commit-list' };
     }
-    if (commits[commits.length - 1]?.sha !== prHeadSha) {
-      return { reused: false, reason: 'pr-head-mismatch' };
+    const lastCommit = commits[commits.length - 1];
+    if (lastCommit?.sha !== prHeadSha) {
+      return { reused: false, reason: 'commit-list-head-mismatch' };
     }
     for (const entry of commits) {
       if (
         !SHA_RE.test(entry?.sha ?? '') ||
-        entry.commit?.verification?.verified !== true ||
-        entry.commit?.verification?.reason !== 'valid' ||
-        entry.commit?.author?.email !== SIGNER_EMAIL ||
-        entry.commit?.committer?.email !== SIGNER_EMAIL ||
-        entry.author?.login !== SIGNER_LOGIN
+        entry?.commit?.verification?.verified !== true ||
+        entry?.commit?.verification?.reason !== 'valid' ||
+        entry?.commit?.author?.email !== SIGNER_EMAIL ||
+        entry?.commit?.committer?.email !== SIGNER_EMAIL ||
+        entry?.author?.login !== SIGNER_LOGIN
       ) {
-        return { reused: false, reason: 'unsigned-or-foreign-commit' };
+        return { reused: false, reason: 'unverified-commit' };
       }
     }
 
     const [owner, name] = CANONICAL_REPO.split('/');
-    const fields = commits
+    const commitAliases = commits
       .map(
         (entry, index) =>
           `c${index}: object(oid: "${entry.sha}") { ... on Commit { signature { isValid signer { login } } } }`
       )
       .join(' ');
-    const graphql = await fetchGraphql(
+    const gql = await fetchGraphql(
       graphqlUrl(apiBase),
       token,
       fetchImpl,
-      `query { repository(owner: "${owner}", name: "${name}") { ${fields} } }`
+      `query { repository(owner: "${owner}", name: "${name}") { ${commitAliases} } }`
     );
-    const repoNode = graphql?.data?.repository;
-    if (!repoNode) return { reused: false, reason: 'api-error' };
+    const repoNode = gql?.data?.repository;
+    if (!repoNode || Array.isArray(gql?.errors)) {
+      return { reused: false, reason: 'api-error' };
+    }
     for (let index = 0; index < commits.length; index += 1) {
-      const signature = repoNode[`c${index}`]?.signature;
-      if (signature?.isValid !== true || signature?.signer?.login !== SIGNER_LOGIN) {
-        return { reused: false, reason: 'graphql-signer-mismatch' };
+      const sig = repoNode[`c${index}`]?.signature;
+      if (sig?.isValid !== true || sig?.signer?.login !== SIGNER_LOGIN) {
+        return { reused: false, reason: 'unverified-graphql-signer' };
       }
     }
 
-    const headMessage = commits[commits.length - 1]?.commit?.message ?? '';
+    const headMessage =
+      typeof lastCommit.commit?.message === 'string' ? lastCommit.commit.message : '';
     const trailers = [...headMessage.matchAll(TRAILER_RE)];
     if (trailers.length !== 1) {
-      return { reused: false, reason: 'invalid-trailer' };
+      return { reused: false, reason: 'invalid-trailer-count' };
     }
-    const [, trailerBase, , trailerScopesText] = trailers[0];
-    const trailerScopes = new Set(trailerScopesText.split(',').filter(Boolean));
+    const [, trailerBase, , rawScopes] = trailers[0];
+    const trailerScopes = new Set(rawScopes.split(',').filter(Boolean));
+    if (trailerScopes.size === 0) {
+      return { reused: false, reason: 'empty-trailer-scopes' };
+    }
 
     const prCompare = await fetchJson(
-      `${repoBase}/compare/${baseSha}...${prHeadSha}`,
+      `${repoBase}/compare/${pr.base.sha}...${prHeadSha}`,
       token,
       fetchImpl
     );
     if (!prCompare) return { reused: false, reason: 'api-error' };
+    if (prCompare.status !== 'ahead' && prCompare.status !== 'identical') {
+      return { reused: false, reason: 'invalid-pr-compare-status' };
+    }
     if (prCompare.merge_base_commit?.sha !== trailerBase) {
       return { reused: false, reason: 'trailer-base-mismatch' };
     }
@@ -253,53 +293,62 @@ export async function verifyKwfReceipt(
       return { reused: false, reason: 'stale-trailer-base' };
     }
 
-    const compareFiles = Array.isArray(prCompare.files) ? prCompare.files : null;
-    if (!compareFiles) return { reused: false, reason: 'api-error' };
-    if (
-      compareFiles.length >= MAX_COMPARE_FILES ||
-      (typeof pr.changed_files === 'number' &&
-        (pr.changed_files >= MAX_COMPARE_FILES || compareFiles.length < pr.changed_files))
-    ) {
-      return { reused: false, reason: 'too-many-files' };
-    }
-    const changedFiles = [];
-    for (const file of compareFiles) {
-      if (typeof file?.filename === 'string') changedFiles.push(file.filename);
-      if (typeof file?.previous_filename === 'string') {
-        changedFiles.push(file.previous_filename);
-      }
-    }
+    const filesResult = await fetchAllPrFiles(
+      repoBase,
+      prNumberText,
+      pr.changed_files,
+      token,
+      fetchImpl
+    );
+    if (!filesResult.ok) return { reused: false, reason: filesResult.reason };
+    const { changedFiles } = filesResult;
 
-    const filters = loadFilters();
-    for (const name of FAIL_CLOSED_FILTERS) {
-      if (!Array.isArray(filters[name]) || filters[name].length === 0) {
+    const filters = filtersLoader();
+    for (const filterName of FAIL_CLOSED_FILTERS) {
+      if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
         return { reused: false, reason: 'missing-filter-definition' };
       }
     }
-    const requiredScopes = new Set();
+
+    let hasNonDocsFile = false;
     for (const file of changedFiles) {
-      for (const name of FAIL_CLOSED_FILTERS) {
-        if (filters[name].some(pattern => matchesFilterPattern(file, pattern))) {
-          return { reused: false, reason: `filter-gated-path:${name}` };
+      for (const filterName of FAIL_CLOSED_FILTERS) {
+        if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
+          return { reused: false, reason: `filter-gated-path:${filterName}` };
         }
       }
-      if (isDocsOnlyFile(file)) continue;
-      const matched = PREFIX_SCOPES.filter(([prefixes]) =>
-        prefixes.some(prefix => file.startsWith(prefix))
-      );
-      if (matched.length === 0) {
-        return { reused: false, reason: 'uncovered-changed-path' };
-      }
-      for (const [, scopes] of matched) {
-        for (const scope of scopes) requiredScopes.add(scope);
-      }
-      if (CODE_EXT_RE.test(file) && file !== 'package.json' && file !== 'pnpm-workspace.yaml') {
-        for (const scope of STATIC_SCOPES) requiredScopes.add(scope);
-      }
+      if (!isDocsOnlyFile(file)) hasNonDocsFile = true;
     }
-    if (requiredScopes.size === 0) {
+    if (!hasNonDocsFile) {
       return { reused: false, reason: 'no-required-scopes' };
     }
+
+    const affected = detectAffected(trailerBase);
+    if (
+      !affected ||
+      affected.base_valid !== true ||
+      affected.full === true ||
+      (Array.isArray(affected.full_checks) && affected.full_checks.length > 0)
+    ) {
+      return { reused: false, reason: 'affected-full-or-invalid' };
+    }
+    const affectedDirs = new Set([
+      ...(Array.isArray(affected.dirs) ? affected.dirs : []),
+      ...(Array.isArray(affected.test_only_dirs) ? affected.test_only_dirs : []),
+    ]);
+    if (affectedDirs.size === 0) {
+      return { reused: false, reason: 'no-affected-workspaces' };
+    }
+
+    const requiredScopes = new Set(STATIC_SCOPES);
+    for (const dir of affectedDirs) {
+      const scopes = WORKSPACE_SCOPES[dir];
+      if (!Array.isArray(scopes) || scopes.length === 0) {
+        return { reused: false, reason: `uncovered-affected-workspace:${dir}` };
+      }
+      for (const scope of scopes) requiredScopes.add(scope);
+    }
+
     for (const scope of requiredScopes) {
       if (!trailerScopes.has(scope)) {
         return { reused: false, reason: 'missing-required-scope' };

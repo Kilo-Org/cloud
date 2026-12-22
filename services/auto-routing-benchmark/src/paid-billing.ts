@@ -10,6 +10,7 @@ import {
   CUSTOM_ROUTER_POOL_PINS_PATH,
   CustomRouterPoolPinsRequestSchema,
   CustomRouterPoolPinsResponseSchema,
+  isCustomRouterPoolPinsSkippedReasonAdoption,
   type CustomRouterPoolPinsRequest,
   type CustomRouterPoolPinsResponse,
 } from '@kilocode/auto-routing-contracts';
@@ -348,7 +349,7 @@ export async function publishPaidPoolPins(
   // `unchanged` (already pinned by this request) and `superseded` (a newer confirmation won)
   // are adoptions, not refusals. Anything else means this confirmed alias will never pin.
   const refused = delivery.response.skipped.find(
-    skipped => skipped.reason !== 'unchanged' && skipped.reason !== 'superseded'
+    skipped => !isCustomRouterPoolPinsSkippedReasonAdoption(skipped.reason)
   );
   if (refused !== undefined)
     return { outcome: 'abandoned', reason: `pin_not_adopted:${refused.reason}`, applied, pinOnly };

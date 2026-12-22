@@ -18,6 +18,7 @@ import {
   CustomRouterErrorCodeSchema,
   CustomRouterErrorResponseSchema,
   CustomRouterPoolPinsRequestSchema,
+  CustomRouterPoolPinsSkippedReasonSchema,
   CustomRouterServingPinSchema,
   CustomRouterSummarySchema,
   GatewayCustomRouterEntrySchema,
@@ -40,6 +41,7 @@ import {
   customRouterClientEntriesPath,
   customRouterEntryDispatch,
   customRouterEntryKey,
+  isCustomRouterPoolPinsSkippedReasonAdoption,
   customRouterModelId,
   customRouterPath,
   parseCustomRouterCandidateModel,
@@ -907,5 +909,25 @@ describe('custom router serving pins', () => {
         aliases: [{ model: ALIAS, target: PINNED }],
       }).success
     ).toBe(true);
+  });
+
+  it('classifies every skipped pin reason as adoption or refusal in the shared contract', () => {
+    const expected: Record<
+      (typeof CustomRouterPoolPinsSkippedReasonSchema.options)[number],
+      boolean
+    > = {
+      pool_changed: false,
+      entry_missing: false,
+      not_a_gateway_entry: false,
+      link_applies: false,
+      unchanged: true,
+      superseded: true,
+    };
+    expect(Object.keys(expected).sort()).toEqual(
+      [...CustomRouterPoolPinsSkippedReasonSchema.options].sort()
+    );
+    for (const reason of CustomRouterPoolPinsSkippedReasonSchema.options) {
+      expect(isCustomRouterPoolPinsSkippedReasonAdoption(reason)).toBe(expected[reason]);
+    }
   });
 });

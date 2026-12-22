@@ -38,6 +38,54 @@ export function liveTicketSubprotocol(ticket: string): string {
  */
 export const SESSION_OWNER_NOT_FOUND_ERROR = 'Session owner not found';
 
+/**
+ * Bare delivered string the session-ingest relay sends when a pending command's
+ * target CLI socket has disconnected. Kept as a bare string for wire
+ * compatibility; shared so the producer and client classifiers cannot drift.
+ */
+export const CLI_DISCONNECTED_ERROR = 'CLI disconnected';
+
+/** Structured relay lifecycle error codes, shared across producer and clients. */
+export const RELAY_ERROR_CODES = {
+  SESSION_OWNER_CHANGED: 'SESSION_OWNER_CHANGED',
+  COMMAND_EXPIRED: 'COMMAND_EXPIRED',
+  CATALOG_REQUEST_PENDING: 'CATALOG_REQUEST_PENDING',
+  PENDING_COMMAND_LIMIT: 'PENDING_COMMAND_LIMIT',
+} as const;
+
+/** Structured relay lifecycle error messages, shared across producer and clients. */
+export const RELAY_ERROR_MESSAGES = {
+  SESSION_OWNER_CHANGED: 'Session owner changed',
+  COMMAND_EXPIRED: 'Command expired',
+  CATALOG_REQUEST_PENDING: 'Model catalog request already pending',
+  PENDING_COMMAND_LIMIT: 'Too many pending commands',
+} as const;
+
+/** Structured relay lifecycle error envelopes emitted by the relay. */
+export const SESSION_OWNER_CHANGED_ERROR = {
+  source: 'relay',
+  code: RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
+  message: RELAY_ERROR_MESSAGES.SESSION_OWNER_CHANGED,
+} as const;
+
+export const COMMAND_EXPIRED_ERROR = {
+  source: 'relay',
+  code: RELAY_ERROR_CODES.COMMAND_EXPIRED,
+  message: RELAY_ERROR_MESSAGES.COMMAND_EXPIRED,
+} as const;
+
+export const CATALOG_REQUEST_PENDING_ERROR = {
+  source: 'relay',
+  code: RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
+  message: RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
+} as const;
+
+export const PENDING_COMMAND_LIMIT_ERROR = {
+  source: 'relay',
+  code: RELAY_ERROR_CODES.PENDING_COMMAND_LIMIT,
+  message: RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT,
+} as const;
+
 export const VIEWER_KEEPALIVE_NONCE = 'keepalive';
 export const VIEWER_PING_FRAME = JSON.stringify({ type: 'ping', nonce: VIEWER_KEEPALIVE_NONCE });
 export const VIEWER_PONG_FRAME = JSON.stringify({ type: 'pong', nonce: VIEWER_KEEPALIVE_NONCE });

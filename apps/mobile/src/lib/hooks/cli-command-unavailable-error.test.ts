@@ -4,7 +4,12 @@ import {
   CommandDeliveredError,
   UserWebCommandError,
 } from '@kilocode/cloud-agent-sdk/user-web-connection';
-import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
+import {
+  CLI_DISCONNECTED_ERROR,
+  RELAY_ERROR_CODES,
+  RELAY_ERROR_MESSAGES,
+  SESSION_OWNER_NOT_FOUND_ERROR,
+} from '@kilocode/session-ingest-contracts';
 
 import { cliCommandUnavailableError } from '@/lib/hooks/cli-command-unavailable-error';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
@@ -33,20 +38,42 @@ describe('cliCommandUnavailableError reporting', () => {
     expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
   });
 
+  it('tracks the shared relay lifecycle wire contract', () => {
+    expect(CLI_DISCONNECTED_ERROR).toBe('CLI disconnected');
+    expect(RELAY_ERROR_CODES).toEqual({
+      SESSION_OWNER_CHANGED: 'SESSION_OWNER_CHANGED',
+      COMMAND_EXPIRED: 'COMMAND_EXPIRED',
+      CATALOG_REQUEST_PENDING: 'CATALOG_REQUEST_PENDING',
+      PENDING_COMMAND_LIMIT: 'PENDING_COMMAND_LIMIT',
+    });
+    expect(RELAY_ERROR_MESSAGES).toEqual({
+      SESSION_OWNER_CHANGED: 'Session owner changed',
+      COMMAND_EXPIRED: 'Command expired',
+      CATALOG_REQUEST_PENDING: 'Model catalog request already pending',
+      PENDING_COMMAND_LIMIT: 'Too many pending commands',
+    });
+  });
+
   it.each([
     [
       'session owner changed',
-      new UserWebCommandError({ code: 'SESSION_OWNER_CHANGED', message: 'Session owner changed' }),
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
+        message: RELAY_ERROR_MESSAGES.SESSION_OWNER_CHANGED,
+      }),
     ],
     [
       'command expired (relay code)',
-      new UserWebCommandError({ code: 'COMMAND_EXPIRED', message: 'Command expired' }),
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.COMMAND_EXPIRED,
+        message: RELAY_ERROR_MESSAGES.COMMAND_EXPIRED,
+      }),
     ],
     [
       'catalog request pending (relay code)',
       new UserWebCommandError({
-        code: 'CATALOG_REQUEST_PENDING',
-        message: 'Model catalog request already pending',
+        code: RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
+        message: RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
       }),
     ],
     ['session owner not found', new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR)],

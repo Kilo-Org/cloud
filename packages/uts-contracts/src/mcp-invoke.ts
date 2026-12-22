@@ -18,6 +18,8 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'activeSessions.createWebTicket': true,
   'activeSessions.getToken': true,
   'activeSessions.widgetCredential': true,
+  'activeSessions.scopedRoster': true,
+  'activeSessions.interruptScopedSession': true,
   'appShell.mintHandoff': true,
   'cliSessions.share': true,
   'cliSessionsV2.share': true,

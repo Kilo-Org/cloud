@@ -1152,6 +1152,8 @@ describe('EC2 environment images', () => {
     new AwsRequestError(429, 'RequestLimitExceeded'),
     new AwsRequestError(429, 'Throttling'),
     new AwsRequestError(400, 'RequestLimitExceeded'),
+    new AwsRequestError(400, 'InsufficientInstanceCapacity'),
+    new AwsRequestError(400, 'InsufficientAddressCapacity'),
     new AwsRequestError(503, 'InsufficientInstanceCapacity'),
   ])('clears the reservation after a retryable rejection (%s)', async rejection => {
     const f = captureFixture();

@@ -391,9 +391,10 @@ describe('api metrics sender, sts', () => {
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
-    const startedAt = performance.now();
+    // The mint promise is still pending here, so this resolving at all proves
+    // the cold send dropped the metric instead of waiting for the mint. A
+    // wall-clock budget would flake under parallel test workers.
     expect(await runDeferred()).toBe(1);
-    expect(performance.now() - startedAt).toBeLessThan(100);
 
     // Nothing sent and the background mint runs under waitUntil.
     expect(mockFetch).not.toHaveBeenCalled();

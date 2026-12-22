@@ -1,5 +1,5 @@
 {
-  "id": "faf04ea6-2f57-4731-b5a3-e1a0c0c671ae",
+  "id": "c8f1d5df-da41-4330-b8e4-c79dc0f4f26a",
   "prevId": "94e03100-a010-46e7-b70a-3c7d1e7c0dda",
   "version": "7",
   "dialect": "postgresql",
@@ -28407,7 +28407,7 @@
         },
         "check_magic_link_tokens_purpose": {
           "name": "check_magic_link_tokens_purpose",
-          "value": "\"magic_link_tokens\".\"purpose\" IN ('magic_link', 'sign_in_code', 'data_export_download', 'sign_in_method_change', 'passkey_enrollment', 'account_deletion', 'account_link', 'passkey_management')"
+          "value": "\"magic_link_tokens\".\"purpose\" IN ('magic_link', 'sign_in_code', 'data_export_download', 'sign_in_method_change', 'passkey_enrollment')"
         }
       },
       "isRLSEnabled": false
@@ -29473,73 +29473,7 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "microdollar_usage_metadata_http_user_agent_id_http_user_agent_http_user_agent_id_fk": {
-          "name": "microdollar_usage_metadata_http_user_agent_id_http_user_agent_http_user_agent_id_fk",
-          "tableFrom": "microdollar_usage_metadata",
-          "tableTo": "http_user_agent",
-          "columnsFrom": [
-            "http_user_agent_id"
-          ],
-          "columnsTo": [
-            "http_user_agent_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "microdollar_usage_metadata_http_ip_id_http_ip_http_ip_id_fk": {
-          "name": "microdollar_usage_metadata_http_ip_id_http_ip_http_ip_id_fk",
-          "tableFrom": "microdollar_usage_metadata",
-          "tableTo": "http_ip",
-          "columnsFrom": [
-            "http_ip_id"
-          ],
-          "columnsTo": [
-            "http_ip_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "microdollar_usage_metadata_vercel_ip_city_id_vercel_ip_city_vercel_ip_city_id_fk": {
-          "name": "microdollar_usage_metadata_vercel_ip_city_id_vercel_ip_city_vercel_ip_city_id_fk",
-          "tableFrom": "microdollar_usage_metadata",
-          "tableTo": "vercel_ip_city",
-          "columnsFrom": [
-            "vercel_ip_city_id"
-          ],
-          "columnsTo": [
-            "vercel_ip_city_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "microdollar_usage_metadata_vercel_ip_country_id_vercel_ip_country_vercel_ip_country_id_fk": {
-          "name": "microdollar_usage_metadata_vercel_ip_country_id_vercel_ip_country_vercel_ip_country_id_fk",
-          "tableFrom": "microdollar_usage_metadata",
-          "tableTo": "vercel_ip_country",
-          "columnsFrom": [
-            "vercel_ip_country_id"
-          ],
-          "columnsTo": [
-            "vercel_ip_country_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "microdollar_usage_metadata_ja4_digest_id_ja4_digest_ja4_digest_id_fk": {
-          "name": "microdollar_usage_metadata_ja4_digest_id_ja4_digest_ja4_digest_id_fk",
-          "tableFrom": "microdollar_usage_metadata",
-          "tableTo": "ja4_digest",
-          "columnsFrom": [
-            "ja4_digest_id"
-          ],
-          "columnsTo": [
-            "ja4_digest_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

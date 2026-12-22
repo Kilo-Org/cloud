@@ -1,5 +1,9 @@
 import { normalize, normalizeCliEvent, isChatEvent } from './normalizer';
-import { PREPARATION_OUTPUT_MAX_LENGTH, PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
+import {
+  PREPARATION_OUTPUT_MAX_LENGTH,
+  PREPARATION_OUTPUT_TAIL_MAX_BYTES,
+  PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
+} from './limits';
 import {
   preparingDataSchema,
   REMOTE_COMMAND_MAX_COMMANDS,
@@ -1780,7 +1784,7 @@ describe('normalize', () => {
       expect(result.stepSnapshot).toEqual(stepSnapshot);
     });
 
-    it.each([0, 1_790_000_000_000, undefined])(
+    it.each([0, 1_790_000_000_000, 8_640_000_000_000_000, undefined])(
       'preserves optional live snapshot capture time %j',
       snapshotCapturedAt => {
         const result = normalize(
@@ -1876,7 +1880,8 @@ describe('normalize', () => {
     });
 
     it('accepts a step snapshot tail within the byte budget', () => {
-      const outputTail = 'é'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES / 2);
+      const outputTail = 'é'.repeat(65_536 / 2);
+      expect(Buffer.byteLength(outputTail)).toBe(PREPARATION_OUTPUT_TAIL_MAX_BYTES);
       expect(normalize(snapshotEvent(outputTail))).toMatchObject({
         type: 'preparing',
         action: 'step_snapshot',
@@ -1885,9 +1890,28 @@ describe('normalize', () => {
     });
 
     it('returns null when a step snapshot tail exceeds the byte budget', () => {
-      const outputTail = 'é'.repeat(PREPARATION_OUTPUT_TAIL_MAX_BYTES / 2 + 1);
-      expect(outputTail.length).toBeLessThan(PREPARATION_OUTPUT_TAIL_MAX_BYTES);
+      const outputTail = 'é'.repeat(65_536 / 2 + 1);
+      expect(outputTail.length).toBeLessThan(65_536);
       expect(normalize(snapshotEvent(outputTail))).toBeNull();
+    });
+
+    it('accepts the maximum snapshot capture timestamp and rejects larger values', () => {
+      const base = {
+        step: 'environment_snapshot',
+        message: 'Using environment snapshot',
+      };
+      expect(
+        preparingDataSchema.safeParse({
+          ...base,
+          snapshotCapturedAt: 8_640_000_000_000_000,
+        }).success
+      ).toBe(true);
+      expect(
+        preparingDataSchema.safeParse({
+          ...base,
+          snapshotCapturedAt: PREPARATION_SNAPSHOT_TIMESTAMP_MAX + 1,
+        }).success
+      ).toBe(false);
     });
 
     it('is classified as a ServiceEvent, not a ChatEvent', () => {

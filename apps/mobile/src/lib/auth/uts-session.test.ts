@@ -193,6 +193,12 @@ beforeEach(() => {
   widgetKeyMock.deleteUtsWidgetKey.mockReset().mockResolvedValue(undefined);
 });
 
+describe('mobile UTS scope configuration', () => {
+  it('requests the Event Service subscribe wire scope', () => {
+    expect(EVENT_SCOPE).toBe('event-service:events.subscribe');
+  });
+});
+
 describe('mobile UTS grant ownership', () => {
   it('persists only the private refresh grant and reopens it with scoped DPoP renewal', async () => {
     deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));

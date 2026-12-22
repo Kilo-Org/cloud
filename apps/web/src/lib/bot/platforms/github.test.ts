@@ -517,4 +517,8 @@ describe('createGitHubBotPlatform.getConversationContext', () => {
     expect(context).not.toContain('<github_review_comment id="301"');
     expect(context).toContain('Comment that triggered this bot run:');
   });
+
+  it('marks its link prompt as posting directly into the thread', () => {
+    expect(githubPlatform.postsLinkPromptToThread).toBe(true);
+  });
 });

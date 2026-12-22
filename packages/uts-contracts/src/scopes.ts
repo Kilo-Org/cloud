@@ -406,6 +406,11 @@ export type KiloApiUtsScope =
  * origin, and that service takes it on every chat read and write.
  */
 export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
+/**
+ * Subscribe to the caller's own event stream (`services/event-service`). Shared by the scope
+ * registry, the event-service UTS gate, and the mobile token issuer.
+ */
+export const EVENT_SERVICE_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
 export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
 /**
@@ -1291,7 +1296,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_HOME_WIDGET_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
   }),
-  'event-service:events.subscribe': firstPartyScope('event-service', [BFF, MOBILE, CLI], {
+  [EVENT_SERVICE_SUBSCRIBE_SCOPE]: firstPartyScope('event-service', [BFF, MOBILE, CLI], {
     requiresSession: true,
     browserSessionMint: true,
     browserSessionCoalescable: true,

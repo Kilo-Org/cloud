@@ -532,11 +532,13 @@ ${cloudAgentResultsForPrompt}`;
     return false;
   }
 
-  await postBotThreadMessage({
-    thread,
-    markdown: continuation.finalText,
-    platformIntegration,
-  });
+  if (!continuation.replyAlreadyPosted) {
+    await postBotThreadMessage({
+      thread,
+      markdown: continuation.finalText,
+      platformIntegration,
+    });
+  }
   return true;
 }
 

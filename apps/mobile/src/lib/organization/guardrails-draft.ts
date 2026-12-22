@@ -40,7 +40,6 @@ export type OrgGuardrailsUpdate = Omit<
 >;
 
 export type PiiGroup = OrgGuardrailsInputDetectors['pii']['groups'][number];
-export type DetectorAction = OrgGuardrailsInputDetectors['injection_attack']['action'];
 
 /**
  * The input detectors the page configures. The gateway enforces only these two

@@ -127,22 +127,31 @@ const ENKRYPT_OFF_ACTIONS: Record<
   pii: 'log',
 };
 
+type ConfigurableInputDetectorId = (typeof ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS)[number];
+
+type WithInputDetectorChoice<TDetectors, TId> = {
+  [K in keyof TDetectors]: K extends TId
+    ? Omit<TDetectors[K], keyof EnkryptInputDetectorActionState> & EnkryptInputDetectorActionState
+    : TDetectors[K];
+};
+
 export function withInputDetectorChoice<
   TDetectors extends Record<
     (typeof ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS)[number],
     EnkryptInputDetectorActionState
   >,
+  TId extends ConfigurableInputDetectorId = ConfigurableInputDetectorId,
 >(
   detectors: TDetectors,
-  id: (typeof ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS)[number],
+  id: TId,
   choice: EnkryptDetectorChoice
-): TDetectors {
+): WithInputDetectorChoice<TDetectors, TId> {
   const detector = detectors[id];
   const next =
     choice === 'off'
       ? { ...detector, enabled: false, action: ENKRYPT_OFF_ACTIONS[id] }
       : { ...detector, enabled: true, action: choice };
-  return { ...detectors, [id]: next };
+  return { ...detectors, [id]: next } as WithInputDetectorChoice<TDetectors, TId>;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   detectorChoice,
@@ -64,6 +64,10 @@ describe('Enkrypt detector contracts', () => {
       action: 'log',
       groups: ['api_key', 'credentials'],
     });
+    expectTypeOf(piiOn.pii.action).toEqualTypeOf<'log' | 'block'>();
+    expectTypeOf(piiOn.pii.enabled).toEqualTypeOf<boolean>();
+    expectTypeOf(piiOn.pii.groups).toEqualTypeOf<string[]>();
+    expectTypeOf(piiOn.injection_attack.action).toEqualTypeOf<'log'>();
     const piiOff = withInputDetectorChoice(piiOn, 'pii', 'off');
     expect(piiOff.pii).toEqual({
       enabled: false,
@@ -72,6 +76,7 @@ describe('Enkrypt detector contracts', () => {
     });
     const injectionOff = withInputDetectorChoice(piiOff, 'injection_attack', 'off');
     expect(injectionOff.injection_attack).toEqual({ enabled: false, action: 'block' });
+    expectTypeOf(injectionOff.injection_attack.action).toEqualTypeOf<'log' | 'block'>();
     expect(hasBlockingDetector(injectionOff)).toBe(false);
     expect(hasBlockingDetector(withInputDetectorChoice(piiOn, 'pii', 'block'))).toBe(true);
   });

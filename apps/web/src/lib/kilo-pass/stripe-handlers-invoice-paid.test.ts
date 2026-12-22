@@ -6524,5 +6524,257 @@ describe('handleKiloPassInvoicePaid', () => {
       });
       expect(row?.deleted_at).toBeNull();
     });
+
+    test('replaying an older higher-tier monthly invoice after a paid downgrade does NOT top up the downgraded month', async () => {
+      const { handleKiloPassInvoicePaid } =
+        await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+      const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+      const stripeSubId = `sub_replay_downgrade_${crypto.randomUUID()}`;
+      const proMonthlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      });
+      const starterMonthlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+      });
+
+      const janSeconds = Math.floor(Date.parse('2026-01-10T08:00:00.000Z') / 1000);
+      const febSeconds = Math.floor(Date.parse('2026-02-10T08:00:00.000Z') / 1000);
+
+      const janMeta = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      });
+      const febMeta = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+      });
+
+      const janSub = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: janSeconds,
+        metadata: janMeta,
+      });
+      const febSub = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: janSeconds,
+        metadata: febMeta,
+      });
+
+      const janInvoice = makeStripeInvoice({
+        id: `in_jan_pro_${crypto.randomUUID()}`,
+        amount_paid_cents: 4_900,
+        period_start_seconds: janSeconds,
+        created_seconds: janSeconds,
+        paid_seconds: janSeconds,
+        priceId: proMonthlyPriceId,
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: janMeta,
+      });
+      const febInvoice = makeStripeInvoice({
+        id: `in_feb_starter_${crypto.randomUUID()}`,
+        amount_paid_cents: 1_900,
+        period_start_seconds: febSeconds,
+        created_seconds: febSeconds,
+        paid_seconds: febSeconds,
+        priceId: starterMonthlyPriceId,
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: febMeta,
+      });
+
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_jan_${crypto.randomUUID()}`,
+        invoice: janInvoice,
+        stripe: { subscriptions: { retrieve: jest.fn(async () => janSub) } } as unknown as Stripe,
+      });
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_feb_${crypto.randomUUID()}`,
+        invoice: febInvoice,
+        stripe: { subscriptions: { retrieve: jest.fn(async () => febSub) } } as unknown as Stripe,
+      });
+
+      const creditsBeforeReplay = await db
+        .select({ amount: credit_transactions.amount_microdollars })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, user.id));
+      expect(creditsBeforeReplay.reduce((s, r) => s + r.amount, 0)).toBe(68_000_000);
+
+      // Replay January $49 invoice after February $19 downgrade: must grant ZERO additional credits.
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_jan_replay_${crypto.randomUUID()}`,
+        invoice: janInvoice,
+        stripe: { subscriptions: { retrieve: jest.fn(async () => febSub) } } as unknown as Stripe,
+      });
+
+      const creditsAfterReplay = await db
+        .select({ amount: credit_transactions.amount_microdollars })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, user.id));
+      expect(creditsAfterReplay.reduce((s, r) => s + r.amount, 0)).toBe(68_000_000);
+    });
+
+    test('canceled unpaid Pro upgrade followed by paid Expert upgrade still grants remaining prepaid Starter credits', async () => {
+      const { handleKiloPassInvoicePaid } =
+        await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+      const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+      const stripeSubId = `sub_chained_upgrade_${crypto.randomUUID()}`;
+      const priorYearlyInvoiceId = `in_oct_starter_${crypto.randomUUID()}`;
+      const priorStartSeconds = Math.floor(Date.parse('2026-10-10T08:50:43.000Z') / 1000);
+      const priorEndSeconds = Math.floor(Date.parse('2027-10-10T08:50:43.000Z') / 1000);
+      const canceledProChangeId = randomUUID();
+      const paidExpertChangeId = randomUUID();
+      const expertEffectiveIso = '2027-01-10T08:50:43.000Z';
+      const expertPaidSeconds = Math.floor(Date.parse('2027-01-10T09:51:00.000Z') / 1000);
+
+      const [sub] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          provider_subscription_id: stripeSubId,
+          stripe_subscription_id: stripeSubId,
+          tier: KiloPassTier.Tier199,
+          cadence: KiloPassCadence.Yearly,
+          status: 'active',
+          started_at: '2026-10-10T08:50:43.000Z',
+          ended_at: null,
+          current_streak_months: 0,
+          next_yearly_issue_at: expertEffectiveIso,
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+
+      // Oct ($19 invoice), Nov ($19 cron), Dec ($19 cron after canceled Dec Pro upgrade).
+      await db.insert(kilo_pass_issuances).values([
+        {
+          kilo_pass_subscription_id: sub!.id,
+          issue_month: '2026-10-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: priorYearlyInvoiceId,
+        },
+        {
+          kilo_pass_subscription_id: sub!.id,
+          issue_month: '2026-11-01',
+          source: KiloPassIssuanceSource.Cron,
+          stripe_invoice_id: null,
+        },
+        {
+          kilo_pass_subscription_id: sub!.id,
+          issue_month: '2026-12-01',
+          source: KiloPassIssuanceSource.Cron,
+          stripe_invoice_id: null,
+        },
+      ]);
+
+      // Dec 10 Starter -> Pro upgrade was released unpaid in draft window; then Jan 10 Pro -> Expert is paid.
+      await db.insert(kilo_pass_scheduled_changes).values([
+        {
+          id: canceledProChangeId,
+          kilo_user_id: user.id,
+          stripe_subscription_id: stripeSubId,
+          from_tier: KiloPassTier.Tier19,
+          from_cadence: KiloPassCadence.Yearly,
+          to_tier: KiloPassTier.Tier49,
+          to_cadence: KiloPassCadence.Yearly,
+          stripe_schedule_id: `sched_pro_canceled_${crypto.randomUUID()}`,
+          effective_at: '2026-12-10T08:50:43.000Z',
+          status: KiloPassScheduledChangeStatus.Released,
+          deleted_at: '2026-12-10T08:55:00.000Z',
+        },
+        {
+          id: paidExpertChangeId,
+          kilo_user_id: user.id,
+          stripe_subscription_id: stripeSubId,
+          from_tier: KiloPassTier.Tier49,
+          from_cadence: KiloPassCadence.Yearly,
+          to_tier: KiloPassTier.Tier199,
+          to_cadence: KiloPassCadence.Yearly,
+          stripe_schedule_id: `sched_expert_paid_${crypto.randomUUID()}`,
+          effective_at: expertEffectiveIso,
+          status: KiloPassScheduledChangeStatus.Active,
+          deleted_at: null,
+        },
+      ]);
+
+      const meta = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier199,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: paidExpertChangeId,
+      });
+      const subscription = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: priorStartSeconds,
+        metadata: meta,
+      });
+      const starterYearlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Yearly,
+      });
+      const expertYearlyPriceId = await getKiloPassPriceId({
+        tier: KiloPassTier.Tier199,
+        cadence: KiloPassCadence.Yearly,
+      });
+      const expertInvoiceId = `in_expert_paid_${crypto.randomUUID()}`;
+      const expertInvoice = makeStripeInvoice({
+        id: expertInvoiceId,
+        amount_paid_cents: 238_800,
+        period_start_seconds: expertPaidSeconds,
+        created_seconds: expertPaidSeconds,
+        paid_seconds: expertPaidSeconds,
+        priceId: expertYearlyPriceId,
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: meta,
+      });
+
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_expert_paid_${crypto.randomUUID()}`,
+        invoice: expertInvoice,
+        stripe: {
+          subscriptions: { retrieve: jest.fn(async () => subscription) },
+          subscriptionSchedules: { release: jest.fn(async (_id: string) => ({})) },
+          invoices: {
+            list: jest.fn(async () => ({
+              data: [
+                {
+                  id: priorYearlyInvoiceId,
+                  lines: {
+                    has_more: false,
+                    data: [
+                      {
+                        metadata: {},
+                        pricing: { price_details: { price: starterYearlyPriceId } },
+                        parent: {
+                          type: 'subscription_item_details',
+                          subscription_item_details: { proration: false },
+                        },
+                        period: { start: priorStartSeconds, end: priorEndSeconds },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })),
+          },
+        } as unknown as Stripe,
+      });
+
+      // 3 months elapsed (Oct, Nov, Dec), 9 remaining × $19 = $171 Starter remainder + $199 Expert Month 1.
+      const remainingTx = await db.query.credit_transactions.findFirst({
+        where: eq(
+          credit_transactions.stripe_payment_id,
+          `kilo-pass-yearly-remaining:${paidExpertChangeId}`
+        ),
+      });
+      expect(remainingTx?.amount_microdollars).toBe(171_000_000);
+
+      const expertMonth1Tx = await db.query.credit_transactions.findFirst({
+        where: eq(credit_transactions.stripe_payment_id, expertInvoiceId),
+      });
+      expect(expertMonth1Tx?.amount_microdollars).toBe(199_000_000);
+    });
   });
 });

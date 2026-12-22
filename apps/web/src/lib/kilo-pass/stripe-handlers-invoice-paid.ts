@@ -16,7 +16,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, asc, eq, gte, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
@@ -322,12 +322,9 @@ async function maybeIssueYearlyRemainingCredits(params: {
     return false;
   }
 
-  const fromPrice = KILO_PASS_TIER_CONFIG[row.from_tier].monthlyPriceUsd;
-  const toPrice = KILO_PASS_TIER_CONFIG[row.to_tier].monthlyPriceUsd;
   const isYearly =
     row.from_cadence === KiloPassCadence.Yearly && row.to_cadence === KiloPassCadence.Yearly;
-
-  if (!isYearly || toPrice < fromPrice) return false;
+  if (!isYearly) return false;
 
   const subscription = await tx.query.kilo_pass_subscriptions.findFirst({
     columns: {
@@ -338,6 +335,52 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
   const subscriptionId = subscription?.id ?? null;
   if (!subscriptionId) return false;
+
+  // If an earlier scheduled change took effect and was released without payment after the
+  // last paid invoice before this upgrade (e.g. Starter -> Pro canceled in draft window,
+  // then upgraded to Expert), resolve the actual prior paid tier from that earliest
+  // unpaid change so remaining prepaid credits are matched and credited accurately.
+  const [priorPaidIssuance] = await tx
+    .select({ issueMonth: kilo_pass_issuances.issue_month })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        lt(kilo_pass_issuances.issue_month, issueMonth)
+      )
+    )
+    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .limit(1);
+  const priorPaidIssueMonth = priorPaidIssuance?.issueMonth ?? null;
+
+  const earlierEffectiveReleasedChanges = await tx
+    .select({
+      fromTier: kilo_pass_scheduled_changes.from_tier,
+      effectiveAt: kilo_pass_scheduled_changes.effective_at,
+    })
+    .from(kilo_pass_scheduled_changes)
+    .where(
+      and(
+        eq(kilo_pass_scheduled_changes.stripe_subscription_id, row.stripe_subscription_id),
+        isNotNull(kilo_pass_scheduled_changes.deleted_at),
+        lt(kilo_pass_scheduled_changes.effective_at, row.effective_at),
+        sql`${kilo_pass_scheduled_changes.deleted_at} >= ${kilo_pass_scheduled_changes.effective_at} - interval '5 minutes'`
+      )
+    )
+    .orderBy(asc(kilo_pass_scheduled_changes.effective_at));
+
+  const earliestPriorUnpaidChange =
+    earlierEffectiveReleasedChanges.find(change => {
+      const changeMonth = computeIssueMonth(dayjs(change.effectiveAt).utc());
+      return priorPaidIssueMonth === null || changeMonth > priorPaidIssueMonth;
+    }) ?? null;
+
+  const effectiveFromTier = earliestPriorUnpaidChange?.fromTier ?? row.from_tier;
+  const fromPrice = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
+  const toPrice = KILO_PASS_TIER_CONFIG[row.to_tier].monthlyPriceUsd;
+
+  if (toPrice < fromPrice) return false;
 
   // Determine the start of the current yearly billing cycle from the most recent
   // yearly invoice on this Stripe subscription. This is reliable across cadence
@@ -366,7 +409,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
       if (
         isServiceFeeInvoiceLine(lineItem) ||
         priceMetadata?.cadence !== KiloPassCadence.Yearly ||
-        priceMetadata.tier !== row.from_tier ||
+        priceMetadata.tier !== effectiveFromTier ||
         !subscriptionDetails ||
         subscriptionDetails.proration
       ) {
@@ -400,7 +443,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
   const cycleStartUtc = dayjs.unix(yearlyBillingCycleStartSeconds).utc();
   const monthsElapsed = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
   const remainingMonths = monthsElapsed >= 12 ? 0 : 12 - monthsElapsed;
-  const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[row.from_tier].monthlyPriceUsd;
+  const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
   const remainingBaseUsd = remainingMonths * monthlyPriceUsd;
 
   if (remainingBaseUsd <= 0) return false;
@@ -427,7 +470,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
     {
       dbOrTx: tx,
       creditTransactionId: attemptedCreditTransactionId,
-      creditDescription: `Kilo Pass yearly remaining base credits (${row.from_tier}, remaining_months=${remainingMonths})`,
+      creditDescription: `Kilo Pass yearly remaining base credits (${effectiveFromTier}, remaining_months=${remainingMonths})`,
       skipPostTopUpFreeStuff: true,
       paidCredit: {
         source: 'pass',
@@ -464,7 +507,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
       kind: 'yearly_remaining_base',
       triggeringStripeInvoiceId: stripeInvoiceId,
       scheduledChangeId: row.id,
-      fromTier: row.from_tier,
+      fromTier: effectiveFromTier,
       effectiveAt: row.effective_at,
       monthsElapsed,
       remainingMonths,
@@ -946,12 +989,37 @@ export async function handleKiloPassInvoicePaid(params: {
       });
       didMutateBalance ||= baseCreditsResult.wasIssued;
 
-      // If earlier cron runs issued `from_tier` base credits for this month (or later months
-      // while a released/overdue upgrade invoice remained unpaid), top up every underfunded
-      // Base item from `issueMonth` onward so the customer receives full paid tier value.
+      // If an earlier cron run issued `from_tier` base credits for this invoice's month (or
+      // later cron months within this same yearly term while a released/overdue upgrade invoice
+      // remained unpaid), top up only those bounded Base items — never touch later paid terms
+      // or other invoices on replay.
       let totalTopUpShortfallCents = 0;
       if (!baseCreditsResult.wasIssued) {
         const targetAmountCents = Math.round(baseAmountUsd * 100);
+        let termUpperBoundMonth: string | null = null;
+        if (cadence === KiloPassCadence.Yearly) {
+          const twelveMonthsLater = dayjs(`${issueMonth}T00:00:00.000Z`)
+            .utc()
+            .add(12, 'month')
+            .format('YYYY-MM-01');
+          const [nextInvoiceIssuance] = await tx
+            .select({ issueMonth: kilo_pass_issuances.issue_month })
+            .from(kilo_pass_issuances)
+            .where(
+              and(
+                eq(kilo_pass_issuances.kilo_pass_subscription_id, kiloPassSubscriptionId),
+                eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+                gt(kilo_pass_issuances.issue_month, issueMonth)
+              )
+            )
+            .orderBy(asc(kilo_pass_issuances.issue_month))
+            .limit(1);
+          termUpperBoundMonth =
+            nextInvoiceIssuance && nextInvoiceIssuance.issueMonth < twelveMonthsLater
+              ? nextInvoiceIssuance.issueMonth
+              : twelveMonthsLater;
+        }
+
         const underfundedBaseItems = await tx
           .select({
             itemId: kilo_pass_issuance_items.id,
@@ -967,8 +1035,17 @@ export async function handleKiloPassInvoicePaid(params: {
           .where(
             and(
               eq(kilo_pass_issuances.kilo_pass_subscription_id, kiloPassSubscriptionId),
-              gte(kilo_pass_issuances.issue_month, issueMonth),
-              eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
+              eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
+              termUpperBoundMonth
+                ? or(
+                    eq(kilo_pass_issuances.id, issuanceHeader.issuanceId),
+                    and(
+                      eq(kilo_pass_issuances.source, KiloPassIssuanceSource.Cron),
+                      gt(kilo_pass_issuances.issue_month, issueMonth),
+                      lt(kilo_pass_issuances.issue_month, termUpperBoundMonth)
+                    )
+                  )
+                : eq(kilo_pass_issuances.id, issuanceHeader.issuanceId)
             )
           )
           .orderBy(asc(kilo_pass_issuances.issue_month));

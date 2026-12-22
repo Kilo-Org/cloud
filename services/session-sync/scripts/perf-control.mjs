@@ -3,7 +3,7 @@ import { fork } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { readConfig, populationMatches } from './perf-common.mjs';
+import { readConfig, populationMatches, checkpointSeconds } from './perf-common.mjs';
 
 export function assertGeneratorExits(statuses) {
   const failures = statuses.filter(status => status.code !== 0 || status.signal || status.error);
@@ -119,7 +119,7 @@ async function control() {
         result.role === 'producer' &&
         (result.checkpoints !==
           result.sessions.length *
-            (Math.ceil((owning.warmSeconds + owning.measuredSeconds) / 5) + 1) ||
+            (Math.ceil((owning.warmSeconds + owning.measuredSeconds) / checkpointSeconds) + 1) ||
           result.reconciledReceipts !== result.sessions.length)
       )
         issues.push(`producer/${result.shard}:durable_cadence_or_receipt`);

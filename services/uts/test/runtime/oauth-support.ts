@@ -94,6 +94,12 @@ export function fakeGrants(implementation: Partial<GrantStore> = {}) {
     exchangeDelegated: recorded('exchangeDelegated', calls, implementation.exchangeDelegated),
     exchangeHomeWidget: recorded('exchangeHomeWidget', calls, implementation.exchangeHomeWidget),
     consumeJti: recorded('consumeJti', calls, implementation.consumeJti),
+    storePushedRequest: recorded('storePushedRequest', calls, implementation.storePushedRequest),
+    consumePushedRequest: recorded(
+      'consumePushedRequest',
+      calls,
+      implementation.consumePushedRequest
+    ),
   };
   const access: GrantsAccess = work => work(store);
   return { access, calls };

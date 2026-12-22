@@ -6,7 +6,7 @@ import {
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
 } from '../session-access-invalidate-auth';
-import { stsServiceToken } from '@kilocode/sts-contracts/testing';
+import { stsRouteToken } from '@kilocode/sts-contracts/testing';
 
 export {
   STS_ENV,
@@ -18,9 +18,8 @@ export {
 
 /** A valid `web` service token for `POST /internal/session-access/invalidate`. */
 export async function invalidateBearer(): Promise<string> {
-  return await stsServiceToken({
-    workload: 'web',
+  return await stsRouteToken({
     audience: SESSION_INGEST_STS_AUDIENCE,
-    scope: SESSION_ACCESS_INVALIDATE_SCOPE,
+    route: { workloads: ['web'], scope: SESSION_ACCESS_INVALIDATE_SCOPE },
   });
 }

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
 import {
+  ACCURACY_WEIGHT,
+  LATENCY_TOTAL_WEIGHT,
+  LATENCY_WEIGHT,
   getReasoningVariantKeys,
   type CandidatePricing,
   type ProductionTokenProfile,
@@ -447,8 +450,11 @@ export function computeRankValueProxy(params: {
   const ratio = params.topScore > 0 ? params.aaScore / params.topScore : 0.01;
   const accuracy = Math.max(0.01, Math.min(1, ratio));
   const totalSec = Math.max(0.1, params.timePerTaskMin * 60);
-  const effectiveLatencySec = Math.max(0.1, params.ttftSec + 0.15 * totalSec);
-  return (params.prodWeightedCostUsd * effectiveLatencySec ** 1.5) / accuracy ** 15;
+  const effectiveLatencySec = Math.max(0.1, params.ttftSec + LATENCY_TOTAL_WEIGHT * totalSec);
+  return (
+    (params.prodWeightedCostUsd * effectiveLatencySec ** LATENCY_WEIGHT) /
+    accuracy ** ACCURACY_WEIGHT
+  );
 }
 
 export function isWithinParetoBand<T>(

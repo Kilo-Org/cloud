@@ -4,8 +4,16 @@ import { stsBinding } from './test-support/sts-bundle';
 import {
   CustomRouterPoolPinsRequestSchema,
   benchmarkProjectId,
+  type BenchmarkConfig,
+  type CustomRouterBenchmarkContext,
 } from '@kilocode/auto-routing-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
+import {
+  assembleCustomRouterTable,
+  computeCustomRouterReadinessVersion,
+  invalidateCustomRouterCatalogCache,
+  lookupCustomRouterStatuses,
+} from './custom-routers';
 import { sqliteD1 } from '../test/sqlite-d1';
 import {
   PAID_PIN_NOT_APPLIED_REASON,
@@ -19,6 +27,8 @@ import {
   readPaidBenchmarkRequest,
 } from './paid-case-store';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import { hasMeasuringRun } from './profile-readiness';
+import { computeEngineIdentity } from './run';
 
 const REQUEST_ID = '22222222-2222-4222-8222-222222222222';
 const QUOTE_ID = '33333333-3333-4333-8333-333333333333';
@@ -1000,6 +1010,13 @@ describe('paid pool pins', () => {
     expect((await readPaidBenchmarkRequest(db, REQUEST_ID))?.status).toBe('completed');
   });
 
+  it('treats only a non-empty run_id as measuring provenance', () => {
+    expect(hasMeasuringRun('run-ready')).toBe(true);
+    expect(hasMeasuringRun('')).toBe(false);
+    expect(hasMeasuringRun(null)).toBe(false);
+    expect(hasMeasuringRun(undefined)).toBe(false);
+  });
+
   it('publishes a pin-only move only while its serving evidence is still ready', async () => {
     const first = PLAN.pairs[0];
     if (!first) throw new Error('fixture plan lost its pair');
@@ -1043,6 +1060,22 @@ describe('paid pool pins', () => {
         VALUES ('efficient', 'vendor/alpha', '', 'engine-test', 3, 'ready', NULL, ?, ?)`
       )
       .run(AT, AT);
+    expect(await publishPaidPoolPins(env(), completed)).toEqual({
+      outcome: 'abandoned',
+      reason: 'serving_evidence_gone',
+      applied: 0,
+      pinOnly: true,
+    });
+    expect(pins).toHaveLength(0);
+
+    // An empty `run_id` names no measuring run either, so it is equally terminal rather than
+    // waiting on a finalization that will never arrive.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET run_id = ''
+        WHERE model = 'vendor/alpha' AND engine_identity = 'engine-test'`
+      )
+      .run();
     expect(await publishPaidPoolPins(env(), completed)).toEqual({
       outcome: 'abandoned',
       reason: 'serving_evidence_gone',
@@ -1857,5 +1890,112 @@ describe('paid pool pins', () => {
     expect(CustomRouterPoolPinsRequestSchema.parse(pins[0]).aliases).toEqual([
       { model: '~vendor/latest', target: 'vendor/alpha' },
     ]);
+  });
+
+  it('keeps custom-router readiness fingerprint, table assembly and status aligned for unranked ready rows', async () => {
+    invalidateCustomRouterCatalogCache();
+    const route = 'implementation/code_generation';
+    const currentEngine = computeEngineIdentity('decider', 'efficient');
+    const oldEngine = 'efficient:v0:old';
+    const config: BenchmarkConfig = {
+      router: 'efficient',
+      accuracyNoiseBand: 0.05,
+      classifierModels: ['typesafe/jev-1.13'],
+      deciderModels: [{ id: 'vendor/alpha' }],
+      minAccuracy: 0.7,
+      productionTokenProfile: null,
+      switchHorizonTurns: null,
+      benchmarkUserId: null,
+      benchmarkOrgId: null,
+      updatedAt: null,
+      updatedBy: null,
+    };
+    const context: CustomRouterBenchmarkContext = {
+      ownerType: 'user',
+      ownerId: 'owner-1',
+      baseRouter: 'efficient',
+      entries: [{ kind: 'gateway', model: 'vendor/alpha' }],
+      clientEvalEntryKeys: [],
+    };
+    const source = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://example.test' },
+      fetchImpl: async () =>
+        Response.json({
+          data: [{ id: 'vendor/alpha', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+        }),
+      now: new Date('2026-10-16T12:00:00.000Z'),
+    };
+    const insertSummary = (runId: string, accuracy: number) =>
+      sqlite
+        .prepare(
+          `INSERT INTO model_summaries (run_id, model, variant, route_key, accuracy, avg_cost_usd,
+            avg_latency_ms, p50_latency_ms, cases, errors, p95_latency_ms, timeouts)
+           VALUES (?, 'vendor/alpha', '', ?, ?, 0.001, 800, 800, 20, 0, 900, 0)`
+        )
+        .run(runId, route, accuracy);
+
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', 'run-old', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(oldEngine);
+    insertSummary('run-old', 0.95);
+
+    const before = await computeCustomRouterReadinessVersion(db, config, context, source);
+    const rankedBefore = await assembleCustomRouterTable(db, config, context, source);
+    expect(rankedBefore.table?.routes[route]).toEqual([
+      expect.objectContaining({ model: 'vendor/alpha', accuracy: 0.95, stale: true }),
+    ]);
+
+    // A current-engine ready row with a NULL or empty run_id is not serving evidence: fingerprint,
+    // table assembly and status must all ignore it and keep serving the older stale measurement.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', NULL, '2026-10-02',
+           '2026-10-02', '2026-10-02', 0, 1)`
+      )
+      .run(currentEngine);
+    expect(await computeCustomRouterReadinessVersion(db, config, context, source)).toBe(before);
+    expect(
+      (await assembleCustomRouterTable(db, config, context, source)).table?.routes[route]
+    ).toEqual([expect.objectContaining({ model: 'vendor/alpha', accuracy: 0.95, stale: true })]);
+    expect(
+      (await lookupCustomRouterStatuses(db, config, context, source)).entries[0]?.variants[0]
+        ?.status
+    ).toBe('stale');
+
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET run_id = '' WHERE engine_identity = ?`)
+      .run(currentEngine);
+    expect(await computeCustomRouterReadinessVersion(db, config, context, source)).toBe(before);
+    expect(
+      (await assembleCustomRouterTable(db, config, context, source)).table?.routes[route]
+    ).toEqual([expect.objectContaining({ model: 'vendor/alpha', accuracy: 0.95, stale: true })]);
+    expect(
+      (await lookupCustomRouterStatuses(db, config, context, source)).entries[0]?.variants[0]
+        ?.status
+    ).toBe('stale');
+
+    // Once the current-engine ready row names a measuring run, both fingerprint and table advance.
+    insertSummary('run-current', 0.98);
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET run_id = 'run-current' WHERE engine_identity = ?`)
+      .run(currentEngine);
+    expect(await computeCustomRouterReadinessVersion(db, config, context, source)).not.toBe(before);
+    const rankedAfter = await assembleCustomRouterTable(db, config, context, source);
+    expect(rankedAfter.table?.routes[route]).toEqual([
+      expect.objectContaining({ model: 'vendor/alpha', accuracy: 0.98 }),
+    ]);
+    expect(rankedAfter.table?.routes[route]?.[0]?.stale).toBeFalsy();
+    expect(
+      (await lookupCustomRouterStatuses(db, config, context, source)).entries[0]?.variants[0]
+        ?.status
+    ).toBe('ready');
+    invalidateCustomRouterCatalogCache();
   });
 });

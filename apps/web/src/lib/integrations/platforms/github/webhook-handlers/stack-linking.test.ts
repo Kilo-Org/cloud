@@ -770,6 +770,37 @@ describe('linkStackedPullRequestsFromWebhook', () => {
   });
 
   it('skips the GitHub API for KiloConnect-Lite', async () => {
+    const parentWorktree = unique('wt-parent');
+    const childWorktree = unique('wt-child');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 1802,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-child'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 1801,
+      branch: 'feature/child',
+    });
+    await seedCache({ userId: OWNER.userId, prNumber: 1802, branch: 'feature/parent' });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 1801,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+    mockGenerateInstallationToken.mockClear();
     const { fetchImpl, calls } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
@@ -782,6 +813,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     });
 
     expect(calls).toHaveLength(0);
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
   });
 
   it('links the child when the parent PR becomes verified after the child exists', async () => {

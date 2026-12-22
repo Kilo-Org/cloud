@@ -98,6 +98,9 @@ export const CRUD_INVENTORY_MAX_ENTRIES = 50_000;
 const CRUD_MAX_FOLDER_DEPTH = 20;
 const CRUD_FOLDER_CONCURRENCY = 8;
 
+type LoginFn = (deadlineMs?: number) => Promise<string>;
+type TaskScheduler = <T>(task: () => Promise<T>) => Promise<T | undefined>;
+
 /**
  * Maps `items` through `map`, `CRUD_FOLDER_CONCURRENCY` at a time, passing each completed batch to
  * `visit`. Returning a defined value from `visit` stops iteration immediately; otherwise the batch
@@ -116,6 +119,40 @@ async function forEachBatch<T, R, S>(
     if (stop !== undefined) return stop;
   }
   return undefined;
+}
+
+/** Shares one concurrency budget across independent operations without oversubscribing it. */
+class TaskLimiter {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private readonly max: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active < this.max) {
+      this.active += 1;
+    } else {
+      await new Promise<void>(resolve => {
+        this.waiting.push(resolve);
+      });
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next === undefined) this.active -= 1;
+      else next();
+    }
+  }
+}
+
+function schedulerFromLimiter(
+  limiter: TaskLimiter,
+  isStopped: () => boolean = () => false
+): TaskScheduler {
+  return async function scheduleTask<T>(task: () => Promise<T>): Promise<T | undefined> {
+    return limiter.run(async () => (isStopped() ? undefined : await task()));
+  };
 }
 
 export type CrudMetadata = {
@@ -166,32 +203,45 @@ const CRUD_METADATA_MAX_BYTES = 4 * 1024 * 1024;
 /** A mutation answer can echo the written 32 KiB value at worst-case JSON escaping plus envelope. */
 const CRUD_MUTATION_MAX_BYTES = 256 * 1024;
 
-/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
-async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+type CappedJsonResult =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'too_large' | 'invalid' };
+
+/** Reads a JSON body only up to `limit` bytes, distinguishing overflow from invalid JSON. */
+async function readCappedJsonResult(response: Response, limit: number): Promise<CappedJsonResult> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > limit) {
     void response.body?.cancel().catch(() => undefined);
-    return null;
+    return { ok: false, reason: 'too_large' };
   }
-  if (response.body === null) return null;
+  if (response.body === null) return { ok: false, reason: 'invalid' };
   const read = await readBoundedBody(response.body, limit);
   if (!read.ok) {
-    if (read.reason === 'too_large') return null;
+    if (read.reason === 'too_large') return { ok: false, reason: 'too_large' };
     // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
     // their execution claim from this typed error instead of hanging.
     throw new ManagerUnreachableError('manager response stream failed', null);
   }
   try {
-    return JSON.parse(new TextDecoder().decode(read.bytes));
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(read.bytes)) };
   } catch {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
+}
+
+/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
+async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+  const result = await readCappedJsonResult(response, limit);
+  return result.ok ? result.value : null;
 }
 
 /** Races one shared manager operation against this caller's deadline, without cancelling it. */
 async function raceManagerDeadline<T>(promise: Promise<T>, deadlineMs: number): Promise<T> {
   const remainingMs = deadlineMs - Date.now();
   if (remainingMs <= 0) {
+    // The operation keeps running for its owner; observe its eventual rejection so it never
+    // surfaces as an unhandled rejection after this caller has already failed closed.
+    void promise.catch(() => undefined);
     throw new ManagerUnreachableError('manager operation deadline exceeded', null);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -271,14 +321,17 @@ async function managerFetch(
   }
 }
 
+type AccessToken = { value: string; expiresAt: number; generation: number };
+
 /**
  * Plain-REST client for Infisical Cloud. It logs in with Infisical JWT Auth using a JWT the
  * signer object issues, keeps the access token until shortly before it expires, and merges
  * concurrent logins into one. Values and tokens stay inside this instance.
  */
 export class InfisicalClient {
-  private token: { value: string; expiresAt: number } | null = null;
-  private pendingLogin: Promise<string> | null = null;
+  private token: AccessToken | null = null;
+  private pendingLogin: Promise<AccessToken> | null = null;
+  private tokenGeneration = 0;
   /**
    * A Durable Object owns its client and may merge concurrent logins into one. A Worker-scope
    * client (secret CRUD) serves unrelated requests, so one caller's login must never join or
@@ -294,10 +347,17 @@ export class InfisicalClient {
     this.sharePendingLogin = options.sharePendingLogin ?? true;
   }
 
-  private login(deadlineMs?: number): Promise<string> {
+  private invalidateToken(): void {
+    if (this.token === null) return;
+    this.token = null;
+    // Tell every in-flight operation that its memoized token is no longer valid.
+    this.tokenGeneration += 1;
+  }
+
+  private loginToken(deadlineMs?: number): Promise<AccessToken> {
     const cached = this.token;
     if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
-      return Promise.resolve(cached.value);
+      return Promise.resolve(cached);
     }
     if (!this.sharePendingLogin) return this.performLogin(deadlineMs);
     if (this.pendingLogin !== null) {
@@ -314,7 +374,60 @@ export class InfisicalClient {
     return pending;
   }
 
-  private async performLogin(deadlineMs?: number): Promise<string> {
+  private login(deadlineMs?: number): Promise<string> {
+    const cached = this.token;
+    if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
+      return Promise.resolve(cached.value);
+    }
+    return this.loginToken(deadlineMs).then(token => token.value);
+  }
+
+  /**
+   * A login function scoped to one multi-request operation. Worker-scope clients still never
+   * merge unrelated callers, but every request of the same operation shares one pending login.
+   */
+  private createOperationLogin(): LoginFn {
+    let token: AccessToken | null = null;
+    let pending: Promise<string> | null = null;
+    return deadlineMs => {
+      if (token !== null) {
+        if (
+          token.generation === this.tokenGeneration &&
+          token.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()
+        ) {
+          return Promise.resolve(token.value);
+        }
+        token = null;
+      }
+      const cached = this.token;
+      if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
+        token = cached;
+        return Promise.resolve(token.value);
+      }
+      let current = pending;
+      if (current === null) {
+        const request = this.sharePendingLogin
+          ? this.loginToken(deadlineMs)
+          : this.performLogin(deadlineMs);
+        current = request
+          .then(access => {
+            token = access;
+            return access.value;
+          })
+          .finally(() => {
+            pending = null;
+          });
+        pending = current;
+      }
+      return deadlineMs === undefined ? current : raceManagerDeadline(current, deadlineMs);
+    };
+  }
+
+  private useLogin(login: LoginFn | undefined, deadlineMs?: number): Promise<string> {
+    return login === undefined ? this.login(deadlineMs) : login(deadlineMs);
+  }
+
+  private async performLogin(deadlineMs?: number): Promise<AccessToken> {
     if (deadlineMs !== undefined && deadlineMs - Date.now() <= 0) {
       throw new ManagerUnreachableError('manager operation deadline exceeded', null);
     }
@@ -339,11 +452,13 @@ export class InfisicalClient {
     if (!parsed.success) {
       throw new ManagerUnreachableError('manager login response did not match', null);
     }
-    this.token = {
+    const token = {
       value: parsed.data.accessToken,
       expiresAt: Date.now() + parsed.data.expiresIn * 1000,
+      generation: this.tokenGeneration,
     };
-    return parsed.data.accessToken;
+    this.token = token;
+    return token;
   }
 
   /**
@@ -397,14 +512,21 @@ export class InfisicalClient {
    * clear.
    */
   async listProjectEnvironmentsForCrud(deadlineMs?: number): Promise<CrudEnvironmentsRead> {
+    return this.listProjectEnvironmentsForCrudWithLogin(deadlineMs);
+  }
+
+  private async listProjectEnvironmentsForCrudWithLogin(
+    deadlineMs?: number,
+    login?: LoginFn
+  ): Promise<CrudEnvironmentsRead> {
     try {
-      const token = await this.login(deadlineMs);
+      const token = await this.useLogin(login, deadlineMs);
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v1/projects/${encodeURIComponent(this.config.projectId)}`,
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return {
@@ -455,7 +577,19 @@ export class InfisicalClient {
     isRelativeTargetReference?: (environmentSlug: string, entry: CrudEntry) => boolean;
     deadlineMs: number;
   }): Promise<CrudDeleteScanRead> {
-    const environments = await this.listProjectEnvironmentsForCrud(params.deadlineMs);
+    const login = this.createOperationLogin();
+    try {
+      await login(params.deadlineMs);
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail };
+      }
+      throw error;
+    }
+    const environments = await this.listProjectEnvironmentsForCrudWithLogin(
+      params.deadlineMs,
+      login
+    );
     if (environments.status !== 'fresh') return environments;
     if (!environments.environments.includes(params.targetEnvironmentSlug)) {
       return {
@@ -476,76 +610,96 @@ export class InfisicalClient {
     let referenced = false;
     let imported = false;
     let hidden = 0;
-    for (const environmentSlug of environments.environments) {
-      const folders = await this.enumerateFolders(environmentSlug, params.deadlineMs);
-      if (folders.status !== 'fresh') return folders;
-      const failure = await forEachBatch(
-        folders.folders,
-        async folder => ({
-          folder,
-          read: await this.performCrudRead({
-            folder,
-            recursive: false,
-            environmentSlug,
-            viewValues: true,
-            deadlineMs: params.deadlineMs,
-            missingFolder: 'fail',
-          }),
-          imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
-        }),
-        results => {
-          for (const { folder, read, imports } of results) {
-            if (read.status !== 'fresh') return read;
-            if (imports === null) {
-              return {
-                status: 'unreachable' as const,
-                detail: 'manager secret-imports read failed',
-              };
-            }
-            hidden += read.hidden;
-            const key = folderKey(environmentSlug, folder);
-            if (
-              imports.some(
-                entry =>
-                  entry.importProjectId !== this.config.projectId ||
-                  isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
-              )
-            ) {
-              uninspectedImporters.add(key);
-            }
-            const projectImports = imports.filter(
-              entry => entry.importProjectId === this.config.projectId
-            );
-            if (projectImports.length > 0) {
-              importEdges.set(
-                key,
-                projectImports.map(entry => folderKey(entry.importEnvSlug, entry.importPath))
-              );
-            }
-            for (const entry of read.entries) {
-              if (params.isReference(environmentSlug, entry)) referenced = true;
-              if (
-                params.isRelativeTargetReference !== undefined &&
-                params.isRelativeTargetReference(environmentSlug, entry)
-              ) {
-                relativeSources.add(key);
-              }
-            }
-            for (const entry of imports) {
-              if (
-                entry.importEnvSlug === params.targetEnvironmentSlug &&
-                entry.importProjectId === this.config.projectId &&
-                entry.importPath.replace(/(.)\/+$/, '$1') === params.targetFolder
-              ) {
-                imported = true;
-              }
-            }
-          }
-          return undefined;
+    let failure: { status: 'unreachable'; detail: string } | undefined;
+    const recordFailure = (next: { status: 'unreachable'; detail: string }) => {
+      if (failure === undefined) failure = next;
+    };
+    const limiter = new TaskLimiter(CRUD_FOLDER_CONCURRENCY);
+    const schedule = schedulerFromLimiter(limiter, () => failure !== undefined);
+    await Promise.all(
+      environments.environments.map(async environmentSlug => {
+        if (failure !== undefined) return;
+        const folders = await this.enumerateFolders(environmentSlug, params.deadlineMs, {
+          schedule,
+          login,
+          reportFailure: recordFailure,
+        });
+        if (failure !== undefined) return;
+        if (folders.status !== 'fresh') {
+          recordFailure(folders);
+          return;
         }
-      );
-      if (failure !== undefined) return failure;
-    }
+        await Promise.all(
+          folders.folders.map(folder =>
+            schedule(async () => {
+              const [read, imports] = await Promise.all([
+                this.performCrudRead({
+                  folder,
+                  recursive: false,
+                  environmentSlug,
+                  viewValues: true,
+                  deadlineMs: params.deadlineMs,
+                  missingFolder: 'fail',
+                  login,
+                }),
+                this.listImports(environmentSlug, folder, params.deadlineMs, login),
+              ]);
+              if (failure !== undefined) return;
+              if (read.status !== 'fresh') {
+                recordFailure({ status: 'unreachable', detail: read.detail });
+                return;
+              }
+              if (imports === null) {
+                recordFailure({
+                  status: 'unreachable',
+                  detail: 'manager secret-imports read failed',
+                });
+                return;
+              }
+              hidden += read.hidden;
+              const key = folderKey(environmentSlug, folder);
+              if (
+                imports.some(
+                  entry =>
+                    entry.importProjectId !== this.config.projectId ||
+                    isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
+                )
+              ) {
+                uninspectedImporters.add(key);
+              }
+              const projectImports = imports.filter(
+                entry => entry.importProjectId === this.config.projectId
+              );
+              if (projectImports.length > 0) {
+                importEdges.set(
+                  key,
+                  projectImports.map(entry => folderKey(entry.importEnvSlug, entry.importPath))
+                );
+              }
+              for (const entry of read.entries) {
+                if (params.isReference(environmentSlug, entry)) referenced = true;
+                if (
+                  params.isRelativeTargetReference !== undefined &&
+                  params.isRelativeTargetReference(environmentSlug, entry)
+                ) {
+                  relativeSources.add(key);
+                }
+              }
+              for (const entry of imports) {
+                if (
+                  entry.importEnvSlug === params.targetEnvironmentSlug &&
+                  entry.importProjectId === this.config.projectId &&
+                  entry.importPath.replace(/(.)\/+$/, '$1') === params.targetFolder
+                ) {
+                  imported = true;
+                }
+              }
+            })
+          )
+        );
+      })
+    );
+    if (failure !== undefined) return failure;
     // 1) Every folder that holds or transitively imports the target folder (`consumers`).
     // 2) Every folder transitively imported BY any consumer (`templates`): Infisical v4 resolves
     //    an imported template's relative `${KEY}` against the destination folder first, so a
@@ -605,10 +759,11 @@ export class InfisicalClient {
   private async listImports(
     environmentSlug: string,
     folder: string,
-    deadlineMs?: number
+    deadlineMs?: number,
+    login?: LoginFn
   ): Promise<SecretImport[] | null> {
     try {
-      const token = await this.login(deadlineMs);
+      const token = await this.useLogin(login, deadlineMs);
       // v2: v1 omits `importEnv.projectId`, which the delete gate matches on.
       const url = new URL(`${this.config.baseUrl}/api/v2/secret-imports`);
       url.searchParams.set('projectId', this.config.projectId);
@@ -619,7 +774,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -645,8 +800,15 @@ export class InfisicalClient {
    */
   private async enumerateFolders(
     environmentSlug: string,
-    deadlineMs?: number
+    deadlineMs?: number,
+    options: {
+      schedule?: TaskScheduler;
+      login?: LoginFn;
+      reportFailure?: (failure: { status: 'unreachable'; detail: string }) => void;
+    } = {}
   ): Promise<{ status: 'fresh'; folders: string[] } | { status: 'unreachable'; detail: string }> {
+    const limiter = new TaskLimiter(CRUD_FOLDER_CONCURRENCY);
+    const schedule = options.schedule ?? schedulerFromLimiter(limiter);
     const folders: string[] = ['/'];
     const seen = new Set<string>(folders);
     let frontier: string[] = ['/'];
@@ -654,26 +816,51 @@ export class InfisicalClient {
       const next: string[] = [];
       const failure = await forEachBatch(
         frontier,
-        async folder => ({
-          folder,
-          children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
-        }),
+        async folder => {
+          const children = await schedule(async () => {
+            const listed = await this.listSubfolders(
+              environmentSlug,
+              folder,
+              deadlineMs,
+              options.login
+            );
+            if (listed === null) {
+              options.reportFailure?.({
+                status: 'unreachable',
+                detail: 'manager folder list failed',
+              });
+            }
+            return listed;
+          });
+          return { folder, children };
+        },
         listings => {
           for (const { folder, children } of listings) {
+            if (children === undefined) continue;
             if (children === null) {
-              return { status: 'unreachable' as const, detail: 'manager folder list failed' };
+              return { status: 'unreachable', detail: 'manager folder list failed' } as const;
             }
             for (const name of children) {
               const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
               if (isMintingFolder(child)) continue;
               if (seen.has(child)) continue;
               if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
-                return { status: 'unreachable' as const, detail: 'manager folder tree too deep' };
+                const tooDeep = {
+                  status: 'unreachable' as const,
+                  detail: 'manager folder tree too deep',
+                };
+                options.reportFailure?.(tooDeep);
+                return tooDeep;
               }
               seen.add(child);
               folders.push(child);
               if (folders.length > CRUD_MAX_FOLDERS) {
-                return { status: 'unreachable' as const, detail: 'manager folder tree too large' };
+                const tooLarge = {
+                  status: 'unreachable' as const,
+                  detail: 'manager folder tree too large',
+                };
+                options.reportFailure?.(tooLarge);
+                return tooLarge;
               }
               next.push(child);
             }
@@ -690,10 +877,11 @@ export class InfisicalClient {
   private async listSubfolders(
     environmentSlug: string,
     folder: string,
-    deadlineMs?: number
+    deadlineMs?: number,
+    login?: LoginFn
   ): Promise<string[] | null> {
     try {
-      const token = await this.login(deadlineMs);
+      const token = await this.useLogin(login, deadlineMs);
       const url = new URL(`${this.config.baseUrl}/api/v1/folders`);
       url.searchParams.set('workspaceId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
@@ -703,7 +891,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -790,7 +978,7 @@ export class InfisicalClient {
           path: parentPath,
         }),
       });
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       void response.body?.cancel().catch(() => undefined);
       return response.ok;
     } catch {
@@ -803,7 +991,18 @@ export class InfisicalClient {
     environmentSlug: string,
     deadlineMs?: number
   ): Promise<CrudMetadataRead> {
-    const folders = await this.enumerateFolders(environmentSlug, deadlineMs);
+    const login = this.createOperationLogin();
+    try {
+      await login(deadlineMs);
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail };
+      }
+      throw error;
+    }
+    const recursive = await this.readRecursiveMetadataForCrud(environmentSlug, deadlineMs, login);
+    if (recursive.status !== 'overflow') return recursive;
+    const folders = await this.enumerateFolders(environmentSlug, deadlineMs, { login });
     if (folders.status !== 'fresh') return folders;
     const secrets: CrudMetadata[] = [];
     let hidden = 0;
@@ -816,6 +1015,7 @@ export class InfisicalClient {
           environmentSlug,
           viewValues: false,
           deadlineMs,
+          login,
         }),
       reads => {
         if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
@@ -846,12 +1046,78 @@ export class InfisicalClient {
     return { status: 'fresh', secrets, hidden };
   }
 
+  /**
+   * One recursive metadata-only read of the whole environment. Only a body over the metadata
+   * byte ceiling reports `overflow` so the caller can use the bounded per-folder fallback; every
+   * other failure, including a missing `secretPath` on a recursive row, fails closed.
+   */
+  private async readRecursiveMetadataForCrud(
+    environmentSlug: string,
+    deadlineMs: number | undefined,
+    login: LoginFn
+  ): Promise<CrudMetadataRead | { status: 'overflow' }> {
+    try {
+      const token = await login(deadlineMs);
+      const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
+      url.searchParams.set('projectId', this.config.projectId);
+      url.searchParams.set('environment', environmentSlug);
+      url.searchParams.set('secretPath', '/');
+      url.searchParams.set('recursive', 'true');
+      url.searchParams.set('expandSecretReferences', 'false');
+      url.searchParams.set('includeImports', 'false');
+      url.searchParams.set('viewSecretValue', 'false');
+      const response = await managerFetch(
+        url,
+        { headers: { authorization: `Bearer ${token}` } },
+        deadlineMs
+      );
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (!response.ok) throw unreachableFor(response, 'crud read');
+      const read = await readCappedJsonResult(response, CRUD_METADATA_MAX_BYTES);
+      if (!read.ok) {
+        if (read.reason === 'too_large') return { status: 'overflow' };
+        throw new ManagerUnreachableError('manager crud read response did not match', null);
+      }
+      const parsed = CrudListResponseSchema.safeParse(read.value);
+      if (!parsed.success) {
+        throw new ManagerUnreachableError('manager crud read response did not match', null);
+      }
+      const secrets: CrudMetadata[] = [];
+      let hidden = 0;
+      for (const secret of parsed.data.secrets) {
+        if (secret.secretPath === undefined) {
+          throw new ManagerUnreachableError('manager recursive read omitted secret path', null);
+        }
+        const path = secret.secretPath.replace(/(.)\/+$/, '$1');
+        if (isMintingFolder(path)) continue;
+        if (secret.type !== 'shared') continue;
+        if (secret.secretValueHidden === true) hidden += 1;
+        secrets.push({
+          folder: path,
+          key: secret.secretKey,
+          version: secret.version,
+          updatedAt: secret.updatedAt ?? null,
+        });
+        if (secrets.length > CRUD_INVENTORY_MAX_ENTRIES) {
+          throw new ManagerUnreachableError('manager inventory too large', null);
+        }
+      }
+      return { status: 'fresh', secrets, hidden };
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail };
+      }
+      throw error;
+    }
+  }
+
   private async performCrudRead(params: {
     folder: string;
     recursive: boolean;
     environmentSlug: string;
     viewValues: boolean;
     deadlineMs?: number;
+    login?: LoginFn;
     /**
      * `empty` (single-target reads): a validated `SecretPathNotFound` 404 is an empty
      * folder. `fail` (the delete scan): the folder was just enumerated, so any 404 means
@@ -861,7 +1127,7 @@ export class InfisicalClient {
   }): Promise<CrudFolderRead> {
     const { folder, recursive, environmentSlug, viewValues } = params;
     try {
-      const token = await this.login(params.deadlineMs);
+      const token = await this.useLogin(params.login, params.deadlineMs);
       const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
       url.searchParams.set('projectId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
@@ -886,7 +1152,7 @@ export class InfisicalClient {
         void response.body?.cancel().catch(() => undefined);
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) throw unreachableFor(response, 'crud read');
       const parsed = CrudListResponseSchema.safeParse(await readCappedJson(response, limit));
       if (!parsed.success) {
@@ -975,7 +1241,7 @@ export class InfisicalClient {
         },
         params.deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (response.status === 404) {
         void response.body?.cancel().catch(() => undefined);
         return { status: 'not_found' };
@@ -1047,7 +1313,7 @@ export class InfisicalClient {
     }
     if (response.status === 401 || response.status === 403) {
       // A revoked or rotated token must not be reused on the next attempt.
-      this.token = null;
+      this.invalidateToken();
     }
     if (!response.ok) throw unreachableFor(response, 'read');
 

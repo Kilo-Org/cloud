@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
+import {
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+} from '@kilocode/db/schema-types';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import {
   MAX_PROFILE_AGENTS,
@@ -92,5 +96,38 @@ describe('getAgentsForSession', () => {
       { slug: 'explore', config: { prompt: 'x' } },
       { slug: 'general', config: {} },
     ]);
+  });
+
+  test('reads stored agents whose config predates the current map bounds', async () => {
+    const storedConfig = {
+      options: {
+        entries: Array.from({ length: 3_000 }, () => null),
+        [`key_${'k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH)}`]: 'value',
+      },
+      permission: {
+        bash: Object.fromEntries(
+          Array.from({ length: MAX_PERMISSION_PATTERN_ENTRIES + 1 }, (_, index) => [
+            `cmd/${index}`,
+            'allow',
+          ])
+        ),
+      },
+    };
+    const legacyDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => Promise.resolve([storedRow('legacy', 'Legacy', storedConfig)]),
+          }),
+        }),
+      }),
+    } as unknown as WorkerDb;
+
+    await expect(getAgentsForSession(legacyDb, TEST_PROFILE_ID)).resolves.toEqual({
+      agents: [{ slug: 'legacy', name: 'Legacy', config: storedConfig }],
+      skippedSlugs: [],
+    });
+    const agents = await listAgentsForProfile(legacyDb, TEST_PROFILE_ID);
+    expect(agents.map(agent => agent.config)).toEqual([storedConfig]);
   });
 });

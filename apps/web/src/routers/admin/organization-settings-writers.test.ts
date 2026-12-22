@@ -128,10 +128,27 @@ describe('admin organization settings writers', () => {
         suppress_trial_messaging,
       });
 
+    // Queue at most two writers per barrier: after the first writer updates the MVCC
+    // tuple, Postgres wakes any additional followers together so they would race for
+    // the new row lock.
+    await queueOrganizationWrites(organizationId, [denySync, () => setMessaging(true)]);
+
+    const afterSync = await db.query.organizations.findFirst({
+      where: eq(organizations.id, organizationId),
+    });
+    expect(afterSync?.settings).toEqual({
+      data_collection: 'deny',
+      localSessionSync: 'deny',
+      suppress_trial_messaging: true,
+    });
+    const firstAudits = await adminAuditRows();
+    expect(firstAudits.map(row => row.metadata)).toEqual([
+      { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
+    ]);
+
     await queueOrganizationWrites(organizationId, [
-      denySync,
-      () => setMessaging(true),
       () => setMessaging(false),
+      () => setMessaging(true),
     ]);
 
     const saved = await db.query.organizations.findFirst({
@@ -140,14 +157,14 @@ describe('admin organization settings writers', () => {
     expect(saved?.settings).toEqual({
       data_collection: 'deny',
       localSessionSync: 'deny',
-      suppress_trial_messaging: false,
+      suppress_trial_messaging: true,
     });
-    const audits = await adminAuditRows();
-    expect(audits).toHaveLength(2);
-    expect(audits.map(row => row.metadata)).toEqual(
+    const secondAudits = (await adminAuditRows()).filter(row => row.id !== firstAudits[0]?.id);
+    expect(secondAudits).toHaveLength(2);
+    expect(secondAudits.map(row => row.metadata)).toEqual(
       expect.arrayContaining([
-        { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
         { previousSuppressTrialMessaging: true, suppressTrialMessaging: false },
+        { previousSuppressTrialMessaging: false, suppressTrialMessaging: true },
       ])
     );
   }, 30_000);

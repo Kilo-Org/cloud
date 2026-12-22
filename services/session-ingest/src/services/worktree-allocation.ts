@@ -1,9 +1,9 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { operation_ledgers } from '@kilocode/db/schema';
 import {
-  cloudAgentWorktreeLocationSchema,
+  cloudAgentWorktreeLedgerLocationSchema,
   sessionIdSchema,
   workspaceAnchorSessionId,
   WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
@@ -11,11 +11,8 @@ import {
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
 
-const allocationSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
+const allocationSchema = cloudAgentWorktreeLedgerLocationSchema.extend({
   kiloSessionId: sessionIdSchema,
-  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
-  sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
 });
 
 type SessionAllocation = z.infer<typeof allocationSchema> & { organizationId: string | null };

@@ -14,7 +14,12 @@ import {
   replaceStrings,
 } from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
-import { ProbeTemplatesSchema } from '../src/probe/request';
+import {
+  PROBE_MODEL_PLACEHOLDER,
+  PROBE_TODAY_PLACEHOLDER,
+  PROBE_TOOLS_PLACEHOLDER,
+  ProbeTemplatesSchema,
+} from '../src/probe/request';
 
 // Regenerates the probe fixtures from the pinned CLI: builds the runner image with that CLI,
 // drives it against scripts/probe-gateway.mjs (which serves the public catalog and needs no
@@ -33,12 +38,6 @@ import { ProbeTemplatesSchema } from '../src/probe/request';
 const CAPTURE_TASK = 'Run one command that prints two lines, then report what it printed.';
 const CAPTURE_SYSTEM_PROMPT =
   'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified.';
-
-const PLACEHOLDER = {
-  model: '{{MODEL_ID}}',
-  today: '{{TODAY}}',
-  tools: '{{TOOLS}}',
-} as const;
 
 const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
 
@@ -460,8 +459,8 @@ function main() {
       }
       Object.assign(fixed, shape.fixedParams);
       const identity = [
-        [representative.model, PLACEHOLDER.model],
-        [today, PLACEHOLDER.today],
+        [representative.model, PROBE_MODEL_PLACEHOLDER],
+        [today, PROBE_TODAY_PLACEHOLDER],
       ] as const;
       const systemPartParams = Array.isArray(systemItem?.content)
         ? Object.fromEntries(
@@ -518,8 +517,8 @@ function main() {
         body: replaceStrings(
           {
             ...body,
-            tools: PLACEHOLDER.tools,
-            model: PLACEHOLDER.model,
+            tools: PROBE_TOOLS_PLACEHOLDER,
+            model: PROBE_MODEL_PLACEHOLDER,
           },
           identity
         ),

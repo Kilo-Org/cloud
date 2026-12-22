@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -7,7 +8,7 @@ import {
   kilocode_users,
   stytch_fingerprints,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type * as Stytch from 'stytch';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client } from 'stytch';
@@ -84,6 +85,20 @@ function createMockFingerprintData(): FraudFingerprintLookupResponse {
       visitor_id: 'visitor-id-123',
     },
   };
+}
+
+async function waitForUngrantedLockWaiters(expected: number, stop = () => false): Promise<void> {
+  for (let attempt = 0; attempt < 500 && !stop(); attempt++) {
+    const { rows } = await db.execute<{ waiting: number }>(
+      sql`SELECT count(DISTINCT locks.pid)::int AS waiting
+        FROM pg_locks locks
+        JOIN pg_stat_activity activity ON activity.pid = locks.pid
+        WHERE NOT locks.granted AND activity.datname = current_database()`
+    );
+    if ((rows[0]?.waiting ?? 0) >= expected) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (!stop()) throw new Error(`Expected ${expected} lock waiters`);
 }
 
 // Helper function to create mock headers
@@ -680,6 +695,149 @@ describe('Stytch Fingerprint Functions', () => {
       expect(await isKnownFingerprintOfOtherUser(user.id, 'fp1-for-user')).toBe(false);
       expect(await isKnownFingerprintOfOtherUser(user.id, 'fp2-for-user')).toBe(false);
     });
+  });
+});
+
+describe('visitor fingerprint concurrency', () => {
+  test('only one concurrent user sharing a visitor_fingerprint is allowed', async () => {
+    const user1 = await insertTestUser({ google_user_email: 'concurrent-fp-user-1@example.com' });
+    const user2 = await insertTestUser({ google_user_email: 'concurrent-fp-user-2@example.com' });
+    const fingerprintData = createMockFingerprintData();
+    const headers = createMockHeaders();
+    const visitorFingerprint = fingerprintData.fingerprints.visitor_fingerprint;
+
+    const suffix = randomUUID().replaceAll('-', '');
+    const sequenceName = `stytch_fp_gate_seq_${suffix}`;
+    const functionName = `stytch_fp_gate_fn_${suffix}`;
+    const triggerName = `stytch_fp_gate_trigger_${suffix}`;
+    const gateKey = `stytch-fp-test-gate:${suffix}`;
+
+    let releaseGate: () => void = () => {};
+    let signalGateHeld: () => void = () => {};
+    let failGate: (error: unknown) => void = () => {};
+    const gateReleased = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const gateHeld = new Promise<void>((resolve, reject) => {
+      signalGateHeld = resolve;
+      failGate = reject;
+    });
+
+    await db.execute(sql.raw(`CREATE SEQUENCE ${sequenceName}`));
+    let gate: Promise<unknown> | undefined;
+    let first: ReturnType<typeof saveFingerprints> | undefined;
+    let second: ReturnType<typeof saveFingerprints> | undefined;
+    try {
+      // Delay only the first insert while its transaction is uncommitted, so a
+      // concurrent save without per-fingerprint serialization can read no rows
+      // and also grant free-tier access.
+      await db.execute(
+        sql.raw(
+          `CREATE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$ ` +
+            `BEGIN ` +
+            `IF nextval('${sequenceName}') = 1 THEN ` +
+            `PERFORM pg_advisory_xact_lock(hashtextextended('${gateKey}', 0)); ` +
+            `END IF; ` +
+            `RETURN NEW; ` +
+            `END; $$`
+        )
+      );
+      await db.execute(
+        sql.raw(
+          `CREATE TRIGGER ${triggerName} BEFORE INSERT ON stytch_fingerprints ` +
+            `FOR EACH ROW EXECUTE FUNCTION ${functionName}()`
+        )
+      );
+
+      gate = db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${gateKey}, 0))`);
+        signalGateHeld();
+        await gateReleased;
+      });
+      void gate.catch(failGate);
+
+      await gateHeld;
+
+      first = saveFingerprints(user1, fingerprintData, headers);
+      await waitForUngrantedLockWaiters(1);
+
+      let secondSettled = false;
+      second = saveFingerprints(user2, fingerprintData, headers).finally(() => {
+        secondSettled = true;
+      });
+
+      // With the per-fingerprint lock, the second save blocks on it until the
+      // first commits. Without the lock, the second save finishes instead.
+      await waitForUngrantedLockWaiters(2, () => secondSettled);
+      releaseGate();
+
+      const results = await Promise.all([first, second]);
+
+      expect(results.filter(result => result.kilo_free_tier_allowed)).toHaveLength(1);
+      const persisted = await db.query.stytch_fingerprints.findMany({
+        where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
+      });
+      expect(persisted).toHaveLength(2);
+      expect(persisted.filter(row => row.kilo_free_tier_allowed)).toHaveLength(1);
+    } finally {
+      releaseGate();
+      await Promise.allSettled([gate, first, second]);
+      await db
+        .execute(sql.raw(`DROP TRIGGER IF EXISTS ${triggerName} ON stytch_fingerprints`))
+        .catch(() => undefined);
+      await db
+        .execute(sql.raw(`DROP FUNCTION IF EXISTS ${functionName}() CASCADE`))
+        .catch(() => undefined);
+      await db.execute(sql.raw(`DROP SEQUENCE IF EXISTS ${sequenceName}`)).catch(() => undefined);
+    }
+  });
+});
+
+describe('first-validation atomicity', () => {
+  test('only one concurrent saveFingerprints call transitions the user from null to non-null', async () => {
+    const user = await insertTestUser({
+      has_validation_stytch: null,
+      google_user_email: 'occ-save@example.com',
+    });
+    const headers = createMockHeaders();
+
+    const results = await Promise.all([
+      saveFingerprints(user, createMockFingerprintData(), headers),
+      saveFingerprints(user, createMockFingerprintData(), headers),
+    ]);
+
+    expect(results.filter(result => result.updatedValidation)).toHaveLength(1);
+    const storedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { has_validation_stytch: true },
+    });
+    expect(storedUser?.has_validation_stytch).toBe(true);
+  });
+
+  test('only one concurrent getStytchStatus call reports isFirstValidation', async () => {
+    const secret = `test-secret-${Math.random()}`;
+    const lookup = jest.fn(async () => createMockFingerprintData());
+    jest.mocked(Client).mockImplementation(() => ({ fraud: { fingerprint: { lookup } } }) as never);
+    installServerSecretRead(async () => secret);
+
+    try {
+      const user = await insertTestUser({
+        has_validation_stytch: null,
+        google_user_email: 'occ-status@example.com',
+      });
+      const headers = createMockHeaders();
+
+      const results = await Promise.all([
+        getStytchStatus(user, 'telemetry-1', headers),
+        getStytchStatus(user, 'telemetry-2', headers),
+      ]);
+
+      expect(results.map(result => result.status)).toEqual([true, true]);
+      expect(results.filter(result => result.isFirstValidation)).toHaveLength(1);
+    } finally {
+      jest.mocked(Client).mockReset();
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 });
 

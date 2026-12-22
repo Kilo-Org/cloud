@@ -71,3 +71,11 @@ describe('scripts/clients-e2e.ts exchange diagnostics', () => {
     expect(source).not.toContain('exchangeCalls');
   });
 });
+
+describe('scripts/signin-e2e.ts database URL', () => {
+  it('validates the admin login through localDatabaseUrl', () => {
+    const source = readFileSync(join(process.cwd(), 'scripts', 'signin-e2e.ts'), 'utf8');
+    expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
+    expect(source).not.toContain('z.url().parse(process.env.UTS_E2E_ADMIN_URL)');
+  });
+});

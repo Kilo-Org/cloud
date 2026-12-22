@@ -7,6 +7,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import {
   goneOrDeletingBlockedReasonSql,
+  isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
   retiredInternalBotBlockedReasonSql,
 } from '@kilocode/db/user-soft-delete';
@@ -52,6 +53,13 @@ export async function bulkBlockUsers(
   onBlocked?: (userIds: string[]) => Promise<void>
 ): Promise<BulkBlockResponse> {
   const reason = block_reason.trim();
+  if (isGoneOrDeletingBlockedReason(reason)) {
+    return {
+      success: false,
+      error: 'Block reason prefix is reserved for account deletion',
+      foundIds: [],
+    };
+  }
   if (isRetiredInternalBotBlockedReason(reason)) {
     return {
       success: false,
@@ -169,6 +177,8 @@ export async function unblockBulkBlockedUsers(
           eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
           sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
+          eq(kilocode_users.is_admin, false),
+          eq(kilocode_users.is_super_admin, false),
           webAccountCopyEnabled()
             ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
             : undefined,

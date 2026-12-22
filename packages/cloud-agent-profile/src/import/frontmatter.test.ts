@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { parseFrontmatter } from './frontmatter';
+import { MAX_IMPORT_FRONTMATTER_NESTING_DEPTH } from './limits';
 
 describe('parseFrontmatter', () => {
   test('preserves prototype-like keys as data and detects duplicates', () => {
@@ -165,6 +166,24 @@ describe('parseFrontmatter', () => {
     });
     const unquoted = parseFrontmatter('---\ndescription: glob git *\n---\nBody');
     expect(unquoted).toEqual({ status: 'ok', data: { description: 'glob git *' }, body: 'Body' });
+  });
+
+  test('rejects frontmatter nested beyond the depth limit instead of overflowing', () => {
+    const nested = (depth: number) =>
+      [
+        '---',
+        ...Array.from({ length: depth }, (_, index) => `${'  '.repeat(index)}key${index}:`),
+        `${'  '.repeat(depth)}leaf: value`,
+        '---',
+        'Body',
+      ].join('\n');
+
+    expect(parseFrontmatter(nested(3)).status).toBe('ok');
+    const result = parseFrontmatter(nested(MAX_IMPORT_FRONTMATTER_NESTING_DEPTH + 1));
+    expect(result.status).toBe('error');
+    if (result.status === 'error') {
+      expect(result.message).toContain('nesting');
+    }
   });
 
   test('rejects duplicate frontmatter keys', () => {

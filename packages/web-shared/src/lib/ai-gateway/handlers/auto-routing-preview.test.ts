@@ -748,6 +748,34 @@ test('excludes operator-configured unavailable models from personal previews', a
   });
 });
 
+test('excludes table candidates whose variant is covered by a bare unavailable entry', async () => {
+  getTable.mockResolvedValue({
+    ...policyTable,
+    routes: {
+      'implementation/feature_development': [
+        {
+          model: 'fixture/prediction:free',
+          accuracy: 0.8,
+          avgCostUsd: 0.001,
+          meetsThreshold: true,
+        },
+      ],
+    },
+  });
+  getUnavailable.mockResolvedValue(new Set(['fixture/prediction']));
+  deniedForMember.mockResolvedValue([]);
+
+  await prepareAutoRoutingPreview(request());
+
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({
+      routingPolicy: {
+        deniedModelIds: expect.arrayContaining(['fixture/prediction', 'fixture/prediction:free']),
+      },
+    })
+  );
+});
+
 test('filters a personal preview table and retries failed eligibility checks', async () => {
   getTable.mockResolvedValue(policyTable);
   deniedForMember.mockImplementation(async ({ modelIds }) =>

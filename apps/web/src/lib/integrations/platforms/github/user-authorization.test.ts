@@ -2,6 +2,7 @@
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import { captureException } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -128,7 +129,7 @@ describe('GitHub user authorization', () => {
 
   it('stores access and refresh tokens as owner-scoped keyed envelopes', async () => {
     const user = await insertTestUser();
-    jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
     mockGetAuthenticated.mockResolvedValue({
       data: { id: 101, login: 'octocat', site_admin: false },
     });
@@ -167,6 +168,21 @@ describe('GitHub user authorization', () => {
     expect(authorization?.access_token_encrypted).toBe(`envelope:new-access-token:${accessAad}`);
     expect(authorization?.refresh_token_encrypted).toBe(`envelope:new-refresh-token:${refreshAad}`);
     expect(mockGetAuthenticated).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://github.com/login/oauth/access_token');
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual({
+      method: 'POST',
+      signal: expect.any(AbortSignal),
+      redirect: 'error',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: 'github-client-id',
+        client_secret: 'github-client-secret',
+        code: 'authorization-code',
+        code_verifier: 'code-verifier',
+        redirect_uri: new URL('/api/integrations/github/user-connect/callback', APP_URL).toString(),
+      }),
+    });
   });
 
   it.each([

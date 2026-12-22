@@ -921,9 +921,16 @@ describe('sendUpstreamWithFailover attempts', () => {
       });
 
       const openCodeGo = route('go-key', 'opencode-go');
+      const zaiCoding = route('plan-key', 'zai-coding');
+      const managedMiniMax = {
+        ...route('managed', 'minimax', 'vercel'),
+        userByok: [{ providerId: 'minimax', decryptedAPIKey: 'managed', managedCodingPlan: true }],
+      } satisfies ProviderRoute;
       it.each([
         ['ChatGPT', chatGpt, frame('error', 2, { error: sharingLimit })],
         ['OpenCode Go', openCodeGo, refusal],
+        ['Z.ai Coding Plan', zaiCoding, refusal],
+        ['managed MiniMax', managedMiniMax, refusal],
       ] as const)(
         'falls back on a delayed %s refusal after empty progress',
         async (_, primary, errorFrame) => {
@@ -948,6 +955,9 @@ describe('sendUpstreamWithFailover attempts', () => {
       it.each([
         ['ChatGPT', chatGpt, created + progress, 2_000],
         ['OpenCode Go', openCodeGo, rejected, 2_000],
+        ['Z.ai Coding Plan', zaiCoding, rejected, 2_000],
+        ['Z.ai pay-as-you-go', route('key', 'zai', 'vercel'), rejected, 250],
+        ['personal MiniMax key', route('key', 'minimax', 'vercel'), rejected, 250],
         ['ordinary BYOK', route('key'), created + progress, 250],
         ['ordinary BYOK without EOF', route('key'), rejected, 250],
       ] as const)(

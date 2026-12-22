@@ -23,6 +23,7 @@ export const DEAD_LETTER_QUEUE_NAMES: readonly string[] = [
   'kiloclaw-inbound-email-dlq',
   'notifications-receipts-dlq',
   'cloud-agent-next-report-queue-dlq',
+  'cloud-agent-next-callback-queue-dlq',
   'security-sync-jobs-dlq',
   'security-dismiss-jobs-dlq',
   'security-auto-analysis-owner-dlq',

@@ -29,9 +29,17 @@ import {
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
-import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import {
+  isSessionRetired,
+  readCommittedSessionRetirement,
+} from '../services/session-creation-fence';
+import {
+  dbFailureFields,
+  isRetryableTransportFailure,
+  reportDbFailureOnce,
+} from '../util/db-failure';
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
@@ -747,6 +755,17 @@ function isSameCloneStage(
   );
 }
 
+/**
+ * One repeat of a scoped upload transaction whose retirement read hit a
+ * transport fault, matching `readCommittedSessionRetirement`: the read runs
+ * before any write in both scoped transactions, so the repeat never retries
+ * an ambiguous write or commit.
+ */
+const SCOPED_RETIREMENT_READ_ATTEMPTS = 2;
+
+/** No retirement read has failed in this attempt yet. */
+const NO_RETIREMENT_READ_ERROR = Symbol('no retirement read error');
+
 export class SessionIngestDO extends DurableObject<Env> {
   static {
     // Every marked method reads SQLite rows and, for the transcript reads, R2 bodies. None writes
@@ -783,6 +802,89 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Runs one scoped upload transaction. Only a transport failure of the
+   * retirement read repeats, once, on a fresh connection: `getWorkerDb`
+   * builds a new single-use pool per call, and the read precedes the
+   * publication upsert and the live write, so nothing ambiguous replays.
+   * Every other failure (lock, upsert, live write, commit) propagates as-is.
+   */
+  private async runScopedUploadTransaction<T>(
+    kiloUserId: string,
+    sessionId: string,
+    run: (
+      db: WorkerDb,
+      checkRetired: (tx: Pick<WorkerDb, 'select'>) => Promise<boolean>
+    ) => Promise<T>
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      // Recorded per attempt, before the read rethrows: a rollback of the
+      // broken transaction can reject with its own connection error and mask
+      // the callback's, so the attempt classifies and reports this recorded
+      // read failure instead of whatever the transaction boundary throws.
+      let retirementReadError: unknown = NO_RETIREMENT_READ_ERROR;
+      const checkRetired = async (tx: Pick<WorkerDb, 'select'>): Promise<boolean> => {
+        try {
+          return await isSessionRetired(tx, kiloUserId, sessionId);
+        } catch (error) {
+          retirementReadError = error;
+          throw error;
+        }
+      };
+      try {
+        return await run(getWorkerDb(this.env.HYPERDRIVE.connectionString), checkRetired);
+      } catch (error) {
+        if (retirementReadError === NO_RETIREMENT_READ_ERROR) throw error;
+        const failure = retirementReadError;
+        const retried =
+          attempt < SCOPED_RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(failure);
+        if (retried) {
+          console.warn({
+            event: 'db_operation_retry',
+            attempt,
+            ...dbFailureFields('session_retirement_read', failure),
+          });
+        } else {
+          reportDbFailureOnce('session_retirement_read', failure, { attempt });
+          throw failure;
+        }
+      }
+    }
+  }
+
+  /**
+   * Deletes the R2 blobs a refused scoped batch uploaded and no stored row
+   * or replay record references. Every scoped refusal runs this, including
+   * one decided by the local deletion marker before any transaction opens.
+   */
+  private cleanupRefusedScopedR2References(r2References: Record<string, string> | undefined): void {
+    if (!r2References) return;
+    const keys = Object.values(r2References);
+    // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
+    // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
+    // the ceiling; every chunk's hits have to land before a key counts as orphaned.
+    const live = new Set<string>();
+    for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+      const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
+      const referenced = this.db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(inArray(ingestItems.item_data_r2_key, chunk))
+        .all();
+      for (const row of referenced) if (row.key !== null) live.add(row.key);
+    }
+    const orphaned = keys.filter(key => !live.has(key) && !this.replayableDiffRecord(key));
+    if (orphaned.length > 0) {
+      this.ctx.waitUntil(
+        this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
+          console.error('Failed to clean up refused scoped ingest items', {
+            errorClass: errorClass(error),
+          });
+        })
+      );
+    }
+  }
+
   async ingestScoped(
     payload: IngestBatch,
     kiloUserId: string,
@@ -793,91 +895,120 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true | { uploadKey: string }
   ): Promise<IngestResult> {
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    if (this.isDeleted()) {
+      this.cleanupRefusedScopedR2References(r2References);
       return { accepted: false, reason: 'deleted', changes: [] };
     }
     const manifestSha256 = await sha256Hex(
       JSON.stringify({ payload, ingestVersion, ingestedAt, r2References, personalUpload })
     );
 
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    const published = await db.transaction(async tx => {
-      const authorization = await lockScopedUploadAccess(
-        tx,
-        kiloUserId,
-        sessionId,
-        expectedOrganizationId
-      );
-      if (!authorization) return false;
-      const manifest = {
-        publication_id: crypto.randomUUID(),
-        organization_id: expectedOrganizationId,
-        manifest_sha256: manifestSha256,
-      };
-      await tx
-        .insert(cli_session_ingest_publications)
-        .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
-        .onConflictDoUpdate({
-          target: [
-            cli_session_ingest_publications.session_id,
-            cli_session_ingest_publications.kilo_user_id,
-          ],
-          set: manifest,
-        });
-      return authorization;
+    let publicationRetired = false;
+    const published = await this.runScopedUploadTransaction(
+      kiloUserId,
+      sessionId,
+      (db, checkRetired) =>
+        db.transaction(async tx => {
+          publicationRetired = false;
+          const authorization = await lockScopedUploadAccess(
+            tx,
+            kiloUserId,
+            sessionId,
+            expectedOrganizationId
+          );
+          // The row lock above serializes against a delete committing its retirement
+          // rows, so this read on the transaction's own connection cannot miss a
+          // retirement that committed while this ingest waited for the lock. It runs
+          // before the authorization rejection because a completed delete already
+          // removed the session row the lock looks for, leaving only the retirement
+          // row: that batch is 'deleted', not 'scope_changed'.
+          if (await checkRetired(tx)) {
+            publicationRetired = true;
+            return 'retired' as const;
+          }
+          if (!authorization) return false;
+          const manifest = {
+            publication_id: crypto.randomUUID(),
+            organization_id: expectedOrganizationId,
+            manifest_sha256: manifestSha256,
+          };
+          await tx
+            .insert(cli_session_ingest_publications)
+            .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
+            .onConflictDoUpdate({
+              target: [
+                cli_session_ingest_publications.session_id,
+                cli_session_ingest_publications.kilo_user_id,
+              ],
+              set: manifest,
+            });
+          return authorization;
+        })
+    ).catch((error: unknown) => {
+      // A confirmed retirement ran no publication upsert, so a failure closing
+      // this read-only transaction cannot make the batch ambiguous.
+      if (publicationRetired) return 'retired' as const;
+      throw error;
     });
+    if (published === 'retired') {
+      writeIngestMetaValue(this.db, 'deleted', 'true');
+    }
     // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
     // ambiguous commit cannot fall through to the live transcript.
     // Reacquire the same row revision and hold its lock through the synchronous SQLite write.
-    const result: IngestResult = published
-      ? await this.ingestBatch(
-          payload,
-          kiloUserId,
-          sessionId,
-          ingestVersion,
-          ingestedAt,
-          r2References,
-          expectedOrganizationId,
-          published.personalDiffEligible ? personalUpload : undefined,
-          apply =>
-            db.transaction(async tx => {
-              const current = await lockScopedUploadAccess(
-                tx,
-                kiloUserId,
-                sessionId,
-                expectedOrganizationId
-              );
-              return current !== false && current.revision === published.revision && apply();
-            })
-        )
-      : { accepted: false, reason: 'scope_changed', changes: [] };
+    const result: IngestResult =
+      published === 'retired'
+        ? { accepted: false, reason: 'deleted', changes: [] }
+        : published
+          ? await this.ingestBatch(
+              payload,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              r2References,
+              expectedOrganizationId,
+              published.personalDiffEligible ? personalUpload : undefined,
+              async apply => {
+                let confirmedRetired = false;
+                const applied = await this.runScopedUploadTransaction(
+                  kiloUserId,
+                  sessionId,
+                  (db, checkRetired) =>
+                    db.transaction(async tx => {
+                      confirmedRetired = false;
+                      const current = await lockScopedUploadAccess(
+                        tx,
+                        kiloUserId,
+                        sessionId,
+                        expectedOrganizationId
+                      );
+                      if (await checkRetired(tx)) {
+                        confirmedRetired = true;
+                        return false;
+                      }
+                      if (current === false || current.revision !== published.revision) {
+                        return false;
+                      }
+                      return apply();
+                    })
+                ).catch((error: unknown) => {
+                  // The retirement is a committed row this transaction only read,
+                  // and `apply` never ran, so a failure closing the read-only
+                  // transaction cannot make the batch ambiguous: it is refused
+                  // as deleted. Any other failure keeps its original contract.
+                  if (confirmedRetired) return false;
+                  throw error;
+                });
+                // Outside the transaction's catch above, so a SQLite marker
+                // failure propagates instead of reading as 'scope_changed'.
+                if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
+                return applied;
+              }
+            )
+          : { accepted: false, reason: 'scope_changed', changes: [] };
 
-    if (!result.accepted && r2References) {
-      const keys = Object.values(r2References);
-      // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
-      // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
-      // the ceiling; every chunk's hits have to land before a key counts as orphaned.
-      const live = new Set<string>();
-      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
-        const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
-        const referenced = this.db
-          .select({ key: ingestItems.item_data_r2_key })
-          .from(ingestItems)
-          .where(inArray(ingestItems.item_data_r2_key, chunk))
-          .all();
-        for (const row of referenced) if (row.key !== null) live.add(row.key);
-      }
-      const orphaned = keys.filter(key => !live.has(key) && !this.replayableDiffRecord(key));
-      if (orphaned.length > 0) {
-        this.ctx.waitUntil(
-          this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
-            console.error('Failed to clean up refused scoped ingest items', {
-              errorClass: errorClass(error),
-            });
-          })
-        );
-      }
-    }
+    if (!result.accepted) this.cleanupRefusedScopedR2References(r2References);
     return result;
   }
 
@@ -936,7 +1067,14 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     let personalDiff: { receipt: string; version: string } | undefined;
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    // A live write lock re-checks retirement inside its own transaction, after
+    // its row lock, and gates the only side-effecting step (`applyLiveRows`)
+    // below. Everything before that call is in-memory, so a scoped batch
+    // needs only the local deletion marker here, not a standalone read.
+    if (
+      (withLiveWriteLock === undefined && (await this.isRetired(kiloUserId, sessionId))) ||
+      this.isDeleted()
+    ) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);

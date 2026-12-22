@@ -4,6 +4,8 @@ import { getProbeCases, isProbeCase } from './datasets/probe-cases';
 import { gradeProbeOutput, lacksRequiredToolCalls, runDeciderCheck } from './grading';
 import {
   CLIENT_EVAL_REVISION,
+  clientEvalCaseCountForRouter,
+  clientEvalCasesForRouter,
   deciderCaseCountForRouter,
   deciderCaseIdsForRouter,
   deciderCasesForRouter,
@@ -34,6 +36,28 @@ describe('measurement revisions', () => {
         expect(deciderCaseCountForRouter(router, revision)).toBe(cases.length);
       }
     }
+  });
+
+  it('plans probe-free client eval cases whose count matches the case list', () => {
+    for (const router of ['efficient', 'frontier'] as const) {
+      for (const revision of [
+        PROMPT_TRANSPORT_REVISION,
+        CLIENT_EVAL_REVISION,
+        PROBE_REVISION,
+        MEASUREMENT_REVISION,
+      ]) {
+        const cases = clientEvalCasesForRouter(router, revision);
+        expect(cases.every(benchCase => !isProbeCase(benchCase))).toBe(true);
+        expect(clientEvalCaseCountForRouter(router, revision)).toBe(cases.length);
+      }
+    }
+    expect(clientEvalCasesForRouter('efficient', CLIENT_EVAL_REVISION)).toBe(DECIDER_CASES);
+    expect(clientEvalCaseCountForRouter('efficient', MEASUREMENT_REVISION)).toBe(
+      DECIDER_CASES.length
+    );
+    expect(clientEvalCasesForRouter('efficient', MEASUREMENT_REVISION).map(c => c.id)).toEqual(
+      DECIDER_CASES.map(c => c.id)
+    );
   });
 
   it('changes only the pwd case and adds the probe cases', () => {

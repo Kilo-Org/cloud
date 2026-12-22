@@ -5,7 +5,7 @@ import {
   type HourlyProgress,
   type InfisicalAuditCursor,
 } from './dos/RegistryDO';
-import type { Env } from './env';
+import { resolveAuditEnvironment, type Env } from './env';
 import { gzipText, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
 import {
@@ -85,11 +85,6 @@ type WindowExport = {
 const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 const AXIOM_EVENTS_PER_POST = 500;
 const UTF8_ENCODER = new TextEncoder();
-
-function environmentFor(env: Pick<Env, 'AUDIT_ENVIRONMENT'>): 'development' | 'production' {
-  if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
-  return 'development';
-}
 
 function cursorDate(value: string | null): Date | null {
   if (value === null) return null;
@@ -211,7 +206,8 @@ async function postAxiom(
   if (logs.length === 0) return 'skipped';
   if (cursor.axiomDigests[key] === digest) return 'skipped';
   const axiomToken = await secretsFor(env).get(AXIOM_TOKEN_SECRET);
-  const events = logs.map(log => infisicalAuditEvent(log, environmentFor(env)));
+  const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
+  const events = logs.map(log => infisicalAuditEvent(log, environment));
   for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
     assertDeadline(budget);
     const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
@@ -925,7 +921,7 @@ export async function runInfisicalAuditExport(
   const oidcIdentityId = env.INFISICAL_AUDIT_IDENTITY_ID?.trim() ?? '';
   let secret: ExportToken;
   if (
-    env.AUDIT_ENVIRONMENT === 'production' ||
+    resolveAuditEnvironment(env.AUDIT_ENVIRONMENT) === 'production' ||
     env.INFISICAL_AUDIT_OIDC !== undefined ||
     oidcIdentityId !== ''
   ) {

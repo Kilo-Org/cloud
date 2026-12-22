@@ -529,6 +529,51 @@ describe('manager reads', () => {
     expect(built.bundle.stale).toBe(false);
   });
 
+  it('fills a cold single-workload bundle without enumerating the policy index', async () => {
+    installManager({
+      secrets: [
+        ...MANAGER,
+        secret('/shared', 'CANONICAL', 'canonical-fixture'),
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-key'),
+      ],
+    });
+    const policies = loadPolicies(
+      {
+        'o11y.yaml': o11yAliasPolicy(),
+        'ci-release.yaml': `
+workload: ci-release
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/repo
+  repositoryId: '123'
+  repositoryOwnerId: '456'
+  environment: release
+  jobWorkflowRefs: [acme/repo/.github/workflows/publish.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [CI_RELEASE_KEY]
+`,
+      },
+      { lazy: true }
+    );
+    let enumerations = 0;
+    const spied: PolicyIndex = {
+      ...policies,
+      forEnvironment: environment => {
+        enumerations += 1;
+        return policies.forEnvironment(environment);
+      },
+    };
+    await withPolicy(spied, refresher => refresher.refreshAll());
+    enumerations = 0;
+
+    const workloadFill = await withPolicy(spied, refresher => buildBundle(refresher, 'o11y'));
+    expect(workloadFill.status).toBe('built');
+    const ciFill = await withPolicy(spied, refresher => buildBundle(refresher, 'ci-release'));
+    expect(ciFill.status).toBe('built');
+    expect(enumerations).toBe(0);
+  });
+
   it('does not replay manager work for a claimed fill after an interrupted commit and reset', async () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);
@@ -717,6 +762,48 @@ describe('manager reads', () => {
     expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
       value: 'rotated-token',
       version: 2,
+    });
+  });
+
+  it('touches every unchanged bundle without resolving secrets again', async () => {
+    installManager({ secrets: MANAGER });
+    const counts = { put: 0, touch: 0 };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            return new Proxy(stub, {
+              get(inner, method) {
+                if (method === 'putBundleV2') {
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    counts.put += 1;
+                    return await inner.putBundleV2(bundle);
+                  };
+                }
+                if (method === 'touchBundleV2') {
+                  return async (input: Parameters<(typeof inner)['touchBundleV2']>[0]) => {
+                    counts.touch += 1;
+                    return await inner.touchBundleV2(input);
+                  };
+                }
+                return Reflect.get(inner, method);
+              },
+            });
+          };
+        },
+      });
+      const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 2, touch: 0 });
+
+      const stringify = vi.spyOn(JSON, 'stringify');
+      const digest = vi.spyOn(crypto.subtle, 'digest');
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 2, touch: 2 });
+      expect(stringify).not.toHaveBeenCalled();
+      expect(digest).not.toHaveBeenCalled();
     });
   });
 
@@ -1624,6 +1711,47 @@ environmentGrants:
       [],
     ]);
     expect((await o11yBundle()).secrets[first.name]).toEqual({ value: first.value, version: 1 });
+  });
+
+  it('touches unchanged CI bundles instead of rebuilding them on every refresh', async () => {
+    installManager({ secrets: CI_MANAGER });
+    const counts = { put: 0, touch: 0 };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            if (name !== 'development:ci-release') return stub;
+            return new Proxy(stub, {
+              get(inner, method) {
+                if (method === 'putBundleV2') {
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    counts.put += 1;
+                    return await inner.putBundleV2(bundle);
+                  };
+                }
+                if (method === 'touchBundleV2') {
+                  return async (input: Parameters<(typeof inner)['touchBundleV2']>[0]) => {
+                    counts.touch += 1;
+                    return await inner.touchBundleV2(input);
+                  };
+                }
+                return Reflect.get(inner, method);
+              },
+            });
+          };
+        },
+      });
+      class CiPolicyRefresherDO extends RefresherDO {
+        static override readonly policies = ciPolicies;
+      }
+      const refresher = new CiPolicyRefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 1, touch: 0 });
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 1, touch: 1 });
+    });
   });
 
   it('keeps refreshing /workloads and /shared while /ci reads fail, and marks CI bundles stale', async () => {

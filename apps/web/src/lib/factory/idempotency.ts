@@ -17,6 +17,19 @@ export type FactoryIdempotentWriteResult<T> =
   | { status: 'replayed'; response: T }
   | { status: 'conflict' };
 
+export type FactoryIdempotentPreflightResult<T> =
+  | { status: 'absent' }
+  | { status: 'replayed'; response: T }
+  | { status: 'conflict' };
+
+function parseFactoryIdempotentIdentity(keyValue: string, scopeValue: string) {
+  const key = factoryIdempotencyKeySchema.safeParse(keyValue);
+  if (!key.success) throw new Error('Factory idempotency key is invalid');
+  const scope = factoryIdempotencyScopeSchema.safeParse(scopeValue);
+  if (!scope.success) throw new Error('Factory idempotency scope is invalid');
+  return { key: key.data, scope: scope.data };
+}
+
 function sortJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJsonValue);
   if (value !== null && typeof value === 'object') {
@@ -37,6 +50,35 @@ export function hashFactoryRequest(payload: unknown): string {
     .digest('hex');
 }
 
+export async function checkFactoryIdempotentWrite<T>(input: {
+  db: FactoryDatabase;
+  ownerId: string;
+  scope: string;
+  key: string;
+  request: unknown;
+  storedResponseSchema: z.ZodType<T>;
+}): Promise<FactoryIdempotentPreflightResult<T>> {
+  const { key, scope } = parseFactoryIdempotentIdentity(input.key, input.scope);
+  const requestHash = hashFactoryRequest(input.request);
+  const [existing] = await input.db
+    .select({
+      requestHash: idempotencyRecords.requestHash,
+      response: idempotencyRecords.response,
+    })
+    .from(idempotencyRecords)
+    .where(
+      and(
+        eq(idempotencyRecords.ownerId, input.ownerId),
+        eq(idempotencyRecords.scope, scope),
+        eq(idempotencyRecords.key, key)
+      )
+    )
+    .limit(1);
+  if (!existing) return { status: 'absent' };
+  if (existing.requestHash !== requestHash) return { status: 'conflict' };
+  return { status: 'replayed', response: input.storedResponseSchema.parse(existing.response) };
+}
+
 export async function runFactoryIdempotentWrite<T>(input: {
   db: FactoryDatabase;
   ownerId: string;
@@ -47,15 +89,12 @@ export async function runFactoryIdempotentWrite<T>(input: {
   storedResponseSchema: z.ZodType<T>;
   write: (tx: FactoryTransaction) => Promise<T>;
 }): Promise<FactoryIdempotentWriteResult<T>> {
-  const key = factoryIdempotencyKeySchema.safeParse(input.key);
-  if (!key.success) throw new Error('Factory idempotency key is invalid');
-  const scope = factoryIdempotencyScopeSchema.safeParse(input.scope);
-  if (!scope.success) throw new Error('Factory idempotency scope is invalid');
+  const { key, scope } = parseFactoryIdempotentIdentity(input.key, input.scope);
   const requestHash = hashFactoryRequest(input.request);
   const recordKey = {
     ownerId: input.ownerId,
-    scope: scope.data,
-    key: key.data,
+    scope,
+    key,
   };
 
   return input.db.transaction(async tx => {

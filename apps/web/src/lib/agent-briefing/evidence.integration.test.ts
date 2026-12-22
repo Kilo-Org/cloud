@@ -889,6 +889,9 @@ it('limits paid model requests across overlapping scheduler invocations', async 
   const runs = rows.map(row => runBriefingSummary(row.id));
   try {
     await twoStarted;
+    // Wait for the third overlapping invocation to hit the 2-slot cap and return
+    // before releasing the two in-flight fetches so it cannot race into a freed slot.
+    await Promise.race(runs);
     const statuses = await db.select().from(agent_briefing_snapshots);
     expect(statuses.filter(row => row.summary.status === 'running')).toHaveLength(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -1050,6 +1053,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     releaseGate = resolve;
   });
   let enteredBlocked = false;
+  let pollDone = false;
   state.blockSettingsFromCall = 1;
   state.settingsGate = gate;
   state.onSettingsBlocked = () => {
@@ -1064,7 +1068,9 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     run = runBriefingSummary(row.id);
     await Promise.race([
       (async () => {
-        while (!enteredBlocked) await new Promise<void>(resolve => setImmediate(resolve));
+        while (!enteredBlocked && !pollDone) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
       })(),
       run,
     ]);
@@ -1082,6 +1088,7 @@ it('reuses loaded contexts per admission phase and runs post-claim checks concur
     ]);
     expect(select).toHaveBeenCalledTimes(11);
   } finally {
+    pollDone = true;
     releaseGate();
     state.blockSettingsFromCall = null;
     state.settingsGate = null;

@@ -62,6 +62,7 @@ import {
 import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import {
   createDirectByokGatewayProvider,
+  directByokEstimatePricing,
   getDirectByokCatalogModelId,
   getDirectByokKeyLabel,
   getDirectByokModelChatApis,
@@ -296,8 +297,12 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
-    pricing: directByokModel.pricing,
-    userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
+    pricing: directByokEstimatePricing(
+      credential.providerId,
+      directByokModel,
+      credential.managedCodingPlan
+    ),
+    userByok: [credential],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.
     isFree: false,
@@ -608,8 +613,14 @@ async function resolvePartnerRoute(
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
     return 'unsupported-api-kind';
   }
-  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests.
-  if (requestsPaidServerFeatures(input.request)) return 'server-features';
+  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests
+  // when it supports the request's API kind.
+  if (
+    KILO_GATEWAY_CHAT_APIS.includes(input.request.kind) &&
+    requestsPaidServerFeatures(input.request)
+  ) {
+    return 'server-features';
+  }
   if (input.boundedSpending) return 'bounded-spending';
   // Implied by an inference region, which admits only Kilo's Vercel AI Gateway route.
   if (input.openRouterDisabled) return 'openrouter-disabled';

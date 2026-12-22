@@ -45,6 +45,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** Enkrypt guardrail calls started in one minute by one organization. */
+export const enkryptOrganizationCallsMinuteRedisKey = (organizationId: string, minute: number) =>
+  redisKey(`enkrypt:organization-calls:v1:${organizationId}:${minute}`);
+
 /** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);
@@ -128,7 +132,22 @@ export const adminSessionViewAuditRedisKey = (input: {
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
 
+/** Per-user fixed-window counter for GitHub signing-key generation (AWS KMS CreateKey). */
+export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:github-signing-key-generation:v1:${userId}:${bucket}`);
+
+/** Held while one user's GitHub signing-key generation provisions and stores a KMS key. */
+export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
+  redisKey(`user:github-signing-key-generation-lock:v1:${userId}`);
+
 /** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
 export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'
 );
+
+/**
+ * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
+ * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.
+ */
+export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery' | 'auth') =>
+  redisKey(`turnstile:used:v1:${guid}:${scope}`);

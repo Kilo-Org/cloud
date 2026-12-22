@@ -10,6 +10,7 @@ import type * as JotaiModule from 'jotai';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type { StackedWorkspaceSource } from './stacked-workspace-preparation';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 
 import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPanel';
 
@@ -87,6 +88,8 @@ const mockRepository = {
   platformIntegrationId: 'integration-1',
 };
 let mockRepositories = [mockRepository];
+let mockGithubIntegrationInstalled = true;
+let mockGitlabIntegrationInstalled = true;
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockBillingMode: 'shadow' | 'paid' | undefined;
 
@@ -107,10 +110,19 @@ function mockQueryResult(options: { __testKind?: string }) {
     return { ...base, data: mockEligibility };
   }
   if (kind.endsWith('listGitHubRepositories')) {
-    return { ...base, data: { repositories: mockRepositories, integrationInstalled: true } };
+    return {
+      ...base,
+      data: {
+        repositories: mockRepositories,
+        integrationInstalled: mockGithubIntegrationInstalled,
+      },
+    };
   }
   if (kind.endsWith('listGitLabRepositories')) {
-    return { ...base, data: { repositories: [], integrationInstalled: true } };
+    return {
+      ...base,
+      data: { repositories: [], integrationInstalled: mockGitlabIntegrationInstalled },
+    };
   }
   if (kind.endsWith('listBitbucketRepositories')) {
     return { ...base, data: { status: 'unavailable', repositories: [] } };
@@ -191,14 +203,9 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-jest.mock('jotai', () => ({
-  ...jest.requireActual<typeof JotaiModule>('jotai'),
-  useSetAtom: () => jest.fn(),
-}));
-
 jest.mock('@/components/cloud-agent/store/session-form-atoms', () => ({
   selectedProfileIdAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
-  resetSessionFormAtom: {},
+  resetSessionFormAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => ({
@@ -1276,6 +1283,52 @@ describe('NewSessionPanel model preferences', () => {
     } finally {
       act(() => root.unmount());
       dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel repository provider onboarding state', () => {
+  it('publishes onboarding state and clears it when connected or unmounted', () => {
+    jest.clearAllMocks();
+    mockRepositories = [];
+    mockGithubIntegrationInstalled = false;
+    mockGitlabIntegrationInstalled = false;
+    mockEnvironmentListFailed = false;
+    const store = createStore();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    let mounted = true;
+
+    try {
+      const render = () =>
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(NewSessionPanel, { organizationId: 'org-123' })
+          )
+        );
+
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(true);
+
+      mockGithubIntegrationInstalled = true;
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(false);
+
+      mockGithubIntegrationInstalled = false;
+      act(render);
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(true);
+
+      act(() => root.unmount());
+      mounted = false;
+      expect(store.get(repositoryProviderOnboardingActiveAtom)).toBe(false);
+    } finally {
+      if (mounted) act(() => root.unmount());
+      dom.cleanup();
+      mockRepositories = [mockRepository];
+      mockGithubIntegrationInstalled = true;
+      mockGitlabIntegrationInstalled = true;
     }
   });
 });

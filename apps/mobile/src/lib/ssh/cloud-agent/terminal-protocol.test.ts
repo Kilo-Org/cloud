@@ -125,6 +125,9 @@ describe('classifyTerminalFailure', () => {
         )
       )
     ).toEqual({ kind: 'retry', waitingForWorkspace: false });
+    expect(
+      classifyTerminalFailure(trpcError('SERVICE_UNAVAILABLE', 'Wrapper disconnected'))
+    ).toEqual({ kind: 'retry', waitingForWorkspace: false });
   });
 
   it('gives up on a refusal it cannot retry', () => {

@@ -53,6 +53,80 @@ export type GitHubRepositoryAuthorizationResult = z.infer<
   typeof githubRepositoryAuthorizationResultSchema
 >;
 
+export type GitHubAppType = 'standard' | 'lite';
+
+export type GetTokenForRepoParams = {
+  githubRepo: string;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId?: string;
+};
+
+export type GetTokenForRepositoryIdParams = {
+  repositoryId: number;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId: string;
+};
+
+export type GetTokenForRepoSuccess = {
+  success: true;
+  token: string;
+  installationId: string;
+  accountLogin: string;
+  appType: GitHubAppType;
+};
+
+export type GetTokenForRepoFailure = {
+  success: false;
+  reason: GitHubRepositoryAuthorizationFailureReason;
+  rejectionProvenance?: GitHubBrokerRejectionProvenance;
+};
+
+export type GetTokenForRepoResult = GetTokenForRepoSuccess | GetTokenForRepoFailure;
+
+export const getTokenForIntegrationParamsSchema = z.object({
+  integrationId: z.string().uuid(),
+  userId: z.string().min(1),
+  orgId: z.string().uuid().optional(),
+});
+
+export type GetTokenForIntegrationParams = z.infer<typeof getTokenForIntegrationParamsSchema>;
+
+export type GetTokenForIntegrationResult =
+  | { success: true; token: string }
+  | { success: false; reason: 'unavailable' };
+
+/**
+ * The full `git-token-service:rpc.tokens.read` session entrypoint contract. Every method takes the
+ * `git-token-service:rpc.tokens.read` STS token as its trailing `auth`.
+ */
+export type GitTokenReadService = {
+  getTokenForRepo(params: GetTokenForRepoParams, auth?: string): Promise<GetTokenForRepoResult>;
+  getTokenForRepositoryId(
+    params: GetTokenForRepositoryIdParams,
+    auth?: string
+  ): Promise<GetTokenForRepoResult>;
+  getToken(
+    installationId: string,
+    appType?: GitHubAppType,
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
+  ): Promise<string>;
+  getRepositoryToken(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId: string,
+    repositoryId: number,
+    auth?: string
+  ): Promise<string>;
+  getTokenForIntegration(
+    params: GetTokenForIntegrationParams,
+    auth?: string
+  ): Promise<GetTokenForIntegrationResult>;
+};
+
 /**
  * The user access token wire contract. Unknown request fields are stripped
  * rather than rejected so callers can keep sending legacy extras (for example a

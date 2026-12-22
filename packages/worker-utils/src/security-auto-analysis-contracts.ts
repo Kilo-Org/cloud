@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+export const MANUAL_ANALYSIS_START_ROUTE_PATH = '/internal/manual-analysis-start';
 export const MANUAL_ANALYSIS_START_SCHEMA_VERSION = 1;
 
 const ManualAnalysisOwnerSchema = z

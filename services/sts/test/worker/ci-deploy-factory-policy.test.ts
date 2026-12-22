@@ -24,7 +24,9 @@ const SCRIPT_TAGS = {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function claims(overrides: { environment?: string; event?: string; ref?: string } = {}) {
+function claims(
+  overrides: { environment?: string; event?: string; ref?: string; refProtected?: string } = {}
+) {
   const ref = overrides.ref ?? 'refs/heads/main';
   const environment = overrides.environment ?? ENVIRONMENT;
   return {
@@ -36,6 +38,7 @@ function claims(overrides: { environment?: string; event?: string; ref?: string 
     environment,
     ref,
     event_name: overrides.event ?? 'push',
+    ref_protected: overrides.refProtected ?? 'true',
     job_workflow_ref: WORKFLOW,
     workflow_ref: WORKFLOW,
     run_id: '4242',
@@ -74,6 +77,7 @@ describe('shipped ci-deploy-factory policy', () => {
         jobWorkflowRefs: [WORKFLOW],
         events: ['push', 'workflow_dispatch'],
         directWorkflow: true,
+        requireRefProtected: true,
       },
     });
     if (policy === null) throw new Error(`${DEPLOY_WORKLOAD} is not served in production`);
@@ -147,6 +151,20 @@ describe('shipped ci-deploy-factory policy', () => {
     expect(await verify(claims({ environment: 'staging' }))).toMatchObject({ status: 'denied' });
     expect(await verify({ ...claims(), repository_id: '999999999' })).toMatchObject({
       status: 'denied',
+    });
+  });
+
+  it('requires the deploy ref to be protected', async () => {
+    const { verify } = await fixture('production');
+    expect(await verify(claims({ refProtected: 'false' }))).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    const missing = { ...claims() };
+    delete (missing as Record<string, unknown>).ref_protected;
+    expect(await verify(missing)).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
     });
   });
 

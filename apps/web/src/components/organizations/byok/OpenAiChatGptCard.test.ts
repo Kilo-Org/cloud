@@ -10,7 +10,8 @@ jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 // The dialog primitives are stubbed so the usage-limit content renders as
 // plain markup: Radix portals its content, which no server renderer emits.
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children: ReactNode }) => children,
+  Dialog: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? children : null),
+  DialogTrigger: 'button',
   DialogContent: ({ children }: { children: ReactNode }) => children,
   DialogHeader: ({ children }: { children: ReactNode }) => children,
   DialogTitle: ({ children }: { children: ReactNode }) => children,
@@ -480,7 +481,7 @@ describe('OpenAiChatGptCard layout', () => {
 
   it('keeps the same content padding in every state', () => {
     for (const state of STATES) {
-      expect(state.html).toContain('class="p-6 pt-0"');
+      expect(state.html).toContain('class="p-6 pt-0 space-y-3"');
     }
   });
 

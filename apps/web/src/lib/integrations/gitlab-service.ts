@@ -2518,10 +2518,11 @@ export async function connectWithPAT(
           set: {
             gitlab_instance_url: normalizedInstanceUrl,
             auth_type: 'pat',
-            webhook_secret: isInstanceChange
-              ? randomBytes(32).toString('hex')
-              : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
-                randomBytes(32).toString('hex')),
+            webhook_secret:
+              isInstanceChange || isAccountChange
+                ? randomBytes(32).toString('hex')
+                : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
+                  randomBytes(32).toString('hex')),
             ...(retirement.set ?? {}),
           },
           delete: [
@@ -2531,7 +2532,11 @@ export async function connectWithPAT(
             'client_id',
             'client_secret',
             ...retirement.delete,
-            ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
+            ...(isInstanceChange
+              ? ['configured_webhooks', 'project_tokens']
+              : isAccountChange
+                ? ['configured_webhooks']
+                : []),
           ],
         });
 
@@ -2657,10 +2662,13 @@ export async function connectWithPAT(
       authType: 'pat',
       instanceChanged: isInstanceChange,
       preservedWebhookSecret:
-        !isInstanceChange && !!readOptionalMetadataString(existingMetadata, 'webhook_secret'),
-      preservedWebhooks: isInstanceChange
-        ? 0
-        : countMetadataObjectEntries(existingMetadata.configured_webhooks),
+        !isInstanceChange &&
+        !isAccountChange &&
+        !!readOptionalMetadataString(existingMetadata, 'webhook_secret'),
+      preservedWebhooks:
+        isInstanceChange || isAccountChange
+          ? 0
+          : countMetadataObjectEntries(existingMetadata.configured_webhooks),
     });
 
     // Fetch and cache repositories. The connection is already committed, so a

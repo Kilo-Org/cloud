@@ -4827,6 +4827,74 @@ describe('GitLab encrypted credential persistence', () => {
     );
   });
 
+  it('rotates the webhook secret and clears configured webhooks when the connected account changes', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const existingMetadata = integration.metadata as Record<string, unknown>;
+    const initialWebhookSecret = existingMetadata.webhook_secret;
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...existingMetadata,
+          configured_webhooks: {
+            '42': { hook_id: 77, created_at: '2026-07-13T00:00:00.000Z' },
+          },
+        },
+      })
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-same-account-token',
+      'https://gitlab.com',
+      user.id
+    );
+
+    const [sameAccount] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(sameAccount.metadata).toEqual(
+      expect.objectContaining({
+        webhook_secret: initialWebhookSecret,
+        configured_webhooks: {
+          '42': { hook_id: 77, created_at: '2026-07-13T00:00:00.000Z' },
+        },
+      })
+    );
+
+    mockValidatePersonalAccessToken.mockResolvedValueOnce({
+      ...validationResult,
+      user: { ...validationResult.user, id: 456, username: 'other-user' },
+    });
+    const result = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-second-token',
+      'https://gitlab.com',
+      user.id
+    );
+
+    const [accountChanged] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const updatedMetadata = accountChanged.metadata as Record<string, unknown>;
+    expect(result.success).toBe(true);
+    expect(updatedMetadata.webhook_secret).toEqual(expect.any(String));
+    expect(updatedMetadata.webhook_secret).not.toBe(initialWebhookSecret);
+    expect(updatedMetadata).not.toHaveProperty('configured_webhooks');
+  });
+
   it('refuses an unenrolled runtime creation when an enrollment lands before persistence', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

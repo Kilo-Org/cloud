@@ -1,3 +1,4 @@
+import { NOTIFICATION_PREFERENCE_DEFAULTS } from '@kilocode/notifications';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -6,6 +7,7 @@ import {
   describePasskeyAuthenticator,
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
+import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
 import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
@@ -798,21 +800,6 @@ async function enrichDeductionsWithInstanceNames(
   });
 }
 
-// The eight notification category keys are owned by the mobile app:
-// `NOTIFICATION_CATEGORY_KEYS` / `NotificationCategoryKey` in
-// `apps/mobile/src/lib/hooks/agent-push-preference.ts`. The server hard-codes
-// the same string literals; do not define a duplicate server category-key type.
-const NOTIFICATION_CATEGORY_KEYS = [
-  'chatMessages',
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'kiloclawActivity',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
-
 /** Machine-readable reason a gated category is unavailable. The client owns the
  *  wording: it maps each code to a catalog key, so the row reads in the reader's
  *  language. A server sentence rendered in English on every locale. */
@@ -825,10 +812,7 @@ type NotificationCapability = {
   available: boolean;
   unavailableReasonCode: NotificationCapabilityReason | null;
 };
-type NotificationCapabilities = Record<
-  (typeof NOTIFICATION_CATEGORY_KEYS)[number],
-  NotificationCapability
->;
+type NotificationCapabilities = Record<NotificationCategoryKey, NotificationCapability>;
 
 const ALWAYS_AVAILABLE_CAPABILITY: NotificationCapability = {
   available: true,
@@ -3156,18 +3140,19 @@ export const userRouter = createTRPCRouter({
         .limit(1);
       // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
       // column `agent_push_enabled`; ship both keys for shipped-client compat.
-      const agentPushEnabled = row?.agent_push_enabled ?? true;
+      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+      const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
       const capabilities = await computeNotificationCapabilities(ctx.user.id);
       return {
-        chatMessages: row?.chat_messages_enabled ?? true,
-        agentAttention: row?.agent_attention_enabled ?? true,
+        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
+        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
         agentUpdates: agentPushEnabled,
-        sessionStatus: row?.session_status_enabled ?? true,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-        balanceAlerts: row?.balance_alerts_enabled ?? true,
-        spendAlerts: row?.spend_alerts_enabled ?? true,
-        securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
+        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
+        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
+        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
+        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
         agentPushEnabled,
         capabilities,
       };
@@ -3292,17 +3277,18 @@ export const userRouter = createTRPCRouter({
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      const effectiveAgentPush = row?.agent_push_enabled ?? true;
+      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+      const effectiveAgentPush = row?.agent_push_enabled ?? defaults.agentUpdates;
       return {
-        chatMessages: row?.chat_messages_enabled ?? true,
-        agentAttention: row?.agent_attention_enabled ?? true,
+        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
+        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
         agentUpdates: effectiveAgentPush,
-        sessionStatus: row?.session_status_enabled ?? true,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-        balanceAlerts: row?.balance_alerts_enabled ?? true,
-        spendAlerts: row?.spend_alerts_enabled ?? true,
-        securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
+        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
+        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
+        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
+        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
         agentPushEnabled: effectiveAgentPush,
       };
     }),

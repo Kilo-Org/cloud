@@ -350,7 +350,6 @@ describe('required network hosts', () => {
     const environmentId = await createEnv(owner, 'acme/widgets');
     const requiredHosts = Array.from({ length: 41 }, (_, index) => `required-${index}.example.com`);
     const allowlist = Array.from({ length: 59 }, (_, index) => `allowed-${index}.example.com`);
-    await db.transaction(tx => updateEnvironment(tx, '', { owner, environmentId, requiredHosts }));
     await db.transaction(tx =>
       updateEnvironment(tx, '', {
         owner,
@@ -359,6 +358,7 @@ describe('required network hosts', () => {
         egressAllowlist: allowlist,
       })
     );
+    await db.transaction(tx => updateEnvironment(tx, '', { owner, environmentId, requiredHosts }));
     const before = await getEnvironment(db, environmentId, owner);
     await expect(
       db.transaction(tx =>

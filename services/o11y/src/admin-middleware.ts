@@ -2,6 +2,7 @@ import {
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
+  STS_SCOPE_WORKLOADS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
@@ -32,11 +33,20 @@ export type AdminRouteContract = { scope: string; workloads: readonly string[] }
  */
 export const ADMIN_ROUTES: Readonly<Record<AdminRoute, AdminRouteContract>> = {
   /** `POST /ingest/api-metrics`: the AI gateway's request metrics (also sent by the web app). */
-  apiMetricsWrite: { scope: STS_O11Y_API_METRICS_WRITE.scope, workloads: ['ai-gateway', 'web'] },
+  apiMetricsWrite: {
+    scope: STS_O11Y_API_METRICS_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope],
+  },
   /** `GET /alerting/{config,baseline,ttfb-config,ttfb-baseline}`: the web admin pages. */
-  alertingRead: { scope: STS_O11Y_ALERTING_READ.scope, workloads: ['web'] },
+  alertingRead: {
+    scope: STS_O11Y_ALERTING_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope],
+  },
   /** `PUT` and `DELETE /alerting/{config,ttfb-config}`: the web admin pages. */
-  alertingWrite: { scope: STS_O11Y_ALERTING_WRITE.scope, workloads: ['web'] },
+  alertingWrite: {
+    scope: STS_O11Y_ALERTING_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_WRITE.scope],
+  },
 };
 
 /** The observation label of each admin route family (design section 9.4, item 9). */

@@ -3,6 +3,12 @@ import { callerLabel, observeInternalAuth } from './internal-auth-observation';
 type Version = 'v1' | 'v2';
 const CALLBACK_TOKEN_HEX_PATTERN = /^(?:[0-9a-f]{64}|v2\.[0-9a-f]{96})$/;
 
+/** Wire contract for code-review status callback authentication. */
+export const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
+export const CODE_REVIEW_ATTEMPT_PROOF_HEADER = 'X-Code-Review-Attempt-Proof';
+export const CODE_REVIEW_STATUS_CALLBACK_SCOPE = 'code-review-status-callback';
+export const CODE_REVIEW_ATTEMPT_PROOF_SCOPE = 'code-review-attempt-proof';
+
 export type CallbackTokenParams = {
   secret: string | null | undefined;
   scope: string;

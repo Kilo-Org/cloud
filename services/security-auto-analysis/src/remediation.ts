@@ -29,7 +29,8 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
-import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { deriveCallbackToken, type SecurityLifecycleEvent } from '@kilocode/worker-utils';
+import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   buildSecurityFindingAuditHumanActor,
@@ -169,16 +170,7 @@ export const RemediationAttemptQueueMessageSchema = z.object({
 
 export type RemediationAttemptQueueMessage = z.infer<typeof RemediationAttemptQueueMessageSchema>;
 
-export const SecurityRemediationCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
+export const SecurityRemediationCallbackPayloadSchema = ExecutionCallbackPayloadSchema;
 
 export type SecurityRemediationCallbackPayload = z.infer<
   typeof SecurityRemediationCallbackPayloadSchema
@@ -2360,19 +2352,6 @@ async function settleAdmittedLedgerRowBestEffort(params: {
 // These emit the `security_lifecycle` push after a terminal persist commits.
 // They run post-commit and best-effort: a push failure must never roll back
 // or fail the persist, so every path below catches and logs.
-
-// 1:1 map to the `security_lifecycle` event enum in
-// `packages/notifications/src/push-data.ts`. The service cannot import that
-// package, so the union is declared here.
-export type SecurityLifecycleEvent =
-  | 'analysis_completed'
-  | 'analysis_failed'
-  | 'remediation_queued'
-  | 'remediation_pr_opened'
-  | 'remediation_failed'
-  | 'remediation_blocked'
-  | 'remediation_no_changes_needed'
-  | 'remediation_cancelled';
 
 /** Maps a terminal remediation attempt status to its lifecycle push event. */
 export function remediationTerminalLifecycleEvent(status: string): SecurityLifecycleEvent | null {

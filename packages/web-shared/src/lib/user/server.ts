@@ -395,7 +395,12 @@ function browserSignedOut(
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
-type UtsBrowserSessionReadOptions = { freshIssuerRead?: boolean; touch?: false };
+type UtsBrowserSessionReadOptions = {
+  freshIssuerRead?: boolean;
+  touch?: false;
+  /** Reuse an authority snapshot the caller already read for this exact cookie header. */
+  authorityRead?: BrowserAuthorityRead;
+};
 
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
@@ -691,13 +696,15 @@ async function resolveScopedBrowserSession(
     return null;
   }
   const canReusePreloadedUser =
+    options.authorityRead === undefined &&
     !options.freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
   const preloaded = canReusePreloadedUser
     ? await readBrowserAuthorityWithUser(cookieHeader, secure)
     : undefined;
-  const authority = preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
+  const authority =
+    options.authorityRead ?? preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
   if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
     // An unused binding alone must not outrank a switch-off legacy session.
     return tagged ? { ...browserSignedOut(), authorityRead: authority } : null;
@@ -845,8 +852,17 @@ export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
   | BrowserSessionFailure;
 
-export async function getBrowserSessionState(): Promise<BrowserSessionState> {
-  return (await getBrowserSessionStateWithAuthority()).state;
+export type BrowserSessionStateReadOptions = {
+  /** Reuse a browser-authority snapshot already read for the same request. */
+  authorityRead?: BrowserAuthorityRead;
+  /** Request headers captured before async I/O, so the caller's cookie header is read once. */
+  requestHeaders?: Headers;
+};
+
+export async function getBrowserSessionState(
+  options?: BrowserSessionStateReadOptions
+): Promise<BrowserSessionState> {
+  return (await getBrowserSessionStateWithAuthority(options)).state;
 }
 
 /**
@@ -855,14 +871,17 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
  * route) reuses the row instead of reading it a second time; every downstream lock and CAS
  * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
  */
-export async function getBrowserSessionStateWithAuthority(): Promise<{
+export async function getBrowserSessionStateWithAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
 }> {
-  const requestHeaders = await headers();
+  const requestHeaders = options.requestHeaders ?? (await headers());
   const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
     includeVerifiedExpiry: true,
     requestHeaders,
+    authorityRead: options.authorityRead,
   });
   if (result === null) return { state: { status: 'signed_out' } };
   const { status, authorityRead } = result;
@@ -1261,6 +1280,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
 type SessionReadOptions = {
   includeVerifiedExpiry?: true;
   requestHeaders?: Headers;
+  /** Reuse an authority snapshot already read for this request instead of querying it again. */
+  authorityRead?: BrowserAuthorityRead;
   /**
    * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
    * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
@@ -2582,11 +2603,17 @@ async function resolveUserFromSession(
 async function resolveBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  { includeVerifiedExpiry, requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
+  {
+    includeVerifiedExpiry,
+    requestHeaders,
+    freshIssuerRead,
+    authorityRead,
+  }: CapturedSessionReadOptions
 ): Promise<BrowserSessionResolution | null> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
       freshIssuerRead,
+      authorityRead,
     });
     if (scoped !== null) return scoped;
     const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });

@@ -77,7 +77,10 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `publisher_not_configured` means nothing was attempted: no publisher URL or secret is set, or
  * its STS destination is invalid. It is an operator error rather than a
  * transport failure.
- *
+ */
+export const PUBLISHER_NOT_CONFIGURED_REASON = 'publisher_not_configured';
+
+/**
  * `not_sent` (production STS only) means STS denied the token or gave none within
  * the first-token window (see `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS`), and no request was launched: the
  * event cannot be queued, so a direct write cannot duplicate it. Once any request was launched, a
@@ -374,9 +377,9 @@ async function publishToUsageIngest(
     credential = await publisherCredential(path);
   } catch {
     // No request was launched, so the caller may take its existing local accounting path.
-    return reportUnavailable(identity, 'publisher_not_configured');
+    return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
   }
-  if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
+  if (!credential) return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
 
   let body: string;
   try {

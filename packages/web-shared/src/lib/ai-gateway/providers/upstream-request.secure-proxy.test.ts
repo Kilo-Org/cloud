@@ -209,7 +209,7 @@ describe('upstreamRequest through the secure proxy', () => {
     expect(body).toEqual({
       ...sent,
       kilo_secure_proxy: {
-        url: 'https://llm.example.com/v1/chat/completions?trace=1',
+        url: 'https://llm.example.com/v1/chat/completions',
         headers: {
           authorization: 'Bearer upstream-key',
           'content-type': 'application/json',
@@ -226,7 +226,7 @@ describe('upstreamRequest through the secure proxy', () => {
     const { url, body } = await sendThroughSecureProxy(true);
 
     expect(url).toBe('https://secure-proxy.example.com/api/proxy');
-    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1?trace=1');
+    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1');
   });
 
   it('sends the prefixed Mt-User-Id only to the upstream when enabled', async () => {
@@ -286,7 +286,7 @@ describe('secure proxy STS admission', () => {
       authorization: 'Bearer sts-token',
     });
     expect(JSON.stringify(init)).not.toContain('proxy-secret');
-    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1/chat/completions?trace=1');
+    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1/chat/completions');
     expect(sent).not.toHaveProperty('kilo_secure_proxy');
     expect(mintedWithin).toHaveBeenCalledWith(
       'production',

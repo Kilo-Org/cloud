@@ -179,9 +179,34 @@ export const kilo2ConversationEventSchema = z
   .refine(value => value.event.data['sessionID'] === value.sessionID);
 
 /**
+ * Native display part ids append `_` plus a fixed-width content position and an
+ * optional suffix. This grammar is the single contract shared by the projection
+ * writer, RPC validation, and the SDK decoder.
+ */
+export const NATIVE_PART_ID_POSITION_WIDTH = 6;
+export const NATIVE_PART_ID_SUMMARY_SUFFIX = '_summary';
+export const NATIVE_PART_ID_FILE_SUFFIX = '_file_';
+export const NATIVE_PART_ID_SUFFIX =
+  `[0-9]{${NATIVE_PART_ID_POSITION_WIDTH}}` +
+  `(?:${NATIVE_PART_ID_SUMMARY_SUFFIX}|${NATIVE_PART_ID_FILE_SUFFIX}[0-9]+)?`;
+
+/** The whole-part-id form: the message id, `_`, then the suffix. */
+export const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
+/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
+export const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
+
+/**
  * Display id of the item at `position` in a native message: user text then files, or a
  * compaction summary then assistant content. Kilo v2 orders content by array position,
  * and clients keep parts sorted by id, so the id must sort in that order.
  */
 export const kilo2PartId = (messageId: string, position: number) =>
-  `${messageId}_${String(position).padStart(6, '0')}`;
+  `${messageId}_${String(position).padStart(NATIVE_PART_ID_POSITION_WIDTH, '0')}`;
+
+/** Display id of the compaction summary stored beside position 0. */
+export const kilo2SummaryPartId = (messageId: string) =>
+  `${kilo2PartId(messageId, 0)}${NATIVE_PART_ID_SUMMARY_SUFFIX}`;
+
+/** Display id of a file returned inside the tool content at `position`. */
+export const kilo2PartFileId = (messageId: string, position: number, fileIndex: number) =>
+  `${kilo2PartId(messageId, position)}${NATIVE_PART_ID_FILE_SUFFIX}${fileIndex}`;

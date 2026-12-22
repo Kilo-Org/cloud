@@ -9,6 +9,7 @@ import {
   baseCreateWorktreeChatNextSchema,
   baseGetSandboxStatusNextOutputSchema,
   baseGetSandboxStatusNextSchema,
+  baseGetMessageResultNextOutputSchema,
   baseGetSessionNextOutputSchema,
   basePrepareSessionNextSchema,
   organizationPrepareSessionNextSchema,
@@ -30,6 +31,7 @@ import {
   basePreviewOptionsNextSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -470,6 +472,28 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
       extension: 'kilo',
     });
     expect(result.success).toBe(true);
+  });
+
+  it.each([
+    'text/html',
+    'TEXT/HTML',
+    'application/xml',
+    'text/xml',
+    'text/xsl',
+    'image/svg',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'multipart/related',
+    'message/rfc822',
+  ])('rejects active markup contentType %s when extension is provided', contentType => {
+    const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType,
+      contentLength: 4096,
+      extension: 'kilo',
+    });
+    expect(result.success).toBe(false);
   });
 
   it('rejects a malformed contentType even when extension is provided', () => {
@@ -1537,5 +1561,28 @@ describe('basePrepareSessionNextSchema config caps', () => {
       },
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('baseGetMessageResultNextOutputSchema', () => {
+  it.each([
+    'assistant_message_event',
+    'manual_compact_summarize',
+    'idle_reconciliation',
+    'wrapper_failure',
+    'interrupt',
+    'delivery_failure',
+    'canceled',
+  ] as const)('accepts %s completion sources', completionSource => {
+    expect(SessionMessageCompletionSourceSchema.safeParse(completionSource).success).toBe(true);
+    expect(
+      baseGetMessageResultNextOutputSchema.safeParse({
+        cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789012',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status: 'completed',
+        createdAt: 1,
+        completionSource,
+      }).success
+    ).toBe(true);
   });
 });

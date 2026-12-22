@@ -1,4 +1,5 @@
 import { byocOwnerFields } from '../byoc/owner.js';
+import { formatDefaultSessionTitle } from '../shared/default-session-title.js';
 import { sameOrganizationId } from '../shared/organization-id.js';
 import * as conflicts from './session-conflict.js';
 /**
@@ -788,7 +789,7 @@ function ownershipRequestForCreate(
     cloudAgentSessionId: allocation.cloudAgentSessionId,
     organizationId: input.options?.kilocodeOrganizationId,
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
-    title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
+    title: input.ownershipTitle ?? formatDefaultSessionTitle(),
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
     gitBranch:
       input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
@@ -2545,6 +2546,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
         expectedHeadSha: repository.expectedHeadSha,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'gitlab':
@@ -2552,6 +2554,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         type: 'gitlab',
         url: repository.url,
         mergeRequestIid: repository.mergeRequestIid,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'bitbucket':

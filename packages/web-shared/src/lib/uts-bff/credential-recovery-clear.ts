@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_outbox as importOutbox,
+  uts_web_authority_intents,
   uts_web_authority_outbox as authorityOutbox,
 } from '@kilocode/db/schema';
 import {
@@ -12,10 +13,42 @@ import {
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   advanceUserAuthorityVersion,
-  enqueueUserAuthority,
+  enqueueUserAuthorityAllowHeld,
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from './web-authority-outbox';
+
+/**
+ * Deletes a committed `recovery_required` hold intent for the subject, and fails closed when any
+ * other intent (for example a prepared custody row) remains.
+ */
+async function clearQuarantinedRecoveryIntents(
+  tx: DrizzleTransaction,
+  subject: string
+): Promise<boolean> {
+  const [intent] = await tx
+    .select({
+      phase: uts_web_authority_intents.phase,
+      recovery_required: uts_web_authority_intents.recovery_required,
+    })
+    .from(uts_web_authority_intents)
+    .where(eq(uts_web_authority_intents.subject, subject))
+    .for('update');
+  if (intent === undefined) return false;
+  if (intent.phase !== 'committed' || !intent.recovery_required) {
+    throw new Error('Unresolved Web authority intent blocks credential recovery clear');
+  }
+  await tx
+    .delete(uts_web_authority_intents)
+    .where(
+      and(
+        eq(uts_web_authority_intents.subject, subject),
+        eq(uts_web_authority_intents.phase, 'committed'),
+        eq(uts_web_authority_intents.recovery_required, true)
+      )
+    );
+  return true;
+}
 
 /** Removes the dead `credential_recovery_required` events of one subject. */
 async function deleteDeadRecoveryEvents(tx: DrizzleTransaction, subject: string): Promise<void> {
@@ -76,13 +109,16 @@ export async function clearUtsAccountRecoveryInWeb(
     // `account_deleted` tombstones the account there. Only the addressless dead events go, and the
     // import is left exactly as it stands.
     if (deletionPending && !blocked) {
+      await clearQuarantinedRecoveryIntents(tx, subject);
       await deleteDeadRecoveryEvents(tx, subject);
       return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
     }
     // A first clear always repairs; only a replay pays to see whether anything is left to fix.
     let dead: { operationId: string } | undefined = undefined;
     let stuckOrClaimed: { subjectKey: string } | undefined = undefined;
+    let quarantinedIntent = false;
     if (replayed) {
+      quarantinedIntent = await clearQuarantinedRecoveryIntents(tx, subject);
       [dead] = await tx
         .select({ operationId: authorityOutbox.operation_id })
         .from(authorityOutbox)
@@ -109,17 +145,18 @@ export async function clearUtsAccountRecoveryInWeb(
           )
         )
         .limit(1);
-      if (dead === undefined && stuckOrClaimed === undefined && !blocked) {
+      if (dead === undefined && stuckOrClaimed === undefined && !quarantinedIntent && !blocked) {
         return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
       }
     }
     let version: number | null = null;
-    if (!replayed || dead !== undefined || stuckOrClaimed !== undefined) {
+    if (!replayed || dead !== undefined || stuckOrClaimed !== undefined || quarantinedIntent) {
+      await clearQuarantinedRecoveryIntents(tx, subject);
       await deleteDeadRecoveryEvents(tx, subject);
       // The bump also marks the account's copy pending at the new version; the reset below then
       // reopens the rows that bump cannot (a `conflict` row, or one already at a later version)
       // and clears the claim of an import still in flight, so it cannot settle as `conflict`.
-      await advanceUserAuthorityVersion(tx, subject);
+      await advanceUserAuthorityVersion(tx, subject, { allowHeld: true });
       version = (await readUserAuthorityVersion(tx, subject))?.version ?? null;
       await tx
         .update(importOutbox)
@@ -143,7 +180,7 @@ export async function clearUtsAccountRecoveryInWeb(
     // written against the pre-clear version, which the clear has now overtaken. `access_block` is
     // reversible; a deletion is never inferred here.
     if (blocked) {
-      await enqueueUserAuthority(tx, subject, {
+      await enqueueUserAuthorityAllowHeld(tx, subject, {
         kind: 'revoke',
         body: { actor: 'system:credential-recovery-clear', reason: 'access_block' },
       });

@@ -715,7 +715,10 @@ describe('remediation prelaunch claim recovery', () => {
 
       await expect(
         processRemediationAttempt({
-          env: { ...processEnv(cloudFetch), STS: { getBundle: vi.fn(), mintTokens } },
+          env: {
+            ...processEnv(cloudFetch),
+            STS: { getBundle: vi.fn(), mintTokens } as unknown as CloudflareEnv['STS'],
+          },
           attemptId: ATTEMPT_ID,
           dispatchId: 'dispatch-1',
         })

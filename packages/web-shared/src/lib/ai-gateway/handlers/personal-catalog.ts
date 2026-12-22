@@ -32,6 +32,21 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { usableCustomRouters } from './organization-catalog';
 
+/**
+ * Merges the ChatGPT and Claude tagging passes in one traversal. Either pass
+ * returns the input array by reference when it changed nothing, so that case
+ * avoids allocating a copy and returns the other pass's result directly.
+ */
+function mergeConnectionTaggedModels<T>(base: T[], chatGptTagged: T[], claudeTagged: T[]): T[] {
+  if (chatGptTagged === base) return claudeTagged;
+  if (claudeTagged === base) return chatGptTagged;
+  const merged = new Array<T>(base.length);
+  for (let i = 0; i < base.length; i++) {
+    merged[i] = claudeTagged[i] !== base[i] ? claudeTagged[i] : chatGptTagged[i];
+  }
+  return merged;
+}
+
 /** Mark the personal keys and connections that can serve the supplied catalog entries. */
 export async function tagPersonalByokAvailability(
   userId: string,
@@ -45,11 +60,11 @@ export async function tagPersonalByokAvailability(
     getDirectByokCatalogServingForKeys(keys),
   ]);
   const withKeys = addDirectByokCatalogAvailability(modelsWithKeys, directServing);
-  const withChatGpt = await tagOpenAiChatGptByokModels(
-    { kiloUserId: userId, organizationId: null },
-    withKeys
-  );
-  return tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withChatGpt);
+  const [withChatGpt, withClaude] = await Promise.all([
+    tagOpenAiChatGptByokModels({ kiloUserId: userId, organizationId: null }, withKeys),
+    tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withKeys),
+  ]);
+  return mergeConnectionTaggedModels(withKeys, withChatGpt, withClaude);
 }
 
 /**
@@ -157,15 +172,16 @@ export async function preparePersonalModelList(params: {
   }
 
   const withDirectCatalog = addDirectByokCatalogAvailability(modelsWithKeys, byok.directServing);
-  const withChatGpt =
+  const [withChatGpt, withClaude] = await Promise.all([
     chatGptEligibility.kind === 'active'
-      ? await chatGptEligibility.tagModels(withDirectCatalog)
-      : withDirectCatalog;
-  const withClaude =
+      ? chatGptEligibility.tagModels(withDirectCatalog)
+      : Promise.resolve(withDirectCatalog),
     claudeEligibility.kind === 'active'
-      ? await claudeEligibility.tagModels(withChatGpt)
-      : withChatGpt;
-  const visible = await withoutUnservableByokOnlyModels(withClaude, undefined, revisionParts);
+      ? claudeEligibility.tagModels(withDirectCatalog)
+      : Promise.resolve(withDirectCatalog),
+  ]);
+  const withConnections = mergeConnectionTaggedModels(withDirectCatalog, withChatGpt, withClaude);
+  const visible = await withoutUnservableByokOnlyModels(withConnections, undefined, revisionParts);
   const withAutoRouting = await addAutoRoutingModels(visible, revisionParts);
   return {
     kind: 'personalized',

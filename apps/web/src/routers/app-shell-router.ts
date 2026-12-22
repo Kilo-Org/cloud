@@ -7,7 +7,7 @@ import {
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  APP_SHELL_HANDOFF_START_PATH,
+  appShellHandoffStartPath,
   appShellTargetSchema,
   organizationIdOfTarget,
 } from '@/lib/app-shell/shell-paths';
@@ -40,13 +40,8 @@ export const appShellRouter = createTRPCRouter({
       await ensureMemberOrganizationAccess(ctx.user, organizationId);
       await assertOrganizationSso(ctx, organizationId);
     }
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries(input)) {
-      if (value !== undefined) query.set(key, value);
-    }
-
     return {
-      path: `${APP_SHELL_HANDOFF_START_PATH}?${query.toString()}`,
+      path: appShellHandoffStartPath(input),
     };
   }),
 });

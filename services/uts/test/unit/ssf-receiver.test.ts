@@ -229,39 +229,48 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
   });
 
   it('acts on credential, assurance and compliance changes only when they lower trust', async () => {
-    const cases: [string, Record<string, unknown>, boolean][] = [
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'update' }, true],
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'fido2-roaming', change_type: 'revoke' }, true],
-      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'create' }, false],
+    const sessions = ['end-browser-sessions', 'end-device-sessions'];
+    const cases: [string, Record<string, unknown>, string[]][] = [
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'update' }, ['revoke']],
+      [
+        CAEP_CREDENTIAL_CHANGE,
+        { credential_type: 'fido2-roaming', change_type: 'revoke' },
+        ['revoke'],
+      ],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'delete' }, ['revoke']],
+      [CAEP_CREDENTIAL_CHANGE, { credential_type: 'password', change_type: 'create' }, []],
       [
         CAEP_ASSURANCE_LEVEL_CHANGE,
         { namespace: 'NIST-AAL', current_level: 'nist-aal1', change_direction: 'decrease' },
-        true,
+        sessions,
       ],
       [
         CAEP_ASSURANCE_LEVEL_CHANGE,
         { namespace: 'NIST-AAL', current_level: 'nist-aal2', change_direction: 'increase' },
-        false,
+        [],
       ],
       [
         CAEP_DEVICE_COMPLIANCE_CHANGE,
         { previous_status: 'compliant', current_status: 'not-compliant' },
-        true,
+        sessions,
       ],
       [
         CAEP_DEVICE_COMPLIANCE_CHANGE,
         { previous_status: 'not-compliant', current_status: 'compliant' },
-        false,
+        [],
       ],
     ];
-    for (const [type, payload, ends] of cases) {
+    for (const [type, payload, operations] of cases) {
       const h = harness();
       const response = await handleSsfEvents(
         post(await signSet({ events: { [type]: payload } })),
         h.deps
       );
       expect(response.status, `${type} ${JSON.stringify(payload)}`).toBe(202);
-      expect(h.applied.length, `${type} ${JSON.stringify(payload)}`).toBe(ends ? 2 : 0);
+      expect(
+        h.applied.map(input => input.operation),
+        `${type} ${JSON.stringify(payload)}`
+      ).toEqual(operations);
     }
   });
 
@@ -520,14 +529,15 @@ describe('SSF transmitter configuration and discovery', () => {
     ]);
   });
 
-  it('ends sessions for CAEP token-claims-change and all 5 RISC 1.0 session/account events, and rejects malformed payloads', async () => {
-    for (const [eventType, payload] of [
-      [CAEP_TOKEN_CLAIMS_CHANGE, { claims: { role: 'member' } }],
-      [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }],
-      [RISC_ACCOUNT_PURGED, {}],
-      [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}],
-      [RISC_SESSIONS_REVOKED, {}],
-      [RISC_IDENTIFIER_CHANGED, { 'new-value': 'new@example.com' }],
+  it('routes account-level RISC and CAEP events to full revocation and session events to session-ending', async () => {
+    const sessions = ['end-browser-sessions', 'end-device-sessions'];
+    for (const [eventType, payload, operations] of [
+      [CAEP_TOKEN_CLAIMS_CHANGE, { claims: { role: 'member' } }, sessions],
+      [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }, ['revoke']],
+      [RISC_ACCOUNT_PURGED, {}, ['revoke']],
+      [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}, ['revoke']],
+      [RISC_SESSIONS_REVOKED, {}, sessions],
+      [RISC_IDENTIFIER_CHANGED, { 'new-value': 'new@example.com' }, ['revoke']],
     ] as const) {
       const h = harness({ accounts: ['acc-risc'] });
       const token = await signSet({
@@ -536,10 +546,14 @@ describe('SSF transmitter configuration and discovery', () => {
       });
       const res = await handleSsfEvents(post(token), h.deps);
       expect(res.status).toBe(202);
-      expect(h.applied.map(op => op.operation)).toEqual([
-        'end-browser-sessions',
-        'end-device-sessions',
-      ]);
+      expect(h.applied.map(op => op.operation)).toEqual(operations);
+      for (const input of h.applied) {
+        expect(input).toMatchObject({
+          workload: 'ssf',
+          reason: 'ssf_signal',
+          sourceVersion: 0,
+        });
+      }
     }
 
     // Empty claims object on token-claims-change is rejected as 400 invalid_request.

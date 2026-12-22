@@ -24,6 +24,7 @@ import {
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   authMiddleware,
+  badgeRoutes,
   checkWidgetGrantRevocations,
   createAuthMiddleware,
   notificationsUserGate,
@@ -318,6 +319,23 @@ describe('authMiddleware', () => {
     dbState.fails = true;
     const { response } = await request(await signToken({ audience: NOTIFICATIONS_AUDIENCE }));
     expect(response.status).toBe(401);
+  });
+});
+
+it('derives every badge route from one canonical definition', () => {
+  expect(badgeRoutes).toEqual({
+    badgesRead: {
+      methods: ['GET', 'HEAD'],
+      path: '/v1/badges',
+      guard: 'badges',
+      uts: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+    },
+    badgesWrite: {
+      methods: ['POST'],
+      path: '/v1/badges/mark-read',
+      guard: 'badges_mark_read',
+      uts: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+    },
   });
 });
 

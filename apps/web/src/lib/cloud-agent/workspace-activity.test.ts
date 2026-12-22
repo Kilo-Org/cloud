@@ -110,11 +110,6 @@ it.each(['busy', 'retry'])(
   }
 );
 
-it.each(['queued', 'accepted'])('does not turn a %s run into activity', latestRunStatus => {
-  const session = { ...chat('chat'), latestRunStatus };
-  expect(aggregateWorkspaceActivity([session], now).kind).toBe('idle');
-});
-
 it('uses the root folder and gives Needs you precedence', () => {
   const folders = [
     { id: 'manual', kind: 'manual', smartPreset: null },

@@ -10,16 +10,7 @@ import { security_analysis_queue, security_findings } from '@kilocode/db/schema'
 import { timingSafeEqual } from '@kilocode/encryption';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-
-const ExecutionCallbackPayloadSchema = z.object({
-  sessionId: z.string(),
-  cloudAgentSessionId: z.string(),
-  executionId: z.string(),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-});
+import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 
 export async function POST(
   req: NextRequest,

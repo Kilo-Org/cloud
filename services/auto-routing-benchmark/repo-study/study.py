@@ -23,7 +23,43 @@ import text_tariffs
 os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
-ISOLATION = ["--rm", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=6g", "--cpus=2"]
+CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
+CONTAINER_CPUS = 2
+CONTAINER_ISOLATION = {
+    "user": "root",
+    "network_mode": "none",
+    "mounts": [],
+    "cap_drop": ["ALL"],
+    "cap_add": [],
+    "security_opt": ["no-new-privileges"],
+    "pids_limit": 256,
+    "memory": f"{CONTAINER_MEMORY_BYTES // 1024 ** 3}g",
+    "memory_bytes": CONTAINER_MEMORY_BYTES,
+    "cpus": CONTAINER_CPUS,
+    "nano_cpus": CONTAINER_CPUS * 10 ** 9,
+}
+ISOLATION = [
+    "--rm",
+    f"--network={CONTAINER_ISOLATION['network_mode']}",
+    *[f"--cap-drop={cap}" for cap in CONTAINER_ISOLATION["cap_drop"]],
+    *[f"--security-opt={opt}" for opt in CONTAINER_ISOLATION["security_opt"]],
+    f"--pids-limit={CONTAINER_ISOLATION['pids_limit']}",
+    f"--memory={CONTAINER_ISOLATION['memory']}",
+    f"--cpus={CONTAINER_ISOLATION['cpus']}",
+]
+
+
+def container_create_kwargs():
+    return {
+        "user": CONTAINER_ISOLATION["user"],
+        "network_mode": CONTAINER_ISOLATION["network_mode"],
+        "cap_drop": list(CONTAINER_ISOLATION["cap_drop"]),
+        "cap_add": list(CONTAINER_ISOLATION["cap_add"]),
+        "security_opt": list(CONTAINER_ISOLATION["security_opt"]),
+        "pids_limit": CONTAINER_ISOLATION["pids_limit"],
+        "mem_limit": CONTAINER_ISOLATION["memory"],
+        "nano_cpus": CONTAINER_ISOLATION["nano_cpus"],
+    }
 PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "image")
 
 
@@ -431,7 +467,7 @@ def effective_prices(pricing):
     """
     parsed, _ = text_tariffs.parse_pricing(pricing)
     maxima = text_tariffs.component_maxima(parsed)
-    prompt = max(maxima.get(key, Decimal(0)) for key in ("prompt", "input_cache_read", "input_cache_write", "input_cache_write_1h"))
+    prompt = max(maxima.get(key, Decimal(0)) for key in text_tariffs.INPUT_COMPONENTS)
     completion = maxima.get("completion", Decimal(0))
     if prompt <= 0 or completion <= 0:
         raise RuntimeError("Require explicit positive token pricing")
@@ -552,11 +588,11 @@ def blackhole_network(container):
 
 
 def isolated_create_container(test_spec, client, run_id, logger):
-    container = client.containers.create(image=test_spec.image, name=f"repo-eval-{uuid.uuid4().hex}", user="root", detach=True, command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], pids_limit=256, mem_limit="6g", nano_cpus=2000000000)
+    container = client.containers.create(image=test_spec.image, name=f"repo-eval-{uuid.uuid4().hex}", detach=True, command="sleep 1800", **container_create_kwargs())
     inspect = container.attrs
     proof = {"container_id": container.id, "image": inspect["Image"], "requested_image": test_spec.image, "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"]}
     save(Path(logger.log_file).parent / "isolation.json", proof)
-    if proof["network"] != "none" or proof["mounts"] or proof["cap_drop"] != ["ALL"] or proof["cap_add"] not in (None, []) or proof["image"] != test_spec.image:
+    if proof["network"] != CONTAINER_ISOLATION["network_mode"] or proof["mounts"] or proof["cap_drop"] != CONTAINER_ISOLATION["cap_drop"] or proof["cap_add"] not in (None, CONTAINER_ISOLATION["cap_add"]) or proof["image"] != test_spec.image:
         container.remove(force=True)
         raise RuntimeError("Actual evaluator isolation differs from pinned contract")
     original_start = container.start
@@ -616,7 +652,7 @@ def audit_images(out):
     client = docker.from_env(timeout=1800)
     for task in private:
         record = load(out / "images" / f"{task['instance_id']}.json")
-        container = client.containers.create(image=record["id"], command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], mem_limit="6g", nano_cpus=2000000000, pids_limit=256)
+        container = client.containers.create(image=record["id"], command="sleep 1800", **container_create_kwargs())
         needles = [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]]
         script = """import json,os,pathlib
 needles = [s.encode() for s in json.loads(NEEDLES) if isinstance(s,str) and len(s)>16]
@@ -734,7 +770,7 @@ def solver_environment(task, out, *, cfg=None):
         raise RuntimeError("Could not establish commit-free base tree")
 
     inspect = docker.from_env().containers.get(env.container_id).attrs
-    if inspect["HostConfig"]["NetworkMode"] != "none" or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, []) or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
+    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
         env.cleanup()
         raise RuntimeError("Solver isolation audit failed")
     save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
@@ -1062,6 +1098,22 @@ def evidence_manifest(out):
     return {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 
 
+def classify_rollout(ledger_out, run, result, timed_out, route_unavailable=lambda receipt: False):
+    """Single rollout outcome classifier over the durable request ledger."""
+    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
+        rows = request_rows(db)
+    if any(row["state"] not in {"settled", "accounted_unknown"} for row in rows):
+        return "transport_unknown"
+    unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
+    if unknown:
+        return "provider_unavailable" if all(route_unavailable(load(row["receipt"])) for row in unknown) else "transport_unknown"
+    if result.get("exit_status") == "ProviderRefused":
+        return "provider_refused"
+    if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
+        return "budget_limited"
+    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+
+
 def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger_out=None, metadata_extra=None):
     from minisweagent.agents.default import DefaultAgent
 
@@ -1097,12 +1149,10 @@ def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger
             result = agent.run(task=task["problem_statement"])
         except Exception as error:
             result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
-        with sqlite3.connect(ledger_out / "budget.sqlite") as db:
-            stopped = db.execute("SELECT COUNT(*) FROM requests WHERE state NOT IN ('settled','accounted_unknown') OR (run=? AND state='accounted_unknown')", (run,)).fetchone()[0] > 0
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        limited = timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}
         refused = result.get("exit_status") == "ProviderRefused"
-        status = "transport_unknown" if stopped else "provider_refused" if refused else "budget_limited" if limited else "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+        status = classify_rollout(ledger_out, run, result, timed_out)
+        stopped = status == "transport_unknown"
         patch = None
         if not timed_out and not stopped and not refused:
             patch_result = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})

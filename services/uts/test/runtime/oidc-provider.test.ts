@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -28,6 +29,7 @@ import type {
   PendingAuthorization,
 } from '../../src/oauth/authorize';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { computeAtHash } from '../../src/token/mint';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import {
   type UserinfoAccount,
@@ -391,10 +393,16 @@ describe('OIDC authorization code flow', () => {
       typ: 'JWT',
       algorithms: ['ML-DSA-87', 'EdDSA'],
     });
-    // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    // NIST FIPS 202 SHAKE256 reference vectors (empty string and "abc") confirm our implementation.
+    expect(Buffer.from(shake256(new Uint8Array(), 32)).toString('hex')).toBe(
+      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
     );
+    expect(Buffer.from(shake256(new TextEncoder().encode('abc'), 32)).toString('hex')).toBe(
+      '483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739'
+    );
+
+    // ML-DSA-87: left 32 octets of SHAKE256(64 bytes) (OpenID Token Hash Algorithms, table 1).
+    const digest = shake256(new TextEncoder().encode(body.access_token), 64);
     expect(payload).toEqual({
       iss: ISSUER,
       sub: ACCOUNT,
@@ -412,6 +420,16 @@ describe('OIDC authorization code flow', () => {
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+
+    // Distinct algorithm-matched at_hash outputs for ML-DSA-87 (SHAKE256) vs EdDSA (SHA-512).
+    const mlHash = await computeAtHash(body.access_token, 'ML-DSA-87');
+    const edHash = await computeAtHash(body.access_token, 'EdDSA');
+    expect(mlHash).toBe(payload.at_hash);
+    expect(edHash).not.toBe(mlHash);
+    const sha512 = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {

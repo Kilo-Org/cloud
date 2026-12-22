@@ -5,6 +5,7 @@ import {
   normalizeModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
+  directByokEstimatePricing,
   getDirectByokProviderListings,
   listDirectByokCatalogModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -121,7 +122,7 @@ export async function injectDirectByokProviders(
     for (const { catalogModelId, model: byokModel } of catalogModels) {
       const model = findSnapshotModel(snapshotIndex, catalogModelId);
       if (!model) continue;
-      const shortRequestPricing = byokModel.pricing?.[0];
+      const shortRequestPricing = directByokEstimatePricing(listing.slug, byokModel)?.[0];
       models.push({
         ...model,
         // These rates estimate what the key owner pays the provider directly.

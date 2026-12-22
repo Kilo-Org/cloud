@@ -9,6 +9,7 @@ import {
   BitbucketReviewError,
   type BitbucketReviewOwner,
 } from './bitbucket-authorization';
+import { ORG_OWNER, WORKSPACE, captureRejection, jsonResponse } from './bitbucket-test-harness';
 
 const mockLoadAuthorizationSnapshot = jest.fn();
 
@@ -54,14 +55,7 @@ jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
   },
 }));
 
-const ORG_OWNER: BitbucketReviewOwner = {
-  type: 'organization',
-  organizationId: 'org_1',
-  userId: 'user_1',
-};
 const USER_OWNER: BitbucketReviewOwner = { type: 'user', userId: 'user_1' };
-
-const WORKSPACE = { uuid: '12345678-1234-1234-1234-123456789012', slug: 'acme' };
 
 const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
 
@@ -112,23 +106,6 @@ function cacheAvailable() {
 }
 
 let fetchMock: jest.Mock;
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-/** Await a rejection and return it typed, without a success-branch union. */
-async function captureRejection(promise: Promise<unknown>): Promise<BitbucketReviewError> {
-  try {
-    await promise;
-  } catch (reason) {
-    return reason as BitbucketReviewError;
-  }
-  throw new Error('Expected the call to reject.');
-}
 
 beforeEach(() => {
   jest.clearAllMocks();

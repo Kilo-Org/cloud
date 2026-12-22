@@ -3,11 +3,29 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMISSION_RECOVERY_HINTS,
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  AdmissionChallengeResponseSchema,
+  DEV_SENTINEL_PAYLOAD,
   PENDING_LINK_FAILURE_FALLBACK,
   PENDING_LINK_FAILURE_REASONS,
   parseAdmissionRecoveryHint,
   parsePendingLinkFailureReason,
 } from './native-auth-contract';
+
+describe('admission wire contract', () => {
+  it('keeps the wire dev sentinel literal', () => {
+    expect(DEV_SENTINEL_PAYLOAD).toBe('native-admission-dev-sentinel');
+  });
+
+  it('parses a non-empty challenge and strips extra fields', () => {
+    expect(
+      AdmissionChallengeResponseSchema.parse({ challenge: 'server-challenge', extra: true })
+    ).toEqual({ challenge: 'server-challenge' });
+  });
+
+  it.each([{}, { challenge: '' }])('rejects %o', body => {
+    expect(() => AdmissionChallengeResponseSchema.parse(body)).toThrow();
+  });
+});
 
 describe('admission recovery hints', () => {
   it('keeps the exact wire string and hint list', () => {

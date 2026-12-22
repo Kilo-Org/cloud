@@ -15,7 +15,7 @@ import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { blockUser } from '@/lib/user/block';
+import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 
@@ -31,12 +31,18 @@ export type CancelAndRefundKiloPassReason =
   | { kind: 'already_canceled' }
   | { kind: 'store_managed_subscription'; paymentProvider: 'apple' };
 
+export type CancelAndRefundKiloPassBlockOutcome =
+  | 'blocked'
+  | 'already_blocked'
+  | 'superadmin_not_blocked';
+
 export type CancelAndRefundKiloPassResult =
   | {
       status: 'cancelled' | 'cancelled_and_refunded';
       refundedAmountCents: number | null;
       balanceResetAmountUsd: number | null;
       alreadyBlocked: boolean;
+      blockOutcome: CancelAndRefundKiloPassBlockOutcome;
     }
   | {
       status: 'skipped';
@@ -84,6 +90,7 @@ export async function cancelAndRefundKiloPassForUser({
   refundLatestPayment = true,
   noteSuffix,
 }: CancelAndRefundKiloPassParams): Promise<CancelAndRefundKiloPassResult> {
+  assertNotReservedBlockReason(reason);
   const user = await db.query.kilocode_users.findFirst({
     columns: {
       id: true,
@@ -184,6 +191,7 @@ export async function cancelAndRefundKiloPassForUser({
   // a concurrent block landing between the read above and the update here does
   // not get misreported as our own block.
   let didBlock = false;
+  let blockOutcome: CancelAndRefundKiloPassBlockOutcome = 'already_blocked';
   const settleCancellation = async (tx: DrizzleTransaction) => {
     const endedAt = new Date().toISOString();
     await tx
@@ -200,12 +208,27 @@ export async function cancelAndRefundKiloPassForUser({
       resumedAt: endedAt,
     });
 
-    didBlock = await blockUser({
-      kiloUserId: userId,
-      reason,
-      blockedByKiloUserId: adminKiloUserId,
-      dbOrTx: tx,
-    });
+    const [target] = await tx
+      .select({
+        is_super_admin: kilocode_users.is_super_admin,
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+
+    if (target?.is_super_admin && !target.blocked_reason && !target.blocked_at) {
+      blockOutcome = 'superadmin_not_blocked';
+    } else {
+      didBlock = await blockUser({
+        kiloUserId: userId,
+        reason,
+        blockedByKiloUserId: adminKiloUserId,
+        dbOrTx: tx,
+      });
+      blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+    }
 
     const retired = await retireCreditBalance(tx, {
       owner: { type: 'user', id: userId },
@@ -230,7 +253,11 @@ export async function cancelAndRefundKiloPassForUser({
       balanceReset != null
         ? `Balance reset: $${balanceReset.toFixed(2)} zeroed.`
         : 'Balance was already $0.',
-      didBlock ? 'Account blocked.' : 'Account was already blocked.',
+      blockOutcome === 'blocked'
+        ? 'Account blocked.'
+        : blockOutcome === 'superadmin_not_blocked'
+          ? 'Account is a superadmin and was not blocked.'
+          : 'Account was already blocked.',
     ];
     if (noteSuffix) {
       noteParts.push(noteSuffix);
@@ -253,6 +280,7 @@ export async function cancelAndRefundKiloPassForUser({
     status: refundLatestPayment ? 'cancelled_and_refunded' : 'cancelled',
     refundedAmountCents,
     balanceResetAmountUsd,
-    alreadyBlocked: !didBlock,
+    alreadyBlocked: blockOutcome === 'already_blocked',
+    blockOutcome,
   };
 }

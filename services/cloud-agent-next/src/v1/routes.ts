@@ -1,4 +1,9 @@
 import { createMessageId } from '../session/message-id.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_DEFAULT_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
 import type { Hono } from 'hono';
 import { isUnconfirmedMessageSend } from '@kilocode/app-shared/cloud-agent-error';
 import { TRPCError } from '@trpc/server';
@@ -216,7 +221,11 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
             sizes: sizesForProvider(provider.provider),
           })),
           defaultProvider: providers[0]?.provider ?? null,
-          idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },
+          idleTimeoutSeconds: {
+            min: SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+            max: SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+            default: SANDBOX_IDLE_TIMEOUT_DEFAULT_SECONDS,
+          },
         })
       );
     },

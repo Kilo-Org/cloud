@@ -35,7 +35,16 @@ import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
+import { hasMeasuringRun } from './profile-readiness';
 import { activePlatformRequestedProfileSql } from './db-schema';
+import {
+  deciderRunScopeSql,
+  minimumPromptRevisionFloorSql,
+  pendingOutputUngradedSql,
+  profileInvalidationFenceSql,
+  reusablePendingOutputPayloadSql,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import type { PaidCaseKey, PaidCreditOwner } from './paid-case-store';
 import {
   ACTIVE_MEASUREMENT_REVISION,
@@ -381,19 +390,20 @@ function paidSlotEligibilityWithPairSql(pairClause: string, filters: PaidSlotFil
     : '';
   const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
   return `
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
       AND source.rep < ?
       AND ${pairClause}${caseFilter}${repFilter}
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)`;
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${minimumPromptRevisionFloorSql({
+        sourceCaseIdSql: 'source.case_id',
+        sourcePromptRevisionSql: 'source.prompt_revision',
+        minimumRevisionsSql: '?',
+      })}`;
 }
 
 export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
@@ -427,7 +437,7 @@ export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
-      AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+      AND ${usableGradedResultSql('source')}
   )
   SELECT case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`;
 }
@@ -447,18 +457,8 @@ export function paidPendingOutputsSql(filters: PaidSlotFilters = {}): string {
   FROM pending_decider_outputs AS source
   CROSS JOIN benchmark_runs AS run
   WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
-    AND CASE WHEN json_valid(source.payload) THEN
-      json_type(source.payload, '$.result.exitCode') = 'integer'
-      AND json_extract(source.payload, '$.result.exitCode') = 0
-      AND json_type(source.payload, '$.result.timedOut') = 'false'
-      AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-    ELSE 0 END
-    AND NOT EXISTS (
-      SELECT 1 FROM case_results AS graded
-      WHERE graded.run_id = source.run_id AND graded.model = source.model
-        AND graded.variant = source.variant AND graded.case_id = source.case_id
-        AND graded.rep = source.rep
-    )`;
+    AND ${reusablePendingOutputPayloadSql('source')}
+    AND ${pendingOutputUngradedSql('source')}`;
 }
 
 /**
@@ -607,7 +607,7 @@ export async function readPairsStoredDraws(
           ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
         CROSS JOIN benchmark_runs AS run
         WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
-          AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+          AND ${usableGradedResultSql('source')}
       )
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
     )
@@ -644,18 +644,8 @@ export async function readPairsPendingOutputs(
         ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
       CROSS JOIN benchmark_runs AS run
       WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
-        AND CASE WHEN json_valid(source.payload) THEN
-          json_type(source.payload, '$.result.exitCode') = 'integer'
-          AND json_extract(source.payload, '$.result.exitCode') = 0
-          AND json_type(source.payload, '$.result.timedOut') = 'false'
-          AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-        ELSE 0 END
-        AND NOT EXISTS (
-          SELECT 1 FROM case_results AS graded
-          WHERE graded.run_id = source.run_id AND graded.model = source.model
-            AND graded.variant = source.variant AND graded.case_id = source.case_id
-            AND graded.rep = source.rep
-        )`
+        AND ${reusablePendingOutputPayloadSql('source')}
+        AND ${pendingOutputUngradedSql('source')}`
     )
     .bind(
       JSON.stringify(tuples),
@@ -969,7 +959,7 @@ export async function buildPaidBenchmarkPlan(
   ]);
   const readyPairs = new Set(
     readyRows
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
 
@@ -1266,7 +1256,7 @@ export async function readServingPairsStillReady(
       // A ready row with no `run_id` (null or empty) names no measuring run, so it cannot be
       // ranked or bound to a summary — the same readiness table assembly and alias promotion
       // require, and the reason it is not serving evidence here.
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => row.model)
   );
   return [...pinned].every(model => proven.has(model));

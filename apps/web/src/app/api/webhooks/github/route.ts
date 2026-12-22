@@ -6,6 +6,7 @@ import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
+import { GITHUB_EVENT } from '@/lib/integrations/core/constants';
 
 function cloneGitHubRequest(request: NextRequest, rawBody: string) {
   return new NextRequest(request.url, {
@@ -32,6 +33,17 @@ export async function POST(request: NextRequest) {
   const { response, rawBody, installationId, runtimeAuthorization } =
     await handleGitHubWebhookWithContext(request, 'standard');
   if (!response.ok) return response;
+
+  // @chat-adapter/github@4.36.0 only dispatches issue_comment and
+  // pull_request_review_comment events; skip cloning, fallback auth, and
+  // after() for other deliveries so they do not re-verify or write Redis.
+  const eventType = request.headers.get('x-github-event');
+  if (
+    eventType !== GITHUB_EVENT.ISSUE_COMMENT &&
+    eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT
+  ) {
+    return response;
+  }
 
   if (!installationId) return response;
 

@@ -26,8 +26,15 @@ import {
 } from './native-admission-counters';
 import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  DEV_SENTINEL_PAYLOAD,
+  type AdmissionKind,
+  type AdmissionPayload,
+  type AdmissionPlatform,
   type AdmissionRecoveryHint,
 } from '@kilocode/app-shared/auth';
+
+export { DEV_SENTINEL_PAYLOAD } from '@kilocode/app-shared/auth';
+export type { AdmissionKind, AdmissionPayload, AdmissionPlatform } from '@kilocode/app-shared/auth';
 
 // ── Expected-condition telemetry ───────────────────────────────────────────
 
@@ -48,31 +55,6 @@ export function reportAttestedKeyCollision(): void {
   countAdmissionCondition('native_admission_refused');
   reportAdmissionRefusalOnce('native_attested_key_cross_user_collision');
 }
-
-// ── Types ──────────────────────────────────────────────────────────────────
-
-export type AdmissionPlatform = 'ios' | 'android';
-
-export type AdmissionKind = 'attestation' | 'assertion';
-
-// ── Wire contract ──────────────────────────────────────────────────────────
-
-/**
- * Admission payload as received from the mobile client.
- *
- * Plan contract:
- *   admission: { platform: 'ios'|'android', kind: 'attestation'|'assertion',
- *                challenge: string, payload: string, keyId?: string }
- */
-export type AdmissionPayload = {
-  platform: AdmissionPlatform;
-  kind: AdmissionKind;
-  challenge: string;
-  /** Base64-encoded platform-specific data (attestation, assertion, or integrity token) */
-  payload: string;
-  /** Required for iOS attestation and assertion */
-  keyId?: string;
-};
 
 // ── Challenge lifecycle ────────────────────────────────────────────────────
 
@@ -335,14 +317,6 @@ export function requireAdmissionPayload(
   }
   return result.payload;
 }
-
-/**
- * Proof a non-production device sends when it cannot attest at all (simulator,
- * emulator without Play Services). Accepted only when the process is not
- * production and `NATIVE_ADMISSION_DEV_SENTINEL` is `true`; the branch skips
- * the platform verifier and persists no key.
- */
-export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
 
 function isDevSentinel(admission: AdmissionPayload): boolean {
   return (

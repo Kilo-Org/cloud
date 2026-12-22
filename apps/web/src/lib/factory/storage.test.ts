@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import {
+  agent_environment_profile_instructions,
+  agent_environment_profile_skills,
+  agent_environment_profiles,
+  device_sessions,
+  kilocode_users,
+} from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -15,6 +21,7 @@ import { admitFactoryApiRequest } from './api-access';
 import { factoryBlobStore } from './blob';
 import type { FactoryBlobStore } from './blob-store';
 import { getFactoryBrowserAccess } from './browser-access';
+import { FACTORY_STARTER_PROMPT } from './configurations';
 import {
   assertFactoryContentReady,
   cleanAbandonedFactoryContent,
@@ -102,7 +109,7 @@ describe('Factory storage with real PostgreSQL', () => {
     }
     url.pathname = '/factory';
     const config = factoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres' });
+    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
     await admin.connect();
     await admin.query(`CREATE DATABASE "${databaseName}"`);
     created = true;
@@ -129,11 +136,12 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 2 }]);
+    expect(result.rows).toEqual([{ count: 4 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
     expect(columns.rows).toEqual([
+      { table_name: 'configurations', column_name: 'owner_id' },
       { table_name: 'content_versions', column_name: 'owner_id' },
       { table_name: 'idempotency_records', column_name: 'owner_id' },
       { table_name: 'instruction_versions', column_name: 'owner_id' },
@@ -141,12 +149,50 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'journal', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('content_versions', 'idempotency_records') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records') order by table_name"
     );
     expect(tables.rows).toEqual([
+      { table_name: 'configuration_revision_skills' },
+      { table_name: 'configuration_revisions' },
+      { table_name: 'configurations' },
       { table_name: 'content_versions' },
       { table_name: 'idempotency_records' },
     ]);
+    const journalColumns = await client!.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'revision_id', 'version') order by column_name"
+    );
+    expect(journalColumns.rows).toEqual([
+      { column_name: 'configuration_id' },
+      { column_name: 'revision_id' },
+      { column_name: 'version' },
+    ]);
+    const indexes = await client!.query<{ indexname: string; indexdef: string }>(
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx') order by indexname"
+    );
+    expect(indexes.rows.map(row => row.indexname)).toEqual([
+      'factory_configuration_revisions_prompt_content_idx',
+      'factory_configuration_skills_content_idx',
+      'factory_journal_configuration_cursor_idx',
+    ]);
+    const journalIndex = indexes.rows.find(
+      row => row.indexname === 'factory_journal_configuration_cursor_idx'
+    );
+    expect(journalIndex?.indexdef).toMatch(/where .*configuration_id is not null/i);
+    const currentRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_configurations_current_revision_fk'"
+    );
+    expect(currentRevisionConstraint.rows).toHaveLength(1);
+    expect(currentRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(currentRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(id, current_revision_id\) references factory\.configuration_revisions\(configuration_id, id\) deferrable initially deferred/i
+    );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
     ).rejects.toThrow('dedicated factory database');
@@ -228,10 +274,12 @@ describe('Factory storage with real PostgreSQL', () => {
       await expect(admitFactoryApiRequest(apiRequest(ownerToken))).resolves.toEqual({
         allowed: true,
         ownerId: owner.id,
+        credential: 'bearer',
       });
       await expect(admitFactoryApiRequest(apiRequest(otherToken))).resolves.toEqual({
         allowed: true,
         ownerId: otherAdmin.id,
+        credential: 'bearer',
       });
 
       for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
@@ -1064,6 +1112,372 @@ describe('Factory storage with real PostgreSQL', () => {
     expect(hashFactoryRequest({ a: 1 })).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('drives personal configurations through authenticated routes with real PostgreSQL and private Blob staging', async () => {
+    const { objects, store } = memoryStore({
+      put: async (key, text) => {
+        objects.set(key, text);
+        if (text === 'rejected skill text') throw new Error('Blob write confirmation failed');
+      },
+    });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const freshOwnerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+
+      const [profile] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_user_id: owner.id,
+          created_by_user_id: owner.id,
+          name: 'existing-profile',
+        })
+        .returning({ id: agent_environment_profiles.id });
+      if (!profile) throw new Error('Expected profile');
+      await cloudDb.insert(agent_environment_profile_instructions).values({
+        profile_id: profile.id,
+        name: 'existing-rule',
+        content: 'existing instruction',
+      });
+      await cloudDb.insert(agent_environment_profile_skills).values({
+        profile_id: profile.id,
+        name: 'existing-skill',
+        source_type: 'custom',
+        raw_markdown: 'existing skill',
+      });
+      const profileSnapshot = async () => ({
+        profiles: await cloudDb
+          .select()
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.owned_by_user_id, owner.id))
+          .orderBy(asc(agent_environment_profiles.id)),
+        instructions: await cloudDb
+          .select()
+          .from(agent_environment_profile_instructions)
+          .where(eq(agent_environment_profile_instructions.profile_id, profile.id))
+          .orderBy(asc(agent_environment_profile_instructions.id)),
+        skills: await cloudDb
+          .select()
+          .from(agent_environment_profile_skills)
+          .where(eq(agent_environment_profile_skills.profile_id, profile.id))
+          .orderBy(asc(agent_environment_profile_skills.id)),
+      });
+      const profilesBefore = await profileSnapshot();
+
+      const collection = await import('@/app/api/factory/configurations/route');
+      const item = await import('@/app/api/factory/configurations/[configurationId]/route');
+      const revisions =
+        await import('@/app/api/factory/configurations/[configurationId]/revisions/[revisionId]/route');
+      const journal =
+        await import('@/app/api/factory/configurations/[configurationId]/journal/route');
+
+      type Summary = {
+        id: string;
+        version: number;
+        currentRevisionId: string;
+        createdAt: string;
+        updatedAt: string;
+      };
+      type RevisionBody = {
+        id: string;
+        configurationId: string;
+        version: number;
+        createdAt: string;
+        prompt: string;
+        skills: Array<{ name: string; text: string }>;
+      };
+      type JournalBody = {
+        entries: Array<{
+          id: string;
+          action: string;
+          version: number;
+          configurationId: string;
+          revisionId: string;
+          target: string;
+          actor: { kind: 'user' | 'factory'; userId?: string };
+        }>;
+        nextCursor: string | null;
+      };
+
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const headers = (token: string, key?: string) => ({
+        authorization: `Bearer ${token}`,
+        ...(key !== undefined ? { 'idempotency-key': key } : {}),
+      });
+      const postConfiguration = (token: string, key: string, body?: unknown) =>
+        collection.POST(
+          new Request(baseUrl, {
+            method: 'POST',
+            headers: {
+              ...headers(token, key),
+              ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+            },
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          })
+        );
+      const patchConfiguration = (token: string, id: string, key: string, body: unknown) =>
+        item.PATCH(
+          new Request(`${baseUrl}/${id}`, {
+            method: 'PATCH',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ configurationId: id }) }
+        );
+      const listConfigurations = (token: string) =>
+        collection.GET(new Request(baseUrl, { headers: headers(token) }));
+      const getConfiguration = (token: string, id: string) =>
+        item.GET(new Request(`${baseUrl}/${id}`, { headers: headers(token) }), {
+          params: Promise.resolve({ configurationId: id }),
+        });
+      const getRevision = (token: string, configurationId: string, revisionId: string) =>
+        revisions.GET(
+          new Request(`${baseUrl}/${configurationId}/revisions/${revisionId}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ configurationId, revisionId }) }
+        );
+      const getJournal = (token: string, configurationId: string, query = '') =>
+        journal.GET(
+          new Request(`${baseUrl}/${configurationId}/journal${query}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ configurationId }) }
+        );
+
+      const createA = await postConfiguration(ownerToken, 'create-a');
+      expect(createA.status).toBe(201);
+      expect(createA.headers.get('cache-control')).toBe('private, no-store');
+      expect(createA.headers.get('content-type')).toBe('application/json');
+      expect(createA.headers.get('x-content-type-options')).toBe('nosniff');
+      const summaryA1 = (await createA.json()) as Summary;
+      expect(summaryA1.version).toBe(1);
+      const createB = await postConfiguration(ownerToken, 'create-b', {});
+      expect(createB.status).toBe(201);
+      const summaryB1 = (await createB.json()) as Summary;
+      expect(summaryB1.id).not.toBe(summaryA1.id);
+
+      const list = await listConfigurations(freshOwnerToken);
+      expect(list.status).toBe(200);
+      const listed = (await list.json()) as { configurations: Summary[] };
+      expect(listed.configurations.map(configuration => configuration.id).sort()).toEqual(
+        [summaryA1.id, summaryB1.id].sort()
+      );
+      const reloadedA = await getConfiguration(freshOwnerToken, summaryA1.id);
+      await expect(reloadedA.json()).resolves.toEqual(summaryA1);
+      const reloadedB = await getConfiguration(freshOwnerToken, summaryB1.id);
+      await expect(reloadedB.json()).resolves.toEqual(summaryB1);
+      const initialRevisionA = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA1.currentRevisionId
+      );
+      expect(initialRevisionA.status).toBe(200);
+      expect(initialRevisionA.headers.get('cache-control')).toBe('private, no-store');
+      const initialRevisionABody = (await initialRevisionA.json()) as RevisionBody;
+      expect(initialRevisionABody).toMatchObject({
+        id: summaryA1.currentRevisionId,
+        configurationId: summaryA1.id,
+        version: 1,
+        prompt: FACTORY_STARTER_PROMPT,
+        skills: [],
+      });
+      const initialRevisionB = await getRevision(
+        freshOwnerToken,
+        summaryB1.id,
+        summaryB1.currentRevisionId
+      );
+      expect(((await initialRevisionB.json()) as RevisionBody).prompt).toBe(FACTORY_STARTER_PROMPT);
+
+      for (const denied of [
+        await getConfiguration(otherToken, summaryA1.id),
+        await getRevision(otherToken, summaryA1.id, summaryA1.currentRevisionId),
+        await getJournal(otherToken, summaryA1.id),
+        await patchConfiguration(otherToken, summaryA1.id, 'foreign-edit', {
+          expectedVersion: 1,
+          prompt: 'Intruder prompt',
+        }),
+      ]) {
+        expect(denied.status).toBe(404);
+        await expect(denied.json()).resolves.toEqual({ error: 'not_found' });
+      }
+
+      const editOne = await patchConfiguration(ownerToken, summaryA1.id, 'edit-1', {
+        expectedVersion: 1,
+        prompt: 'Updated orchestrator prompt',
+        skills: [
+          { name: 'beta-skill', text: 'Beta text' },
+          { name: 'alpha-skill', text: 'Alpha text' },
+        ],
+      });
+      expect(editOne.status).toBe(200);
+      const summaryA2 = (await editOne.json()) as Summary;
+      expect(summaryA2).toMatchObject({ id: summaryA1.id, version: 2 });
+      expect(summaryA2.currentRevisionId).not.toBe(summaryA1.currentRevisionId);
+
+      const editTwo = await patchConfiguration(ownerToken, summaryA1.id, 'edit-2', {
+        expectedVersion: 2,
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha updated' },
+          { name: 'gamma-skill', text: 'Gamma text' },
+        ],
+      });
+      expect(editTwo.status).toBe(200);
+      const summaryA3 = (await editTwo.json()) as Summary;
+      expect(summaryA3).toMatchObject({ id: summaryA1.id, version: 3 });
+
+      const latestRevisionA = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA3.currentRevisionId
+      );
+      await expect(latestRevisionA.json()).resolves.toMatchObject({
+        id: summaryA3.currentRevisionId,
+        version: 3,
+        prompt: 'Updated orchestrator prompt',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha updated' },
+          { name: 'gamma-skill', text: 'Gamma text' },
+        ],
+      });
+      const oldRevisionA = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA1.currentRevisionId
+      );
+      await expect(oldRevisionA.json()).resolves.toMatchObject({
+        id: summaryA1.currentRevisionId,
+        version: 1,
+        prompt: FACTORY_STARTER_PROMPT,
+        skills: [],
+      });
+      const middleRevisionA = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA2.currentRevisionId
+      );
+      await expect(middleRevisionA.json()).resolves.toMatchObject({
+        id: summaryA2.currentRevisionId,
+        version: 2,
+        prompt: 'Updated orchestrator prompt',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha text' },
+          { name: 'beta-skill', text: 'Beta text' },
+        ],
+      });
+      const unchangedB = await getConfiguration(freshOwnerToken, summaryB1.id);
+      await expect(unchangedB.json()).resolves.toEqual(summaryB1);
+
+      const duplicate = await patchConfiguration(ownerToken, summaryA1.id, 'duplicate-key', {
+        expectedVersion: 3,
+        skills: [
+          { name: 'duplicate', text: 'one' },
+          { name: 'duplicate', text: 'two' },
+        ],
+      });
+      expect(duplicate.status).toBe(400);
+      await expect(duplicate.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      const stale = await patchConfiguration(ownerToken, summaryA1.id, 'stale-key', {
+        expectedVersion: 2,
+        prompt: 'Stale prompt',
+      });
+      expect(stale.status).toBe(409);
+      await expect(stale.json()).resolves.toEqual({ error: 'stale_version' });
+
+      const conflict = await patchConfiguration(ownerToken, summaryA1.id, 'edit-2', {
+        expectedVersion: 2,
+        prompt: 'Changed retry payload',
+      });
+      expect(conflict.status).toBe(409);
+      await expect(conflict.json()).resolves.toEqual({ error: 'idempotency_conflict' });
+
+      const replay = await patchConfiguration(ownerToken, summaryA1.id, 'edit-2', {
+        expectedVersion: 2,
+        skills: [
+          { name: 'gamma-skill', text: 'Gamma text' },
+          { name: 'alpha-skill', text: 'Alpha updated' },
+        ],
+      });
+      expect(replay.status).toBe(200);
+      await expect(replay.json()).resolves.toEqual(summaryA3);
+
+      const failedUpload = await patchConfiguration(ownerToken, summaryA1.id, 'failed-upload', {
+        expectedVersion: 3,
+        prompt: 'Rejected upload prompt',
+        skills: [{ name: 'rejected-skill', text: 'rejected skill text' }],
+      });
+      expect(failedUpload.status).toBe(503);
+      await expect(failedUpload.json()).resolves.toEqual({ error: 'unavailable' });
+      const stillCurrent = await getConfiguration(freshOwnerToken, summaryA1.id);
+      await expect(stillCurrent.json()).resolves.toEqual(summaryA3);
+      const stillReadable = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA3.currentRevisionId
+      );
+      await expect(stillReadable.json()).resolves.toMatchObject({
+        prompt: 'Updated orchestrator prompt',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha updated' },
+          { name: 'gamma-skill', text: 'Gamma text' },
+        ],
+      });
+
+      const journalFirst = await getJournal(freshOwnerToken, summaryA1.id, '?limit=2');
+      expect(journalFirst.status).toBe(200);
+      const journalPageOne = (await journalFirst.json()) as JournalBody;
+      expect(journalPageOne.entries).toHaveLength(2);
+      expect(journalPageOne.nextCursor).toBe(journalPageOne.entries[1]?.id);
+      const journalSecond = await getJournal(
+        ownerToken,
+        summaryA1.id,
+        `?limit=2&cursor=${journalPageOne.nextCursor}`
+      );
+      const journalPageTwo = (await journalSecond.json()) as JournalBody;
+      expect(journalPageTwo.entries).toHaveLength(1);
+      expect(journalPageTwo.nextCursor).toBeNull();
+      const allJournal = await getJournal(ownerToken, summaryA1.id, '?limit=100');
+      const allJournalBody = (await allJournal.json()) as JournalBody;
+      expect(allJournalBody.entries).toHaveLength(3);
+      expect(allJournalBody.entries.map(entry => entry.version).sort()).toEqual([1, 2, 3]);
+      expect(
+        allJournalBody.entries.every(
+          entry =>
+            entry.configurationId === summaryA1.id &&
+            entry.actor.kind === 'user' &&
+            entry.actor.userId === owner.id
+        )
+      ).toBe(true);
+      const journalJson = JSON.stringify(allJournalBody);
+      expect(journalJson).not.toContain(FACTORY_STARTER_PROMPT);
+      expect(journalJson).not.toContain('Updated orchestrator prompt');
+      expect(journalJson).not.toContain('Alpha updated');
+
+      const journalB = await getJournal(ownerToken, summaryB1.id, '?limit=100');
+      const journalBBody = (await journalB.json()) as JournalBody;
+      const cursorB = journalBBody.entries[0]?.id ?? '';
+      const wrongCursor = await getJournal(ownerToken, summaryA1.id, `?cursor=${cursorB}`);
+      expect(wrongCursor.status).toBe(400);
+      await expect(wrongCursor.json()).resolves.toEqual({ error: 'invalid_cursor' });
+      const invalidLimit = await getJournal(ownerToken, summaryA1.id, '?limit=0');
+      expect(invalidLimit.status).toBe(400);
+      await expect(invalidLimit.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      await expect(profileSnapshot()).resolves.toEqual(profilesBefore);
+    } finally {
+      env.restore();
+    }
+  });
+
   it('applies the documented factory_app grants with least privilege', async () => {
     const docs = readFileSync(
       path.resolve(__dirname, '../../../../..', 'docs/factory-operations.md'),
@@ -1151,6 +1565,65 @@ describe('Factory storage with real PostgreSQL', () => {
           ['grant-owner']
         );
 
+        const configurationId = randomUUID();
+        const revisionId = randomUUID();
+        const promptContentId = randomUUID();
+        const skillContentId = randomUUID();
+        await client!.query(
+          'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+          [promptContentId, 'grant-owner', `content/${promptContentId}`]
+        );
+        await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
+          promptContentId,
+        ]);
+        await client!.query(
+          'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+          [skillContentId, 'grant-owner', `content/${skillContentId}`]
+        );
+        await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
+          skillContentId,
+        ]);
+        await client!.query('begin');
+        await client!.query(
+          `insert into factory.configurations (id, owner_id, version, current_revision_id)
+           values ($1, 'grant-owner', 1, $2)`,
+          [configurationId, revisionId]
+        );
+        await client!.query(
+          `insert into factory.configuration_revisions (id, configuration_id, version, prompt_content_id)
+           values ($1, $2, 1, $3)`,
+          [revisionId, configurationId, promptContentId]
+        );
+        await client!.query(
+          `insert into factory.configuration_revision_skills (revision_id, name, content_id)
+           values ($1, 'planning', $2)`,
+          [revisionId, skillContentId]
+        );
+        await client!.query(
+          `update factory.configurations
+           set version = 2, current_revision_id = $1, updated_at = now()
+           where id = $2`,
+          [revisionId, configurationId]
+        );
+        await client!.query('commit');
+        const configurations = await client!.query(
+          'select id, version, current_revision_id from factory.configurations where owner_id = $1',
+          ['grant-owner']
+        );
+        expect(configurations.rows).toEqual([
+          { id: configurationId, version: 2, current_revision_id: revisionId },
+        ]);
+        const revisions = await client!.query(
+          'select id, prompt_content_id from factory.configuration_revisions where configuration_id = $1',
+          [configurationId]
+        );
+        expect(revisions.rows).toEqual([{ id: revisionId, prompt_content_id: promptContentId }]);
+        const skills = await client!.query(
+          'select name, content_id from factory.configuration_revision_skills where revision_id = $1',
+          [revisionId]
+        );
+        expect(skills.rows).toEqual([{ name: 'planning', content_id: skillContentId }]);
+
         await expect(client!.query('select * from factory.access_grants')).rejects.toThrow(
           /permission denied/
         );
@@ -1191,6 +1664,30 @@ describe('Factory storage with real PostgreSQL', () => {
         );
         await expect(
           client!.query("update factory.instruction_versions set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.configurations set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.configurations')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            'update factory.configuration_revisions set prompt_content_id = $1 where id = $2',
+            [skillContentId, revisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.configuration_revisions')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            "update factory.configuration_revision_skills set name = 'changed' where revision_id = $1",
+            [revisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('delete from factory.configuration_revision_skills')
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query('select * from factory_migrations.__drizzle_migrations')

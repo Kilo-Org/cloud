@@ -34,7 +34,8 @@ import {
  * The OpenID Shared Signals Framework 1.0 push receiver (RFC 8935) for CAEP 1.0 and RISC 1.0
  * events. A trusted transmitter (`SSF_TRANSMITTERS`, src/ssf/config.ts) POSTs one signed SET per
  * request; an event that lowers trust or revokes/changes an account ends every browser and device
- * session of the UTS accounts that subject names, through the subject operations and the
+ * session, and an account-level compromise/disablement/purge/credential/identifier event revokes
+ * every credential of the UTS accounts that subject names, through the subject operations and the
  * revocation feed. The answer is `202` for a valid SET, acted on or not, and
  * `400 { err, description }` for an invalid one.
  */
@@ -56,6 +57,7 @@ const MAX_SET_BYTES = 64 * 1024;
  */
 const REFUSALS_PER_MINUTE = 30;
 const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
+const REVOKE_OPERATIONS = ['revoke'] as const;
 
 /** How a subject names its accounts: a provider subject, or a lower-case verified address. */
 export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string };
@@ -139,18 +141,23 @@ const PhoneNumberSubjectSchema = z.union([
 ]);
 const VerificationSchema = z.object({ state: z.string().max(1024).optional() });
 
-type Action = { kind: 'end_sessions' } | { kind: 'ignore'; why: string } | { kind: 'invalid' };
+type Action =
+  | { kind: 'revoke' }
+  | { kind: 'end_sessions' }
+  | { kind: 'ignore'; why: string }
+  | { kind: 'invalid' };
 
+const REVOKE: Action = { kind: 'revoke' };
 const END_SESSIONS: Action = { kind: 'end_sessions' };
 const INVALID: Action = { kind: 'invalid' };
 
 /**
- * What an event asks of UTS. CAEP `session-revoked`, changed or removed credentials, lowered
- * assurance level, non-compliant devices, `token-claims-change`, and RISC 1.0 `account-disabled`,
- * `account-purged`, `account-credential-change-required`, `sessions-revoked` (accept-only), and
- * `identifier-changed` (non-phone subjects) end the subject's sessions; a new credential, a raised
- * level, a compliant device, `phone_number` identifier changes, the stream verification event, and
- * any other event type are accepted and change nothing.
+ * What an event asks of UTS. CAEP `session-revoked`, lowered assurance level, non-compliant
+ * devices, `token-claims-change`, and RISC 1.0 `sessions-revoked` end the subject's sessions and
+ * device grants; account compromise, disablement, purge, required credential change, a changed or
+ * removed CAEP credential, and non-phone `identifier-changed` events revoke the subject's whole
+ * credential set. A new credential, a raised level, a compliant device, `phone_number` identifier
+ * changes, the stream verification event, and any other event type are accepted and change nothing.
  */
 function actionOf({ eventType, event, subId }: VerifiedSet): Action {
   switch (eventType) {
@@ -161,7 +168,7 @@ function actionOf({ eventType, event, subId }: VerifiedSet): Action {
       if (!parsed.success) return INVALID;
       return parsed.data.change_type === 'create'
         ? { kind: 'ignore', why: 'credential_created' }
-        : END_SESSIONS;
+        : REVOKE;
     }
     case CAEP_ASSURANCE_LEVEL_CHANGE: {
       const parsed = AssuranceLevelChangeSchema.safeParse(event);
@@ -182,6 +189,7 @@ function actionOf({ eventType, event, subId }: VerifiedSet): Action {
     case RISC_ACCOUNT_DISABLED:
     case RISC_ACCOUNT_PURGED:
     case RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED:
+      return RiscOptionalReasonSchema.safeParse(event).success ? REVOKE : INVALID;
     case RISC_SESSIONS_REVOKED:
       return RiscOptionalReasonSchema.safeParse(event).success ? END_SESSIONS : INVALID;
     case RISC_IDENTIFIER_CHANGED:
@@ -190,7 +198,7 @@ function actionOf({ eventType, event, subId }: VerifiedSet): Action {
       // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
       return PhoneNumberSubjectSchema.safeParse(subId).success
         ? { kind: 'ignore', why: 'unsupported_subject_format' }
-        : END_SESSIONS;
+        : REVOKE;
     case SSF_VERIFICATION:
       return VerificationSchema.safeParse(event).success
         ? { kind: 'ignore', why: 'verification' }
@@ -268,10 +276,11 @@ const BODY_PROBLEMS: Record<Exclude<MediaBodyRead['status'], 'ok'>, string> = {
   unreadable: 'the SET could not be read',
 };
 
-async function endSessions(
+async function applyEvent(
   set: VerifiedSet,
   transmitter: SsfTransmitter,
-  deps: SsfDeps
+  deps: SsfDeps,
+  operations: readonly OperationInput['operation'][]
 ): Promise<Response> {
   const subject = SubjectIdSchema.safeParse(set.subId);
   if (!subject.success) {
@@ -288,7 +297,7 @@ async function endSessions(
     const accounts = await store.accounts(transmitter, lookup);
     const inputs: OperationInput[] = [];
     for (const account of accounts) {
-      for (const operation of SESSION_OPERATIONS) {
+      for (const operation of operations) {
         inputs.push({
           environment: deps.environment,
           workload: SSF_SIGNAL.workload,
@@ -305,7 +314,7 @@ async function endSessions(
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({
-      outcome: 'sessions_ended',
+      outcome: operations === REVOKE_OPERATIONS ? 'subject_revoked' : 'sessions_ended',
       eventType: set.eventType,
       issuer: transmitter.issuer,
       accounts: accounts.length,
@@ -394,8 +403,10 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
     case 'ignore':
       log({ outcome: 'ignored', why: action.why, eventType: verified.set.eventType });
       return accepted();
+    case 'revoke':
+      return applyEvent(verified.set, transmitter, deps, REVOKE_OPERATIONS);
     case 'end_sessions':
-      return endSessions(verified.set, transmitter, deps);
+      return applyEvent(verified.set, transmitter, deps, SESSION_OPERATIONS);
   }
 }
 

@@ -226,11 +226,19 @@ describe('summarizeWorkspacePullRequest', () => {
     expect(summary?.review).toEqual({ decision: 'none', available: true, pending: false });
   });
 
+  it('treats an unrecognized stored review decision as unavailable', () => {
+    const summary = summarizeWorkspacePullRequest(row({ pr_review_decision: 'unexpected' }));
+
+    expect(summary?.review).toEqual({ decision: null, available: false, pending: false });
+    expect(summary?.partial).toBe(true);
+  });
+
   it('maps PR states and unknown states', () => {
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'draft' }))?.state).toBe('draft');
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'merged' }))?.state).toBe('merged');
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'closed' }))?.state).toBe('closed');
-    expect(summarizeWorkspacePullRequest(row({ pr_state: 'reopened' }))?.state).toBe('unknown');
+    expect(summarizeWorkspacePullRequest(row({ pr_state: 'reopened' }))?.state).toBe('closed');
+    expect(summarizeWorkspacePullRequest(row({ pr_state: null }))?.state).toBe('unknown');
   });
 
   it('normalizes production-shaped PostgreSQL timestamps', () => {

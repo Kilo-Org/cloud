@@ -557,23 +557,8 @@ export async function shareClaudeBillingConnection(
       if (!livePayer) {
         throw new ClaudeBillingShareError('source_unavailable');
       }
-      if (sourceOwner.kind === 'organization' && source.connection.created_by !== createdBy) {
-        // A grant that names both a person and an organization was written by the
-        // retired member scope and is not live, so it cannot authorize a share.
-        const [callerGrant] = await tx
-          .select({ id: claude_billing_connection_grants.id })
-          .from(claude_billing_connection_grants)
-          .where(
-            and(
-              eq(claude_billing_connection_grants.payer_connection_id, source.connection.id),
-              eq(claude_billing_connection_grants.kilo_user_id, createdBy),
-              liveClaudeBillingGrantWhere()
-            )
-          )
-          .limit(1);
-        if (!callerGrant) {
-          throw new ClaudeBillingShareError('source_forbidden');
-        }
+      if (source.connection.created_by !== createdBy) {
+        throw new ClaudeBillingShareError('source_forbidden');
       }
       await activateClaudeBillingGrant(
         sourceOwner,
@@ -974,7 +959,7 @@ export async function describeClaudeBillingSharing(
     link: ClaudeBillingShareableLink;
   }> = [];
   for (const { payer, scopes } of byPayer.values()) {
-    if (payer.created_by !== userId && !scopes.some(scope => scope.kind === 'personal')) {
+    if (payer.created_by !== userId) {
       continue;
     }
     scopes.sort((a, b) => compareScopes(a, b, targetOrganizationId, orgNames));

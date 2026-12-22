@@ -397,6 +397,7 @@ export {
   normalizeClassifierInput,
   redactProviderHints,
   detectRequiredInputModalities,
+  ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
@@ -418,3 +419,5 @@ export * from './benchmark-inference';
 export * from './benchmark-project';
 export * from './paid-benchmark-admin';
 export * from './alias-promotion';
+export * from './decision-timings';
+export * from './worker-origins';

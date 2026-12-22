@@ -37,6 +37,8 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // Dedicated HMAC secrets shared by Web (signer) and one Worker (verifier).
   'USER_DATA_EXPORT_DISPATCH_SECRET',
   'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  // The KWF o11y intake bearer token: o11y sends it, kwf-webhook /intake/o11y checks it.
+  'KWF_O11Y_INTAKE_TOKEN',
 ];
 
 export function policyFileNames(): string[] {

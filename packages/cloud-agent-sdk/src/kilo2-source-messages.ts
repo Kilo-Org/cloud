@@ -2,7 +2,11 @@ import type { Part, SessionSnapshot, TextPart } from './types';
 import { projectKilo2Notification } from './kilo2-notification';
 import {
   kilo2FileContentSchema,
+  kilo2PartFileId,
   kilo2PartId,
+  kilo2SummaryPartId,
+  NATIVE_PART_ID_POSITION_WIDTH,
+  NATIVE_PART_ID_SUFFIX_PATTERN,
   TOOL_DETAIL_MARKER_FIELD,
   type Kilo2Message,
   type Kilo2Session,
@@ -44,7 +48,7 @@ export function kilo2ToolFileId(
   contentIndex: number,
   fileIndex: number
 ): string {
-  return `${kilo2PartId(messageID, contentIndex)}_file_${fileIndex}`;
+  return kilo2PartFileId(messageID, contentIndex, fileIndex);
 }
 
 /**
@@ -55,9 +59,8 @@ export function kilo2PartPosition(messageId: string, partId: string): number | u
   const prefix = `${messageId}_`;
   if (!partId.startsWith(prefix)) return undefined;
   const suffix = partId.slice(prefix.length);
-  // Tool-result files are derivative attachments of a native content position.
-  if (!/^\d{6}(?:_file_\d+)?$/.test(suffix)) return undefined;
-  return Number(suffix.slice(0, 6));
+  if (!NATIVE_PART_ID_SUFFIX_PATTERN.test(suffix)) return undefined;
+  return Number(suffix.slice(0, NATIVE_PART_ID_POSITION_WIDTH));
 }
 
 /** Display id of the file attachment at `fileIndex` of a user/synthetic message. */
@@ -466,7 +469,7 @@ export function projectSingleKilo2Message(
     // Use the same completion signal as the transcript's completed state.
     if (info.time.completed !== undefined && !error && message.summary?.trim())
       parts.push({
-        id: `${kilo2PartId(message.id, 0)}_summary`,
+        id: kilo2SummaryPartId(message.id),
         messageID: message.id,
         sessionID: session.id,
         type: 'text',

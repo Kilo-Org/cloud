@@ -84,6 +84,7 @@ function claims(entry: (typeof CASES)[number], event = 'workflow_dispatch') {
     environment: entry.environment,
     sub: `${SUBJECT}:environment:${entry.environment}:ref:${MAIN}`,
     ref: MAIN,
+    ref_protected: 'true',
     event_name: event,
     workflow_ref: workflow(entry.caller),
     job_workflow_ref: workflow(entry.job),
@@ -118,6 +119,7 @@ describe.each(CASES)('$workload', entry => {
       expect(policy.dynamic).toEqual([]);
       expect(policy.environmentGrants).toEqual({});
       expect(identity.refs).toEqual([MAIN]);
+      expect(identity.requireRefProtected).toBe(true);
       expect(identity.events).toEqual(entry.events);
       expect(identity.jobWorkflowEvents).toBeUndefined();
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
@@ -212,6 +214,20 @@ describe.each(CASES)('$workload', entry => {
       });
     }
   );
+
+  it.each([
+    ['missing', undefined],
+    ['false', 'false'],
+    ['boolean true', true],
+    ['uppercase', 'TRUE'],
+  ] as const)('refuses a token with ref_protected %s', async (_label, ref_protected) => {
+    const token = await signToken(github, { ...claims(entry), ref_protected });
+    expect(await production.verify(token)).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+      subject: { actor: entry.workload },
+    });
+  });
 
   it.each([
     ['release finalizer', { job_workflow_ref: workflow('publish_release.yml') }],
@@ -329,5 +345,15 @@ describe('Desktop custom GitHub subjects', () => {
         },
       })
     ).toContain('identity.repoContextRef must pin the caller workflow to the only listed ref');
+  });
+
+  it.each(CASES.map(entry => entry.workload))('requires a protected ref on %s', workload => {
+    const { policy, identity } = desktopPolicy(workload);
+    expect(identity.requireRefProtected).toBe(true);
+    const unprotected = { ...identity };
+    delete unprotected.requireRefProtected;
+    expect(policyFileProblems({ ...policy, identity: unprotected })).toContain(
+      'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
 /**
@@ -97,7 +97,7 @@ export const profileAgentResponseSchema = z.object({
   id: z.uuid(),
   slug: z.string(),
   name: z.string(),
-  config: AgentConfigSchema,
+  config: StoredAgentConfigSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
 });

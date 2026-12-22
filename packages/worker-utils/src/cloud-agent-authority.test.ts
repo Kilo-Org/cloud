@@ -4,6 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
+import {
+  DIRECT_CLOUD_AGENT_MODES,
+  LEGACY_AGENT_MODE_ALIASES,
+  normalizeLegacyAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import { SignJWT } from 'jose';
 import type * as ZodModule from 'zod';
 
@@ -291,6 +296,34 @@ describe('Cloud Agent authority contract', () => {
     expect(
       validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
     ).toEqual(request);
+  });
+  it('accepts exactly the direct Cloud Agent modes and rejects custom and unknown slugs', () => {
+    expect(DIRECT_CLOUD_AGENT_MODES).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+    ]);
+    for (const mode of DIRECT_CLOUD_AGENT_MODES) {
+      const request = { ...launch, mode };
+      expect(
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
+      ).toEqual(request);
+    }
+    for (const mode of ['custom', 'unknown']) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', {
+          ...launch,
+          mode,
+        })
+      ).toThrow();
+    }
+    expect(LEGACY_AGENT_MODE_ALIASES).toEqual({ build: 'code', architect: 'plan' });
+    expect(normalizeLegacyAgentMode('build')).toBe('code');
+    expect(normalizeLegacyAgentMode('architect')).toBe('plan');
   });
   it('accepts only the workspace callback destinations without widening spawn authority', () => {
     for (const target of [

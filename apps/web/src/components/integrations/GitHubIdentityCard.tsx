@@ -28,8 +28,11 @@ const SIGNING_KEY_ERRORS: Record<string, string> = {
   not_connected: 'Connect your GitHub identity before adding a signing key.',
   reconnect_required: 'Reconnect GitHub to enable commit signing.',
   connection_conflict: 'Your GitHub connection changed. Reload its status and try again.',
+  generation_in_progress:
+    'A signing key change is already in progress. Wait a moment and try again.',
   key_service_unavailable:
     'The signing key service is unavailable. Your existing key is unchanged. Try again.',
+  rate_limited: 'Too many signing key changes. Wait and try again.',
   signing_key_unavailable:
     'The signing key service is unavailable. Your existing key is unchanged. Try again.',
 };

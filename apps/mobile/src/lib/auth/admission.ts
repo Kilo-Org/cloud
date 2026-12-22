@@ -3,6 +3,11 @@ import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from 'expo-c
 import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
 import * as z from 'zod';
+import {
+  AdmissionChallengeResponseSchema,
+  type AdmissionPayload,
+  DEV_SENTINEL_PAYLOAD,
+} from '@kilocode/app-shared/auth';
 
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import {
@@ -16,16 +21,8 @@ import {
   reportAppAttestFailure,
 } from '@/lib/telemetry/app-attest-events';
 
-/** Must match `DEV_SENTINEL_PAYLOAD` in the web admission module. */
-export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
-
-export type AdmissionPayload = {
-  platform: 'ios' | 'android';
-  kind: 'attestation' | 'assertion';
-  challenge: string;
-  payload: string;
-  keyId?: string;
-};
+export { AdmissionChallengeResponseSchema, DEV_SENTINEL_PAYLOAD };
+export type { AdmissionPayload };
 
 /**
  * Error thrown when the admission challenge could not be obtained: the
@@ -95,8 +92,6 @@ async function requestChallenge(): Promise<{ challenge: string }> {
     clearTimeout(deadline);
   }
 }
-
-export const AdmissionChallengeResponseSchema = z.object({ challenge: z.string().min(1) });
 
 const invalidKeyErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_KEY') });
 

@@ -244,9 +244,11 @@ async function projectBilling(
     billing?.meterInstanceId ?? null
   );
   return {
-    payer: billing?.payer ?? null,
-    actor: billing?.actor ?? null,
-    onBehalfOf: billing?.onBehalfOf ?? null,
+    payer: billing?.payer ? { type: billing.payer.type, id: billing.payer.id } : null,
+    actor: billing?.actor ? { type: billing.actor.type, id: billing.actor.id } : null,
+    onBehalfOf: billing?.onBehalfOf
+      ? { type: billing.onBehalfOf.type, id: billing.onBehalfOf.id }
+      : null,
     sku: resolved?.sku ?? null,
     blocked: billing?.blocked ?? null,
     enforcementRequested: billing?.enforcementRequested === true,

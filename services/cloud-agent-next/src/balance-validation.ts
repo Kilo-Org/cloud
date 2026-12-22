@@ -10,8 +10,10 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
-const MIN_BALANCE_DOLLARS = 1;
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  meetsCloudAgentMinimumBalance,
+} from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Result of balance validation - either success or failure with HTTP status.
@@ -127,8 +129,12 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Invalid balance response' };
   }
 
-  if (data.isDepleted || typeof data.balance !== 'number' || data.balance < MIN_BALANCE_DOLLARS) {
-    return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
+  if (
+    data.isDepleted ||
+    typeof data.balance !== 'number' ||
+    !meetsCloudAgentMinimumBalance(data.balance)
+  ) {
+    return { success: false, status: 402, message: CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE };
   }
 
   return { success: true };

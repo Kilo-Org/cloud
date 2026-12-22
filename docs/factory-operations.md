@@ -40,7 +40,9 @@ the existing historical `journal` and `instruction_versions` tables under table 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
 Owner-scoped content and journal reads need `SELECT`, while the runtime role must not update or
-delete audit rows, change idempotency hashes or delete idempotency records. Withdraw the previous
+delete audit rows, change idempotency hashes or delete idempotency records. Configuration
+revisions and their named skills are append-only: the runtime role may read and insert them and
+update only a configuration's version, current revision and `updated_at`. Withdraw the previous
 enrollment privileges on upgrades. Do not delete historical rows.
 
 ```sql
@@ -57,13 +59,19 @@ GRANT UPDATE (state) ON factory.content_versions TO factory_app;
 GRANT SELECT, INSERT ON factory.journal TO factory_app;
 GRANT SELECT, INSERT ON factory.idempotency_records TO factory_app;
 GRANT UPDATE (response) ON factory.idempotency_records TO factory_app;
+GRANT SELECT, INSERT ON factory.configurations TO factory_app;
+GRANT UPDATE (version, current_revision_id, updated_at) ON factory.configurations TO factory_app;
+GRANT SELECT, INSERT ON factory.configuration_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.configuration_revision_skills TO factory_app;
 REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 ```
 
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
-request hashes or delete idempotency records, including via inherited privileges. Never grant access
-to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
+request hashes or delete idempotency records, delete configurations, update or delete configuration
+revisions or skills, update configuration columns other than `version`, `current_revision_id` and
+`updated_at` (including `owner_id`), or change a configuration owner, including via inherited
+privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
 Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
 [Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
@@ -105,8 +113,10 @@ platform admin's current `can_access_factory` permission on the primary and the 
 Cross-owner, foreign or legacy unowned content returns 404 without revealing metadata. Personal
 bearer admission requires a verified active device session; unmarked legacy bearer tokens are
 rejected because organization KiloClaw provisioning and other workload issuers produce the same
-shape. Responses are private, no-store downloads; provider URLs, object keys, payloads, idempotency
-keys and credentials are never logged or returned.
+shape. Responses are private, no-store downloads or JSON; provider URLs, object keys, payloads,
+idempotency keys and credentials are never logged or returned. Configuration routes and payload
+limits for task and profile consumers are documented in
+[factory-configurations-api.md](factory-configurations-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
 placeholder and keep tokens out of prompts, logs, repository files and shell history):
@@ -147,10 +157,15 @@ rollback.
 - Cloud account deletion does not cascade into the isolated Factory database because there are no
   cross-database foreign keys or shared storage connections. For an account erasure request, an
   operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
-  unreferenced pending uploads, then owner-scoped content and instruction rows and their Blob
-  objects only after verifying they are unreferenced, and owner-scoped idempotency records. For
-  `content_versions`, this schema has no pin or reference table: verify all domain revision
-  references before deleting a ready content row or Blob object. For `instruction_versions`,
-  "not pinned" means no `attempt_instructions` row references the version. Preserve journal audit
-  rows (metadata only, no payload text or provider URLs) and pinned instruction history. Re-run
-  cleanup and verify remaining references. Never infer ownership for legacy rows.
+  unreferenced pending uploads, then in one transaction removes the owner's configuration rows in
+  dependency order—`configuration_revision_skills` first, then `configuration_revisions`, then
+  `configurations` so the deferred current-revision constraint is checked at commit—before deleting
+  owner-scoped content, instruction rows and their Blob objects only after verifying they are
+  unreferenced, and finally owner-scoped idempotency records. For `content_versions`, deleting an
+  owner's configuration revision/skill rows removes their FK references; also verify no retained
+  `configuration_revisions.prompt_content_id`, `configuration_revision_skills.content_id`, or
+  `attempt_instructions` row references the content or instruction version before deleting a ready
+  row or Blob object. For `instruction_versions`, "not pinned" means no `attempt_instructions` row
+  references the version. Preserve journal audit rows (metadata only, no payload text or provider
+  URLs) and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
+  ownership for legacy rows.

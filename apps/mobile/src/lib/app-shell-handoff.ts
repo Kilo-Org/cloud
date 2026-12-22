@@ -1,3 +1,4 @@
+import { appShellHandoffStartPath, type AppShellTarget } from '@kilocode/app-shared/auth';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -6,23 +7,6 @@ import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
-
-/**
- * The pages the app hands off to the web app shell. Each one either needs a
- * provider's OAuth browser round trip or edits data the app does not own, and
- * none of them may land the reviewer in the purchase surfaces of the full web
- * app, so they all open under `/app-shell`.
- */
-export type AppShellTarget =
-  | { page: 'github-app'; organizationId?: string }
-  | {
-      page: 'integration';
-      platform: 'github' | 'gitlab' | 'slack' | 'linear' | 'discord';
-      organizationId?: string;
-    }
-  | { page: 'connected-accounts' }
-  | { page: 'organization-sso'; organizationId: string }
-  | { page: 'organization-data-collection'; organizationId: string };
 
 function appShellBase(): string {
   return WEB_BASE_URL.endsWith('/') ? WEB_BASE_URL.slice(0, -1) : WEB_BASE_URL;
@@ -36,14 +20,7 @@ function appShellBase(): string {
  * spent hand-off.
  */
 export function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
-  const params = new URLSearchParams({ page: target.page });
-  if ('platform' in target) {
-    params.set('platform', target.platform);
-  }
-  if ('organizationId' in target && target.organizationId) {
-    params.set('organizationId', target.organizationId);
-  }
-  return Promise.resolve(`${appShellBase()}/app-shell/handoff/start?${params.toString()}`);
+  return Promise.resolve(`${appShellBase()}${appShellHandoffStartPath(target)}`);
 }
 
 /**

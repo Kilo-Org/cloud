@@ -1,5 +1,6 @@
 import { presenceContextForCliSession, presenceContextForPlatform } from '@kilocode/event-service';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   SESSION_READY_I18N_KEY,
   classifyCloudAgentSessionPush,
   cloudAgentSessionCategorySchema,
@@ -13,6 +14,7 @@ import {
   type SendSessionReadyNotificationParams,
   type SendSessionReadyNotificationResult,
 } from '@kilocode/notifications';
+import { pushFallbackCopy } from '@kilocode/notifications/i18n';
 
 type CloudAgentNotificationSession = {
   title: string | null;
@@ -73,12 +75,12 @@ export type UserNotificationPreferences = {
 
 /** Default-on value used when a preference read returns no row. */
 export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences = {
-  agentPushEnabled: true,
-  agentAttentionEnabled: true,
-  sessionStatusEnabled: true,
-  balanceAlertsEnabled: true,
-  spendAlertsEnabled: true,
-  securityFindingsEnabled: true,
+  agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
+  agentAttentionEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
+  sessionStatusEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
+  balanceAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
+  spendAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
+  securityFindingsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
 };
 
 const TITLE_MAX_LENGTH = 80;
@@ -289,13 +291,22 @@ export async function dispatchSessionReadyPush(
     session => {
       const title =
         sanitizeTitle(parsed.title ?? null) ?? sanitizeTitle(session.title) ?? 'Kilo session ready';
+      const i18nKey = SESSION_READY_I18N_KEY;
+      const i18nParams = { sessionTitle: title };
       return {
         presenceContext: presenceContextForPlatform('app'),
         idempotencyKey: `cloud-agent:${parsed.cliSessionId}:session-ready`,
-        title,
-        body: 'Your Kilo session is ready to control from your phone',
-        i18nKey: SESSION_READY_I18N_KEY,
-        i18nParams: { sessionTitle: title },
+        ...pushFallbackCopy({
+          data: {
+            type: 'cloud_agent_session',
+            cliSessionId: parsed.cliSessionId,
+            category: 'status',
+          },
+          i18nKey,
+          i18nParams,
+        }),
+        i18nKey,
+        i18nParams,
         category: 'status',
       };
     },

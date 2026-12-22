@@ -26,6 +26,7 @@ import {
   type LiveActivityFactory,
 } from 'expo-widgets';
 
+import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
 import { withGlanceableCopy } from './layout-copy';
@@ -634,11 +635,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
 /**
  * The Live Activity's registered name: the native activity type, the key the
- * layout is stored under, and the name a widget-style press would report as its
- * source. Exported because the app's interaction listener has to recognise a
- * press from this surface without repeating the literal.
+ * layout is stored under, and the name a widget-style press reports as its
+ * source. Exported so the interaction listener recognises this surface.
  */
-export const LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
+export const LIVE_ACTIVITY_NAME = ACTIVE_AGENTS_LIVE_ACTIVITY_NAME;
 
 /**
  * The whole surface deep-links here, and registration persists it. A

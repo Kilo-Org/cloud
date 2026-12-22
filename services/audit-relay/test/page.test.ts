@@ -53,6 +53,33 @@ it.each([
   expect(http.requests).toHaveLength(1);
 });
 
+it('resolves an unrecognized environment to the production paging key', async () => {
+  const name = 'O11Y_SLACK_WEBHOOK_PAGE';
+  const STS: BundleBinding = {
+    async getBundle() {
+      return {
+        status: 'ok',
+        workload: 'audit-relay',
+        environment: 'production',
+        stale: false,
+        secrets: { [name]: { value: SLACK_WEBHOOK, version: 1 } },
+        missing: [],
+        etag: `"${'a'.repeat(20)}"`,
+        fetchedAt: new Date().toISOString(),
+      };
+    },
+  };
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const bindings = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS,
+    AUDIT_ENVIRONMENT: 'staging',
+  };
+  expect(await pageArchiveHole(bindings, 'sts:tokens', hole)).toBe(true);
+  expect(http.requests).toHaveLength(1);
+});
+
 it('does not post when the secret becomes available after the deadline', async () => {
   vi.useFakeTimers();
   const reached = Promise.withResolvers<void>();

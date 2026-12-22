@@ -1,10 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig, type Unstable_Config as Effective } from 'wrangler';
+import { DURABLE_OBJECT_BINDINGS, DURABLE_OBJECT_MIGRATIONS } from './wrangler-topology';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather
 // than the raw file, so a key the environment silently inherits is caught too.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
+const testConfig = fileURLToPath(new URL('../wrangler.test.jsonc', import.meta.url).href);
 
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const PRODUCTION_USER_EXISTS_CACHE = 'ab836697b6034a95beb92aceea474b10';
@@ -13,21 +15,6 @@ const VARS = {
   DIRECT_INGEST_MAX_BYTES: '4194304',
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
-const DURABLE_OBJECTS = {
-  bindings: [
-    { name: 'SESSION_INGEST_DO', class_name: 'SessionIngestDO' },
-    { name: 'SESSION_ACCESS_CACHE_DO', class_name: 'SessionAccessCacheDO' },
-    { name: 'USER_CONNECTION_DO', class_name: 'UserConnectionDO' },
-    { name: 'CONNECTION_TICKET_DO', class_name: 'ConnectionTicketDO' },
-    { name: 'TENANT_CONNECTION_DO', class_name: 'TenantConnectionDO' },
-  ],
-};
-const MIGRATIONS = [
-  { tag: 'v1', new_sqlite_classes: ['SessionIngestDO', 'SessionAccessCacheDO'] },
-  { tag: 'v2', new_sqlite_classes: ['UserConnectionDO'] },
-  { tag: 'v3', new_sqlite_classes: ['ConnectionTicketDO'] },
-  { tag: 'v4', new_sqlite_classes: ['TenantConnectionDO'] },
-];
 
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
 const BINDING_KINDS = [
@@ -121,8 +108,8 @@ describe('session-ingest wrangler.jsonc', () => {
         localConnectionString: 'postgres://postgres:postgres@localhost:5432/postgres',
       },
     ]);
-    expect(production.durable_objects).toEqual(DURABLE_OBJECTS);
-    expect(production.migrations).toEqual(MIGRATIONS);
+    expect(production.durable_objects).toEqual({ bindings: DURABLE_OBJECT_BINDINGS });
+    expect(production.migrations).toEqual(DURABLE_OBJECT_MIGRATIONS);
     // The production bucket's name is `session-ingest-staging`; it is not a staging resource.
     expect(production.r2_buckets).toEqual([
       { binding: 'SESSION_INGEST_R2', bucket_name: 'session-ingest-staging' },
@@ -155,6 +142,31 @@ describe('session-ingest wrangler.jsonc', () => {
       { binding: 'SESSION_SYNC', service: 'session-sync' },
     ]);
     expect(production.secrets_store_secrets).toEqual([]);
+  });
+
+  it('keeps the integration test config aligned with production topology', () => {
+    const production = unstable_readConfig({ config });
+    const test = unstable_readConfig({ config: testConfig });
+
+    // Test-only identity and resources stay separate from production.
+    expect(test.name).toBe('session-ingest-test');
+    expect(test.main).toBe(fileURLToPath(new URL('../test/test-worker.ts', import.meta.url).href));
+    expect(test.r2_buckets).toEqual([
+      { binding: 'SESSION_INGEST_R2', bucket_name: 'session-ingest-test' },
+    ]);
+    expect(test.queues.producers).toEqual([
+      { binding: 'INGEST_QUEUE', queue: 'session-ingest-processing-test' },
+    ]);
+
+    // Production topology must not drift from the integration test config.
+    expect(test.durable_objects).toEqual(production.durable_objects);
+    expect(test.migrations).toEqual(production.migrations);
+    expect(test.rules).toEqual(production.rules);
+    expect(test.hyperdrive).toEqual(production.hyperdrive);
+    expect(test.compatibility_date).toBe(production.compatibility_date);
+    for (const flag of production.compatibility_flags) {
+      expect(test.compatibility_flags).toContain(flag);
+    }
   });
 
   it('refuses an undeclared environment instead of rendering production', () => {

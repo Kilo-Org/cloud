@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
 import { expect, it, vi } from 'vitest';
+import { taxonomyRouteKey } from '@kilocode/auto-routing-contracts';
 import { DECIDER_CASES } from '../datasets/decider-cases';
 import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
-import { selectSweepCases, summarizeSweep } from './sweep';
+import { caseSplitForId, selectSweepCases, summarizeSweep } from './sweep';
 
 it('requires a control token before starting agentic container cases', async () => {
   const env: NodeJS.ProcessEnv = {
@@ -42,6 +44,137 @@ it('requires a control token before starting agentic container cases', async () 
   }
 });
 
+it('persists the taxonomy route key for each swept result', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sweep-route-keys-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    const body = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'x' } }] })}`,
+      '',
+      `data: ${JSON.stringify({ usage: { cost: 1 } })}`,
+      '',
+      'data: [DONE]',
+      '',
+      '',
+    ].join('\n');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(body));
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--skip-agentic',
+          '--concurrency',
+          '1',
+          '--reps',
+          '1',
+          '--max-usd',
+          '10',
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const saved = OfflineSweepSchema.parse(
+      JSON.parse(await readFile(join(directory, 'out.json'), 'utf8'))
+    );
+    const results = saved.pairs[0].results;
+    expect(results.length).toBeGreaterThan(0);
+    for (const savedResult of results) {
+      const benchCase = DECIDER_CASES.find(item => item.id === savedResult.caseId);
+      if (!benchCase) throw new Error(`Unexpected case id: ${savedResult.caseId}`);
+      expect(savedResult.routeKey).toBe(`${benchCase.taskType}/${benchCase.subtaskType}`);
+    }
+    expect(results.map(item => item.routeKey)).toContain('implementation/code_generation');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('rejects resuming a sweep whose result route key does not match the taxonomy', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sweep-route-key-mismatch-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const benchCase = selectSweepCases()[0];
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: [
+            {
+              caseId: benchCase.id,
+              rep: 0,
+              routeKey: 'debugging/bug_fixing',
+              split: caseSplitForId(benchCase.id),
+              score: 1,
+              costUsd: 0,
+              graderCostUsd: 0,
+              latencyMs: 1,
+              ttftMs: null,
+              error: null,
+            },
+          ],
+        },
+      ],
+      summaries: [],
+    };
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    await expect(
+      runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--skip-agentic',
+          '--reps',
+          '1',
+          '--max-usd',
+          '10',
+          '--resume',
+          join(directory, 'resume.json'),
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+      )
+    ).rejects.toThrow('Resume sweep has incompatible or duplicate case results');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('builds persisted route keys only through the shared taxonomy helper', async () => {
+  const source = await readFile(
+    fileURLToPath(new URL('./offline-sweep.ts', import.meta.url)),
+    'utf8'
+  );
+  expect(source).not.toMatch(/\$\{[^}]*taskType[^}]*\}\/\$\{[^}]*subtaskType[^}]*\}/);
+  expect(source).toContain('taxonomyRouteKey(');
+});
+
 it('sends the configured control token on agentic container runs', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sweep-container-token-'));
   try {
@@ -60,7 +193,7 @@ it('sends the configured control token on agentic container runs', async () => {
           results: completed.map(row => ({
             caseId: row.id,
             rep: 0,
-            routeKey: `${row.taskType}/${row.subtaskType}`,
+            routeKey: taxonomyRouteKey(row),
             split:
               createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
                 ? 'train'
@@ -147,7 +280,7 @@ it.each([1, 2])(
             results: cases.map((row, index) => ({
               caseId: row.id,
               rep: 0,
-              routeKey: `${row.taskType}/${row.subtaskType}`,
+              routeKey: taxonomyRouteKey(row),
               split:
                 createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
                   ? 'train'
@@ -225,7 +358,7 @@ it('persists refreshed summaries in an atomically formatted checkpoint', async (
           results: cases.map(row => ({
             caseId: row.id,
             rep: 0,
-            routeKey: `${row.taskType}/${row.subtaskType}`,
+            routeKey: taxonomyRouteKey(row),
             split:
               createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
                 ? 'train'
@@ -314,7 +447,7 @@ it('preserves distinct variants from a pairs file and resumes their results inde
     const result = {
       caseId: benchCase.id,
       rep: 0,
-      routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
+      routeKey: taxonomyRouteKey(benchCase),
       split:
         createHash('sha256').update(benchCase.id).digest().readUInt8(0) % 2 === 0
           ? ('train' as const)

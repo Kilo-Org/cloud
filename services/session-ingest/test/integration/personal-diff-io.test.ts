@@ -17,15 +17,23 @@ vi.mock('@kilocode/db/client', () => {
       from: () => chain,
       leftJoin: () => chain,
       where: () => chain,
-      limit: async () => [{ sessionId: sessionId('fixture') }],
-      for: async () => [
-        {
-          revision: policy.revision,
-          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
-          cloudAgentSessionScopeId: null,
-          cloudAgentWorktreeId: null,
-        },
-      ],
+      // Awaited directly this is the registration lookup; the scoped ingest
+      // retirement read continues the same chain with `.for('key share')`.
+      limit: () =>
+        Object.assign(Promise.resolve([{ sessionId: sessionId('fixture') }]), {
+          for: chain.for,
+        }),
+      for: async (mode?: string) =>
+        mode === 'key share'
+          ? []
+          : [
+              {
+                revision: policy.revision,
+                cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+                cloudAgentSessionScopeId: null,
+                cloudAgentWorktreeId: null,
+              },
+            ],
     };
     return chain;
   };

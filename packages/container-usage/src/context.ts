@@ -1,10 +1,17 @@
 import { z } from 'zod';
+import { billingActorSchema, billingSubjectSchema, stopDetailsSchema } from './contracts';
 import { usageContextFingerprint, usageContextSchema, type UsageContext } from './contracts';
 
 const BILLING_CONTEXT_STORAGE_KEY = 'container-usage:billing-context:v1';
 
+const persistedBillingSubjectSchema = billingSubjectSchema.loose();
+const persistedBillingActorSchema = billingActorSchema.loose();
+
 export const billingContextSchema = usageContextSchema
-  .extend({
+  .safeExtend({
+    subject: persistedBillingSubjectSchema,
+    actor: persistedBillingActorSchema,
+    onBehalfOf: persistedBillingSubjectSchema.optional(),
     startEpochMs: z.number().int().nonnegative().finite(),
     generation: z.uuid(),
     measurementStarted: z.boolean(),
@@ -17,20 +24,18 @@ export const billingContextSchema = usageContextSchema
         usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
         measuredAtMs: z.number().int().nonnegative().finite(),
       })
-      .strict()
+      .loose()
       .optional(),
-    pendingStop: z
-      .object({
+    pendingStop: stopDetailsSchema
+      .extend({
         seq: z.number().int().positive().max(2_147_483_647),
         usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
         measuredAtMs: z.number().int().nonnegative().finite(),
-        reason: z.enum(['exit', 'runtime_signal', 'activity_expired']),
-        exitCode: z.number().int().min(-256).max(255).optional(),
       })
-      .strict()
+      .loose()
       .optional(),
   })
-  .strict();
+  .loose();
 export type BillingContext = z.infer<typeof billingContextSchema>;
 export type SetBillingContextInput = UsageContext & { startEpochMs: number };
 
@@ -86,11 +91,33 @@ export async function getBillingContext(
   return billingContextSchema.parse(stored);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function additiveTopLevelFields(record: unknown): Record<string, unknown> {
+  if (!isRecord(record)) return {};
+  const knownKeys = billingContextSchema.shape;
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !(key in knownKeys)));
+}
+
 export async function updateBillingContext(
   storage: BillingContextStorage,
   context: BillingContext
 ): Promise<void> {
-  await storage.put(BILLING_CONTEXT_STORAGE_KEY, billingContextSchema.parse(context));
+  const parsed = billingContextSchema.parse(context);
+  const stored = await storage.get(BILLING_CONTEXT_STORAGE_KEY);
+  let next: BillingContext = parsed;
+  if (stored !== undefined) {
+    const existing = billingContextSchema.safeParse(stored);
+    if (existing.success && existing.data.generation === parsed.generation) {
+      next = {
+        ...additiveTopLevelFields(stored),
+        ...parsed,
+      };
+    }
+  }
+  await storage.put(BILLING_CONTEXT_STORAGE_KEY, next);
 }
 
 export async function clearBillingContext(storage: BillingContextStorage): Promise<void> {
@@ -106,9 +133,11 @@ export function usageContextFromBillingContext(context: BillingContext): UsageCo
     service: context.service,
     instanceId: context.instanceId,
     sku: context.sku,
-    subject: context.subject,
-    actor: context.actor,
-    onBehalfOf: context.onBehalfOf,
+    subject: { type: context.subject.type, id: context.subject.id },
+    actor: { type: context.actor.type, id: context.actor.id },
+    onBehalfOf: context.onBehalfOf
+      ? { type: context.onBehalfOf.type, id: context.onBehalfOf.id }
+      : undefined,
     sessionId: context.sessionId,
     workspaceId: context.workspaceId,
     metadata: context.metadata,

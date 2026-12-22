@@ -48,35 +48,50 @@ export function customerEmailFromPylonIssue(
   requesterEmail: string | null,
   messages: PylonMessageForPreflight[]
 ): TicketEmailResolution {
-  const appRelay = firstMessageAppRelayReplyToEmail(messages);
-  if (appRelay.kind !== 'absent') return appRelay;
-
-  const requester = requesterEmail ? normalizeDeletionEmail(requesterEmail) : '';
-  const email =
-    requester && !isInternalOrRelayEmail(requester)
-      ? requester
-      : requesterEmailFromMessages(messages);
-  if (!email) {
+  if (requesterEmail && !isBareEmailAddress(requesterEmail)) {
     return { kind: 'attention', code: 'ticket_unresolved' };
   }
-  return { kind: 'resolved', email: normalizeDeletionEmail(email) };
+  const requester = requesterEmail ? normalizeDeletionEmail(requesterEmail) : '';
+
+  const appRelay = firstMessageAppRelayReplyToEmail(requester, messages);
+  if (appRelay.kind !== 'absent') return appRelay;
+
+  const messageEmail: ExternalEmailResult =
+    requester && !isInternalOrRelayEmail(requester)
+      ? { kind: 'resolved', email: requester }
+      : requesterEmailFromMessages(messages);
+  if (messageEmail.kind !== 'resolved') {
+    return { kind: 'attention', code: 'ticket_unresolved' };
+  }
+  return { kind: 'resolved', email: normalizeDeletionEmail(messageEmail.email) };
 }
 
 function firstMessageAppRelayReplyToEmail(
+  requester: string,
   messages: PylonMessageForPreflight[]
 ): TicketEmailResolution | { kind: 'absent' } {
+  if (requester !== USER_DELETION_KILOCODE_APP_EMAIL) return { kind: 'absent' };
+
   const firstMessage = messages[0];
   const emailInfo = firstMessage?.emailInfo;
   if (!emailInfo) return { kind: 'absent' };
 
-  const fromEmail = emailCandidates(emailInfo.from_email)[0];
-  const toEmails = [...new Set(emailCandidates(emailInfo.to_emails))];
-  if (
-    fromEmail !== USER_DELETION_KILOCODE_APP_EMAIL ||
-    toEmails.length !== 1 ||
-    toEmails[0] !== USER_DELETION_KILOCODE_APP_EMAIL
-  ) {
+  const fromEmail = bareEmailValue(emailInfo.from_email);
+  if (fromEmail !== USER_DELETION_KILOCODE_APP_EMAIL) {
     return { kind: 'absent' };
+  }
+
+  const rawToEmails = emailInfo.to_emails;
+  const toEntries = Array.isArray(rawToEmails)
+    ? rawToEmails
+    : typeof rawToEmails === 'string'
+      ? [rawToEmails]
+      : [];
+  if (toEntries.length === 0) return { kind: 'absent' };
+  for (const entry of toEntries) {
+    if (bareEmailValue(entry) !== USER_DELETION_KILOCODE_APP_EMAIL) {
+      return { kind: 'absent' };
+    }
   }
 
   const replyToEmails = replyToEmailsFromMessage(firstMessage);
@@ -104,19 +119,37 @@ function replyToEmailsFromMessage(message: PylonMessageForPreflight): string[] {
   ];
 }
 
-function requesterEmailFromMessages(messages: PylonMessageForPreflight[]): string | undefined {
+type ExternalEmailResult =
+  | { kind: 'resolved'; email: string }
+  | { kind: 'absent' }
+  | { kind: 'unresolved' };
+
+function requesterEmailFromMessages(messages: PylonMessageForPreflight[]): ExternalEmailResult {
   for (const message of messages) {
-    const email = externalEmailFromMessage(message);
-    if (email) return email;
+    const result = externalEmailFromMessage(message);
+    if (result.kind === 'resolved') return result;
+    if (result.kind === 'unresolved') return result;
   }
-  return undefined;
+  return { kind: 'absent' };
 }
 
-function externalEmailFromMessage(message: PylonMessageForPreflight): string | undefined {
-  const fromEmail = stringValue(message.emailInfo?.from_email)?.toLowerCase();
+function externalEmailFromMessage(message: PylonMessageForPreflight): ExternalEmailResult {
+  const fromEmail = bareEmailValue(message.emailInfo?.from_email);
   if (fromEmail && isInternalOrRelayEmail(fromEmail)) {
-    for (const value of emailList(message.emailInfo?.to_emails)) {
-      if (!isInternalOrRelayEmail(value)) return value;
+    const rawToEmails = message.emailInfo?.to_emails;
+    if (Array.isArray(rawToEmails)) {
+      const externalEmails = new Set<string>();
+      for (const entry of rawToEmails) {
+        const email = bareEmailValue(entry);
+        if (!email) return { kind: 'unresolved' };
+        if (!isInternalOrRelayEmail(email)) externalEmails.add(email);
+      }
+      if (externalEmails.size > 1) return { kind: 'unresolved' };
+      if (externalEmails.size === 1) {
+        return { kind: 'resolved', email: [...externalEmails][0] };
+      }
+    } else if (rawToEmails !== undefined && rawToEmails !== null) {
+      return { kind: 'unresolved' };
     }
   }
 
@@ -125,18 +158,15 @@ function externalEmailFromMessage(message: PylonMessageForPreflight): string | u
     message.emailInfo?.from_email,
     message.authorUserEmail,
   ]) {
-    const email = stringValue(value)?.toLowerCase();
-    if (email && !isInternalOrRelayEmail(email)) return email;
+    const email = bareEmailValue(value);
+    if (email && !isInternalOrRelayEmail(email)) return { kind: 'resolved', email };
   }
-  return undefined;
+  return { kind: 'absent' };
 }
 
-function emailList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(entry => {
-    const email = stringValue(entry)?.toLowerCase();
-    return email ? [email] : [];
-  });
+function bareEmailValue(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !isBareEmailAddress(value)) return undefined;
+  return value.toLowerCase();
 }
 
 function emailCandidates(value: unknown): string[] {
@@ -152,13 +182,14 @@ function emailCandidates(value: unknown): string[] {
     .filter(isEmailInput);
 }
 
-function stringValue(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
 function isEmailInput(input: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.trim().toLowerCase());
+}
+
+function isBareEmailAddress(input: string): boolean {
+  return (
+    input.length > 0 &&
+    !/\s/.test(input) &&
+    /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/.test(input)
+  );
 }

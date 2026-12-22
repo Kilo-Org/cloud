@@ -18,12 +18,11 @@ import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  sameTicket,
   send,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
+import { sameTicket, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
   isBoundedJson,
   sessionIDSchema,

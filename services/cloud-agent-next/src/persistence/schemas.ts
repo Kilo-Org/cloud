@@ -5,6 +5,8 @@ export {
   CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { environmentSetupCommandCountSchema } from '../shared/setup-script.js';
+import { branchNameSchema } from '../shared/git-branch.js';
+export { branchNameSchema };
 import {
   PersistedRuntimeSkillsSchema,
   PersistedRuntimeAgentsSchema,
@@ -24,6 +26,7 @@ import { isValidSandboxId } from '../sandbox-id.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
+  MAX_MCP_TIMEOUT_MS,
   mcpCommandSchema,
   mcpEnvOrHeadersRecordSchema,
   mcpRemoteUrlSchema,
@@ -137,39 +140,6 @@ export const StoredEncryptedSecretsSchema = z
 
 export type EncryptedSecrets = z.infer<typeof StoredEncryptedSecretsSchema>;
 
-const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
-
-function containsForbiddenGitBranchCharacter(value: string): boolean {
-  for (const character of value) {
-    const charCode = character.charCodeAt(0);
-    if (charCode <= 32 || charCode === 127 || forbiddenGitBranchCharacters.has(character)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-function isShellSafeGitBranchName(value: string): boolean {
-  if (value === '@') return false;
-  if (value.startsWith('-') || value.startsWith('/') || value.endsWith('/')) return false;
-  if (value.endsWith('.') || value.includes('..') || value.includes('//')) return false;
-  if (value.includes('@{') || containsForbiddenGitBranchCharacter(value)) return false;
-
-  return value
-    .split('/')
-    .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
-}
-
-export const branchNameSchema = z
-  .string()
-  .min(1, 'Branch name cannot be empty')
-  .max(255, 'Branch name too long')
-  .refine(
-    isShellSafeGitBranchName,
-    'Branch name must be a valid shell-safe Git branch or review ref'
-  );
-
 export const modelIdSchema = z
   .string()
   .min(1, 'Model ID cannot be empty')
@@ -190,7 +160,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         command: mcpCommandSchema,
         environment: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(3_600_000).optional(),
+        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
     z
@@ -199,7 +169,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         url: mcpRemoteUrlSchema,
         headers: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(3_600_000).optional(),
+        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
   ]);

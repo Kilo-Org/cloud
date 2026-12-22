@@ -7,6 +7,10 @@ import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/or
 import { z } from 'zod';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 export function useOrganizationWithMembers(id: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
@@ -666,7 +670,16 @@ export function useOrganizationAvailableModels(
 
 export function useOrganizationModes(organizationId: string) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.modes.list.queryOptions({ organizationId }));
+  return useQuery(
+    trpc.organizations.modes.list.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
+  );
 }
 
 export function useOrganizationModeById(organizationId: string, modeId: string) {

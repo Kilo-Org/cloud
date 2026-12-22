@@ -7,6 +7,7 @@ import {
   CATALOG_PAIR_UNAVAILABLE_REASON,
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogCandidatePrices,
+  catalogModelVariants,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
   invalidateBenchmarkModelCatalogCache,
@@ -206,6 +207,37 @@ describe('platform catalog expansion', () => {
       );
     expect(entriesForTarget('vendor/old')).toEqual([{ model: 'vendor/old', variant: null }]);
     expect(entriesForTarget('vendor/new')).toEqual([{ model: 'vendor/new', variant: null }]);
+  });
+
+  it('drops malformed alias targets without rejecting or resolving the alias to them', () => {
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/object', alias_target: { name: 'Current', slug: 'vendor/current' } },
+        { id: '~vendor/null', alias_target: null },
+        { id: '~vendor/number', alias_target: 42 },
+        { id: '~vendor/blank', alias_target: '   ' },
+        { id: '~vendor/valid', alias_target: 'vendor/current' },
+        { id: 'vendor/current' },
+      ],
+    });
+    expect(parsed.data.map(model => model.alias_target)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'vendor/current',
+      undefined,
+    ]);
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/object' }] }, parsed)).toEqual(
+      []
+    );
+    expect(platformRegistryEntries({ deciderModels: [{ id: '~vendor/valid' }] }, parsed)).toEqual([
+      { model: 'vendor/current', variant: null },
+    ]);
+    expect(catalogModelVariants(parsed, '~vendor/valid')).toEqual({
+      model: 'vendor/current',
+      variants: [null],
+    });
   });
 
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {

@@ -22,6 +22,8 @@ export type ExportRecord = {
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
+ * no organization column.
  *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
@@ -34,6 +36,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'user_auth_provider',
   'orb_customer',
   'impact_advocate_participants',
+  'user_feedback',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -224,10 +227,10 @@ LIMIT 1`;
  * scopes still read it, and the column the scope does not pin becomes a cursor column and
  * an exported field.
  *
- * `enrichment_data`, `audiences`, `orb_customer` and `impact_advocate_participants` are
- * absent from that table because they have neither reading: none carries an organization
- * column, so all are user-only and an organization export never asks for them. See
- * `USER_ONLY_SOURCES`.
+ * `enrichment_data`, `audiences`, `orb_customer`, `impact_advocate_participants` and
+ * `user_feedback` are absent from that table because they have neither reading: none
+ * carries an organization column, so all are user-only and an organization export never
+ * asks for them. See `USER_ONLY_SOURCES`.
  *
  * `code_indexing_search` and `source_embeddings` are the entries whose 0 is a schema
  * guarantee rather than a count: both owner columns are `notNull()` on each table, so no
@@ -422,6 +425,27 @@ const CLOUD_AGENT_FEEDBACK_COLUMNS = ['id', ...Object.keys(CLOUD_AGENT_FEEDBACK_
 const cloudAgentFeedbackQueries = subjectPageQueries({
   table: 'cloud_agent_feedback',
   columns: CLOUD_AGENT_FEEDBACK_COLUMNS.join(', '),
+});
+
+/**
+ * Free-form feedback submitted directly by a person, including its arbitrary
+ * context JSON. User-only: the table has no organization column. See
+ * `USER_ONLY_SOURCES`.
+ */
+const USER_FEEDBACK_FIELDS: Record<string, (value: unknown) => string | number | boolean | null> = {
+  feedback_text: warehouseText,
+  feedback_for: warehouseText,
+  feedback_batch: warehouseText,
+  source: warehouseText,
+  context_json: jsonValue,
+};
+
+const USER_FEEDBACK_COLUMNS = ['id', ...Object.keys(USER_FEEDBACK_FIELDS)];
+
+const userFeedbackQuery = singleKeyPageQuery({
+  table: 'user_feedback',
+  columns: USER_FEEDBACK_COLUMNS.join(', '),
+  scope: 'user',
 });
 
 /**
@@ -1246,6 +1270,13 @@ const DEPLOYMENT_EVENT_PAGE_SIZE = 2_000;
 const SECURITY_FINDING_PAGE_SIZE = 250;
 
 /**
+ * `feedback_text` and `context_json` come from authenticated submissions with no maximum
+ * length, so a single row can carry an arbitrary amount of data. Sized conservatively
+ * rather than measured: the worst row is unbounded, not merely wide.
+ */
+const USER_FEEDBACK_PAGE_SIZE = 250;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -1723,6 +1754,43 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           records: rows.flatMap(row =>
             row.fields.map(({ field, value }) => ({
               source: 'cloud_agent_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      name: 'user_feedback',
+      warehouseTable: 'user_feedback',
+      pageSize: USER_FEEDBACK_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. user_feedback has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('user_feedback has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(userFeedbackQuery, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(USER_FEEDBACK_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'user_feedback',
               id: row.id,
               field,
               value,
@@ -2502,6 +2570,8 @@ const warehouseSourceDefinitions = {
     query: cloudAgentFeedbackQueries.user,
     scope: 'kilo_user_id = $1',
   },
+  // No org counterpart, deliberately. See `USER_ONLY_SOURCES`.
+  userFeedbackUserQuery: { query: userFeedbackQuery, scope: 'kilo_user_id = $1' },
   cloudAgentFeedbackOrgQuery: {
     query: cloudAgentFeedbackQueries.organization,
     scope: 'organization_id = $1',
@@ -2700,6 +2770,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'least_significant_position',
   ],
   cloud_agent_feedback: CLOUD_AGENT_FEEDBACK_COLUMNS,
+  user_feedback: USER_FEEDBACK_COLUMNS,
   system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
   microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
   // Every column the query reads, and only those. The two owner columns are covered by

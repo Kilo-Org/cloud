@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
@@ -30,7 +31,10 @@ import { PAT_PREFIX } from '@kilocode/verify';
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
-import { readKiloUserPepper } from '../services/kilo-user-pepper';
+import {
+  readKiloUserAuthWithDeviceSession,
+  readKiloUserPepper,
+} from '../services/kilo-user-pepper';
 import { admitVerifiedUtsUser } from '../services/uts-user-admission';
 import { isDbFailureReported } from '../util/db-failure';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
@@ -38,7 +42,6 @@ import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
   developmentUserGate,
-  SESSION_INGEST_DIFF_SCOPE,
   userBearerEnv,
   userGate,
   type SessionIngestUserRoute,
@@ -616,10 +619,11 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
         getUserPepper: readKiloUserPepper,
-        getActiveDeviceSession: async (...args) => {
+        // A device bearer reads its account row and device session in one query.
+        getUserAuthWithDeviceSession: async (...args) => {
           try {
-            return await findActiveDeviceSession(...args);
-          } catch {
+            return await readKiloUserAuthWithDeviceSession(...args);
+          } catch (error) {
             console.error(
               JSON.stringify({
                 event: 'device_session_check_failed',
@@ -627,7 +631,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
                 stage: 'legacy_auth',
               })
             );
-            throw new Error('Device session check failed');
+            // Already reported with safe fields; rethrown so the boundary does not log it again.
+            throw error;
           }
         },
         onRefusal: reason => {

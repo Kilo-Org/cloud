@@ -91,41 +91,55 @@ export async function findKiloUserPepper(
   };
 }
 
+/**
+ * The account row and the device session's live state in one query. A failure propagates as the
+ * driver raised it, SQL parameters included: only a caller that reports failures through a
+ * redacting logger may use it. Everyone else uses `findKiloUserPepperWithDeviceSession`.
+ */
+export async function queryKiloUserPepperWithDeviceSession(
+  connectionString: string,
+  userId: string,
+  deviceSessionId: string
+): Promise<KiloUserAuthWithDeviceSessionResult | null | undefined> {
+  const db = getWorkerDb(connectionString, {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
+  const liveDeviceSession = liveDeviceSessionCondition({ deviceSessionId, userId });
+  const deviceSessionActive = deviceSessionIdSchema.safeParse(deviceSessionId).success
+    ? sql<boolean>`EXISTS (SELECT 1 FROM ${device_sessions} WHERE ${liveDeviceSession})`
+    : sql<boolean>`false`;
+  const rows = await db
+    .select({
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      device_session_active: deviceSessionActive,
+      checked_at: sql`NOW()`,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return undefined;
+  return {
+    pepper: row.api_token_pepper ?? null,
+    blocked: Boolean(row.blocked_at || row.blocked_reason),
+    deviceSessionActive:
+      typeof row.device_session_active === 'boolean'
+        ? row.device_session_active
+        : await isActiveDeviceSession(db, deviceSessionId, userId),
+  };
+}
+
+/** `queryKiloUserPepperWithDeviceSession` with any failure scrubbed of SQL and parameters. */
 export async function findKiloUserPepperWithDeviceSession(
   connectionString: string,
   userId: string,
   deviceSessionId: string
 ): Promise<KiloUserAuthWithDeviceSessionResult | null | undefined> {
   try {
-    const db = getWorkerDb(connectionString, {
-      connectionTimeoutMillis: 2_000,
-      query_timeout: 2_000,
-    });
-    const liveDeviceSession = liveDeviceSessionCondition({ deviceSessionId, userId });
-    const deviceSessionActive = deviceSessionIdSchema.safeParse(deviceSessionId).success
-      ? sql<boolean>`EXISTS (SELECT 1 FROM ${device_sessions} WHERE ${liveDeviceSession})`
-      : sql<boolean>`false`;
-    const rows = await db
-      .select({
-        api_token_pepper: kilocode_users.api_token_pepper,
-        blocked_at: kilocode_users.blocked_at,
-        blocked_reason: kilocode_users.blocked_reason,
-        device_session_active: deviceSessionActive,
-        checked_at: sql`NOW()`,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return undefined;
-    return {
-      pepper: row.api_token_pepper ?? null,
-      blocked: Boolean(row.blocked_at || row.blocked_reason),
-      deviceSessionActive:
-        typeof row.device_session_active === 'boolean'
-          ? row.device_session_active
-          : await isActiveDeviceSession(db, deviceSessionId, userId),
-    };
+    return await queryKiloUserPepperWithDeviceSession(connectionString, userId, deviceSessionId);
   } catch {
     throw new DeviceSessionLookupError();
   }

@@ -9,6 +9,7 @@ import {
 import { SECURITY_ANALYSIS_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
   MANUAL_ANALYSIS_START_SCHEMA_VERSION,
   ManualAnalysisStartSuccessResponseSchema,
   type ManualAnalysisStartRequest,
@@ -28,7 +29,7 @@ export async function submitManualAnalysisStart(
   // secret, or an STS token) is checked there, inside the same budget.
   const { response, body } = await postSecurityWorkerRoute({
     worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
-    path: '/internal/manual-analysis-start',
+    path: MANUAL_ANALYSIS_START_ROUTE_PATH,
     service: 'analysis',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {

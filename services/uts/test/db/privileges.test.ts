@@ -49,6 +49,7 @@ const APP_SELECT_TABLES = [
   'dpop_proofs',
   'backchannel_logout_tokens',
   'backchannel_logout_outbox',
+  'pushed_authorization_requests',
   'personal_access_tokens',
   'org_bot_keys',
   'gate_passes',
@@ -224,6 +225,7 @@ const OAUTH_GUARDED_DELETES = [
   'third_party_rotated_tokens',
   'dpop_proofs',
   'backchannel_logout_tokens',
+  'pushed_authorization_requests',
 ];
 
 const READER_VIEWS = [
@@ -250,6 +252,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   dpop_proofs: 'jti',
   backchannel_logout_tokens: 'jti',
   backchannel_logout_outbox: 'client_id',
+  pushed_authorization_requests: 'client_id',
   gate_passes: 'account_id',
   personal_access_tokens: 'account_id',
   device_codes: 'device_code_hash',
@@ -1330,6 +1333,10 @@ describe('relation privileges', () => {
         'completed_at',
         'last_error',
       ].map(column => app(`uts.backchannel_logout_outbox(${column})`, 'UPDATE')),
+      ...['request_hash', 'client_id', 'params', 'expires_at'].map(column =>
+        app(`uts.pushed_authorization_requests(${column})`, 'INSERT')
+      ),
+      app('uts.pushed_authorization_requests(consumed_at)', 'UPDATE'),
       ...['status', 'revoked_at', 'revoke_reason'].map(column =>
         app(`uts.device_sessions(${column})`, 'UPDATE')
       ),
@@ -1839,6 +1846,7 @@ describe('functions', () => {
       'uts.guard_play_decode_budget()',
       'uts.guard_preview_ticket_redemption()',
       'uts.guard_provider_sign_in_retention()',
+      'uts.guard_pushed_authorization_request_consume()',
       'uts.guard_revocation_progress()',
       'uts.guard_revoked_at()',
       'uts.guard_runtime_attestation()',

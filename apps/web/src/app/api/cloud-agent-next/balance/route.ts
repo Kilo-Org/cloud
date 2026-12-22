@@ -1,5 +1,6 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -108,7 +109,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!user || user.blocked_at || user.blocked_reason) return unauthorized('invalid_token');
   if (!session) return status(403);
   const { balance } = await getBalanceAndOrgSettings(undefined, user);
-  return status(balance >= 1 ? 204 : 402);
+  return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
 }
 
 function balanceRefusal(error: string, code: number) {

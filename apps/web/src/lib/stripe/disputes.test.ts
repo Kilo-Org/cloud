@@ -18,6 +18,7 @@ import {
   organizations,
   stripe_dispute_actions,
   stripe_dispute_cases,
+  user_admin_notes,
 } from '@kilocode/db/schema';
 import {
   KiloPassCadence,
@@ -60,8 +61,12 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => {
 
 type AnyMock = ReturnType<typeof jest.fn>;
 
-const { acceptStripeDisputeCase, observeStripeDisputeCreated, stripeDisputeDashboardUrl } =
-  jest.requireActual<typeof StripeDisputesModule>('@/lib/stripe/disputes');
+const {
+  acceptStripeDisputeCase,
+  cancelOrganizationSeatsForAcceptedDispute,
+  observeStripeDisputeCreated,
+  stripeDisputeDashboardUrl,
+} = jest.requireActual<typeof StripeDisputesModule>('@/lib/stripe/disputes');
 const stripeClientMock = jest.requireMock('@kilocode/web-shared/lib/stripe-client') as {
   client: {
     disputes: { close: AnyMock; retrieve: AnyMock };
@@ -204,6 +209,64 @@ describe('acceptStripeDisputeCase', () => {
         }),
       ])
     );
+  });
+
+  it('records that a superadmin target was not blocked', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+    });
+    const [caseRow] = await db
+      .insert(stripe_dispute_cases)
+      .values({
+        stripe_dispute_id: 'dp_accept_superadmin',
+        stripe_event_id: 'evt_accept_superadmin',
+        stripe_charge_id: 'ch_accept_superadmin',
+        stripe_customer_id: user.stripe_customer_id,
+        amount_minor_units: 2900,
+        currency: 'usd',
+        dispute_reason: 'fraudulent',
+        stripe_status: 'needs_response',
+        owner_classification: StripeDisputeOwnerClassification.Personal,
+        kilo_user_id: user.id,
+        status: StripeDisputeCaseStatus.NeedsAction,
+        status_reason: 'Canonical personal owner matched; admin action required',
+      })
+      .returning({ id: stripe_dispute_cases.id });
+    closeDisputeMock.mockResolvedValue({
+      id: 'dp_accept_superadmin',
+      status: 'lost',
+    } as Stripe.Response<Stripe.Dispute>);
+
+    const result = await acceptStripeDisputeCase({ caseId: caseRow.id, actor: admin });
+
+    expect(result).toEqual({ status: 'accepted', failures: [] });
+    const [updatedUser] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(updatedUser.blocked_reason).toBeNull();
+    expect(updatedUser.blocked_at).toBeNull();
+    expect(updatedUser.api_token_pepper).toBe('super-pepper');
+
+    const actions = await db.select().from(stripe_dispute_actions);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          action_type: StripeDisputeActionType.UserBlock,
+          status: StripeDisputeActionStatus.Completed,
+          result_code: 'superadmin_not_blocked',
+        }),
+      ])
+    );
+
+    const notes = await db
+      .select()
+      .from(user_admin_notes)
+      .where(eq(user_admin_notes.kilo_user_id, user.id));
+    expect(notes[0]?.note_content).toContain('account is a superadmin and was not blocked');
   });
 
   it('does not run local enforcement when Stripe close fails', async () => {
@@ -759,6 +822,80 @@ describe('acceptStripeDisputeCase', () => {
           action.target_key === 'organization_seats_subscription:sub_disputed_org_seats'
       )
     ).toHaveLength(1);
+  });
+
+  it('preserves a replacement subscription seat count when canceling the disputed subscription', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Dispute Replacement Seat Org',
+      owner.id,
+      0,
+      undefined,
+      true
+    );
+    await db
+      .update(organizations)
+      .set({ seat_count: 20 })
+      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_seats_purchases).values([
+      {
+        organization_id: organization.id,
+        subscription_stripe_id: 'sub_disputed_old',
+        seat_count: 20,
+        amount_usd: 1440,
+        starts_at: '2026-07-01T00:00:00.000Z',
+        expires_at: '2026-08-01T00:00:00.000Z',
+        subscription_status: 'active',
+      },
+      {
+        organization_id: organization.id,
+        subscription_stripe_id: 'sub_replacement_active',
+        seat_count: 7,
+        amount_usd: 504,
+        starts_at: '2026-06-01T00:00:00.000Z',
+        expires_at: '2026-07-01T00:00:00.000Z',
+        subscription_status: 'active',
+      },
+    ]);
+    const [caseRow] = await db
+      .insert(stripe_dispute_cases)
+      .values({
+        stripe_dispute_id: 'dp_accept_replacement_seats',
+        stripe_event_id: 'evt_accept_replacement_seats',
+        stripe_customer_id: organization.stripe_customer_id,
+        owner_classification: StripeDisputeOwnerClassification.Organization,
+        organization_id: organization.id,
+        status: StripeDisputeCaseStatus.NeedsAction,
+        status_reason: 'Canonical organization owner matched; admin action required',
+      })
+      .returning();
+
+    const outcome = await cancelOrganizationSeatsForAcceptedDispute({
+      caseRow,
+      subscriptionStripeId: 'sub_disputed_old',
+      billingCycle: 'monthly',
+    });
+
+    expect(outcome).toEqual(
+      expect.objectContaining({
+        status: StripeDisputeActionStatus.Completed,
+        resultCode: 'ended',
+      })
+    );
+    const [updatedOrganization] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(updatedOrganization.seat_count).toBe(7);
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, organization.id));
+    const replacementPurchase = purchases.find(
+      purchase => purchase.subscription_stripe_id === 'sub_replacement_active'
+    );
+    expect(replacementPurchase?.subscription_status).toBe('active');
   });
 });
 

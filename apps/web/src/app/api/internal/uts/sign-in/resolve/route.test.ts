@@ -1215,13 +1215,19 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
   const domain = `${id}.${domainSuffix}`;
   organizationIds.push(id);
-  await db.insert(organizations).values({ id, name: 'SSO Fixture', require_seats: false });
+  const organization = `org_${id}`;
+  await db.insert(organizations).values({
+    id,
+    name: 'SSO Fixture',
+    require_seats: false,
+    external_org_id: organization,
+  });
   await db.insert(organization_sso_domains).values({ organization_id: id, domain });
   const input = {
     provider: 'workos' as const,
     subject: randomUUID(),
     connection: 'conn_test',
-    organization: 'org_test',
+    organization,
     clientIp: '203.0.113.91',
     domain,
     email: `member@${domain}`,
@@ -1493,6 +1499,41 @@ it('admits an active WorkOS member even when a stale removal tombstone remains',
     workosOrganizationId: input.organization,
   });
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+});
+
+it.each([
+  ['unbound', null],
+  ['mismatched', 'superseded'],
+] as const)(
+  'retries a WorkOS mirror settlement when the live WorkOS organization binding is %s',
+  async (_label, binding) => {
+    const { input } = await seedWorkosMember();
+    await db
+      .update(organizations)
+      .set({
+        external_org_id: binding === null ? null : `org_${binding}_${input.appOrganizationId}`,
+      })
+      .where(eq(organizations.id, input.appOrganizationId));
+    expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('retries a WorkOS mirror settlement when the organization binding rotates during delivery', async () => {
+  const { input } = await seedWorkosMember();
+  mockSend.mockImplementationOnce(async snapshot => {
+    await db
+      .update(organizations)
+      .set({ external_org_id: `org_rotated_${input.appOrganizationId}` })
+      .where(eq(organizations.id, input.appOrganizationId));
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  expect(mockSend).toHaveBeenCalledTimes(1);
 });
 
 async function seedPendingWorkosRestoration() {

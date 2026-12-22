@@ -9,6 +9,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
+  findGitHubRepositoryIdForReview,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
@@ -344,6 +345,92 @@ describe('GitHub review repository assignments', () => {
       )
     ).resolves.toBe(false);
     expect(counts.select).toBe(1);
+  });
+
+  test('rejects delegated assignments, family admission, and review lookup for unhealthy workflow integrations', async () => {
+    const root = await seedOrganization('Health root');
+    const holder = await seedOrganization('Health holder', root.id);
+    const child = await seedOrganization('Health child', root.id);
+    const installation = await seedInstallation();
+    const workflow = await seedLink({
+      organizationId: holder.id,
+      installation,
+      role: 'workflow',
+    });
+    await seedLink({ organizationId: child.id, installation, role: 'agent_only' });
+    await seedAssignment(installation.canonicalId, child.id, 9);
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [{ id: 42, name: 'health', full_name: 'acme/health', private: false }],
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+
+    const reviewIntegration = {
+      ...workflow,
+      repositories: [],
+    };
+
+    const expectHealthy = async (healthy: boolean) => {
+      await expect(
+        hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+          [installation.canonicalId],
+          child.id,
+          9
+        )
+      ).resolves.toBe(healthy);
+      await expect(
+        isOrganizationInGitHubReviewFamily(installation.canonicalId, child.id)
+      ).resolves.toBe(healthy);
+      await expect(
+        isOrganizationInGitHubReviewFamily(installation.canonicalId, holder.id)
+      ).resolves.toBe(healthy);
+      await expect(findGitHubRepositoryIdForReview(reviewIntegration, 'acme/health')).resolves.toBe(
+        healthy ? 42 : null
+      );
+      if (healthy) {
+        await expect(
+          assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, db, 'code_review')
+        ).resolves.toBeUndefined();
+      } else {
+        await expect(
+          assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, db, 'code_review')
+        ).rejects.toThrow('Agent access connections support Slack and Cloud Agent only');
+      }
+    };
+
+    await expectHealthy(true);
+
+    const unhealthyStates: Record<string, string>[] = [
+      { github_disconnected_at: '2026-01-01T00:00:00Z' },
+      { suspended_at: '2026-01-01T00:00:00Z' },
+      { auth_invalid_at: '2026-01-01T00:00:00Z' },
+      { integration_status: 'inactive' },
+    ];
+    for (const state of unhealthyStates) {
+      await db
+        .update(platform_integrations)
+        .set({
+          integration_status: 'active',
+          suspended_at: null,
+          auth_invalid_at: null,
+          github_disconnected_at: null,
+          ...state,
+        })
+        .where(eq(platform_integrations.id, workflow.id));
+      await expectHealthy(false);
+    }
+
+    await db
+      .update(platform_integrations)
+      .set({
+        integration_status: 'active',
+        suspended_at: null,
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+      })
+      .where(eq(platform_integrations.id, workflow.id));
+    await expectHealthy(true);
   });
 
   test('batches delegated automation enablement checks across installations', async () => {

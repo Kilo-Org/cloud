@@ -52,11 +52,11 @@
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": ["ConnectionTicketDO"],
+      "new_sqlite_classes": ["UserConnectionDO"],
     },
     {
       "tag": "v3",
-      "new_sqlite_classes": ["UserConnectionDO"],
+      "new_sqlite_classes": ["ConnectionTicketDO"],
     },
     {
       "tag": "v4",

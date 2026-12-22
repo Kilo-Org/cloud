@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventServiceClient, HandshakeTimeoutError } from '../client';
+import { WEBSOCKET_PROTOCOL } from '../schemas';
 
 class MockWebSocket {
   static OPEN = 1;
@@ -99,6 +100,7 @@ function makeClient(url = 'ws://localhost:8080') {
 }
 
 function expectNonSecretProtocol(protocols: string | string[] | undefined): void {
+  expect(WEBSOCKET_PROTOCOL).toBe('kilo.events.v1');
   expect(protocols).toEqual(['kilo.events.v1']);
   expect(JSON.stringify(protocols)).not.toContain('header.payload.sig');
   expect(JSON.stringify(protocols)).not.toContain('kilo.jwt.');

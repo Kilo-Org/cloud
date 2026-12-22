@@ -1,7 +1,8 @@
 # STS — the secrets broker and service-token service
 
 STS serves each workload one bundle of runtime secrets read from Infisical Cloud EU, it mints
-short-lived service tokens (Ed25519 JWTs, one audience and one scope each) for the audiences a
+short-lived service tokens (ML-DSA-87 JWTs, with legacy Ed25519 keys still supported, one audience
+and one scope each) for the audiences a
 workload's policy grants, it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
 deploy jobs a policy names, it mints GitHub App installation tokens (GitHub's own one-hour
 life) for the repositories and permissions a policy grants, signing the App JWT itself so the App
@@ -16,8 +17,9 @@ Worker.
   (`services: [{ binding, service: "sts", entrypoint: "SecretsBroker", props: { caller: "<own worker name>" } }]`)
   and STS verifies its caller proof before authorizing `props.caller` against `policy/*.yaml`.
   The Durable Object classes
-  (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`) are internal: no other
-  Worker may bind them, and the repo check in `test/repo/` fails a config that does.
+  (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`,
+  `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, `SecretCrudDO`) are internal: no
+  other Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
   and answers with the bundle. Before any provider fetch, a token whose header is not RS256, whose
@@ -42,8 +44,12 @@ Worker.
   audience and lifetime verified) goes after the response to one `DenialDO` per environment, the
   `sts:<environment>:denials` stream. Identical denials (same channel, reason, actor and stable
   claims such as `repository_id`, `environment`, `ref`, `event_name`, or `org_id`, `app_id`) merge
-  per minute into one `ai.kilo.sts.bundle.denied` event with a `count`; at most 100 distinct
-  denials are kept per minute, the rest are counted in one overflow event per reason. Each Worker
+  per minute into one `ai.kilo.sts.bundle.denied` event with a `count`; at most 20 distinct named
+  denials are kept per actor per channel per minute and 100 distinct named denials per minute in
+  total, while the rest (and the high-cardinality reasons whose keys carry caller-chosen ids) count
+  as overflow. Overflow buckets are keyed per channel, kind, operation and reason: each holds
+  per-actor rows for up to 20 actors per minute, and additional actors fold into one actor-less
+  collapsed overflow row for the bucket. Each Worker
   isolate merges first: it sends the first occurrence of a denial in a minute and only counts the
   repeats, which ride on its next hop, so a replayed token costs no extra hop. The token
   itself is never recorded. A token that did not verify gets one structured log line and no audit
@@ -113,7 +119,8 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
 - **Claims** (design 5.3, profile `ServiceTokenClaimsSchema`): `iss` = `STS_ISSUER`, `sub` =
   `service:<workload>`, `client_id` = `req` = the workload, `env`, one `aud`, one `scope`, a random
   `jti`, `iat`, and `exp = min(iat + 300, attestation exp)`. A Worker binding has no attestation,
-  so its tokens live 300 s. Header: `alg: EdDSA`, `typ: at+jwt`, `kid`.
+  so its tokens live 300 s. Header: `alg` is the signing key's algorithm (`ML-DSA-87` for
+  ML-DSA-87 keys or `EdDSA` for legacy Ed25519 keys), `typ: at+jwt`, `kid`.
 - **One signer hop.** A whole call makes at most one `TokenSignerDO` call, only when at least one
   token passed the policy. The signer signs every allowed token and appends one
   `ai.kilo.sts.token.issued` row listing each `jti`, audience and scope (parallel lists) in the same
@@ -187,9 +194,12 @@ One object has a soft limit of 1,000 requests a second; at 200,000 caller instan
 2,200 Vercel instances, each minting once per 4 minutes, STS makes about 843 mint calls a second.
 The largest single workload may be the whole fleet: because the shard is chosen per call, not per
 workload, each shard still gets about 211 calls a second, about a fifth of the limit. The key set
-lists the keys of all four. Keys are Ed25519, generated inside the
-object with WebCrypto; the PKCS#8 bytes stay in its KV storage (`token-key-ring`) and signing uses a
-non-extractable import. The `kid` is the RFC 7638 thumbprint of the public key. The ring follows
+lists the keys of all four. New keys are generated as ML-DSA-87 (`AKP`, RFC 9964) inside the object
+with WebCrypto; their `pub`/`priv` JWK fields stay in its KV storage (`token-key-ring`) and signing
+uses a non-extractable import. Existing Ed25519 keys continue signing and remain published until
+the next scheduled rotation promotes a pre-published ML-DSA-87 `next` key and the retired key
+drains; legacy Ed25519 private keys stay in the same storage as PKCS#8 bytes. The `kid` is the
+RFC 7638 thumbprint of the public key. The ring follows
 design 5.7, driven by the object's alarm (no cron), with the same changes applied at the start of a
 call should the alarm be late:
 
@@ -203,7 +213,8 @@ call should the alarm be late:
 
 Each change appends one `ai.kilo.sts.token_key.rotated` event (`change`: `created`, `published`,
 `activated`, `removed`). `GET /.well-known/jwks.json` serves the next, current and retired keys
-with `Cache-Control: no-store`: removing a kid from this set is the only recall of an STS token
+of both key types (`OKP` Ed25519 and `AKP` ML-DSA-87) with `Cache-Control: no-store`: removing a
+kid from this set is the only recall of an STS token
 (design 6.1), so no HTTP cache may hold it or serve it stale while STS answers 503; a verifier
 keeps its own copy for 5 minutes and never serves it longer.
 

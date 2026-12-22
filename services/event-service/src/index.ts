@@ -15,6 +15,7 @@ import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/
 import {
   connectTicketQuerySchema,
   RequestDeadlineError,
+  WEBSOCKET_PROTOCOL,
   withDeadline,
 } from '@kilocode/event-service';
 import {
@@ -48,7 +49,6 @@ export { ConnectionTicketDO } from './do/connection-ticket-do';
 type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
 
 const app = new Hono<{ Bindings: Bindings }>();
-const ACCEPTED_WEBSOCKET_PROTOCOL = 'kilo.events.v1';
 const CONNECTION_TICKET_TTL_MS = 30_000;
 const UNAVAILABLE_RETRY_AFTER_SECONDS = '5';
 
@@ -287,7 +287,7 @@ app.get('/.well-known/oauth-protected-resource', c =>
 function acceptsWebSocketProtocol(header: string | undefined): boolean {
   if (!header) return false;
   for (const raw of header.split(',')) {
-    if (raw.trim() === ACCEPTED_WEBSOCKET_PROTOCOL) return true;
+    if (raw.trim() === WEBSOCKET_PROTOCOL) return true;
   }
   return false;
 }
@@ -687,7 +687,7 @@ app.get('/connect', async c => {
   const upstreamHeaders = new Headers(c.req.raw.headers);
   setUtsSocketHeaders(upstreamHeaders, utsSession);
   if (shouldEchoProtocol) {
-    upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+    upstreamHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   } else {
     upstreamHeaders.delete('Sec-WebSocket-Protocol');
   }
@@ -717,7 +717,7 @@ app.get('/connect', async c => {
 
   const responseHeaders = new Headers(response.headers);
   if (shouldEchoProtocol && response.status === 101) {
-    responseHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+    responseHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   }
   return new Response(response.body, {
     status: response.status,

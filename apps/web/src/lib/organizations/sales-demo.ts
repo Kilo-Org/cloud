@@ -3,6 +3,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
   credit_transactions,
+  exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
@@ -26,6 +27,13 @@ export const SALES_DEMO_MEMBER_COUNT = 25;
 
 export const ALREADY_OWNS_DEMO = 'ALREADY_OWNS_DEMO';
 export const NOT_LIVE_SALES_DEMO = 'NOT_LIVE_SALES_DEMO';
+
+/**
+ * Block reason for the shared synthetic demo members. It deliberately does not
+ * use a gone/deleting prefix: the rows stay in the demo organizations for
+ * member lists and usage analytics but must never be able to authenticate.
+ */
+export const SALES_DEMO_MEMBER_BLOCKED_REASON = 'synthetic sales demo user';
 
 /**
  * Fixed 25 human names for the demo members. Index `n - 1` aligns with
@@ -88,6 +96,7 @@ export function salesDemoMemberName(n: number): string {
 export async function ensureSalesDemoUsers(txn: DrizzleTransaction): Promise<string[]> {
   const ids: string[] = [];
   const values: Array<typeof kilocode_users.$inferInsert> = [];
+  const blockedAt = new Date().toISOString();
   for (let n = 1; n <= SALES_DEMO_MEMBER_COUNT; n++) {
     const id = salesDemoMemberId(n);
     const email = salesDemoMemberEmail(n);
@@ -101,6 +110,8 @@ export async function ensureSalesDemoUsers(txn: DrizzleTransaction): Promise<str
       google_user_image_url: imageUrl,
       stripe_customer_id: `cus_sales_demo_${padded}`,
       normalized_email: email,
+      blocked_at: blockedAt,
+      blocked_reason: SALES_DEMO_MEMBER_BLOCKED_REASON,
     });
     ids.push(id);
   }
@@ -115,6 +126,8 @@ export async function ensureSalesDemoUsers(txn: DrizzleTransaction): Promise<str
         google_user_name: sql`excluded.google_user_name`,
         google_user_image_url: sql`excluded.google_user_image_url`,
         normalized_email: sql`excluded.normalized_email`,
+        blocked_at: sql`COALESCE(${kilocode_users.blocked_at}, excluded.blocked_at)`,
+        blocked_reason: sql`COALESCE(${kilocode_users.blocked_reason}, excluded.blocked_reason)`,
       },
     });
 
@@ -282,6 +295,7 @@ export async function restoreSalesDemoOrganization(args: {
   `);
   await txn.delete(microdollar_usage).where(eq(microdollar_usage.organization_id, organizationId));
   await txn.delete(exa_usage_log).where(eq(exa_usage_log.organization_id, organizationId));
+  await txn.delete(exa_monthly_usage).where(eq(exa_monthly_usage.organization_id, organizationId));
   await txn
     .delete(compute_usage_charge)
     .where(eq(compute_usage_charge.organization_id, organizationId));

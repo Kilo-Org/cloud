@@ -1,12 +1,16 @@
 import { z } from 'zod';
+import {
+  PreviewWorkspaceTargetIdSchema,
+  PreviewWorktreeTargetIdSchema,
+} from '@kilocode/uts-contracts';
 
 export const previewTargetSchema = z.union([
   z.object({
-    worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
+    worktreeId: PreviewWorktreeTargetIdSchema,
     cloudAgentSessionId: z.never().optional(),
   }),
   z.object({
-    cloudAgentSessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    cloudAgentSessionId: PreviewWorkspaceTargetIdSchema,
     worktreeId: z.never().optional(),
   }),
 ]);

@@ -56,7 +56,7 @@ import {
   allowsRepositoryAgentMode,
   isModeAvailableForRuntimeAgents,
   validateModeForRuntimeAgents,
-} from '../../shared/agent-modes.js';
+} from '../../agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';

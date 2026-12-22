@@ -21,8 +21,11 @@ vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   fetchAwsByocConnection,
 }));
 
-const { admitEnvironmentBuildTarget, admitLiveEnvironmentBuildTarget } =
-  await import('./admission.js');
+const {
+  admitEnvironmentBuildTarget,
+  admitLiveEnvironmentBuildTarget,
+  environmentBuildTargetPolicy,
+} = await import('./admission.js');
 
 const env = { ENVIRONMENT: 'test' } as never;
 
@@ -68,6 +71,30 @@ describe('admitEnvironmentBuildTarget', () => {
         instance: 'standard-4',
       })
     ).resolves.toEqual({ policy: 'charged', skipComputeBalance: false });
+    expect(billingPolicyForOwner).toHaveBeenCalledWith(
+      env,
+      { userId: 'user-native-paid' },
+      'cloud-agent-next-sandbox-containers-standard4'
+    );
+  });
+
+  it('queries the standard4 billing service for an allowlisted standard-4 builder', async () => {
+    const allowlisted = {
+      ENVIRONMENT: 'test',
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: 'user-allowlisted-standard4',
+    } as never;
+    billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: true });
+    await expect(
+      admitEnvironmentBuildTarget(allowlisted, principal('user-allowlisted-standard4'), {
+        provider: 'cloudflare-containers',
+        instance: 'standard-4',
+      })
+    ).resolves.toEqual({ policy: 'shadow', skipComputeBalance: true });
+    expect(billingPolicyForOwner).toHaveBeenCalledWith(
+      allowlisted,
+      { userId: 'user-allowlisted-standard4' },
+      'cloud-agent-next-sandbox-containers-standard4'
+    );
   });
 
   it('skips the compute balance for an included builder', async () => {
@@ -193,6 +220,22 @@ describe('admitEnvironmentBuildTarget', () => {
     );
     expect(error.code).toBe('provider_retired');
   });
+});
+
+describe('environmentBuildTargetPolicy', () => {
+  it.each([
+    { instance: 'standard-4', service: 'cloud-agent-next-sandbox-containers-standard4' },
+    { instance: 'standard-3', service: 'cloud-agent-next-sandbox-containers-standard3' },
+  ] as const)(
+    'queries $service for a cloudflare-containers $instance builder target',
+    async ({ instance, service }) => {
+      await environmentBuildTargetPolicy(env, principal('user-policy'), {
+        provider: 'cloudflare-containers',
+        instance,
+      });
+      expect(billingPolicyForOwner).toHaveBeenCalledWith(env, { userId: 'user-policy' }, service);
+    }
+  );
 });
 
 describe('admitLiveEnvironmentBuildTarget', () => {

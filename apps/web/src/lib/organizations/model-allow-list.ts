@@ -205,12 +205,24 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
 function catalogExcept(catalog: SQL, excluded: SQL) {
   return sql`coalesce((
     SELECT jsonb_agg(model.id ORDER BY model.id COLLATE "C")
-    FROM jsonb_array_elements_text(${catalog}) AS model(id)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements_text(${excluded}) AS known(id)
-      WHERE split_part(known.id, ':', 1) = model.id
-    )
+    FROM (
+      SELECT model.id
+      FROM jsonb_array_elements_text(${catalog}) AS model(id)
+      EXCEPT
+      SELECT split_part(known.id, ':', 1)
+      FROM jsonb_array_elements_text(${excluded}) AS known(id)
+    ) AS model
   ), '[]'::jsonb)`;
+}
+
+function catalogHasAnyExcept(catalog: SQL, excluded: SQL) {
+  return sql`EXISTS (
+    SELECT model.id
+    FROM jsonb_array_elements_text(${catalog}) AS model(id)
+    EXCEPT
+    SELECT split_part(known.id, ':', 1)
+    FROM jsonb_array_elements_text(${excluded}) AS known(id)
+  )`;
 }
 
 /**
@@ -235,11 +247,19 @@ export async function preserveModelAccessOnCatalogChange(
     sql`${JSON.stringify([...(previous ?? current)])}::jsonb`,
     denials
   );
-  const inherited = catalogExcept(sql`${JSON.stringify([...current])}::jsonb`, denials);
-  const forgotten = catalogExcept(
+  const inherited = catalogHasAnyExcept(sql`${JSON.stringify([...current])}::jsonb`, denials);
+  const forgottenExpression = sql`CASE WHEN org.plan = 'enterprise' AND org.deleted_at IS NULL AND ${pinned} AND ${hasList} THEN ${catalogExcept(
     sql`${JSON.stringify([...removed])}::jsonb`,
     sql`(org.settings->'model_allow_list') || (${denials})`
-  );
+  )} ELSE '[]'::jsonb END`;
+  const forgottenSource = removed.size
+    ? sql`
+        CROSS JOIN LATERAL (
+          SELECT ${forgottenExpression} AS forgotten
+          LIMIT 1
+        ) AS forgotten_source`
+    : sql``;
+  const forgotten = removed.size ? sql`forgotten_source.forgotten` : sql`'[]'::jsonb`;
   await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
   await tx.execute(sql`
     WITH changes AS MATERIALIZED (
@@ -248,10 +268,11 @@ export async function preserveModelAccessOnCatalogChange(
           ELSE jsonb_set(org.settings, '{model_allow_list}', ${baseline}) END
         ELSE org.settings - 'model_allow_list' END AS settings
       FROM organizations AS org
+      ${forgottenSource}
       WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
         AND CASE WHEN ${pinned} THEN NOT ${hasList} OR ${forgotten} <> '[]'::jsonb
           WHEN org.settings->'model_allow_list' = '[]'::jsonb THEN
-            jsonb_array_length(${denials}) > 0 AND ${inherited} <> '[]'::jsonb
+            jsonb_array_length(${denials}) > 0 AND ${inherited}
           ELSE ${hasList} END
       ORDER BY org.id FOR NO KEY UPDATE OF org
     )

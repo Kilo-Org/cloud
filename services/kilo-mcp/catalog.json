@@ -7842,6 +7842,56 @@
     ],
     "searchBlob": "byok.listCatalogModeSupportedModels List which AI models each direct BYOK provider supports when running in catalog mode, grouped by provider and returned as model names with catalog ids. Use to discover available catalog-mode models per provider. byok listcatalogmodesupportedmodels"
   },
+  "byok.listConnectionModels": {
+    "path": "byok.listConnectionModels",
+    "kind": "query",
+    "summary": "List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "string",
+          "enum": [
+            "chatgpt",
+            "claude"
+          ]
+        }
+      },
+      "required": [
+        "connection"
+      ]
+    },
+    "tags": [
+      "byok",
+      "listconnectionmodels",
+      "connection"
+    ],
+    "searchBlob": "byok.listConnectionModels List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access. byok listconnectionmodels connection connection"
+  },
+  "byok.listModelDetails": {
+    "path": "byok.listModelDetails",
+    "kind": "query",
+    "summary": "List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "catalogMode": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "catalogMode"
+      ]
+    },
+    "tags": [
+      "byok",
+      "listmodeldetails",
+      "catalogmode"
+    ],
+    "searchBlob": "byok.listModelDetails List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs. byok listmodeldetails catalogmode catalogMode"
+  },
   "byok.listModelsDevProvidersForPrivateProvider": {
     "path": "byok.listModelsDevProvidersForPrivateProvider",
     "kind": "query",
@@ -12723,7 +12773,7 @@
             },
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -12750,7 +12800,7 @@
             },
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -13102,7 +13152,7 @@
             },
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -13122,7 +13172,7 @@
             },
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -13644,7 +13694,7 @@
           "properties": {
             "worktreeId": {
               "type": "string",
-              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
@@ -13659,7 +13709,7 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
@@ -26440,7 +26490,7 @@
                 },
                 "worktreeId": {
                   "type": "string",
-                  "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "cloudAgentSessionId": {
                   "not": {}
@@ -26473,7 +26523,7 @@
                 },
                 "cloudAgentSessionId": {
                   "type": "string",
-                  "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "worktreeId": {
                   "not": {}
@@ -27743,7 +27793,7 @@
                 },
                 "worktreeId": {
                   "type": "string",
-                  "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "cloudAgentSessionId": {
                   "not": {}
@@ -27764,7 +27814,7 @@
                 },
                 "cloudAgentSessionId": {
                   "type": "string",
-                  "pattern": "^workspace_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                 },
                 "worktreeId": {
                   "not": {}

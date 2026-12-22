@@ -7,7 +7,7 @@ describe('merge enrichment - associatedPr preservation', () => {
   const associatedPr = {
     url: 'https://github.com/org/repo/pull/42',
     number: 42,
-    state: 'open',
+    state: 'open' as const,
     title: 'Fix deploy',
     headSha: null,
     lastSyncedAt: '2026-01-01T00:00:00.000Z',

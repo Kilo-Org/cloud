@@ -19,7 +19,7 @@ type ResolvedVersion = {
 
 type EncodedRelease = { version: string; extra: string[] };
 
-const PEP440_VERSION =
+export const PEP440_VERSION =
   /^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(a|alpha|b|beta|c|rc|pre|preview)[-_.]?(\d*))?(?:[-_.]?(post|rev|r)[-_.]?(\d*)|-(\d+))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/i;
 
 const PRE_RELEASE_LABELS: Record<string, string> = {

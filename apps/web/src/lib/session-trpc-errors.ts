@@ -48,8 +48,9 @@ function sessionTrpcErrorData(err: unknown): SessionTrpcErrorData | undefined {
 }
 
 /**
- * Check if an error indicates the session was not found in the cloud-agent DO.
- * This is expected for legacy sessions created before the new DO-based system.
+ * Check if an error carries a worker NOT_FOUND code or HTTP 404 status.
+ * Callers decide what the absence means: the session is missing from the
+ * cloud-agent DO (as with legacy sessions) or a requested item is gone.
  */
 export function isSessionNotFoundError(err: unknown): boolean {
   const errorData = sessionTrpcErrorData(err);
@@ -281,9 +282,10 @@ export function passiveSessionReadTrpcError(
  * A failure a later retry may resolve maps to {@link SessionReadUnavailableError},
  * which the server Sentry `beforeSend` drops. A transport failure that is not
  * known to be transient answers the same retryable copy as a plain error, so
- * its report stays visible. Every mapped answer writes one counted line when the
- * caller passes the read's path and start time. Unclassified failures keep
- * their own error, so a defect still reaches Sentry.
+ * its report stays visible. A retryable mapped answer is counted once when the
+ * caller passes the read's record; an already-wrapped answer and the permanent
+ * NOT_FOUND answer return without counting. Unclassified failures keep their
+ * own error, so a defect still reaches Sentry.
  */
 export function sessionReadTrpcError(
   error: unknown,

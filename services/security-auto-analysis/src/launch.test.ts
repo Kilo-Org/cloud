@@ -346,7 +346,10 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       await expect(
         startSecurityAnalysis({
           ...params,
-          env: { ...params.env, STS: { getBundle: vi.fn(), mintTokens } },
+          env: {
+            ...params.env,
+            STS: { getBundle: vi.fn(), mintTokens } as unknown as CloudflareEnv['STS'],
+          },
           lifecycleClaim: {
             ...params.lifecycleClaim,
             source: 'scheduled',

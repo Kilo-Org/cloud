@@ -40,7 +40,11 @@ import type {
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
 } from '../shared/environment-build-status.js';
-import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
+import {
+  environmentActorAccess,
+  resolveBuilderGitSource,
+  type EnvironmentActorAccess,
+} from './access.js';
 import { builderSandboxId, createBuilderProvider } from './builder-provider.js';
 import {
   resolveEnvironmentBuildTarget,
@@ -140,10 +144,24 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return this.coordinator;
   }
 
+  private async actorAccess(
+    owner: EnvironmentReference['owner'],
+    userId: string
+  ): Promise<EnvironmentActorAccess> {
+    const access = await environmentActorAccess(getPgDb(this.env), owner, userId);
+    if (access !== 'none') {
+      await assertContainerAccountAvailable(this.env, {
+        subject: billingSubject(owner),
+        actor: { type: 'user', id: userId },
+      });
+    }
+    return access;
+  }
+
   private authorityFor(): BuildAuthorityChecker {
     return (this.buildAuthority ??= createBuildAuthority({
       reference: id => readEnvironmentReference(getPgDb(this.env), id),
-      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(this.env), owner, userId),
+      actorAccess: (owner, userId) => this.actorAccess(owner, userId),
     }));
   }
 
@@ -194,7 +212,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
         store: this.store,
         transaction: write => storage.transactionSync(write),
         reference: id => readEnvironmentReference(getPgDb(env), id),
-        actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
+        actorAccess: (owner, userId) => this.actorAccess(owner, userId),
         refuse: async (buildId, reason) => {
           if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
           await this.coordinator.refuseBuild(buildId, reason);
@@ -213,15 +231,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
         buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
-        actorAccess: async (owner, userId) => {
-          const access = await environmentActorAccess(getPgDb(env), owner, userId);
-          if (access !== 'none')
-            await assertContainerAccountAvailable(env, {
-              subject: billingSubject(owner),
-              actor: { type: 'user', id: userId },
-            });
-          return access;
-        },
+        actorAccess: (owner, userId) => this.actorAccess(owner, userId),
         gitSource: input => resolveBuilderGitSource(env, input),
         buildTarget: input =>
           resolveEnvironmentBuildTarget({

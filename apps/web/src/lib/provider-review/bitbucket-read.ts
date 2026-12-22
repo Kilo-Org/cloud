@@ -248,6 +248,8 @@ export async function requestBitbucketJson<T>(
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     query?: Record<string, string | number | boolean | undefined>;
     body?: unknown;
+    /** Pathname guard applied to every followed 30x GET redirect hop. */
+    redirectPathGuard?: (pathname: string) => boolean;
   } = {}
 ): Promise<T | undefined> {
   if (!path.startsWith('/2.0/')) {
@@ -264,6 +266,7 @@ export async function requestBitbucketJson<T>(
       accessToken: access.accessToken,
       method: request.method ?? 'GET',
       body: request.body,
+      ...(request.redirectPathGuard ? { redirectPathGuard: request.redirectPathGuard } : {}),
     });
     if (text === null || text === '') return undefined;
     return JSON.parse(text) as T;
@@ -282,17 +285,74 @@ export async function requestBitbucketJson<T>(
  * form), so the transport follows redirect responses itself: `fetch` runs
  * with `redirect: 'manual'`, and a redirect is re-issued only when it is a
  * GET whose `location` resolves back onto the Bitbucket API origin under
- * `/2.0/` — the bearer token never leaves that origin. Everything else keeps
- * the pre-existing behavior: the bare status is raised and classified.
+ * `/2.0/` and passes the endpoint's pathname guard — by default the exact
+ * initial pathname, or the collection guard from `fetchPage`. The bearer
+ * token never leaves that origin or endpoint. Everything else keeps the
+ * pre-existing behavior: the bare status is raised and classified.
  */
 const BITBUCKET_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BITBUCKET_MAX_REDIRECT_HOPS = 3;
 
-function sameApiOriginRedirectTarget(currentUrl: string, location: string): string | null {
+/** How many rounds of percent-decoding a path segment is checked through. */
+const SAFE_PATH_DECODE_DEPTH = 3;
+
+/**
+ * Decode a pathname segment through percent-encoding layers and reject it if
+ * any layer yields a dot segment, a path separator, or a null byte. Legitimate
+ * Bitbucket diffstat specs (`%0D`) and commit ranges (`sha1..sha2`) stay safe.
+ */
+function decodeSafeBitbucketPathSegment(segment: string): string | null {
+  let current = segment;
+  for (let depth = 0; depth <= SAFE_PATH_DECODE_DEPTH; depth += 1) {
+    if (
+      current === '.' ||
+      current === '..' ||
+      current.includes('/') ||
+      current.includes('\\') ||
+      current.includes('\0')
+    ) {
+      return null;
+    }
+    if (!current.includes('%')) return current;
+    try {
+      current = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isSafeBitbucketPathname(pathname: string): boolean {
+  if (!pathname.startsWith('/2.0/')) return false;
+  if (pathname.includes('\\') || pathname.includes('\0')) return false;
+  const segments = pathname.split('/');
+  for (let index = 1; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment === '' || decodeSafeBitbucketPathSegment(segment) === null) return false;
+  }
+  return true;
+}
+
+function sameApiOriginRedirectTarget(
+  currentUrl: string,
+  location: string,
+  redirectPathGuard: (pathname: string) => boolean
+): string | null {
   try {
     const target = new URL(location, currentUrl);
-    if (target.origin !== BITBUCKET_API_ORIGIN) return null;
-    if (!target.pathname.startsWith('/2.0/')) return null;
+    if (
+      target.protocol !== 'https:' ||
+      target.origin !== BITBUCKET_API_ORIGIN ||
+      target.username !== '' ||
+      target.password !== '' ||
+      target.port !== '' ||
+      target.hash !== '' ||
+      !isSafeBitbucketPathname(target.pathname) ||
+      !redirectPathGuard(target.pathname)
+    ) {
+      return null;
+    }
     return target.toString();
   } catch {
     return null;
@@ -308,9 +368,14 @@ async function fetchBoundedText(
     accept?: string;
     /** Response byte limit for this request; the transport ceiling otherwise. */
     maxBytes?: number;
+    /** Pathname guard applied to every followed 30x GET redirect hop. */
+    redirectPathGuard?: (pathname: string) => boolean;
   }
 ): Promise<string | null> {
   const method = request.method ?? 'GET';
+  const initialPathname = new URL(url).pathname;
+  const redirectPathGuard =
+    request.redirectPathGuard ?? ((pathname: string) => pathname === initialPathname);
   let requestUrl = url;
   for (let hop = 0; hop <= BITBUCKET_MAX_REDIRECT_HOPS; hop += 1) {
     const response = await fetch(requestUrl, {
@@ -328,7 +393,7 @@ async function fetchBoundedText(
       const location = response.headers.get('location');
       const target =
         method === 'GET' && location !== null
-          ? sameApiOriginRedirectTarget(requestUrl, location)
+          ? sameApiOriginRedirectTarget(requestUrl, location, redirectPathGuard)
           : null;
       if (target !== null && hop < BITBUCKET_MAX_REDIRECT_HOPS) {
         requestUrl = target;
@@ -430,7 +495,7 @@ function validatedNextUrl(value: string | null | undefined): string | null {
     url.username !== '' ||
     url.password !== '' ||
     url.port !== '' ||
-    !url.pathname.startsWith('/2.0/') ||
+    !isSafeBitbucketPathname(url.pathname) ||
     url.hash !== ''
   ) {
     return null;
@@ -438,66 +503,134 @@ function validatedNextUrl(value: string | null | undefined): string | null {
   return url.toString();
 }
 
-/**
- * A page cursor carries the collection identity it was minted for. A cursor
- * bound to another collection is ignored (page 1), so a cursor can never
- * switch the workspace or repository a request reads.
- */
-function encodePageCursor(identity: string, nextUrl: string): string {
-  return Buffer.from(JSON.stringify({ identity, next: nextUrl })).toString('base64url');
+const PAGE_CURSOR_KIND = 'bitbucket-page-cursor';
+/** How long a server-issued collection page cursor stays usable. */
+const PAGE_CURSOR_TTL_SECONDS = 60 * 60;
+const pageCursorPayloadSchema = z.object({
+  kind: z.literal(PAGE_CURSOR_KIND),
+  scope: z.string().min(1),
+  next: z.string().min(1),
+});
+
+function pageCursorOwnerScope(owner: BitbucketReviewOwner | undefined): string {
+  if (owner === undefined) return '';
+  return owner.type === 'organization' ? `${owner.organizationId}/${owner.userId}` : owner.userId;
 }
 
-function decodePageCursor(
+/**
+ * A page cursor binds the collection identity, the exact collection base path,
+ * and the caller owner into one SHA-256 scope. The token is HMAC-signed and
+ * time-limited, so a forged or foreign cursor is ignored and restarts at page
+ * 1 instead of steering an authenticated provider request.
+ */
+function pageCursorScope(
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined
+): string {
+  return createHash('sha256')
+    .update(`${identity}\0${basePath}\0${pageCursorOwnerScope(owner)}`)
+    .digest('base64url');
+}
+
+async function encodePageCursor(
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined,
+  nextUrl: string
+): Promise<string> {
+  return await createSignedToken({
+    kind: PAGE_CURSOR_KIND,
+    scope: pageCursorScope(identity, basePath, owner),
+    next: nextUrl,
+  });
+}
+
+async function decodePageCursor(
   cursor: string | undefined,
-  identity: string
-): { followUrl: string | null } {
+  identity: string,
+  basePath: string,
+  owner: BitbucketReviewOwner | undefined
+): Promise<{ followUrl: string | null }> {
   if (!cursor) return { followUrl: null };
-  try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
-      identity?: unknown;
-      next?: unknown;
-    };
-    if (typeof parsed.identity !== 'string' || parsed.identity !== identity) {
-      return { followUrl: null };
-    }
-    if (typeof parsed.next !== 'string') return { followUrl: null };
-    return { followUrl: validatedNextUrl(parsed.next) };
-  } catch {
-    return { followUrl: null };
-  }
+  const expectedScope = pageCursorScope(identity, basePath, owner);
+  const payload = await verifySignedToken<{ next: string }>(cursor, {
+    ttlSeconds: PAGE_CURSOR_TTL_SECONDS,
+    parse: value => {
+      const parsed = pageCursorPayloadSchema.safeParse(value);
+      if (!parsed.success || parsed.data.scope !== expectedScope) return null;
+      const next = validatedNextUrl(parsed.data.next);
+      if (next === null) return null;
+      return { next };
+    },
+  });
+  return { followUrl: payload?.next ?? null };
 }
 
 function repositoryPathGuard(repository: BitbucketRepositoryAccess): (pathname: string) => boolean {
   const prefix = `/2.0/repositories/${encodeURIComponent(repository.workspace.slug)}/${encodeURIComponent(repository.repository.slug)}/`;
-  return pathname => pathname.startsWith(prefix);
+  return pathname => isSafeBitbucketPathname(pathname) && pathname.startsWith(prefix);
 }
 
 export { repositoryPathGuard };
 
+/** The `/repositories/{ws}/{repo}/diffstat/{spec}` form a PR diffstat redirect uses. */
+function pullRequestDiffstatFallbackPrefix(basePath: string): string | null {
+  const match = /^\/2\.0\/repositories\/([^/]+)\/([^/]+)\/pullrequests\/([^/]+)\/diffstat$/.exec(
+    basePath
+  );
+  if (!match) return null;
+  return `/2.0/repositories/${match[1]}/${match[2]}/diffstat/`;
+}
+
+/**
+ * The endpoint-scoped path guard for one collection: the exact collection
+ * base path, plus Bitbucket's documented pull-request diffstat redirect form
+ * under the same repository.
+ */
+function collectionPathGuard(
+  basePath: string,
+  pathGuard: (pathname: string) => boolean
+): (pathname: string) => boolean {
+  const diffstatPrefix = pullRequestDiffstatFallbackPrefix(basePath);
+  return pathname => {
+    if (!isSafeBitbucketPathname(pathname) || !pathGuard(pathname)) return false;
+    if (pathname === basePath) return true;
+    return (
+      diffstatPrefix !== null &&
+      pathname.startsWith(diffstatPrefix) &&
+      pathname.length > diffstatPrefix.length
+    );
+  };
+}
+
 /**
  * One page of any Bitbucket collection. When a cursor carries a validated
  * next URL the page is fetched there (with the caller's fresh token); the
- * next URL is followed only inside the guarded path space, so a cursor — or
+ * next URL and every 30x redirect are followed only inside the endpoint-scoped
+ * guard (the exact collection basePath within `pathGuard`), so a cursor — or
  * a provider next link — can never change the collection a request reads.
  * Shared with the write layer, which paginates the task collection the same
  * way when it resolves a thread.
  */
 export async function fetchPage(
-  access: { accessToken: string },
+  access: { accessToken: string; owner?: BitbucketReviewOwner },
   basePath: string,
   identity: string,
   cursor: string | undefined,
   pathGuard: (pathname: string) => boolean,
   extraQuery: Record<string, string | number | boolean> = {}
 ): Promise<{ values: unknown[]; nextCursor: string | null }> {
-  const page = decodePageCursor(cursor, identity);
+  const page = await decodePageCursor(cursor, identity, basePath, access.owner);
+  const pagePathGuard = collectionPathGuard(basePath, pathGuard);
   let payload: unknown;
   if (page.followUrl) {
     const followUrl = new URL(page.followUrl);
-    if (!pathGuard(followUrl.pathname)) return { values: [], nextCursor: null };
+    if (!pagePathGuard(followUrl.pathname)) return { values: [], nextCursor: null };
     try {
       const text = await fetchBoundedText(followUrl.toString(), {
         accessToken: access.accessToken,
+        redirectPathGuard: pagePathGuard,
       });
       payload = text ? JSON.parse(text) : {};
     } catch (error) {
@@ -510,6 +643,7 @@ export async function fetchPage(
   } else {
     payload = await requestBitbucketJson(access, basePath, {
       query: { pagelen: BITBUCKET_PAGE_SIZE, ...extraQuery },
+      redirectPathGuard: pagePathGuard,
     });
   }
 
@@ -521,10 +655,12 @@ export async function fetchPage(
   // pagination instead of failing the page, and a next link outside the
   // guarded path space is dropped the same way.
   const nextUrl = validatedNextUrl(parsed.data.next ?? null);
-  const guardedNext = nextUrl && pathGuard(new URL(nextUrl).pathname) ? nextUrl : null;
+  const guardedNext = nextUrl && pagePathGuard(new URL(nextUrl).pathname) ? nextUrl : null;
   return {
     values: parsed.data.values,
-    nextCursor: guardedNext ? encodePageCursor(identity, guardedNext) : null,
+    nextCursor: guardedNext
+      ? await encodePageCursor(identity, basePath, access.owner, guardedNext)
+      : null,
   };
 }
 

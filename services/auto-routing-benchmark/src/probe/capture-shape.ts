@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import type { ProbeEndpoint } from './family';
-import { PROBE_EFFORT_PLACEHOLDER } from './request';
+import { PROBE_EFFORT_PLACEHOLDER, anthropicProviderOptions } from './request';
 
 // Encrypted reasoning lets a later turn carry the model's reasoning; the pinned CLI asks
 // for it on every Responses request (gateway pilot, CLI 7.8.27).
@@ -68,20 +68,16 @@ function anthropicToolBlockParams(body: Record<string, unknown>): Record<string,
   );
 }
 
-// The loopback catalog does not apply variant options, so a Messages request is recorded
-// the way the CLI builds it in production: the catalog variant becomes `thinking.type`
-// and `output_config.effort` (packages/opencode/src/kilocode/provider-options.ts +
-// @ai-sdk/anthropic 3.0.111). `none` disables thinking and sends no effort.
+// The loopback catalog does not apply variant options, so capture applies the same provider
+// options the live probe builds from the catalog variant (`anthropicProviderOptions`).
 function anthropicBody(
   body: Record<string, unknown>,
   effort: string | null
 ): Record<string, unknown> {
   if (effort === null) return body;
-  if (effort === 'none') {
-    const { output_config: _outputConfig, ...rest } = body;
-    return { ...rest, thinking: { type: 'disabled' } };
-  }
-  return { ...body, thinking: { type: 'adaptive' }, output_config: { effort } };
+  const { output_config: _outputConfig, ...withoutOutputConfig } = body;
+  const base = effort === 'none' ? withoutOutputConfig : body;
+  return { ...base, ...anthropicProviderOptions(effort) };
 }
 
 /** Complete capture-time request shape for one endpoint family and representative effort. */

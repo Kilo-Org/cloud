@@ -7,7 +7,7 @@ import {
   type SessionMetadata,
 } from '../persistence/session-metadata.js';
 import type { SessionProfileBundle } from '../session-profile.js';
-import { allowsRepositoryAgentMode, validateModeForRuntimeAgents } from '../shared/agent-modes.js';
+import { allowsRepositoryAgentMode, validateModeForRuntimeAgents } from '../agent-modes.js';
 import type {
   AgentSelection,
   ExecutionTurnSubmission,
@@ -98,6 +98,7 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.expectedHeadSha === undefined
           ? {}
           : { expectedHeadSha: repository.expectedHeadSha }),
+        ...(repository.reviewBaseBranch ? { reviewBaseBranch: repository.reviewBaseBranch } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),
@@ -110,6 +111,7 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.mergeRequestIid === undefined
           ? {}
           : { mergeRequestIid: repository.mergeRequestIid }),
+        ...(repository.reviewBaseBranch ? { reviewBaseBranch: repository.reviewBaseBranch } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),

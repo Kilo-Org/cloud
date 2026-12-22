@@ -356,7 +356,11 @@ export async function deliverSnapshot(
     if (snapshot.sso_authority === null)
       return policy.status === 'not_required' ? 'ready' : 'retry';
     const sso = snapshot.sso_authority;
-    if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
+    if (
+      policy.status !== 'required' ||
+      policy.sourceOrganizationId !== sso.app_organization_id ||
+      policy.workosOrganizationId !== sso.workos_organization_id
+    )
       return 'retry';
     if (row.is_member) return 'ready';
     if (checkRestoration) {

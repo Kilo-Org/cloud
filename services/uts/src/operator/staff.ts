@@ -5,6 +5,7 @@ import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
 import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
+import { BEARER_CHALLENGE, INVALID_TOKEN_CHALLENGE } from '../subjects/service-tokens';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
   ssoAuthorityForConnection,
@@ -115,9 +116,9 @@ export function staffAdmission(params: {
 export function staffFailure(staff: Exclude<StaffCheck, { status: 'ok' }>): Response {
   switch (staff.status) {
     case 'missing':
-      return jsonResponse({ error: 'staff_token_required' }, 401);
+      return jsonResponse({ error: 'staff_token_required' }, 401, BEARER_CHALLENGE);
     case 'invalid':
-      return jsonResponse({ error: 'invalid_staff_token' }, 401);
+      return jsonResponse({ error: 'invalid_staff_token' }, 401, INVALID_TOKEN_CHALLENGE);
     case 'not_staff':
       return jsonResponse({ error: 'staff_required' }, 403);
     case 'step_up_required':

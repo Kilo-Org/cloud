@@ -59,7 +59,10 @@ export function createUtsGrantLiveness({
         redirect: 'error',
         signal,
       });
-      if (response.status !== 200) return null;
+      if (response.status !== 200) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
       const parsed = GrantsLiveAnswerSchema.safeParse(await readBoundedAuthorityJson(response));
       if (!parsed.success) return null;
       const asked = new Set(pairs.map(grantPairKey));

@@ -1215,10 +1215,20 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(/"security_findings"\."severity" = 'low' THEN 3/);
     expect(candidateQuery.sql).toMatch(/END <= \$\d+/);
     expect(candidateQuery.sql).toMatch(
+      /WHEN "security_findings"\."sla_due_at" IS NULL THEN NULL\s+WHEN "security_findings"\."sla_due_at" <= .*?::timestamptz THEN 'sla_breach'\s+WHEN "security_findings"\."sla_due_at" <= [\s\S]*?interval '1 day'[\s\S]*? THEN 'sla_warning'/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /CASE\s+CASE[\s\S]*?END\s+WHEN 'sla_breach' THEN 0\s+WHEN 'sla_warning' THEN 1/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
+    );
+    expect(candidateQuery.sql).toMatch(
       /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE 'superseded:%'/
     );
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
+    expect(candidateQuery.params).toContain(3);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
     expect(candidateQuery.params).toContain(1);

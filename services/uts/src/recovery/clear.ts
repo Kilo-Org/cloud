@@ -48,16 +48,14 @@ export type ClearRecoveryDeps = {
   callers: ServiceTokenVerifier;
   /** The approving operator's token: signature, scope, staff list and live browser session. */
   staff: (authorization: string | null) => Promise<StaffCheck>;
-  /** The identity-store write, one transaction; null while the operator store is unbound. */
-  record:
-    | ((input: {
-        subject: string;
-        sourceVersion: number;
-        /** The caller's receipt key, stable across its HTTP retries. */
-        operationId: string;
-        actor: { accountId: string; sessionId: string };
-      }) => Promise<ClearCredentialRecoveryOutcome>)
-    | null;
+  /** The identity-store write, one transaction. */
+  record: (input: {
+    subject: string;
+    sourceVersion: number;
+    /** The caller's receipt key, stable across its HTTP retries. */
+    operationId: string;
+    actor: { accountId: string; sessionId: string };
+  }) => Promise<ClearCredentialRecoveryOutcome>;
   publish: FeedPublish;
 };
 
@@ -110,11 +108,6 @@ export async function handleClearCredentialRecovery(
       staffSessionId: staff.sessionId,
     });
   }
-  if (deps.record === null) {
-    logFailure('uts.recovery.clear.store_unavailable', { workload: caller.workload });
-    return retryLater(5);
-  }
-
   let outcome: ClearCredentialRecoveryOutcome;
   try {
     outcome = await deps.record({

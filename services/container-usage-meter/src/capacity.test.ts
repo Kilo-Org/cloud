@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
+  DEFAULT_BILLING_HEARTBEAT_SECONDS,
+  DEFAULT_STALE_INTERVAL_GRACE_SECONDS,
+} from '@kilocode/container-usage';
+import {
   checkContainerCapacity,
   FUNDED_CONTAINER_MINIMUM_MICRODOLLARS,
   LOW_BALANCE_CONTAINER_LIMIT,
@@ -85,7 +89,13 @@ describe('checkContainerCapacity', () => {
     expect(state.sql).toContain('coalesce(');
     expect(state.sql).toContain("->>'origin'");
     expect(state.sql).toContain("<> 'code-review'");
-    expect(state.sql).toContain("now() - interval '11 minutes'");
+    const expectedLiveWindowSeconds = Math.min(
+      2 * DEFAULT_BILLING_HEARTBEAT_SECONDS + 60,
+      DEFAULT_STALE_INTERVAL_GRACE_SECONDS
+    );
+    expect(state.sql).toContain('now() - make_interval(secs => $');
+    expect(state.params.filter(value => value === expectedLiveWindowSeconds)).toHaveLength(2);
+    expect(state.sql).not.toContain("interval '11 minutes'");
     expect(state.sql).toMatch(/instance_id.*<>/);
     expect(state.params).toEqual(
       expect.arrayContaining([

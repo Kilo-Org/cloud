@@ -1,8 +1,10 @@
 """Offline tests for host-side container audit in modern_panel."""
 
+import importlib.util
 import io
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 import subprocess
 import sys
@@ -15,6 +17,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import census
 import census_panel
 import modern_panel
 import study
@@ -61,6 +64,8 @@ def chunks(data, size=4096):
 
 
 class FakeContainer:
+    contract = study.CONTAINER_ISOLATION
+
     def __init__(self, export_tar, testbed_tar, *, privileged=False, cap_drop=None, cap_add=None):
         self.export_tar = export_tar
         self.testbed_tar = testbed_tar
@@ -71,16 +76,16 @@ class FakeContainer:
             "Image": "sha256:" + "b" * 64,
             "Mounts": [],
             "HostConfig": {
-                "NetworkMode": "none",
-                "CapDrop": ["ALL"] if cap_drop is None else cap_drop,
-                "CapAdd": [] if cap_add is None else cap_add,
-                "SecurityOpt": ["no-new-privileges"],
+                "NetworkMode": self.contract["network_mode"],
+                "CapDrop": list(self.contract["cap_drop"]) if cap_drop is None else cap_drop,
+                "CapAdd": list(self.contract["cap_add"]) if cap_add is None else cap_add,
+                "SecurityOpt": list(self.contract["security_opt"]),
                 "Privileged": privileged,
-                "Memory": 6 * 1024**3,
-                "NanoCpus": 2000000000,
-                "PidsLimit": 256,
+                "Memory": self.contract["memory_bytes"],
+                "NanoCpus": self.contract["nano_cpus"],
+                "PidsLimit": self.contract["pids_limit"],
             },
-            "Config": {"User": "root", "Env": []},
+            "Config": {"User": self.contract["user"], "Env": []},
         }
 
     def reload(self):
@@ -370,9 +375,28 @@ class HostSideContainerAudit(unittest.TestCase):
             self.assertIn("500 Server Error", report["scan_errors"][0]["error"])
 
     def test_isolation_valid_requires_empty_cap_add(self):
-        record = {"image": self.image.id, "network": "none", "mounts": [], "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"], "output_filter": "iptables -A OUTPUT -j DROP", "interfaces": json.dumps([{"ifname": "lo"}]), "user": "root", "memory": 6 * 1024 ** 3, "nano_cpus": 2000000000, "pids_limit": 256}
+        contract = study.CONTAINER_ISOLATION
+        record = {"image": self.image.id, "network": contract["network_mode"], "mounts": list(contract["mounts"]), "cap_drop": list(contract["cap_drop"]), "security_opt": list(contract["security_opt"]), "output_filter": "iptables -A OUTPUT -j DROP", "interfaces": json.dumps([{"ifname": "lo"}]), "user": contract["user"], "memory": contract["memory_bytes"], "nano_cpus": contract["nano_cpus"], "pids_limit": contract["pids_limit"]}
         self.assertTrue(modern_panel.isolation_valid(record, self.image.id))
-        self.assertFalse(modern_panel.isolation_valid({**record, "cap_add": ["SYS_ADMIN"]}, self.image.id))
+        for field, value in [("cap_add", ["SYS_ADMIN"]), ("memory", contract["memory_bytes"] // 2), ("nano_cpus", contract["nano_cpus"] * 2), ("pids_limit", contract["pids_limit"] + 1), ("user", "nobody")]:
+            with self.subTest(field=field):
+                self.assertFalse(modern_panel.isolation_valid({**record, field: value}, self.image.id))
+
+    def test_canonical_isolation_contract_matches_cli_creation_and_resource_limits(self):
+        contract = study.CONTAINER_ISOLATION
+        self.assertEqual(contract["memory_bytes"], 6 * 1024 ** 3)
+        self.assertEqual(contract["memory"], "6g")
+        self.assertEqual(contract["cpus"], 2)
+        self.assertEqual(contract["nano_cpus"], contract["cpus"] * 10 ** 9)
+        self.assertEqual(study.ISOLATION, ["--rm", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=6g", "--cpus=2"])
+        self.assertEqual(study.container_create_kwargs(), {"user": contract["user"], "network_mode": contract["network_mode"], "cap_drop": list(contract["cap_drop"]), "cap_add": list(contract["cap_add"]), "security_opt": list(contract["security_opt"]), "pids_limit": contract["pids_limit"], "mem_limit": contract["memory"], "nano_cpus": contract["nano_cpus"]})
+        context = SimpleNamespace(config=lambda: {"evaluator_timeout_seconds": 60})
+        within = modern_panel.resource_contract({"harbor_cpus": contract["cpus"], "harbor_memory": contract["memory_bytes"]}, context=context)
+        self.assertTrue(within["compatible"])
+        self.assertEqual(within["execution_limits"], {"harbor_cpus": contract["cpus"], "harbor_memory": contract["memory_bytes"], "harbor_verifier_timeout_sec": 60})
+        above = modern_panel.resource_contract({"harbor_cpus": contract["cpus"] + 1, "harbor_memory": contract["memory_bytes"] + 1}, context=context)
+        self.assertFalse(above["compatible"])
+        self.assertEqual(above["incompatible_fields"], ["harbor_cpus", "harbor_memory"])
 
     def test_isolation_contract_rejects_privileged_or_deviating_containers_before_audit(self):
         testbed_tar, base_commit = make_repo(self.root, {"base.txt": "base\n"})
@@ -456,6 +480,124 @@ class CensusPanelEvidenceValidation(unittest.TestCase):
         self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
 
 
+class CensusReadinessLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+        self.task = {"instance_id": "fixture__task-1", "family": "owner/repo", "repo": "owner/repo"}
+        self.manifest = {"tasks": [{"instance_id": self.task["instance_id"]}], "implementation_hashes": {"census_panel.py": "driver-hash"}}
+        self.cfg = {}
+
+    def test_creates_record_once_and_reuses_validated_record(self):
+        calls = []
+
+        def checker(out, task, cfg):
+            calls.append((out, task["instance_id"], cfg))
+            return {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}]}
+
+        record = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=checker)
+        expected = {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}], "instance_id": "fixture__task-1", "family": "owner/repo", "fixture_sha256": study.digest(self.task), "implementation_hashes": census_panel.implementation_hashes(), "candidates_sha256": study.digest(self.manifest)}
+        self.assertEqual(record, expected)
+        self.assertEqual(calls, [(self.out.resolve(), "fixture__task-1", self.cfg)])
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected)
+
+        reused = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: (_ for _ in ()).throw(AssertionError("checker must not rerun")))
+        self.assertEqual(reused, expected)
+        self.assertEqual(len(calls), 1)
+
+    def test_rejects_existing_record_with_mismatched_provenance(self):
+        original = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        for field in ["candidates_sha256", "implementation_hashes"]:
+            with self.subTest(field=field):
+                stored = dict(original)
+                stored[field] = "tampered"
+                study.save(path, stored)
+                with self.assertRaisesRegex(RuntimeError, "^Interrupted readiness record has mismatched provenance$"):
+                    census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+                study.save(path, original)
+
+    def test_rejects_nonterminal_checker_decision_without_persisting(self):
+        for decision in [{"ready": False, "rejections": []}, {"ready": None, "rejections": [{"reason": "x"}]}]:
+            with self.subTest(decision=decision):
+                out = Path(self.temporary.name) / f"invalid-{decision['ready']}"
+                with self.assertRaisesRegex(RuntimeError, "^Readiness checker did not retain a terminal structural decision$"):
+                    census_panel.readiness_record(out, self.task, self.manifest, self.cfg, checker=lambda *args: decision)
+                self.assertFalse((out / "readiness-tasks" / "fixture__task-1.json").exists())
+
+    def test_records_image_removal_errors_and_successes(self):
+        def failing(out, task):
+            raise RuntimeError("daemon unavailable")
+
+        failed = census_panel.record_image_removal(self.out, self.task, remover=failing)
+        expected_error = {"removed": [], "errors": [{"kind": "RuntimeError", "message": "daemon unavailable"}]}
+        self.assertEqual(failed, expected_error)
+        path = self.out / "image-removals" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected_error)
+
+        success = {"removed": ["swerebench/fixture@sha256:" + "a" * 64], "errors": [], "digest_retained": "sha256:" + "a" * 64}
+        self.assertEqual(census_panel.record_image_removal(self.out, self.task, remover=lambda out, task: success), success)
+        self.assertEqual(study.load(path), success)
+
+
+class RouterPanelReadiness(unittest.TestCase):
+    def test_failed_family_records_rejections_and_does_not_block_early_stop(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        out = Path(temporary.name) / "out"
+        families = [
+            {"repo": f"owner/repo-{index}", "instance_ids": [f"fixture__task-{index}"]}
+            for index in range(3)
+        ]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
+        launched = []
+
+        class FakeResult:
+            def __init__(self, value=None, error=None):
+                self.value, self.error = value, error
+
+            def ready(self):
+                return True
+
+            def get(self):
+                if self.error:
+                    raise self.error
+                return self.value
+
+            def wait(self, timeout=None):
+                pass
+
+        class FakePool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def apply_async(self, function, arguments):
+                family = arguments[0][3]
+                launched.append(family)
+                if family == ["fixture__task-0"]:
+                    return FakeResult(error=RuntimeError("readiness failed"))
+                return FakeResult(value=[(family[0], True)])
+
+        spec = importlib.util.spec_from_file_location("router_panel_readiness", HERE.parent / "scripts" / "router-panel-readiness.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready))
+        panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
+                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
+        with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: SimpleNamespace(Pool=lambda workers, maxtasksperchild: FakePool())), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", "1"]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
+            module.main()
+        self.assertEqual(sum(1 for family in launched if family == ["fixture__task-0"]), 1)
+        self.assertIn(["fixture__task-1"], launched)
+        self.assertNotIn(["fixture__task-2"], launched)
+        self.assertIn('"launched": 2', stdout.getvalue())
+
+
 class EndpointPriceEvidence(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -512,6 +654,42 @@ class EndpointPriceEvidence(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "^Public endpoint price evidence is missing or mismatched; the quote fails$"):
                 study.catalog(self.out, cfg=cfg)
         self.assertFalse((self.out / "pricing-endpoints").exists())
+
+
+class RolloutOutcomeClassification(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+
+    def receipt(self, name, *, route_unavailable=False):
+        path = self.out / f"{name}.json"
+        body = {"dispatch_entered": True, "http_status": 404, "response": {"error": {"message": "No allowed providers"}}} if route_unavailable else {}
+        path.write_text(json.dumps(body))
+        return str(path)
+
+    def ledger(self, rows):
+        with sqlite3.connect(self.out / "budget.sqlite") as db:
+            db.execute("CREATE TABLE requests (id TEXT PRIMARY KEY, run TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT NOT NULL)")
+            db.executemany("INSERT INTO requests (id, run, state, receipt) VALUES (?, ?, ?, ?)", rows)
+
+    def test_globally_unresolved_request_blocks_even_settled_run(self):
+        self.ledger([("settled", "run-1", "settled", self.receipt("settled")), ("unknown", "run-2", "unknown", self.receipt("unknown"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+        self.assertEqual(study.classify_rollout(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+
+    def test_current_run_accounted_unknown_route_outage_classifies_provider_unavailable(self):
+        self.ledger([("unknown", "run-1", "accounted_unknown", self.receipt("outage", route_unavailable=True))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "provider_unavailable")
+
+    def test_current_run_accounted_unknown_without_route_outage_is_transport_unknown(self):
+        self.ledger([("unknown", "run-1", "accounted_unknown", self.receipt("opaque"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+        self.assertEqual(study.classify_rollout(self.out, "run-1", {"exit_status": "Submitted"}, False), "transport_unknown")
+
+    def test_other_run_accounted_unknown_does_not_block_current_run(self):
+        self.ledger([("settled", "run-1", "settled", self.receipt("settled")), ("unknown", "run-2", "accounted_unknown", self.receipt("opaque"))])
+        self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "completed")
 
 
 if __name__ == "__main__":

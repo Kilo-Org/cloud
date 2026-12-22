@@ -9,9 +9,10 @@ import type { SessionMetricsParamsInput } from './session-metrics-schema';
 import { writeSessionMetricsDataPoint } from './session-metrics-analytics';
 import { summarizeInternalAuthCounter } from './internal-auth-counter';
 import { runScheduledJobs } from './scheduled';
-import { runScheduledSignalShadow } from './signals/shadow-runner';
+import { runScheduledSignals } from './signals/tick';
 
 export { AlertConfigDO } from './alerting/AlertConfigDO';
+export { SignalStateDO } from './signals/SignalStateDO';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -26,17 +27,17 @@ export default class extends WorkerEntrypoint<Env> {
   }
 
   async scheduled(controller: ScheduledController): Promise<void> {
-    await runScheduledJobs(
-      () => evaluateAlerts(this.env, this.ctx),
-      () => summarizeInternalAuthCounter(this.env, this.ctx, controller.scheduledTime)
-    );
-    // Shadow-mode product signals: disabled unless O11Y_SIGNALS_ENABLED is
-    // exactly "true", and non-throwing, so this cannot affect alerting.
-    await runScheduledSignalShadow({
-      O11Y_SIGNALS_ENABLED: this.env.O11Y_SIGNALS_ENABLED,
-      SIGNALS_DISPATCH_MODE: this.env.SIGNALS_DISPATCH_MODE,
-      SIGNALS_WEBHOOK_URL: this.env.SIGNALS_WEBHOOK_URL,
-    });
+    // Product signals run beside alerting and never throw, so neither job can
+    // stop the other; an alerting failure still fails the cron afterwards.
+    const signals = runScheduledSignals(this.env, controller.scheduledTime, { ctx: this.ctx });
+    try {
+      await runScheduledJobs(
+        () => evaluateAlerts(this.env, this.ctx),
+        () => summarizeInternalAuthCounter(this.env, this.ctx, controller.scheduledTime)
+      );
+    } finally {
+      await signals;
+    }
   }
 
   /** RPC method called by session-ingest via service binding. */

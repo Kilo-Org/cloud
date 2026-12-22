@@ -27,6 +27,7 @@ import {
 } from './callbacks.js';
 import {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
   ManualAnalysisStartRequestSchema,
   type ManualAnalysisStartSuccessResponse,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
@@ -206,7 +207,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     if (metadata !== null) return metadata;
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
+  if (request.method === 'POST' && url.pathname === MANUAL_ANALYSIS_START_ROUTE_PATH) {
     if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
       return Response.json({ error: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR }, { status: 503 });
     }

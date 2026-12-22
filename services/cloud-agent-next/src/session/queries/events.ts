@@ -51,7 +51,11 @@ const assistantRowSql = (payload: string) =>
   `json_extract(${payload}, '$.event') IN ('message.updated', 'conversation.message.updated')
   AND COALESCE(json_extract(${payload}, '$.properties.info.role'), json_extract(${payload}, '$.properties.message.type')) = 'assistant'`;
 const messageFieldSql = (v1: string, v2: string, payload: string) =>
-  `COALESCE(json_extract(${payload}, '$.properties.info.${v1}'), json_extract(${payload}, '$.properties.${v2}'))`;
+  `COALESCE(
+    CASE WHEN json_type(${payload}, '$.properties.info.${v1}') = 'text'
+      THEN json_extract(${payload}, '$.properties.info.${v1}') END,
+    json_extract(${payload}, '$.properties.${v2}')
+  )`;
 const messageCreatedAt = (payload: typeof events.payload | SQL) => sql<number | null>`coalesce(
   json_extract(${payload}, '$.properties.info.time.created'),
   json_extract(${payload}, '$.properties.message.time.created')

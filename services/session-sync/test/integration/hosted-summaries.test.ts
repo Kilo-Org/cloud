@@ -3,13 +3,13 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../../src/app';
 import { session } from '../../src/db/sqlite-schema';
-import { createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
+import { ACTIVE_SESSION_STATUSES, createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
 import {
   getSessionSyncDOStub,
   RETENTION_MS,
@@ -285,20 +285,28 @@ describe('SessionSyncTenantDO summary index', () => {
     ]);
   });
 
-  it('keeps an old waiting session in an active/recent list and drops an old idle one', async () => {
+  it('keeps old waiting sessions in an active/recent list and drops an old idle one', async () => {
     const principal = personal(`summary-active-${crypto.randomUUID()}`);
-    const waiting = await hosted(principal, 'Waiting task', { status: 'question' });
-    const idle = await hosted(principal, 'Idle task', { status: 'idle' });
+    const expectedActiveStatuses = ['busy', 'question', 'permission', 'retry'] as const;
+    const idleStatus = 'idle';
     const tenant = { type: 'user' as const, id: principal.userID };
-    const stub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const stub = getTenantStub(testEnv, tenant);
     const old = Date.now() - 60 * 60 * 1000;
-    await runInDurableObject(stub, (_instance, state) => {
-      drizzle(state.storage)
-        .update(createdSessions)
-        .set({ last_activity_at: old })
-        .where(inArray(createdSessions.session_id, [waiting.sessionID, idle.sessionID]))
-        .run();
-    });
+    const sessionIDs = new Map<string, string>();
+    for (const status of [...expectedActiveStatuses, idleStatus]) {
+      const sessionID = newSessionID();
+      const result = await stub.upsertSessionSummary({
+        principal,
+        sessionID,
+        summary: {
+          ...summaryFields(`Waiting ${status}`, old, null),
+          status,
+          statusUpdatedAt: old,
+        },
+      });
+      if (!result.ok) throw new Error(result.error.code);
+      sessionIDs.set(status, sessionID);
+    }
 
     const recent = await stub.listSessionSummaries({
       tenant,
@@ -307,8 +315,9 @@ describe('SessionSyncTenantDO summary index', () => {
     expect(recent).toMatchObject({ ok: true });
     if (!recent.ok) throw new Error(recent.error.code);
     const ids = recent.value.summaries.map(summary => summary.sessionID);
-    expect(ids).toContain(waiting.sessionID);
-    expect(ids).not.toContain(idle.sessionID);
+    for (const status of expectedActiveStatuses) expect(ids).toContain(sessionIDs.get(status));
+    expect(ids).not.toContain(sessionIDs.get(idleStatus));
+    expect(ACTIVE_SESSION_STATUSES).toEqual(expectedActiveStatuses);
   });
 
   it('never lets a later non-delete update resurrect a tombstoned summary', async () => {

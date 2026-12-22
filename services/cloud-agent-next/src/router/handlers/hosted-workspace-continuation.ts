@@ -56,6 +56,7 @@ import { protectedProcedure } from '../auth.js';
 import { Limits, modelIdSchema, RepositoryInputSchema, type RepositoryInput } from '../schemas.js';
 import { verifyWorkspaceIdentity, workspaceIdForSession } from './hosted-workspace-mutations.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
 import { preflightSessionCreation, resolveContinuationMode } from './session-creation-preflight.js';
 import { createContinuedWorkspaceSibling, loadWorkspaceSource } from './session-worktree.js';
@@ -294,7 +295,7 @@ async function loadContinuationSources(
     }
     sources.push({
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: row.title ?? `New session - ${new Date().toISOString()}`,
+      title: row.title ?? formatDefaultSessionTitle(),
     });
   }
   return { organizationId: organizationId ?? null, sources };
@@ -392,7 +393,7 @@ async function resolveContinuationPlan(args: {
     const mode = resolveContinuationMode(session.agent.mode, resolvedProfile);
     return {
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: args.sources[index]?.title ?? `New session - ${new Date().toISOString()}`,
+      title: args.sources[index]?.title ?? formatDefaultSessionTitle(),
       agent: {
         mode: mode.mode,
         model: session.agent.model,

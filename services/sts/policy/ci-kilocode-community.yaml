@@ -12,6 +12,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: automation
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/community-sweep.yml@refs/heads/main
   events:

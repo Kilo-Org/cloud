@@ -3837,6 +3837,20 @@
       "when": 1797863734010,
       "tag": "0547_admin_factory_access",
       "breakpoints": true
+    },
+    {
+      "idx": 548,
+      "version": "7",
+      "when": 1797919248000,
+      "tag": "0548_organizations_live_enterprise_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 549,
+      "version": "7",
+      "when": 1797919248001,
+      "tag": "0549_restrict_public_schema_supabase_api_roles",
+      "breakpoints": true
     }
   ]
 }

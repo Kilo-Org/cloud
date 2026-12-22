@@ -12,6 +12,7 @@ import {
   awsStackProxySupportsGitSigning,
   awsStackProxyWorkerMessageSchema,
 } from './aws-stack-proxy.js';
+import { isNetworkSecretAlias } from './network-secret-substitution.js';
 
 const ids = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -48,6 +49,37 @@ describe('AWS stack proxy stack identity', () => {
   });
 });
 
+describe('AWS stack proxy network secret message', () => {
+  const message = (credential: string) => ({
+    type: 'secret',
+    id: ids.id,
+    sandboxId: ids.sandboxId,
+    allocationId: ids.allocationId,
+    credential,
+    method: 'GET',
+    url: 'https://api.example.com/',
+  });
+  const alias = (namespace: string) => `kcp1.${namespace}.secret.${'a'.repeat(64)}`;
+
+  it('accepts the long namespaces substitution accepts', () => {
+    const credential = alias('n'.repeat(300));
+    expect(isNetworkSecretAlias(credential)).toBe(true);
+    expect(awsStackProxyMessageSchema.safeParse(message(credential)).success).toBe(true);
+  });
+
+  it('rejects malformed aliases wherever substitution does', () => {
+    for (const credential of [
+      alias(''),
+      `kcp1.${'n'.repeat(300)}.token.${'a'.repeat(64)}`,
+      `kcp1.${'n'.repeat(300)}.secret.${'g'.repeat(64)}`,
+      `kcp1.ns.secret.${'a'.repeat(64)}.extra`,
+    ]) {
+      expect(isNetworkSecretAlias(credential)).toBe(false);
+      expect(awsStackProxyMessageSchema.safeParse(message(credential)).success).toBe(false);
+    }
+  });
+});
+
 describe('AWS stack proxy signing protocol', () => {
   it('answers git_sign only at the signing protocol version or later', () => {
     expect(AWS_STACK_PROXY_PROTOCOL_VERSION).toBeGreaterThanOrEqual(
@@ -66,6 +98,20 @@ describe('AWS stack proxy signing protocol', () => {
 
   it('names the sandbox-facing endpoint on the proxy VM port', () => {
     expect(awsStackProxyGitSignUrl()).toBe('http://10.84.0.10:3129/git-sign');
+  });
+
+  it('validates sandbox ids through the canonical rule', () => {
+    const message = (sandboxId: string) => ({
+      type: 'git_sign',
+      ...ids,
+      sandboxId,
+      handle: 'header.payload.signature',
+      commit,
+    });
+    for (const sandboxId of ['sbx_test', 'sbx-test:1.2', 'sbx.test'])
+      expect(awsStackProxyMessageSchema.safeParse(message(sandboxId)).success).toBe(true);
+    for (const sandboxId of ['.', '..', 'a b', ''])
+      expect(awsStackProxyMessageSchema.safeParse(message(sandboxId)).success).toBe(false);
   });
 
   it('accepts one bounded commit and its runtime handle', () => {

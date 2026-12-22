@@ -5,7 +5,12 @@ import type {
   UtsOAuthProvider,
   UtsTicketPurpose,
 } from '@kilocode/uts-contracts';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  type UtsDb,
+  type WaitUntil,
+} from '../db/client';
 import type { Minted } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -167,10 +172,20 @@ export function webSessionAccess(
   context: WaitUntil,
   ports: AuthorityPorts
 ): WebSessionAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreWebSessions(store, ports))
+  return work => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = {
+      drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
+        session.access(inner => inner.drizzle(work)),
+      transaction: <Result>(
+        work: (tx: UtsDb) => PromiseLike<Result>,
+        options?: Parameters<IdentityStore['transaction']>[1]
+      ) => session.access(inner => inner.transaction(work, options)),
+    } as unknown as IdentityStore;
+    return session.scope(() =>
+      work(identityStoreWebSessions(store, ports, () => session.release()))
     );
+  };
 }
 
 /**
@@ -202,11 +217,13 @@ async function sessionSsoOf(
 /** Every browser-session statement over one identity-store connection. */
 export function identityStoreWebSessions(
   store: IdentityStore,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  release?: () => void
 ): WebSessionStore {
   return {
     async exchangeCode(input) {
       const target = await store.drizzle(db => codeSessionTarget(db, input.codeHash));
+      if (target !== null && (target.orgId !== null || target.connection !== null)) release?.();
       const authority =
         target === null || target.orgId === null
           ? null
@@ -224,10 +241,9 @@ export function identityStoreWebSessions(
       // expired or revoked session is `invalid_session` whatever the account says; a live
       // session whose active account a prepared hold masks is a retryable 503, answered before
       // the assertion spend so the retrying client's proof still works.
-      const sessionSso = await sessionSsoOf(
-        ports,
-        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
-      );
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
       const { state, proofAccepted, connectionLive } = await store.transaction(tx =>
         readWebSessionWithAssertion(tx, input.handleHash, input.assertion, sessionSso)
       );
@@ -243,6 +259,7 @@ export function identityStoreWebSessions(
 
     async issueTicket(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
       const authority =
         input.orgId === null || target === null
           ? null
@@ -257,15 +274,15 @@ export function identityStoreWebSessions(
     },
 
     async openMethodAdd(input) {
-      const sessionSso = await sessionSsoOf(
-        ports,
-        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
-      );
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
       return store.transaction(tx => openWebMethodAdd(tx, input, sessionSso));
     },
 
     async mint(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
       const authority =
         input.orgId === null || target === null
           ? null
@@ -282,10 +299,9 @@ export function identityStoreWebSessions(
 
     revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
     listDevices: async input => {
-      const sessionSso = await sessionSsoOf(
-        ports,
-        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
-      );
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
       return store.transaction(tx => listWebDevices(tx, input, sessionSso));
     },
   };

@@ -2794,6 +2794,15 @@ describe('normalize', () => {
       ).not.toHaveProperty('accepted');
     });
 
+    it.each([{ completionSource: null }, { attempts: 'three' }, { executionId: 42 }])(
+      'keeps a live failure event when legacy scalars are malformed: %p',
+      extra => {
+        expect(
+          normalize(createRaw('cloud.message.failed', { messageId: 'msg', ...extra }))
+        ).toMatchObject({ type: 'cloud.message.failed', messageId: 'msg' });
+      }
+    );
+
     it('maps queued interrupted payload to reason=interrupted', () => {
       const result = normalize(
         createRaw('cloud.message.failed', {

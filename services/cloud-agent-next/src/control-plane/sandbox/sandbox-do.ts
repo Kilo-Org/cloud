@@ -312,6 +312,7 @@ import {
   readWorkspaceSpec,
   requiresExactWorkspaceStop,
   workspaceIdleTimeoutMs,
+  workspaceEnvironmentId,
   requiresSandboxV1,
   workspaceMutable,
   workspaceSpecPayloadSchema,
@@ -1425,7 +1426,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }> {
     await this.initialized;
     const workspace = readWorkspaceSpec(this.db);
-    const environmentId = workspace?.spec.environmentId ?? null;
+    const environmentId = workspaceEnvironmentId(workspace?.spec);
     return { environmentId, parameters: networkSecretAwsParameters(this.db) };
   }
 

@@ -71,8 +71,10 @@ export const CreatePatRequestSchema = z
   );
 export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
+type PatScopeRequest = { scope?: string | undefined; scopes?: readonly string[] | undefined };
+
 /** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
-export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
+export function requestedPatScopes(request: PatScopeRequest): readonly [string, ...string[]] {
   const raw =
     request.scopes !== undefined
       ? request.scopes
@@ -86,7 +88,7 @@ export function requestedPatScopes(request: CreatePatRequest): readonly [string,
   return [first, ...rest];
 }
 
-const PatFieldsSchema = z.strictObject({
+const PatFieldsSchema = z.object({
   id: z.uuid(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
@@ -110,7 +112,7 @@ export const PatSummarySchema = PatFieldsSchema.extend({ last_used_at: TimeSchem
 export type PatSummary = z.infer<typeof PatSummarySchema>;
 
 /** The caller's live PATs (unexpired and not revoked), newest first. */
-export const PatListSchema = z.strictObject({ pats: z.array(PatSummarySchema) });
+export const PatListSchema = z.object({ pats: z.array(PatSummarySchema) });
 export type PatList = z.infer<typeof PatListSchema>;
 
 export const CreateBotKeyRequestSchema = z.strictObject({
@@ -120,7 +122,7 @@ export const CreateBotKeyRequestSchema = z.strictObject({
   bot_user_id: ServiceAccountUserIdSchema.optional(),
 });
 
-const BotKeyFieldsSchema = z.strictObject({
+const BotKeyFieldsSchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
   bot_user_id: z.string().min(1).nullable().optional(),
@@ -156,7 +158,7 @@ export const CreateOidcTrustPolicyRequestSchema = z.strictObject({
 });
 export type CreateOidcTrustPolicyRequest = z.infer<typeof CreateOidcTrustPolicyRequestSchema>;
 
-export const OidcTrustPolicySummarySchema = z.strictObject({
+export const OidcTrustPolicySummarySchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
   bot_user_id: z.string().min(1),
@@ -172,7 +174,7 @@ export const OidcTrustPolicySummarySchema = z.strictObject({
 });
 export type OidcTrustPolicySummary = z.infer<typeof OidcTrustPolicySummarySchema>;
 
-export const OidcTrustPolicyListSchema = z.strictObject({
+export const OidcTrustPolicyListSchema = z.object({
   policies: z.array(OidcTrustPolicySummarySchema),
 });
 export type OidcTrustPolicyList = z.infer<typeof OidcTrustPolicyListSchema>;
@@ -205,7 +207,7 @@ export const BotKeySummarySchema = z.discriminatedUnion('status', [
 ]);
 export type BotKeySummary = z.infer<typeof BotKeySummarySchema>;
 
-export const BotKeyListSchema = z.strictObject({ bot_keys: z.array(BotKeySummarySchema) });
+export const BotKeyListSchema = z.object({ bot_keys: z.array(BotKeySummarySchema) });
 export type BotKeyList = z.infer<typeof BotKeyListSchema>;
 
 /**

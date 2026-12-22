@@ -10,6 +10,7 @@ import {
   credit_transactions,
 } from '@kilocode/db/schema';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { eq } from 'drizzle-orm';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -438,6 +439,7 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     expect(row.refundedAmountCents).toBe(1900);
     expect(row.balanceResetAmountUsd).toBeCloseTo(4, 5);
     expect(row.alreadyBlocked).toBe(false);
+    expect(row.blockOutcome).toBe('blocked');
 
     // Subscription updated
     const subRow = await db.query.kilo_pass_subscriptions.findFirst({
@@ -685,11 +687,45 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
 
     expect(result.results[0].status).toBe('cancelled_and_refunded');
     expect(result.results[0].alreadyBlocked).toBe(true);
+    expect(result.results[0].blockOutcome).toBe('already_blocked');
 
     const userRow = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, target.id),
     });
     expect(userRow?.blocked_reason).toBe('previous-block');
+  });
+
+  it('reports a superadmin target as not blocked while still cancelling and refunding', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const target = await insertTestUser({
+      google_user_email: 'bulk-superadmin-target@example.com',
+      is_admin: true,
+      is_super_admin: true,
+    });
+    await insertActiveKiloPass(target.id, 'sub_superadmin_target');
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const result = await caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+      emails: ['bulk-superadmin-target@example.com'],
+      reason: 'policy',
+    });
+
+    expect(result.results[0].status).toBe('cancelled_and_refunded');
+    expect(result.results[0].alreadyBlocked).toBe(false);
+    expect(result.results[0].blockOutcome).toBe('superadmin_not_blocked');
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, target.id),
+      columns: { blocked_reason: true, blocked_at: true },
+    });
+    expect(userRow).toEqual({ blocked_reason: null, blocked_at: null });
+    const notes = await db
+      .select()
+      .from(user_admin_notes)
+      .where(eq(user_admin_notes.kilo_user_id, target.id));
+    expect(notes[0]?.note_content).toContain('Account is a superadmin and was not blocked.');
   });
 
   it('matches stored mixed-case emails case-insensitively', async () => {
@@ -764,5 +800,29 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     expect(stripeMock.invoices.list).not.toHaveBeenCalled();
     expect(stripeMock.refunds.create).not.toHaveBeenCalled();
     expect(await refundAuditRows()).toEqual([]);
+  });
+
+  it('rejects a reserved account-deletion reason before calling Stripe', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    const target = await insertTestUser({ google_user_email: 'bulk-reserved@example.com' });
+    await insertActiveKiloPass(target.id, 'sub_reserved_bulk');
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    await expect(
+      caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+        emails: ['bulk-reserved@example.com'],
+        reason: createSoftDeletedBlockedReason(new Date()),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
+    expect(stripeMock.invoices.list).not.toHaveBeenCalled();
+    expect(stripeMock.refunds.create).not.toHaveBeenCalled();
+    expect(await refundAuditRows()).toEqual([]);
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_reserved_bulk'),
+    });
+    expect(subRow?.status).toBe('active');
   });
 });

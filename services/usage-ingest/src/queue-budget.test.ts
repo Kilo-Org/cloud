@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import { QUEUE_MAX_RETRIES } from './retry-policy';
 
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
@@ -44,7 +45,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
       max_batch_size: 6,
       max_batch_timeout: 0,
       max_concurrency: 225,
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       dead_letter_queue: 'usage-ingest-processing-dlq-eu',
     },
@@ -53,7 +54,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
       max_batch_size: 1,
       max_batch_timeout: 0,
       max_concurrency: 25,
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       dead_letter_queue: 'usage-ingest-processing-dlq',
     },
@@ -62,7 +63,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
       max_batch_size: 1,
       max_batch_timeout: 0,
       max_concurrency: 50,
-      max_retries: 20,
+      max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
     },

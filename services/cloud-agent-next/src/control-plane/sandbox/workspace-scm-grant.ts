@@ -30,6 +30,10 @@ import type {
   SandboxPrepareSpec,
 } from '../../shared/control-plane-protocol.js';
 import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
+import {
+  MANAGED_REPOSITORY_PROVIDERS,
+  type ManagedRepositoryProvider,
+} from '../../shared/sandbox-provider.js';
 import type { Env } from '../../types.js';
 import {
   OrganizationAccessRevokedError,
@@ -44,8 +48,9 @@ import { workspaceScmGrant as workspaceScmGrantTable } from './sqlite-schema.js'
  * It needs no chat, so a workspace with no chat can still clone and fetch.
  */
 
-export const WORKSPACE_SCM_PROVIDERS = ['aws-ec2', 'cloudflare-containers'] as const;
-export type WorkspaceScmProvider = (typeof WORKSPACE_SCM_PROVIDERS)[number];
+/** Retained export for existing consumers; the sandbox provider registry owns the list. */
+export const WORKSPACE_SCM_PROVIDERS = MANAGED_REPOSITORY_PROVIDERS;
+export type WorkspaceScmProvider = ManagedRepositoryProvider;
 
 /** A workspace repository always has a contained capability, so it is never plain git. */
 type WorkspaceScmRepository = AdditionalScmRepository['repository'];
@@ -266,7 +271,7 @@ function assertWorkspaceScmSupported(
   targets: readonly WorkspaceScmTarget[],
   provider: string
 ): void {
-  if (!WORKSPACE_SCM_PROVIDERS.some(supported => supported === provider))
+  if (!MANAGED_REPOSITORY_PROVIDERS.some(supported => supported === provider))
     throw new WorkspaceScmRefusal('unsupported_repository_host');
   if (
     targets.some(target => target.repository.type === 'github' && target.repository.readOnly) &&

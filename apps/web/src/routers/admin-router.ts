@@ -156,7 +156,7 @@ import {
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
-import { blockUser } from '@/lib/user/block';
+import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
   RecoveryMailboxOwnedElsewhereError,
@@ -1338,6 +1338,7 @@ export const adminRouter = createTRPCRouter({
               blocked_reason: kilocode_users.blocked_reason,
               blocked_at: kilocode_users.blocked_at,
               blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
+              is_super_admin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, input.userId))
@@ -1345,10 +1346,22 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
+            if (isReservedDeletionBlockReason(input.blocked_reason)) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for account deletion',
+              });
+            }
             if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
+            if (current?.is_super_admin) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot block a superadmin account',
               });
             }
             didTransition = await blockUser({
@@ -2322,6 +2335,12 @@ export const adminRouter = createTRPCRouter({
         // The helper writes the reason to the target user records (block reason,
         // admin note and credit transaction description); the audit rows repeat it.
         const reason = redactEmailAddressesInAuditText(input.reason);
+        if (isReservedDeletionBlockReason(reason)) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Block reason prefix is reserved for account deletion',
+          });
+        }
         // The helper creates the Stripe refund before its local transaction, so a
         // throw can leave a refund behind; the scope's failure row attributes it.
         addAdminAuditMetadata({ reason });
@@ -2368,6 +2387,7 @@ export const adminRouter = createTRPCRouter({
             refundedAmountCents: result.refundedAmountCents,
             balanceResetAmountUsd: result.balanceResetAmountUsd,
             alreadyBlocked: result.alreadyBlocked,
+            blockOutcome: result.blockOutcome,
             reason,
           },
         });
@@ -2377,6 +2397,7 @@ export const adminRouter = createTRPCRouter({
           refundedAmountCents: result.refundedAmountCents,
           balanceResetAmountUsd: result.balanceResetAmountUsd,
           alreadyBlocked: result.alreadyBlocked,
+          blockOutcome: result.blockOutcome,
         };
       }),
 

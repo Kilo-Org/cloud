@@ -425,6 +425,23 @@ describe('getProvider skips the partner', () => {
     expect((await result.routes[0]()).provider.type).toBe('partner');
   });
 
+  test('serves generate_content with Gemini server tools through the partner', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'generate_content'] });
+
+    const { result, decision } = await routeAndRecord({
+      request: {
+        kind: 'generate_content',
+        body: { model: MODEL, contents: [], tools: [{ googleSearch: {} }] },
+      },
+    });
+
+    expect(result.routes).toHaveLength(2);
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+    expect(decision.steps).not.toContainEqual(
+      expect.objectContaining({ step: 'partner', outcome: 'skipped' })
+    );
+  });
+
   test('for a session whose partner upstream failed recently', async () => {
     await insertPartner();
     jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);

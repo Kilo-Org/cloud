@@ -780,10 +780,11 @@ async function handleOtherOAuthRequest(
         ...(sealKey === undefined ? {} : { sealKey }),
       });
     case UTS_PAR_PATH:
-      // Served only where pushed requests can be sealed, as the metadata lists it.
-      if (sealKey === undefined) return null;
-      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
-      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
+      return await handlePushedAuthorization(request, {
+        ...deps,
+        ...secret,
+        ...(sealKey === undefined ? {} : { sealKey }),
+      });
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

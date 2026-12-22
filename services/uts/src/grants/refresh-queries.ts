@@ -12,6 +12,7 @@ import {
   accounts,
   deviceSessions,
   dpopProofs,
+  pushedAuthorizationRequests,
   refreshGrants as refreshGrantsTable,
   thirdPartyClients,
   thirdPartyConsents,
@@ -165,6 +166,64 @@ export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse):
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;
+}
+
+export type StorePushedRequestInput = {
+  requestHash: Uint8Array;
+  clientId: string;
+  params: string;
+  expiresAt: Date;
+  /** Optional RFC 9449 §10.1 DPoP proof `jti` consumed atomically with the pushed row. */
+  dpopProof?: JtiUse;
+};
+
+export type StorePushedRequestResult = 'stored' | 'dpop_replayed' | 'collision';
+
+export async function insertPushedAuthorizationRequest(
+  tx: UtsDb,
+  input: StorePushedRequestInput
+): Promise<StorePushedRequestResult> {
+  if (input.dpopProof !== undefined && !(await consumeJtiUse(tx, input.dpopProof))) {
+    return 'dpop_replayed';
+  }
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
+  // Explicit column list so PostgreSQL checks only the least-privilege column-level INSERT grant
+  // (`request_hash, client_id, params, expires_at`), leaving `created_at` and `consumed_at` to defaults.
+  const { rows } = await tx.execute<{ client_id: string }>(sql`
+    INSERT INTO ${pushedAuthorizationRequests} (request_hash, client_id, params, expires_at)
+    VALUES (${hash}, ${input.clientId}, ${input.params}, ${input.expiresAt.toISOString()})
+    ON CONFLICT (request_hash) DO NOTHING
+    RETURNING client_id
+  `);
+  return rows.length !== 0 ? 'stored' : 'collision';
+}
+
+export async function consumePushedAuthorizationRequest(
+  tx: UtsDb,
+  input: { requestHash: Uint8Array; clientId: string }
+): Promise<string | null> {
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
+  const rows = await tx
+    .update(pushedAuthorizationRequests)
+    .set({ consumedAt: sql`now()` })
+    .where(
+      and(
+        eq(pushedAuthorizationRequests.requestHash, hash),
+        eq(pushedAuthorizationRequests.clientId, input.clientId),
+        sql`${pushedAuthorizationRequests.consumedAt} IS NULL`,
+        sql`${pushedAuthorizationRequests.expiresAt} > now()`
+      )
+    )
+    .returning({ params: pushedAuthorizationRequests.params });
+  return rows[0]?.params ?? null;
 }
 
 export async function readFirstPartyRefresh(

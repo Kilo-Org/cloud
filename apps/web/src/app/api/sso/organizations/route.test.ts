@@ -29,11 +29,17 @@ const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 const mockIsNewAccountEligibleForMagicLink = jest.mocked(isNewAccountEligibleForMagicLink);
 
-const request = (body: unknown) =>
-  new NextRequest('http://localhost:3000/api/sso/organizations', {
+const request = (
+  body: unknown,
+  headers: Record<string, string> = {
+    Origin: 'https://example.test',
+    'Sec-Fetch-Site': 'same-origin',
+  }
+) =>
+  new NextRequest('https://example.test/api/sso/organizations', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Host: 'example.test', ...headers },
   });
 
 describe('POST /api/sso/organizations', () => {
@@ -52,6 +58,19 @@ describe('POST /api/sso/organizations', () => {
     }));
   });
 
+  it('rejects cross-origin discovery requests before consuming Turnstile', async () => {
+    const response = await POST(
+      request(
+        { email: 'user@example.com' },
+        { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+    expect(mockGetAllUserProviders).not.toHaveBeenCalled();
+  });
+
   it('requires a valid Turnstile proof before discovery', async () => {
     mockVerifyTurnstileJWT.mockResolvedValue({
       success: false,
@@ -60,6 +79,7 @@ describe('POST /api/sso/organizations', () => {
 
     const response = await POST(request({ email: 'user@example.com' }));
     expect(response.status).toBe(401);
+    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('sso-organizations', 'discovery');
     expect(mockGetAllUserProviders).not.toHaveBeenCalled();
   });
 

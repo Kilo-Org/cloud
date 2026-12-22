@@ -1,0 +1,46 @@
+name: Cancel destroyed merge-group runs
+
+# When a merge queue entry is invalidated (an earlier PR failed or jumped the
+# queue) or dequeued, GitHub destroys its temporary merge group but leaves its
+# in-flight `merge_group` workflow runs executing. Cancelling those dead runs
+# frees Blacksmith runners for the rebuilt wave. Merged groups are skipped so
+# main's push reuse check keeps its completed merge-group runs intact.
+on:
+  merge_group:
+    types: [destroyed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    if: github.event.reason != 'merged'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    steps:
+      - name: Cancel in-flight runs for destroyed merge group
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Refusing to cancel runs without a 40-char commit SHA: '${HEAD_SHA}'" >&2
+            exit 1
+          fi
+          ids=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${HEAD_SHA}&event=merge_group&per_page=100" \
+            --jq '.workflow_runs[] | select((.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") and (.id != (env.GITHUB_RUN_ID | tonumber))) | .id')
+          failed=0
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            if out=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/cancel" 2>&1); then
+              echo "Cancelled workflow run ${id}"
+            elif [[ "$out" == *"(HTTP 409)"* ]]; then
+              echo "Workflow run ${id} already completed"
+            else
+              echo "Failed to cancel workflow run ${id}: ${out}" >&2
+              failed=1
+            fi
+          done <<< "$ids"
+          exit "$failed"

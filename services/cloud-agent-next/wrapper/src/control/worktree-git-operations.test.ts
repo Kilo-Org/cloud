@@ -601,6 +601,131 @@ describe('Changes refresh remotes', () => {
   });
 });
 
+describe('Worktree git executor missing remote ref classification', () => {
+  const missingRefPhrasings: Array<[string, string]> = [
+    ['legacy apostrophe', "fatal: couldn't find remote ref feature"],
+    ['curly apostrophe', 'fatal: couldn’t find remote ref feature'],
+    ['could not', 'fatal: could not find remote ref feature'],
+    ['cannot', 'fatal: cannot find remote ref feature'],
+    ['can not contraction', "fatal: can't find remote ref feature"],
+    ['unable to', 'fatal: unable to find remote ref feature'],
+    ['no such remote ref', 'fatal: no such remote ref refs/heads/feature'],
+    ['remote ref not found', 'fatal: remote ref refs/heads/feature not found'],
+    ['remote ref does not exist', 'fatal: remote ref refs/heads/feature does not exist'],
+  ];
+
+  it.each(missingRefPhrasings)(
+    'fetchBranch classifies a missing remote ref as missing: %s',
+    async (_name, output) => {
+      for (const stream of ['stderr', 'stdout'] as const) {
+        const executor = createWorktreeGitExecutor({
+          directory: '/tmp/kilo-worktree-fetch-branch-missing',
+          runGit: async () => ({
+            stdout: stream === 'stdout' ? output : '',
+            stderr: stream === 'stderr' ? output : '',
+            exitCode: 128,
+          }),
+        });
+
+        expect(await executor.fetchBranch('feature')).toEqual({ kind: 'missing' });
+      }
+    }
+  );
+
+  it('fetchBranches falls back to individual fetches for a newly supported missing ref phrasing', async () => {
+    const calls: string[][] = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branches-fallback',
+      runGit: async args => {
+        calls.push(args);
+        const refs = fetchRefArguments([args])[0] ?? [];
+        if (refs.length > 1) {
+          return {
+            stdout: '',
+            stderr: 'fatal: remote ref refs/heads/missing does not exist',
+            exitCode: 128,
+          };
+        }
+        if (refs[0] === 'existing') return { stdout: '', stderr: '', exitCode: 0 };
+        if (refs[0] === 'missing') {
+          return { stdout: '', stderr: 'fatal: unable to find remote ref missing', exitCode: 128 };
+        }
+        throw new Error(`unexpected git ${args.join(' ')}`);
+      },
+    });
+
+    const outcomes = await executor.fetchBranches(['existing', 'missing']);
+
+    expect(outcomes.get('existing')).toEqual({ kind: 'ok' });
+    expect(outcomes.get('missing')).toEqual({ kind: 'missing' });
+    expect(fetchRefArguments(calls)).toEqual([['existing', 'missing'], ['existing'], ['missing']]);
+  });
+
+  it('classifies unrelated fetch failures as failed without per-branch fallback', async () => {
+    const authFailure =
+      'fatal: Authentication failed for https://github.com/acme/private-repo.git/';
+    const branchExecutor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branch-failed',
+      runGit: async () => ({ stdout: '', stderr: authFailure, exitCode: 128 }),
+    });
+    expect(await branchExecutor.fetchBranch('feature')).toEqual({
+      kind: 'failed',
+      message: authFailure,
+    });
+
+    const transportFailure = 'error: RPC failed; curl 56 Recv failure: Connection was reset';
+    const batchCalls: string[][] = [];
+    const batchExecutor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branches-failed',
+      runGit: async args => {
+        batchCalls.push(args);
+        return { stdout: transportFailure, stderr: '', exitCode: 128 };
+      },
+    });
+    const outcomes = await batchExecutor.fetchBranches(['existing', 'missing']);
+
+    expect(outcomes.get('existing')).toEqual({ kind: 'failed', message: transportFailure });
+    expect(outcomes.get('missing')).toEqual({ kind: 'failed', message: transportFailure });
+    expect(fetchRefArguments(batchCalls)).toHaveLength(1);
+  });
+
+  it.each([
+    ['curly apostrophe', 'fatal: couldn’t find remote ref missing', 'stderr'],
+    ['could not on stdout', 'fatal: could not find remote ref missing', 'stdout'],
+    ['remote ref does not exist', 'fatal: remote ref refs/heads/missing does not exist', 'stderr'],
+  ] as const)(
+    'refreshChangesRemotes falls back to the default branch for %s',
+    async (name, output, stream) => {
+      const directory = `/tmp/kilo-worktree-refresh-missing-ref-${name.replace(/\W+/g, '-')}`;
+      invalidateChangesRemoteRefreshCache(directory);
+      const executor = createWorktreeGitExecutor({
+        directory,
+        runGit: async args => {
+          if (args.includes('fetch')) {
+            return {
+              stdout: stream === 'stdout' ? output : '',
+              stderr: stream === 'stderr' ? output : '',
+              exitCode: 128,
+            };
+          }
+          if (args.includes('symbolic-ref')) {
+            return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+          }
+          throw new Error(`unexpected git ${args.join(' ')}`);
+        },
+      });
+
+      const refreshed = await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+
+      expect(refreshed).toEqual({
+        request: { baseRef: 'refs/remotes/origin/main' },
+        baseRefFallback: { requested: 'origin/missing', used: 'refs/remotes/origin/main' },
+      });
+      invalidateChangesRemoteRefreshCache(directory);
+    }
+  );
+});
+
 describe('Changes refresh remote cache', () => {
   const ok = { stdout: '', stderr: '', exitCode: 0 };
 

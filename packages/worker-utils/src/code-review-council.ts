@@ -17,8 +17,12 @@
  */
 
 import * as z from 'zod';
+import { utf8ByteLengthExceeds } from './utf8-bytes';
 import {
   COUNCIL_MIN_SPECIALISTS,
+  COUNCIL_VERDICT_BLOCK_END,
+  COUNCIL_VERDICT_BLOCK_START,
+  REVIEW_SUMMARY_MARKER,
   type CouncilSpecialistPreset,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -210,34 +214,6 @@ export type CouncilManifestCapture =
   | { status: 'captured'; manifest: CouncilResultManifest }
   | { status: 'missing' }
   | { status: 'invalid' };
-
-/**
- * Whether the UTF-8 byte length of `str` exceeds `limit`, computed incrementally with an
- * early exit so we never allocate a full byte array just to measure (important for a
- * Worker handling untrusted model output).
- */
-function utf8ByteLengthExceeds(str: string, limit: number): boolean {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      // High surrogate: only a valid pair (followed by a low surrogate) is one 4-byte
-      // code point. An unpaired high surrogate is encoded as the 3-byte replacement
-      // character (U+FFFD) and does NOT consume the next unit — matching TextEncoder.
-      const next = str.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i++;
-      } else {
-        bytes += 3;
-      }
-    } else bytes += 3; // BMP char, or an unpaired low surrogate (3-byte replacement char)
-    if (bytes > limit) return true;
-  }
-  return false;
-}
 
 /**
  * Balanced-brace scan from `open`, honoring JSON string literals and escapes, returning
@@ -527,12 +503,7 @@ export function formatAggregationStrategy(strategy: string | null | undefined): 
 // PR summary Council Review section (code-owned, injected into the review comment)
 // ============================================================================
 
-/** Delimiters for the code-owned Council Review section injected into the PR summary comment. */
-export const COUNCIL_VERDICT_BLOCK_START = '<!-- kilo-council-verdict:start -->';
-export const COUNCIL_VERDICT_BLOCK_END = '<!-- kilo-council-verdict:end -->';
-
-/** Leading marker every Kilo review summary comment carries; the section is inserted after it. */
-const KILO_REVIEW_COMMENT_MARKER = '<!-- kilo-review -->';
+export { COUNCIL_VERDICT_BLOCK_START, COUNCIL_VERDICT_BLOCK_END };
 
 /** One-line explanation of what each governance mode does, shown as an info line in the section. */
 const GOVERNANCE_EXPLANATIONS: Record<CouncilAggregationStrategy, string> = {
@@ -656,7 +627,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
     // Start marker without a matching end (corrupted) — fall through and insert fresh.
   }
 
-  const markerIdx = body.indexOf(KILO_REVIEW_COMMENT_MARKER);
+  const markerIdx = body.indexOf(REVIEW_SUMMARY_MARKER);
   if (markerIdx !== -1) {
     const lineEnd = body.indexOf('\n', markerIdx);
     const insertAt = lineEnd === -1 ? body.length : lineEnd;

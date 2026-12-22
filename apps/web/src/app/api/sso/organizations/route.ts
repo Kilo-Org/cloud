@@ -15,6 +15,7 @@ import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { ProdNonSSOAuthProviders } from '@/lib/auth/provider-metadata';
 import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { resolveSsoDiscoveryWorkosOrganization } from '@/lib/auth/sso-discovery-workos-fallback';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 
 const warnInSentry = sentryLogger('sso-organizations', 'warning');
 
@@ -39,8 +40,12 @@ function discoveryResponse(response: SignInDiscoveryResponse, init?: ResponseIni
 export async function POST(request: Request): Promise<NextResponse> {
   let userProviders: string[] | null = null;
 
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   try {
-    const turnstileResult = await verifyTurnstileJWT('sso-organizations');
+    const turnstileResult = await verifyTurnstileJWT('sso-organizations', 'discovery');
     if (!turnstileResult.success) {
       return turnstileResult.response;
     }

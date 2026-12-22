@@ -26,6 +26,7 @@ import type {
   PolicySettingComputedMap,
   PolicySettingOverrides,
 } from '@kilocode/auto-routing-contracts';
+import { readyProfileSql } from './profile-readiness';
 
 export type ClientProfileStatus = 'pending' | 'ready' | 'failed';
 
@@ -505,11 +506,7 @@ export function activePlatformRequestedProfileSql(alias: string): string {
   return `${alias}.platform_requested = 1
     AND ${alias}.requested_at > '${PARKED_REQUESTED_AT}'
     AND (
-      (
-        ${alias}.status = 'ready'
-        AND ${alias}.run_id IS NOT NULL
-        AND ${alias}.run_id <> ''
-      )
+      (${readyProfileSql(alias)})
       OR COALESCE(
         ${alias}.requested_at >= (SELECT cutover_at FROM benchmark_cutover WHERE id = 1),
         1

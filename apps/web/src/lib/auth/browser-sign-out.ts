@@ -153,19 +153,29 @@ function postEnd(
         expectedUserId?: string;
         pendingEndOnly?: true;
       }
-    | { action: 'commit'; receipt: string }
+    | { action: 'commit'; receipt: string },
+  signal?: AbortSignal
 ) {
   return fetch(END_PATH, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 
-async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<void> {
-  const resume = () => finishBrowserEnd(receipt, callbackUrl);
-  const response = await postEnd({ action: 'commit', receipt }).catch(() => null);
+/**
+ * `signal` belongs to the page that started the end: once it aborts, a later confirmation still
+ * stands at the server, but this page no longer navigates; it throws the abort reason instead.
+ */
+async function finishBrowserEnd(
+  receipt: string,
+  callbackUrl: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const resume = () => finishBrowserEnd(receipt, callbackUrl, signal);
+  const response = await postEnd({ action: 'commit', receipt }, signal).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null, resume);
   if (!response.ok) {
     throw new SignOutUnfinishedError(
@@ -177,6 +187,7 @@ async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<v
   if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
     throw new SignOutUnfinishedError(null, resume);
   }
+  signal?.throwIfAborted();
   finishConfirmedSignOut(callbackUrl);
 }
 
@@ -320,31 +331,35 @@ export async function signOutBrowser(
  * end: the server continues a rotated sign-out everywhere as one, and a plain end stays plain.
  *
  * Resolves `ended` once the browser is on its way, `nothing_pending` when no end is owed, and
- * `refused` when the server will not finish it from here. Throws `SignOutUnfinishedError` for an
- * unconfirmed attempt; its `resume`, when present, repeats the same receipt.
+ * `refused` when the server will not finish it from here (a 4xx). Throws `SignOutUnfinishedError`
+ * for an unconfirmed attempt (no reply or a 5xx); its `resume`, when present, repeats the same
+ * receipt. Once `signal` aborts it never navigates and throws the abort reason.
  */
 export async function finishPendingBrowserEnd(
-  callbackUrl: string
+  callbackUrl: string,
+  signal?: AbortSignal
 ): Promise<'ended' | 'nothing_pending' | 'refused'> {
-  const response = await postEnd({
-    action: 'prepare',
-    revokeAllBrowsers: false,
-    pendingEndOnly: true,
-  }).catch(() => null);
+  const response = await postEnd(
+    { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true },
+    signal
+  ).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null);
-  if (response.status === 503) throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  if (response.status >= 500) {
+    throw new SignOutUnfinishedError(response.status === 503 ? retryAfterSeconds(response) : null);
+  }
   const body: unknown = await response.json().catch(() => null);
   if (response.status === 409 && nothingPendingSchema.safeParse(body).success) {
     return 'nothing_pending';
   }
   if (!response.ok) return 'refused';
   if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+    signal?.throwIfAborted();
     finishConfirmedSignOut(callbackUrl);
     return 'ended';
   }
   const prepared = preparedEndSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
-  await finishBrowserEnd(prepared.data.receipt, callbackUrl);
+  await finishBrowserEnd(prepared.data.receipt, callbackUrl, signal);
   return 'ended';
 }
 

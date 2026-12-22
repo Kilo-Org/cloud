@@ -4,6 +4,21 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
     state: { status: 'signed_out' },
   })),
 }));
+// The production setup differs from the development one only in its environment here: the
+// route's own decisions read it, while every URL stays the local issuer's.
+let mockProduction = false;
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<typeof BrowserSessionModule>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  return {
+    ...actual,
+    browserSessionSetup: (...args: Parameters<typeof actual.browserSessionSetup>) => {
+      const setup = actual.browserSessionSetup(...args);
+      return setup !== null && mockProduction ? { ...setup, environment: 'production' } : setup;
+    },
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -27,6 +42,7 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { GET, POST } from './route';
 
 /**
@@ -173,6 +189,7 @@ describe('start route sign-in mode', () => {
     }
 
     beforeEach(() => {
+      mockProduction = false;
       read.mockReset();
       store.mockClear();
       recover.mockClear();
@@ -180,6 +197,7 @@ describe('start route sign-in mode', () => {
     });
 
     afterAll(() => {
+      mockProduction = false;
       const actual = jest.requireActual<typeof AuthorityModule>(
         '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
       );
@@ -209,6 +227,32 @@ describe('start route sign-in mode', () => {
       expect(store).not.toHaveBeenCalled();
       expect(recover).not.toHaveBeenCalled();
     });
+
+    it('in production sends a browser that lost its credential to finish a rotated end_all', async () => {
+      mockProduction = true;
+      read.mockResolvedValue({
+        kind: 'missing_credential',
+        authority: authority(expiredRotatedEndAll),
+      });
+      const response = await GET(sameOrigin('GET'));
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(FINISH);
+      expect(store).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a rotated end_all outside production', expiredRotatedEndAll, false],
+      ['a plain end in production', expiredEnd, true],
+      ['a plain end outside production', expiredEnd, false],
+    ] as const)(
+      'never sends a browser that lost its credential to finish %s it cannot end without it',
+      async (_label, reservation, production) => {
+        mockProduction = production;
+        read.mockResolvedValue({ kind: 'missing_credential', authority: authority(reservation) });
+        const response = await GET(sameOrigin('GET'));
+        expect(response.headers.get('location') ?? '').not.toContain('/users/finish-sign-out');
+      }
+    );
 
     it('hands a POST off to finish signing out without a transaction', async () => {
       read.mockResolvedValue(current(expiredEnd));

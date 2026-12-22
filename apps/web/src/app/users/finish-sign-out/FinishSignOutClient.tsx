@@ -20,14 +20,20 @@ type State =
  * browser that owes none (another tab already finished it) leaves for the same page without
  * ending anything. An unfinished attempt stays here with a retry and never returns to the start
  * route on its own, which would only send this browser back here.
+ *
+ * Each mount owns one abort signal for every attempt it makes, its retries' pinned receipts
+ * included. Unmounting aborts it, so a reply that lands afterwards neither navigates nor sets
+ * state; a remount (Strict Mode's included) starts afresh with its own signal.
  */
 export function FinishSignOutClient({ callbackUrl }: { callbackUrl: string }) {
   const [state, setState] = useState<State>({ phase: 'finishing' });
+  const mountSignal = useRef<AbortSignal | null>(null);
   const inFlight = useRef(false);
 
   const finish = useCallback(
     async (resume?: () => Promise<void>) => {
-      if (inFlight.current) return;
+      const signal = mountSignal.current;
+      if (signal === null || signal.aborted || inFlight.current) return;
       inFlight.current = true;
       setState({ phase: 'finishing' });
       try {
@@ -35,10 +41,12 @@ export function FinishSignOutClient({ callbackUrl }: { callbackUrl: string }) {
           await resume();
           return;
         }
-        const outcome = await finishPendingBrowserEnd(callbackUrl);
+        const outcome = await finishPendingBrowserEnd(callbackUrl, signal);
+        if (signal.aborted) return;
         if (outcome === 'nothing_pending') window.location.assign(callbackUrl);
         else if (outcome === 'refused') setState({ phase: 'refused' });
       } catch (error) {
+        if (signal.aborted) return;
         // Any other failure is unconfirmed too: a retry prepares again, bound to the pending end.
         const unfinished = error instanceof SignOutUnfinishedError ? error : undefined;
         setState({
@@ -47,14 +55,19 @@ export function FinishSignOutClient({ callbackUrl }: { callbackUrl: string }) {
           resume: unfinished?.resume,
         });
       } finally {
-        inFlight.current = false;
+        // An aborted mount's attempt leaves the flag to the mount that replaced it.
+        if (!signal.aborted) inFlight.current = false;
       }
     },
     [callbackUrl]
   );
 
   useEffect(() => {
+    const controller = new AbortController();
+    mountSignal.current = controller.signal;
+    inFlight.current = false;
     void finish();
+    return () => controller.abort();
   }, [finish]);
 
   return (

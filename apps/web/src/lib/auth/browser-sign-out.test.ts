@@ -457,6 +457,60 @@ describe('finishPendingBrowserEnd finishes only the sign-out this browser still 
     expect(assign).not.toHaveBeenCalled();
   });
 
+  test.each([500, 502, 504])(
+    'a %s prepare is unfinished and retryable, not a refusal',
+    async status => {
+      fetchSpy.mockResolvedValueOnce(answer(status, { 'Retry-After': '7' }));
+      const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(
+        reason => reason
+      );
+      // Only a 503 names when to retry; the prepare pinned no receipt to resume.
+      expect(error).toBeInstanceOf(SignOutUnfinishedError);
+      expect(error).toMatchObject({ retryAfterSeconds: null, resume: undefined });
+      expect(assign).not.toHaveBeenCalled();
+      expect(setItem).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([400, 403])('a %s prepare is a final refusal', async status => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ status: 'forbidden' }, { status }));
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('refused');
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an end confirmed after its page aborted never navigates or tells peers', async () => {
+    const commit = deferredResponse();
+    const commitSent = Promise.withResolvers<void>();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(() => {
+      commitSent.resolve();
+      return commit.promise;
+    });
+    const controller = new AbortController();
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commitSent.promise;
+    expect(fetchSpy.mock.calls.map(([, init]) => init?.signal)).toEqual([
+      controller.signal,
+      controller.signal,
+    ]);
+    controller.abort();
+    commit.resolve(confirmed());
+    await expect(finishing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test('a settled prepare after its page aborted never navigates', async () => {
+    const prepare = deferredResponse();
+    fetchSpy.mockReturnValueOnce(prepare.promise);
+    const controller = new AbortController();
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    controller.abort();
+    prepare.resolve(confirmed());
+    await expect(finishing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   test('a refused prepare is final and navigates nowhere', async () => {
     fetchSpy.mockResolvedValueOnce(
       Response.json({ status: 'fresh_action_required' }, { status: 409 })

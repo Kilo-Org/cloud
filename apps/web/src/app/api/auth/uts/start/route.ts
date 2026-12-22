@@ -309,11 +309,16 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     }
     // A browser that still owes a sign-out cannot sign in: its callback refuses to claim over the
     // pending end on every attempt. Wherever `/api/auth/uts/end` accepts this browser, it first
-    // finishes that sign-out from its own page; no transaction starts and nothing is stored.
+    // finishes that sign-out from its own page; no transaction starts and nothing is stored. A
+    // recoverable browser's plain end is taken over by the recovery below instead, and without
+    // its credential only production's by-subject end of a rotated end_all needs no handle.
     const pendingEnd = authority === undefined ? null : pendingBrowserEnd(authority);
     if (
       pendingEnd !== null &&
-      (selected.kind === 'current' || (selected.kind === 'recoverable' && pendingEnd === 'end_all'))
+      (selected.kind === 'current' ||
+        (pendingEnd === 'end_all' &&
+          (selected.kind === 'recoverable' ||
+            (selected.kind === 'missing_credential' && setup.environment === 'production'))))
     ) {
       const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '');
       const query = returnTo === null ? '' : `?${new URLSearchParams({ callbackPath: returnTo })}`;

@@ -47,7 +47,10 @@ export async function handleGitLabCredentialBrokerRequest(
     actor,
     selector,
     workflowGrantId,
-    { unenrolledFallback }
+    {
+      unenrolledFallback,
+      enrollment: workflowGrantId === undefined && !unenrolledFallback,
+    }
   );
   if (result.status !== 'available') return result;
   return {

@@ -125,9 +125,7 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         providerBaseUrl,
         providerSubjectId: integration.accountId,
         providerSubjectLogin: integration.accountLogin,
-        ...(input.workflowGrantId !== undefined && {
-          forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
-        }),
+        forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
         hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
         ...(projectSelected === undefined ? {} : { projectSelected }),
       },

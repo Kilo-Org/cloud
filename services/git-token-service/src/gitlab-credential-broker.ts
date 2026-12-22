@@ -25,7 +25,7 @@ type GitLabCredentialBrokerDependencies = {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options?: { unenrolledFallback?: boolean }
+    options?: { unenrolledFallback?: boolean; enrollment?: boolean }
   ): Promise<GitLabCredentialResult>;
   hasProjectCredentialCandidates(
     actor: GitLabCredentialActor,
@@ -47,7 +47,7 @@ export class GitLabCredentialBroker {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean } = {}
+    options: { unenrolledFallback?: boolean; enrollment?: boolean } = {}
   ): Promise<GitLabCredentialBrokerResult> {
     const encrypted = await this.dependencies.getEncryptedCredential(
       actor,

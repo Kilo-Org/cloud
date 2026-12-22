@@ -163,6 +163,19 @@ describe('Tier A gate opening query consolidation', () => {
     expect(sql.trimStart()).toMatch(/^with gate_checks as/i);
     expect(sql).toMatch(/current_code as/i);
     expect(sql).toMatch(/new_code as/i);
+    const currentCodeStart = sql.search(/\bcurrent_code as \(/i);
+    const newCodeStart = sql.search(/\bnew_code as \(/i);
+    const codeStateStart = sql.search(/\bcode_state as \(/i);
+    expect(currentCodeStart).toBeGreaterThan(-1);
+    expect(newCodeStart).toBeGreaterThan(currentCodeStart);
+    expect(codeStateStart).toBeGreaterThan(newCodeStart);
+    expect(sql.slice(currentCodeStart, newCodeStart)).toMatch(
+      /\(select status from gate_decision\) = 'ok'/i
+    );
+    expect(sql.slice(newCodeStart, codeStateStart)).toMatch(
+      /\(select status from gate_decision\) = 'ok'/i
+    );
+    expect(sql.match(/\(select status from gate_decision\) = 'ok'/gi)).toHaveLength(2);
     expect(sql).toMatch(/target_codes as/i);
     expect(sql).toMatch(/updated_codes as/i);
     expect(sql).toMatch(/inserted_pass as/i);
@@ -211,17 +224,44 @@ describe('Tier A gate opening query consolidation', () => {
     ).toBe(true);
   });
 
-  it('sets email_proof_id only for passkey_add and method_add', async () => {
-    for (const action of ['passkey_add', 'method_add', 'method_remove'] as const) {
+  it('sets email_proof_id only for passkey_add and method_add in the insert position', async () => {
+    const cases = [
+      { action: 'passkey_add', overrides: {}, expected: true },
+      { action: 'method_add', overrides: {}, expected: true },
+      { action: 'method_remove', overrides: {}, expected: false },
+      {
+        action: 'email_change',
+        overrides: { newEmailHash: NEW_EMAIL_HASH, newCodeHash: NEW_CODE_HASH },
+        expected: false,
+      },
+    ] as const;
+    for (const { action, overrides, expected } of cases) {
       const { tx, statements } = fakeTx({ onExecute: () => [openedRow] });
-      await openBrowserTierAGatePass(tx, input({ action }));
+      await openBrowserTierAGatePass(tx, input({ action, ...overrides }));
       const { text, params } = statements.executes[0];
-      const match = text.match(
-        /case when \$(\d+)::boolean\s+then \(select u\.id from updated_codes/i
+      const insert = text.match(
+        /insert into "uts"\."gate_passes"\s*\(([^)]+)\)\s*select\s+([\s\S]*?)\s+from code_decision\b/i
+      );
+      expect(insert).not.toBeNull();
+      const columns = insert?.[1]?.split(',').map(column => column.trim().replace(/^"|"$/g, ''));
+      expect(columns).toEqual([
+        'account_id',
+        'browser_session_id',
+        'tier',
+        'action',
+        'satisfied_by',
+        'expires_at',
+        'email_proof_id',
+      ]);
+      const expressions = insert?.[2]?.split(',').map(expression => expression.trim()) ?? [];
+      expect(expressions).toHaveLength(columns?.length ?? 0);
+      const emailProofExpression = expressions[columns?.indexOf('email_proof_id') ?? -1];
+      const match = emailProofExpression?.match(
+        /^case when \$(\d+)::boolean\s+then \(select u\.id from updated_codes u where u\.matched limit 1\)\s+else null\s+end$/i
       );
       expect(match).not.toBeNull();
       const emailProof = params[Number(match?.[1]) - 1];
-      expect(emailProof).toBe(action === 'passkey_add' || action === 'method_add');
+      expect(emailProof).toBe(expected);
     }
   });
 

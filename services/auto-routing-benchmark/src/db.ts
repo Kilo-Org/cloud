@@ -16,7 +16,7 @@ import type {
 import {
   benchmarkPairKey,
   resolveVariantIdentity,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { POLICY_SETTINGS } from '@kilocode/auto-routing-contracts';
@@ -4787,12 +4787,19 @@ export async function recordPublishedDesiredPairs(
   return result.meta.changes ?? 0;
 }
 
+type ParsedRoutingTable = {
+  /** Consumer projection for this build (unknown taxonomy entries removed). */
+  table: RoutingTable;
+  /** Full D1 representation, including taxonomy entries unknown to this build. */
+  rawTable: RoutingTable;
+};
+
 function parseRoutingTable(
   tableRow: RoutingTableRow,
   candidateRows: RoutingTableCandidateRow[]
-): RoutingTable | null {
+): ParsedRoutingTable | null {
   const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const parsed = RoutingTableSchema.safeParse(assembled);
+  const parsed = ConsumerRoutingTableSchema.safeParse(assembled);
   if (!parsed.success) {
     console.warn(
       JSON.stringify({
@@ -4803,7 +4810,7 @@ function parseRoutingTable(
     );
     return null;
   }
-  return parsed.data;
+  return { table: parsed.data, rawTable: assembled };
 }
 
 /**
@@ -4829,15 +4836,18 @@ export async function getLatestRoutingTablePublication(
   return { version: tableRow.run_id, publishedAt: tableRow.published_at };
 }
 
-export async function getLatestRoutingTable(
-  db: D1Database,
-  router: AutoRouter = 'efficient'
-): Promise<{
+type LatestRoutingTableRecord = {
   table: RoutingTable;
+  rawTable: RoutingTable;
   publishedAt: string;
   /** Exact desired platform membership at publication; null on pre-cutover publications. */
   desiredPairs: string[] | null;
-} | null> {
+};
+
+async function loadLatestRoutingTable(
+  db: D1Database,
+  router: AutoRouter
+): Promise<LatestRoutingTableRecord | null> {
   const orm = drizzle(db);
   const tableRow = await orm
     .select()
@@ -4855,14 +4865,48 @@ export async function getLatestRoutingTable(
     .where(eq(routingTableCandidates.run_id, tableRow.run_id))
     .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank);
 
-  const table = parseRoutingTable(tableRow, candidateRows);
-  if (table === null) return null;
+  const parsed = parseRoutingTable(tableRow, candidateRows);
+  if (parsed === null) return null;
 
   return {
-    table,
+    table: parsed.table,
+    rawTable: parsed.rawTable,
     publishedAt: tableRow.published_at,
     desiredPairs: tableRow.desired_pairs ?? null,
   };
+}
+
+export async function getLatestRoutingTable(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{
+  table: RoutingTable;
+  publishedAt: string;
+  /** Exact desired platform membership at publication; null on pre-cutover publications. */
+  desiredPairs: string[] | null;
+} | null> {
+  const latest = await loadLatestRoutingTable(db, router);
+  if (latest === null) return null;
+  return {
+    table: latest.table,
+    publishedAt: latest.publishedAt,
+    desiredPairs: latest.desiredPairs,
+  };
+}
+
+/**
+ * Latest routing table for the shared admin response cache. The D1 rows are
+ * validated as a consumer, but the full representation is returned so routes and
+ * complexity labels unknown to this build are not dropped before other workers
+ * read the cached response. Consumers apply their own projection when parsing.
+ */
+export async function getLatestRoutingTableForResponse(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{ table: RoutingTable; publishedAt: string } | null> {
+  const latest = await loadLatestRoutingTable(db, router);
+  if (latest === null) return null;
+  return { table: latest.rawTable, publishedAt: latest.publishedAt };
 }
 
 // Only runs measured under the current classifier engine count: a winner from

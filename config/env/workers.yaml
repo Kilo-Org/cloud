@@ -72,16 +72,20 @@ vars:
     description: Approved EC2 host AMIs and the current Cloud Agent Next BYOC release.
     production: |-
       {
-        "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
+        "approvedHostAmiIds": [
+          "ami-03db87ae65858bf34",
+          "ami-006d0d9635535d4c4",
+          "ami-04a806c47f80c5cf4"
+        ],
         "release": {
           "format": 1,
           "templateVersion": 2,
-          "imageId": "ami-006d0d9635535d4c4",
-          "proxyImageId": "ami-006d0d9635535d4c4",
+          "imageId": "ami-04a806c47f80c5cf4",
+          "proxyImageId": "ami-04a806c47f80c5cf4",
           "template": {
             "bucket": "kilo-byoc-release-481448018896",
-            "key": "templates/ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3/template.ec2.json",
-            "sha256": "ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3"
+            "key": "templates/e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6/template.ec2.json",
+            "sha256": "e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6"
           }
         }
       }

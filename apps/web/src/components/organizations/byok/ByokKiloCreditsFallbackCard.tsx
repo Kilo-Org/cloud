@@ -7,6 +7,8 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
+import { byokCardContentClass, byokCardHeaderClass } from './ByokConnections';
 
 export const KILO_CREDITS_FALLBACK_TITLE = 'Fall back to Kilo credits';
 export const KILO_CREDITS_FALLBACK_READ_ONLY_NOTE =
@@ -53,7 +55,7 @@ export function ByokKiloCreditsFallbackCardView({
   const descriptionId = useId();
   return (
     <Card>
-      <CardHeader className="grid grid-cols-[1fr_auto] items-center gap-4 pb-4">
+      <CardHeader className={byokCardHeaderClass}>
         <CardTitle id={titleId}>{KILO_CREDITS_FALLBACK_TITLE}</CardTitle>
         {enabled === undefined ? (
           loadFailed ? null : (
@@ -69,7 +71,7 @@ export function ByokKiloCreditsFallbackCardView({
           />
         )}
       </CardHeader>
-      <CardContent className="flex flex-col gap-2" id={descriptionId}>
+      <CardContent className={cn(byokCardContentClass, 'flex flex-col gap-2')} id={descriptionId}>
         {enabled === undefined ? (
           loadFailed ? (
             <p className="type-body text-status-destructive">

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ნებადართულია",
           "denied": "აკრძალულია",
-          "followSetting": "მიჰყვება გაფართოების პარამეტრს"
+          "followSetting": "Kilo-ს ნაგულისხმევი"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "გვერდი {{page}} · მაქსიმუმ 100 სტრიქონი",
       "previous": "წინა",
       "next": "შემდეგი"
+    },
+    "filters": {
+      "title": "გამოყენების გაფილტვრა",
+      "open": "ფილტრის დამატება",
+      "dimensionPicker": "გაფილტვრის განზომილება",
+      "directionPicker": "გაფილტვრის მიმართულება",
+      "exclude": "გამორიცხვა",
+      "searchPlaceholder": "მნიშვნელობების ძიება",
+      "emptyTitle": "შესაბამისი მნიშვნელობები არ არის",
+      "emptyDescription": "სცადეთ სხვა ძიება ან განზომილება.",
+      "activeFilters": "აქტიური ფილტრები",
+      "removeFilter": "ფილტრის {{filter}} წაშლა",
+      "chipInclude": "ჩართვა {{dimension}}: {{value}}",
+      "chipExclude": "გამორიცხვა {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ფუნქცია"
+      }
     }
   },
   "integrations": {

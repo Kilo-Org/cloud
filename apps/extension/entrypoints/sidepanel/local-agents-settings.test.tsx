@@ -497,6 +497,7 @@ describe('local agents settings', () => {
       return Promise.resolve(true);
     });
     const view = render(<LocalAgentsSettings />);
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
 
     const allowPermission = await view.findByRole('button', { name: 'Allow permission' });
     await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();

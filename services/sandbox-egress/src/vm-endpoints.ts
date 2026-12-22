@@ -12,6 +12,9 @@ const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
 /** Bounds concurrent signing bodies so one sandbox cannot starve the stack's other endpoints. */
 const GIT_SIGN_MAX_BODY_READS = 8;
 const GIT_SIGN_MAX_BODY_READS_PER_SOURCE = 2;
+/** Bounds repeated commit signing so one sandbox cannot flood the shared link. */
+const GIT_SIGN_RATE_CAPACITY = 20;
+const GIT_SIGN_RATE_REFILL_MS = 1_000;
 
 /**
  * Bounds concurrent VM endpoint handlers per source and in total, leaving capacity for other
@@ -219,6 +222,7 @@ export function createVmEndpointServer(input: {
   const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
   const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
   const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+  const gitSignRate = createRateLimiter(GIT_SIGN_RATE_CAPACITY, GIT_SIGN_RATE_REFILL_MS, now);
 
   /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
   function sourceKey(request: IncomingMessage): string {
@@ -315,6 +319,11 @@ export function createVmEndpointServer(input: {
         logGitSignRefusal('declared_too_large');
         return new Response(null, { status: 413 });
       }
+    }
+    const retryAfter = gitSignRate.take(grant.address);
+    if (retryAfter !== null) {
+      logGitSignRefusal('rate_limit');
+      return tooManyRequests(retryAfter);
     }
     const release = bodyReads.take(grant.address);
     if (release === null) {

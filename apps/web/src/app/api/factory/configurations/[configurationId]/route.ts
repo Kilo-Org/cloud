@@ -85,6 +85,7 @@ export async function PATCH(
         expectedVersion: parsed.data.expectedVersion,
         ...(parsed.data.prompt !== undefined ? { prompt: parsed.data.prompt } : {}),
         ...(parsed.data.skills !== undefined ? { skills: parsed.data.skills } : {}),
+        ...(parsed.data.workflow !== undefined ? { workflow: parsed.data.workflow } : {}),
       }
     );
     if (result.status === 'not_found') return factoryErrorResponse(404, 'not_found');

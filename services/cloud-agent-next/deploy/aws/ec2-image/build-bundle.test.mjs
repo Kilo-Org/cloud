@@ -8,6 +8,10 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { buildBundle, parseSystemdUnits } from './build-bundle.mjs';
 import { signProxyRelease } from './sign-proxy-release.mjs';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,6 +51,7 @@ test('bundles the release layer and the runtime archives with a manifest that in
     assert.ok(
       listed.includes('./install') &&
         listed.includes('./systemd-units.manifest') &&
+        listed.includes('./aws-stack-proxy-constants.mjs') &&
         listed.includes('./stack-proxy.mjs') &&
         listed.includes('./proxy-claim.mjs') &&
         listed.includes('./proxy-updater.mjs') &&
@@ -60,6 +65,11 @@ test('bundles the release layer and the runtime archives with a manifest that in
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);
     execFileSync('shasum', ['-a', '256', '-c', 'manifest.sha256'], { cwd: unpacked });
+    const bundledConstants = await import(
+      pathToFileURL(join(unpacked, 'aws-stack-proxy-constants.mjs'))
+    );
+    assert.equal(bundledConstants.AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_ADDRESS);
+    assert.equal(bundledConstants.AWS_STACK_PROXY_VM_PORT, AWS_STACK_PROXY_VM_PORT);
     assert.deepEqual(
       readFileSync(join(unpacked, 'release-keys.json')),
       readFileSync(new URL('./release-keys.json', import.meta.url))

@@ -1680,7 +1680,7 @@ describe('native sign-in token', () => {
     expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
   });
 
-  it('asks for the browser sign-in instead of account_blocked when an unverified email account needs OAuth step-up', async () => {
+  it('reports an existing unverified-email account as email_unverified instead of link_required', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => undefined,
       verifyEmailCode: async () => ({
@@ -1691,13 +1691,19 @@ describe('native sign-in token', () => {
         returnTo: '/signin/done',
       }),
     });
+    const grants = fakeGrants();
     const resolve = vi.fn(async () => ({
       outcome: 'mailbox_step_up' as const,
       accountId: 'acct-step-up',
       providers: ['gitlab'],
     }));
     const result = await call(
-      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      nativeDeps({
+        grants,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        methods: { resolve },
+      }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );
@@ -1705,7 +1711,40 @@ describe('native sign-in token', () => {
       { provider: 'email', subject: EMAIL },
       expect.objectContaining({ oauthStepUp: true })
     );
-    expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
+    expect(result).toMatchObject({ status: 403, body: { error: 'email_unverified' } });
+    expect(provider.calls.map(call => call.method)).not.toContain('finishResolvedEmail');
+    expect(grants.calls).toHaveLength(0);
+  });
+
+  it('reports an email collision with another account method as method_in_use instead of link_required', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const grants = fakeGrants();
+    const resolve = vi.fn(async () => ({
+      outcome: 'email_in_use' as const,
+      providers: ['github'],
+    }));
+    const result = await call(
+      nativeDeps({
+        grants,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        methods: { resolve },
+      }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result).toMatchObject({ status: 409, body: { error: 'method_in_use' } });
+    expect(provider.calls.map(call => call.method)).not.toContain('finishResolvedEmail');
+    expect(grants.calls).toHaveLength(0);
   });
 
   it('still returns account_blocked when email lazy import refuses the account', async () => {
@@ -2142,6 +2181,7 @@ describe('native sign-in identity-store connection scope', () => {
   it('wraps email start once and releases before the decode and mail delivery', async () => {
     const store = keyStore();
     let target: string | null = null;
+    // eslint-disable-next-line prefer-const -- assigned after the attestation callbacks close over it
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringDecode: boolean | undefined;
     let heldDuringMail: boolean | undefined;
@@ -2210,6 +2250,7 @@ describe('native sign-in identity-store connection scope', () => {
 
   it('keeps one connection through an App Attest email start until mail delivery', async () => {
     const store = keyStore();
+    // eslint-disable-next-line prefer-const -- assigned after the attestation callbacks close over it
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     const access: AttestationAccess = work => {
       tracker?.markDb('attestation');
@@ -2292,6 +2333,7 @@ describe('native sign-in identity-store connection scope', () => {
       }),
     });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    // eslint-disable-next-line prefer-const -- assigned after the resolve callback closes over it
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringResolve: boolean | undefined;
     const resolve = vi.fn(async () => {
@@ -2409,6 +2451,7 @@ describe('native sign-in identity-store connection scope', () => {
       settings: googleSettings,
       providerStore: provider.store,
     });
+    // eslint-disable-next-line prefer-const -- assigned after the provider store wrapper closes over it
     let tracker: ReturnType<typeof trackStoreScope> | undefined;
     let heldDuringFetch: boolean | undefined;
     let fetches = 0;

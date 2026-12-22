@@ -1,5 +1,10 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { compactPrObservationsSql } from '@kilocode/db';
+import {
+  compactPrObservationsSql,
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+} from '@kilocode/db';
 import {
   cloud_agent_session_runs,
   cloud_agent_worktrees,
@@ -60,6 +65,16 @@ export type WorkspaceRegistryRow = {
   closedSessionIds: string[];
   manifest: WorktreeSessionManifestEntry[];
 };
+
+function manifestContainsSessionValue(key: string, value: string): SQL {
+  // JSONB containment so the partial GIN index on session_manifest serves the lookup. A manifest
+  // that is empty or not an array does not contain the probe and evaluates to false.
+  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
+  // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
+  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
+  const probe = JSON.stringify([{ [key]: value }]);
+  return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
+}
 
 function scopeConditions(scope: WorkspaceScope): SQL[] {
   return [
@@ -217,17 +232,14 @@ export async function readWorkspacePullRequests(
     .where(
       and(
         inArray(github_branch_pull_requests.git_url, urls),
-        isNotNull(github_branch_pull_requests.pr_number),
-        scope.organizationId === null
-          ? eq(github_branch_pull_requests.owned_by_user_id, scope.userId)
-          : eq(github_branch_pull_requests.owned_by_organization_id, scope.organizationId)
+        displayablePullRequestCacheRowSql(),
+        workspacePullRequestScopeSql(scope)
       )
     )
     .orderBy(
       asc(github_branch_pull_requests.git_url),
       asc(github_branch_pull_requests.git_branch),
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-      desc(github_branch_pull_requests.pr_number)
+      workspacePullRequestPriorityOrderSql()
     );
 
   const wanted = new Set(
@@ -315,15 +327,7 @@ export async function findManifestWorkspaceForSession(
       sessionManifest: cloud_agent_worktrees.session_manifest,
     })
     .from(cloud_agent_worktrees)
-    .where(
-      and(
-        ...scopeConditions(scope),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'sessionId' = ${sessionId}
-        )`
-      )
-    )
+    .where(and(...scopeConditions(scope), manifestContainsSessionValue('sessionId', sessionId)))
     .limit(1);
   if (row === undefined) return null;
   const manifest = readWorktreeSessionManifest(row.sessionManifest);
@@ -364,10 +368,7 @@ export async function findManifestWorkspaceForCloudAgentSession(
     .where(
       and(
         ...scopeConditions(scope),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'cloudAgentSessionId' = ${cloudAgentSessionId}
-        )`
+        manifestContainsSessionValue('cloudAgentSessionId', cloudAgentSessionId)
       )
     )
     .limit(1);

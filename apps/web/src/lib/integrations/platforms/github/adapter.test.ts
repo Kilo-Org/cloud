@@ -53,6 +53,7 @@ import {
   fetchGitHubBranches,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
+  fetchGitHubRepositoriesForMaintenance,
   fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
@@ -1041,6 +1042,40 @@ describe('fetchGitHubRepositories', () => {
 
     expect(thrown).toBe(failure);
     expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts an in-flight maintenance listing when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    mockListReposAccessibleToInstallation.mockImplementationOnce(
+      (params: { request: { signal: AbortSignal } }) => {
+        started.resolve();
+        const { signal } = params.request;
+        const { promise, reject } = Promise.withResolvers<never>();
+        const abort = () => reject(signal.reason ?? new Error('aborted'));
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        return promise;
+      }
+    );
+
+    const read = fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal);
+    await started.promise;
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(read).rejects.toThrow('inventory no longer needed');
+    expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips token minting for an already aborted maintenance listing', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(
+      fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal)
+    ).rejects.toThrow('inventory no longer needed');
+    expect(mockInstallationAuth).not.toHaveBeenCalled();
+    expect(mockListReposAccessibleToInstallation).not.toHaveBeenCalled();
   });
 });
 

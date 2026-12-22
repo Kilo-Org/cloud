@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Թույլատրված",
           "denied": "Արգելված",
-          "followSetting": "Հետևում է ընդլայնման կարգավորմանը"
+          "followSetting": "Kilo-ի լռելյայն"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Էջ {{page}} · Մինչև 100 տող",
       "previous": "Նախորդ",
       "next": "Հաջորդ"
+    },
+    "filters": {
+      "title": "Զտել օգտագործումը",
+      "open": "Ավելացնել զտիչ",
+      "dimensionPicker": "Զտիչի չափանիշ",
+      "directionPicker": "Զտիչի ուղղություն",
+      "exclude": "Բացառել",
+      "searchPlaceholder": "Որոնել արժեքներ",
+      "emptyTitle": "Համապատասխան արժեքներ չկան",
+      "emptyDescription": "Փորձեք այլ որոնում կամ չափանիշ։",
+      "activeFilters": "Ակտիվ զտիչներ",
+      "removeFilter": "Հեռացնել {{filter}} զտիչը",
+      "chipInclude": "Ներառել {{dimension}}՝ {{value}}",
+      "chipExclude": "Բացառել {{dimension}}՝ {{value}}",
+      "dimensions": {
+        "feature": "Գործառույթ"
+      }
     }
   },
   "integrations": {

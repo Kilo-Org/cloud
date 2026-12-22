@@ -31,6 +31,51 @@ describe('parseForwardedGatewayMessageEvent', () => {
     expect(parseForwardedGatewayMessageEvent(mergeEvent(validEvent, override))).toBeNull();
   });
 
+  it('preserves gateway mention display-name fields', () => {
+    const event = mergeEvent(validEvent, {
+      data: {
+        mentions: [
+          {
+            id: '111111111111111111',
+            username: 'alice',
+            global_name: 'Alice Global',
+            member: { nick: 'Ali' },
+          },
+        ],
+      },
+    });
+
+    expect(parseForwardedGatewayMessageEvent(event)?.data.mentions).toEqual([
+      {
+        id: '111111111111111111',
+        username: 'alice',
+        global_name: 'Alice Global',
+        member: { nick: 'Ali' },
+      },
+    ]);
+  });
+
+  it('accepts nullish mention display-name fields and keeps minimal mentions minimal', () => {
+    const event = mergeEvent(validEvent, {
+      data: {
+        mentions: [
+          {
+            id: '111111111111111111',
+            username: null,
+            global_name: undefined,
+            member: null,
+          },
+          { id: '777777777777777777' },
+        ],
+      },
+    });
+
+    expect(parseForwardedGatewayMessageEvent(event)?.data.mentions).toEqual([
+      { id: '111111111111111111' },
+      { id: '777777777777777777' },
+    ]);
+  });
+
   it('rejects invalid JSON shapes', () => {
     expect(parseForwardedGatewayMessageEvent(null)).toBeNull();
     expect(parseForwardedGatewayMessageEvent({ type: 'GATEWAY_MESSAGE_UPDATE' })).toBeNull();

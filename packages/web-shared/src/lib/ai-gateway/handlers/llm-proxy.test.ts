@@ -854,6 +854,39 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
   });
 
+  it('propagates validated incoming trace context to the upstream request', async () => {
+    setUserAuth();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody(), { traceparent, tracestate }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].traceContext).toEqual({
+      traceparent,
+      tracestate,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
+  });
+
+  it('drops a malformed incoming traceparent before the upstream request', async () => {
+    setUserAuth();
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody(), {
+        traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        tracestate: 'congo=t61rcWkgMzE',
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].traceContext).toBeUndefined();
+  });
+
   it('clones the upstream response only for usage accounting', async () => {
     const upstreamResponse = upstreamJsonResponse({
       id: 'chatcmpl-1',

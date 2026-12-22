@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
+  EVAL_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
@@ -100,6 +101,7 @@ const harness = vi.hoisted(() => {
 
 // eslint-disable-next-line import/first
 import {
+  getBrowserRuntime,
   handleTabDebuggerRequest,
   resolveBackgroundBrowserRuntimeDependencies,
 } from '../../entrypoints/background';
@@ -619,6 +621,86 @@ describe('the cached browser runtime', () => {
   });
 });
 
+describe('background tab-group event wiring', () => {
+  it('revokes session access when a tab leaves its group or the group is removed', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([
+      [60, { groupId: 7, id: 60, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    type GroupRemovedListener = Parameters<
+      NonNullable<BrowserTabGroupsApi['onRemoved']>['addListener']
+    >[0];
+    const updatedListeners: UpdatedListener[] = [];
+    const groupRemovedListeners: GroupRemovedListener[] = [];
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      group: async () => 7,
+      onUpdated: {
+        addListener: listener => {
+          updatedListeners.push(listener);
+        },
+        removeListener: () => undefined,
+      },
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: listener => {
+          groupRemovedListeners.push(listener);
+        },
+        removeListener: () => undefined,
+      },
+      update: async () => undefined,
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 60 });
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, groupId: 7, sessionHandle: 'session-1', tabs: [60], title: 'Work' },
+    ]);
+
+    // A groupId equal to the session's own, or an update without one, keeps access.
+    for (const listener of updatedListeners) {
+      listener(60, { groupId: 7 }, { groupId: 7 });
+      listener(60, { status: 'complete' }, {});
+    }
+    await Promise.resolve();
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([60]);
+
+    // Ungrouping revokes the tab immediately.
+    for (const listener of updatedListeners) {
+      listener(60, { groupId: -1 }, { groupId: -1 });
+    }
+    await vi.waitFor(() => {
+      expect(runtime.listSessions()[0]?.tabs).toStrictEqual([]);
+    });
+
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 60 });
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([60]);
+
+    // Dissolving the group clears every tab and the stale group id.
+    for (const listener of groupRemovedListeners) {
+      listener({ id: 7 });
+    }
+    await vi.waitFor(() => {
+      expect(runtime.listSessions()).toStrictEqual([
+        { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+      ]);
+    });
+  });
+});
+
 describe('the hold a browser is given', () => {
   /**
    * The defect this covers: the request handler was handed a hold unconditionally, and `downloadTierOf` reads
@@ -679,6 +761,31 @@ describe('background extension global resolution', () => {
 });
 
 describe('background trusted-sender gate over the browser tool message', () => {
+  it('ignores an eval tab message that omits expectedOrigin', () => {
+    const listener = harness.onMessageListeners.at(-1);
+
+    expect(listener).toBeDefined();
+
+    const sendResponse = vi.fn();
+    const result = listener?.(
+      {
+        caller: { kind: 'workflow', runId: 'run-1' },
+        code: 'return 1;',
+        tabId: 7,
+        type: EVAL_TAB_MESSAGE,
+      },
+      {
+        id: 'kilo-test-extension-id',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+      },
+      sendResponse
+    );
+
+    expect(result).toBeUndefined();
+    expect(sendResponse).not.toHaveBeenCalled();
+  });
+
   it('ignores the browser tool message from a content-script sender', () => {
     const listener = harness.onMessageListeners.at(-1);
 

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Permitido",
           "denied": "Denegado",
-          "followSetting": "Segue a configuración da extensión"
+          "followSetting": "Predeterminado de Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Páxina {{page}} · Ata 100 filas",
       "previous": "Anterior",
       "next": "Seguinte"
+    },
+    "filters": {
+      "title": "Filtrar o uso",
+      "open": "Engadir filtro",
+      "dimensionPicker": "Dimensión do filtro",
+      "directionPicker": "Dirección do filtro",
+      "exclude": "Excluír",
+      "searchPlaceholder": "Buscar valores",
+      "emptyTitle": "Non hai valores coincidentes",
+      "emptyDescription": "Proba cunha busca ou dimensión diferente.",
+      "activeFilters": "Filtros activos",
+      "removeFilter": "Quitar filtro {{filter}}",
+      "chipInclude": "Incluír {{dimension}}: {{value}}",
+      "chipExclude": "Excluír {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Función"
+      }
     }
   },
   "integrations": {

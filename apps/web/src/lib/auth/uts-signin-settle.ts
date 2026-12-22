@@ -82,9 +82,10 @@ type MirrorRead =
 
 /**
  * Settles one account's mirror copy: the owner's own status, the SSO its domain requires, the
- * copy's deferrals, the active snapshot, and the delivery that confirms it. `load` lets a caller
- * improve a refusal before it counts (a live mailbox proof); `answerFor` answers for the snapshot
- * only that caller can judge (a passkey credential, a sign-in identity), and `null` delivers it.
+ * copy's deferrals, the active snapshot, and the delivery that confirms it. `refreshSource` lets
+ * a caller improve a refusal after the owner and SSO checks pass (a live mailbox proof);
+ * `answerFor` answers for the snapshot only that caller can judge (a passkey credential, a
+ * sign-in identity), and `null` delivers it.
  */
 export async function settleMirror<A extends { outcome: string } = never>(input: {
   subject: string;
@@ -92,7 +93,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   sso: boolean;
   /** The identity the delivered snapshot must still carry. */
   expected?: { provider: string; subject: string };
-  load?: () => Promise<MirrorRead>;
+  /** Improves the mirror read after the owner and SSO checks pass, before it is judged. */
+  refreshSource?: (source: WebMirrorSnapshotResult) => Promise<MirrorRead>;
   /** Optional request-scoped continuity reader shared with signup planning. */
   readContinuity?: UtsImportContinuityReader;
   /**
@@ -113,13 +115,17 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   /** Recheck a restoration invitation in this WorkOS authority if membership is still absent. */
   pendingWorkosRestorationFor?: string;
 }): Promise<MirrorAnswer | A> {
-  // The default load is read-only, so start it beside the owner query below and let the
-  // two overlap. A caller's custom load is only referenced here, never invoked until
-  // the owner and SSO checks pass, so its proof refresh still waits for them.
-  const mirror =
-    input.load ??
-    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
-  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
+  // The mirror read is read-only, so start it beside the owner query below and let the two
+  // overlap. A caller's post-check refresh waits until the owner and SSO checks pass.
+  const mirror = loadWebAccountMirror(
+    input.subject,
+    input.readContinuity,
+    input.continuityRegistrations,
+    input.pendingWorkosRestorationFor === undefined
+      ? undefined
+      : { pendingWorkosRestorationFor: input.pendingWorkosRestorationFor }
+  );
+  void mirror.catch(() => undefined);
   // One statement reads the owner and, when this caller answers SSO before the copy, the
   // live claims on its address's domain. The lateral is guarded to ASCII domains (PostgreSQL
   // `lower()` matches JavaScript `toLowerCase()` there) and skips `gmail.com`, which the
@@ -188,7 +194,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   const pendingBeforeHmac = owner
     ? precomputeDeletionEmailHmac(owner.google_user_email)
     : undefined;
-  const source = await (typeof mirror === 'function' ? mirror() : mirror);
+  const initialSource = await mirror;
+  const source = input.refreshSource ? await input.refreshSource(initialSource) : initialSource;
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };

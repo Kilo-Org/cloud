@@ -41,6 +41,21 @@ function catalogFetch() {
           { id: 'text/model', supported_parameters: ['temperature'] },
           { id: 'no-parameters/model', supported_parameters: [] },
           { id: 'legacy/model' },
+          {
+            id: 'text-image/model',
+            supported_parameters: ['tools'],
+            architecture: { output_modalities: ['text', 'image'] },
+          },
+          {
+            id: 'image/model',
+            supported_parameters: ['tools'],
+            architecture: { output_modalities: ['image'] },
+          },
+          {
+            id: 'audio/model',
+            supported_parameters: ['tools'],
+            architecture: { output_modalities: ['audio'] },
+          },
         ],
       })
     );
@@ -75,7 +90,11 @@ describe('executable benchmark catalog', () => {
         'X-KiloCode-OrganizationId': DEFAULT_BENCHMARK_ORG_ID,
       },
     });
-    expect(catalog.data.map(model => model.id)).toEqual(['candidate/model', 'legacy/model']);
+    expect(catalog.data.map(model => model.id)).toEqual([
+      'candidate/model',
+      'legacy/model',
+      'text-image/model',
+    ]);
   });
 
   it('uses the effective default identity instead of treating null organization as personal scope', async () => {

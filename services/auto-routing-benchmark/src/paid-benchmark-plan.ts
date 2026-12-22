@@ -23,6 +23,7 @@
  * filled only by repetition r, so one stored draw is never counted twice.
  */
 import {
+  AutoRouterSchema,
   customRouterEntryKey,
   resolveEffectivePolicy,
   type AutoRouter,
@@ -127,7 +128,7 @@ const PlanPairSchema = z.object({
 });
 export const PaidBenchmarkPlanSchema = z.object({
   version: z.literal(1),
-  router: z.enum(['efficient', 'frontier']),
+  router: AutoRouterSchema,
   engineIdentity: z.string().min(1),
   revision: z.int().positive(),
   repetitions: z.int().positive(),

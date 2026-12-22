@@ -3654,7 +3654,7 @@
         "dataCollection": {
           "allowed": "Dozwolone",
           "denied": "Niedozwolone",
-          "followSetting": "Zgodnie z ustawieniem rozszerzenia"
+          "followSetting": "Domyślne Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5163,6 +5163,23 @@
       "page": "Strona {{page}} · Do 100 wierszy",
       "previous": "Poprzednia",
       "next": "Następna"
+    },
+    "filters": {
+      "title": "Filtry użycia",
+      "open": "Dodaj filtr",
+      "dimensionPicker": "Wymiar filtra",
+      "directionPicker": "Kierunek filtrowania",
+      "exclude": "Wyklucz",
+      "searchPlaceholder": "Wyszukaj wartości",
+      "emptyTitle": "Brak pasujących wartości",
+      "emptyDescription": "Spróbuj innego wyszukiwania lub wymiaru.",
+      "activeFilters": "Aktywne filtry",
+      "removeFilter": "Usuń filtr {{filter}}",
+      "chipInclude": "Uwzględnij {{dimension}}: {{value}}",
+      "chipExclude": "Wyklucz {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcja"
+      }
     }
   },
   "integrations": {

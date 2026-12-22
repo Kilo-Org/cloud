@@ -1,8 +1,14 @@
+/* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
 import { type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useUsageAnalytics } from '@/lib/hooks/use-usage-analytics';
+import {
+  addUsageFilter,
+  clearUsageFilters,
+  type UsageFilters,
+} from '@/components/usage/usage-filters';
+import { useUsageAnalytics, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 
@@ -128,6 +134,22 @@ type ProbeState = {
 const probeScope = vi.hoisted((): { current: ProbeScope } => ({
   current: { kind: 'personal' },
 }));
+
+function FilterProbe({ filters }: { filters: UsageFilters }) {
+  useUsageAnalytics(probeScope.current, '7d', 'cost', filters);
+  return null;
+}
+
+function SuggestionProbe({
+  dimension,
+  enabled,
+}: {
+  dimension: 'feature' | 'model';
+  enabled: boolean;
+}) {
+  useUsageFilterSuggestions(probeScope.current, '7d', dimension, enabled);
+  return null;
+}
 
 function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
   const usage = useUsageAnalytics(probeScope.current, '7d', 'cost');
@@ -262,6 +284,66 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
     expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+  });
+});
+
+describe('useUsageAnalytics active dimension filters', () => {
+  it('forwards include and exclude filters to the summary, timeseries and both breakdowns', async () => {
+    const filters = addUsageFilter(
+      addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model'),
+      'feature',
+      'exclude',
+      'code-review'
+    );
+    const { unmount } = await renderWithProviders(createElement(FilterProbe, { filters }));
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    for (const inputs of [
+      state.inputs.summary,
+      state.inputs.timeseries,
+      state.inputs.models,
+      state.inputs.features,
+    ]) {
+      expect(inputs).toHaveLength(1);
+      const input = inputs[0];
+      expect(input?.models).toEqual(['acme/model']);
+      expect(input?.excludedFeatures).toEqual(['code-review']);
+    }
+  });
+
+  it('keeps the fourth filters argument optional', async () => {
+    await mountProbe();
+    expect(state.inputs.summary[0]?.models).toBeUndefined();
+    expect(state.inputs.summary[0]?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageFilterSuggestions', () => {
+  it('does not fetch breakdown suggestions while the sheet is closed', async () => {
+    const { unmount } = await renderWithProviders(
+      createElement(SuggestionProbe, { dimension: 'model', enabled: false })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.requests.models).toBe(0);
+    expect(state.requests.features).toBe(0);
+  });
+
+  it('asks for 100 suggestion rows without active filters', async () => {
+    const { unmount } = await renderWithProviders(
+      createElement(SuggestionProbe, { dimension: 'model', enabled: true })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.requests.models).toBe(1);
+    const input = state.inputs.models[0];
+    expect(input).toMatchObject({ dimension: 'model', metric: 'cost', limit: 100 });
+    expect(input?.models).toBeUndefined();
+    expect(input?.excludedModels).toBeUndefined();
+    expect(input?.features).toBeUndefined();
+    expect(input?.excludedFeatures).toBeUndefined();
   });
 });
 

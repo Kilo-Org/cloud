@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Дазволены",
           "denied": "Забаронены",
-          "followSetting": "Адпавядае наладам пашырэння"
+          "followSetting": "Па змаўчанні для Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5163,6 +5163,23 @@
       "page": "Старонка {{page}} · Да 100 радкоў",
       "previous": "Папярэдняя",
       "next": "Наступная"
+    },
+    "filters": {
+      "title": "Фільтр выкарыстання",
+      "open": "Дадаць фільтр",
+      "dimensionPicker": "Вымярэнне фільтра",
+      "directionPicker": "Кірунак фільтра",
+      "exclude": "Выключыць",
+      "searchPlaceholder": "Пошук значэнняў",
+      "emptyTitle": "Няма адпаведных значэнняў",
+      "emptyDescription": "Паспрабуйце іншы пошук або вымярэнне.",
+      "activeFilters": "Актыўныя фільтры",
+      "removeFilter": "Выдаліць фільтр {{filter}}",
+      "chipInclude": "Уключыць {{dimension}}: {{value}}",
+      "chipExclude": "Выключыць {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функцыя"
+      }
     }
   },
   "integrations": {

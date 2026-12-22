@@ -1,11 +1,14 @@
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const ISSUE_COLUMNS = ['id', 'number', 'updatedAt', 'state', 'type', 'numberOfTouches', 'title'];
 const MESSAGE_COLUMNS = ['id', 'timestamp', 'authorRole', 'isPrivate', 'hasAttachments', 'text'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const TIME_FIELDS = internalReadProxyCliContract.pylonTimeFields;
+
 const PYLON_USAGE = [
-  'kilo-read pylon search [--days N] [--time-field created_at|updated_at] [--cursor <cursor>] [--limit N] [--json|--table]',
+  `kilo-read pylon search [--days N] [--time-field ${TIME_FIELDS.join('|')}] [--cursor <cursor>] [--limit N] [--json|--table]`,
   'kilo-read pylon get <issue-id> [--json|--table]',
   'kilo-read pylon messages <issue-id> [--cursor <cursor>] [--limit N] [--json|--table]',
 ];
@@ -23,8 +26,7 @@ const PYLON_OPTIONS = {
 
 const SEARCH_ONLY_FLAGS = ['days', 'time-field'];
 const GET_DISALLOWED_FLAGS = ['days', 'time-field', 'cursor', 'limit'];
-// Mirrors `PylonCursorSchema` in `packages/sts-contracts`.
-const CURSOR_PATTERN = /^[A-Za-z0-9+/=_~.%-]{1,1024}$/;
+const CURSOR_PATTERN = new RegExp(internalReadProxyCliContract.cursors.pylon);
 
 export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
@@ -48,18 +50,26 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   } else if (input === 'search') {
     if (ids.length !== 0) throw new Error('pylon search takes no positional arguments');
     const days =
-      values.days === undefined ? 7 : integerOption(values.days, 'days', { min: 1, max: 35 });
+      values.days === undefined
+        ? 7
+        : integerOption(values.days, 'days', {
+            min: internalReadProxyCliContract.bounds.pylon.minWindowDays,
+            max: internalReadProxyCliContract.bounds.pylon.maxWindowDays,
+          });
     params.startTime = new Date(nowMs - days * DAY_MS).toISOString();
     params.endTime = new Date(nowMs).toISOString();
     const timeField = values['time-field'];
     if (timeField !== undefined) {
-      if (timeField !== 'created_at' && timeField !== 'updated_at') {
-        throw new Error('--time-field must be created_at or updated_at.');
+      if (!TIME_FIELDS.includes(timeField)) {
+        throw new Error(`--time-field must be ${TIME_FIELDS.join(' or ')}.`);
       }
       params.timeField = timeField;
     }
     if (values.limit !== undefined) {
-      params.limit = integerOption(values.limit, 'limit', { min: 1, max: 200 });
+      params.limit = integerOption(values.limit, 'limit', {
+        min: internalReadProxyCliContract.bounds.pylon.searchMinLimit,
+        max: internalReadProxyCliContract.bounds.pylon.searchMaxLimit,
+      });
     }
   } else {
     for (const flag of SEARCH_ONLY_FLAGS) {
@@ -69,7 +79,10 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     if (ids.length !== 1) throw new Error('pylon messages requires exactly one <issue-id>');
     params.issueId = ids[0];
     if (values.limit !== undefined) {
-      params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });
+      params.limit = integerOption(values.limit, 'limit', {
+        min: internalReadProxyCliContract.bounds.pylon.messagesMinLimit,
+        max: internalReadProxyCliContract.bounds.pylon.messagesMaxLimit,
+      });
     }
   }
   return {
@@ -90,10 +103,10 @@ export const PYLON_COMMANDS = {
     async run(opts, client, stdout, { formatTable }) {
       const path =
         opts.input === 'search'
-          ? '/v1/pylon/issues/search'
+          ? internalReadProxyCliContract.paths.pylonIssuesSearch
           : opts.input === 'get'
-            ? '/v1/pylon/issues/get'
-            : '/v1/pylon/issues/messages';
+            ? internalReadProxyCliContract.paths.pylonIssuesGet
+            : internalReadProxyCliContract.paths.pylonIssuesMessages;
       const body = await client.post(path, opts.params);
       if (opts.format === 'json') {
         stdout.write(`${stringifyForDisplay(body, stdout)}\n`);

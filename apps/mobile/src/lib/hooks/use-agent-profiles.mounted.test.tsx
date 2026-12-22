@@ -7,7 +7,6 @@ import * as z from 'zod';
 
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
-  type AgentProfileListItem,
   useAgentProfileList,
   useAgentProfileMutations,
   useAgentProfileVars,
@@ -141,6 +140,8 @@ vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+type ProfileListRow = { id: string; isDefault: boolean };
+
 function summary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'profile-1',
@@ -232,7 +233,7 @@ describe('useAgentProfileList', () => {
 
     await waitFor(() => current(holder).personalProfiles.length === 2);
 
-    expect(current(holder).personalProfiles.map(profile => profile.id)).toEqual([
+    expect(current(holder).personalProfiles.map((profile: { id: string }) => profile.id)).toEqual([
       'personal-1',
       'personal-2',
     ]);
@@ -257,8 +258,12 @@ describe('useAgentProfileList', () => {
 
     await waitFor(() => current(holder).effectiveDefaultId === 'personal-1');
 
-    expect(current(holder).orgProfiles.map(profile => profile.id)).toEqual(['org-1']);
-    expect(current(holder).personalProfiles.map(profile => profile.id)).toEqual(['personal-1']);
+    expect(current(holder).orgProfiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'org-1',
+    ]);
+    expect(current(holder).personalProfiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'personal-1',
+    ]);
     expect(mocks.queries.list).not.toHaveBeenCalled();
     unmount();
   });
@@ -311,7 +316,7 @@ describe('useAgentProfileList', () => {
     await waitFor(
       () =>
         current(holder)
-          .orgProfiles.map(profile => profile.id)
+          .orgProfiles.map((profile: { id: string }) => profile.id)
           .join(',') === 'org-2'
     );
     unmount();
@@ -454,10 +459,10 @@ describe('useAgentProfileMutations', () => {
 
     const queryClient = createTestQueryClient();
     const listKey = ['agentProfiles', 'list', {}];
-    queryClient.setQueryData<AgentProfileListItem[]>(listKey, [
+    queryClient.setQueryData(listKey, [
       summary({ id: 'personal-1', isDefault: true }),
       summary({ id: 'personal-2', isDefault: false }),
-    ] as AgentProfileListItem[]);
+    ]);
 
     const holder: { current: MutationsResult | null } = { current: null };
     const { unmount } = await renderWithProviders(createElement(MutationsProbe, { holder }), {
@@ -471,10 +476,10 @@ describe('useAgentProfileMutations', () => {
 
     // Optimistic write is visible while the mutation is still in flight.
     await waitFor(() => {
-      const data = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+      const data = queryClient.getQueryData<ProfileListRow[]>(listKey);
       return data?.map(profile => profile.isDefault).join(',') === 'false,true';
     });
-    const optimistic = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+    const optimistic = queryClient.getQueryData<ProfileListRow[]>(listKey);
     expect(optimistic?.map(profile => profile.isDefault)).toEqual([false, true]);
 
     await act(async () => {
@@ -482,7 +487,7 @@ describe('useAgentProfileMutations', () => {
       await pending?.catch(() => undefined);
     });
 
-    const rolledBack = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+    const rolledBack = queryClient.getQueryData<ProfileListRow[]>(listKey);
     expect(rolledBack?.map(profile => profile.isDefault)).toEqual([true, false]);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     unmount();

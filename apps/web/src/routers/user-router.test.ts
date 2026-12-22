@@ -3361,6 +3361,90 @@ describe('user router - device sessions', () => {
     expect(result.every(row => row.isCurrent === false)).toBe(true);
   });
 
+  it('deletes legacy delivery tokens when revoking a live owned session', async () => {
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: owner.id, user_agent: 'LegacyCleanupTest/1.0' })
+      .returning({ id: device_sessions.id });
+    const legacyPush = `router-legacy-push-${crypto.randomUUID()}`;
+    const utsPush = `router-uts-push-${crypto.randomUUID()}`;
+    const legacyActivity = `router-legacy-activity-${crypto.randomUUID()}`;
+    const utsActivity = `router-uts-activity-${crypto.randomUUID()}`;
+    const grantWidget = `router-grant-widget-${crypto.randomUUID()}`;
+    const retiredWidget = `router-retired-widget-${crypto.randomUUID()}`;
+    const bystanderLegacyPush = `router-bystander-push-${crypto.randomUUID()}`;
+
+    await db.insert(user_push_tokens).values([
+      { user_id: owner.id, token: legacyPush, platform: 'ios' },
+      { user_id: owner.id, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      { user_id: otherUser.id, token: bystanderLegacyPush, platform: 'ios' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      { user_id: owner.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+      {
+        user_id: owner.id,
+        token: utsActivity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: owner.id,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant',
+      },
+      {
+        user_id: owner.id,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 2,
+      },
+    ]);
+
+    const caller = await createCallerForUser(owner.id);
+    await expect(caller.user.revokeDeviceSessionById({ sessionId: session!.id })).resolves.toEqual({
+      success: true,
+      revoked: true,
+    });
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(inArray(user_push_tokens.user_id, [owner.id, otherUser.id]));
+    expect(pushes.map(row => row.token)).toEqual(
+      expect.arrayContaining([utsPush, bystanderLegacyPush])
+    );
+    expect(pushes).toHaveLength(2);
+
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, owner.id));
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget].sort()
+    );
+
+    // A repeated revoke is not a live-to-revoked transition, so it leaves a
+    // newly registered legacy token untouched.
+    const lateLegacyPush = `router-late-legacy-push-${crypto.randomUUID()}`;
+    await db
+      .insert(user_push_tokens)
+      .values({ user_id: owner.id, token: lateLegacyPush, platform: 'ios' });
+    await expect(caller.user.revokeDeviceSessionById({ sessionId: session!.id })).resolves.toEqual({
+      success: true,
+      revoked: false,
+    });
+    const remaining = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(eq(user_push_tokens.token, lateLegacyPush));
+    expect(remaining).toEqual([{ token: lateLegacyPush }]);
+  });
+
   it('revokes an owned active session with the user_revoked reason and notifies the owner once', async () => {
     mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(owner.id);

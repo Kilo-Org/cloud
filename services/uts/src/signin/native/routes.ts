@@ -319,7 +319,21 @@ async function resolvedAccount(
     case 'refused':
       return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
     case 'mailbox_step_up':
+      return {
+        refusal: refusal(
+          'email_unverified',
+          'the account signs in through an existing method that confirms its mailbox'
+        ),
+        terminal: true,
+      };
     case 'email_in_use':
+      return {
+        refusal: refusal(
+          'method_in_use',
+          'this email belongs to an account with another sign-in method'
+        ),
+        terminal: true,
+      };
     case 'missing':
       return undefined;
     case 'credential':

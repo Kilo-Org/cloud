@@ -3455,7 +3455,7 @@
         "dataCollection": {
           "allowed": "允许",
           "denied": "拒绝",
-          "followSetting": "跟随扩展设置"
+          "followSetting": "Kilo 默认"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4887,6 +4887,23 @@
       "page": "第 {{page}} 页 · 最多 100 行",
       "previous": "上一页",
       "next": "下一页"
+    },
+    "filters": {
+      "title": "筛选用量",
+      "open": "添加筛选",
+      "dimensionPicker": "筛选维度",
+      "directionPicker": "筛选方向",
+      "exclude": "排除",
+      "searchPlaceholder": "搜索值",
+      "emptyTitle": "无匹配值",
+      "emptyDescription": "请尝试其他搜索或维度。",
+      "activeFilters": "已启用的筛选",
+      "removeFilter": "移除筛选 {{filter}}",
+      "chipInclude": "包含 {{dimension}}：{{value}}",
+      "chipExclude": "排除 {{dimension}}：{{value}}",
+      "dimensions": {
+        "feature": "功能"
+      }
     }
   },
   "integrations": {

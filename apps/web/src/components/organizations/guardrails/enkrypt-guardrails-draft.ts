@@ -1,6 +1,9 @@
+import { hasBlockingDetector } from '@kilocode/app-shared/organizations';
 import { EnkryptInputDetectorsSchema, type EnkryptInputDetectors } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
 import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+
+export { hasBlockingDetector };
 
 export type EnkryptInputDetectorsDraft = Omit<
   EnkryptInputDetectors,
@@ -81,13 +84,6 @@ export function fromDraft(draft: EnkryptGuardrailsDraft): EnkryptGuardrailsConfi
     group_id: draft.group_id,
     detectors: fromDraftDetectors(draft.detectors),
   };
-}
-
-/** Whether a configurable detector blocks flagged requests, which waits for Enkrypt's scan. */
-export function hasBlockingDetector(detectors: EnkryptInputDetectorsDraft): boolean {
-  return ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.some(
-    id => detectors[id].enabled && detectors[id].action === 'block'
-  );
 }
 
 function addSchemaIssues(issues: Map<string, string>, result: z.ZodSafeParseResult<unknown>) {

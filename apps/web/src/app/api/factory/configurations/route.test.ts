@@ -1,4 +1,5 @@
 import { FactoryJournalCursorError } from '@/lib/factory/journal';
+import { prdDrivenWorkflow, quickFixWorkflow } from '@/lib/factory/workflows.fixture';
 
 const mockAdmitFactoryApiRequest = jest.fn();
 const mockListFactoryConfigurationsForOwner = jest.fn();
@@ -40,6 +41,7 @@ const revision = {
   createdAt,
   prompt: 'Private prompt text',
   skills: [{ name: 'planning', text: 'Private skill text' }],
+  workflow: quickFixWorkflow,
 };
 
 function jsonRequest(
@@ -397,7 +399,7 @@ describe('Factory configuration routes', () => {
     );
     expect(created.status).toBe(201);
     await expect(created.json()).resolves.toEqual(summary);
-    expect(mockCreateFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, 'create-key');
+    expect(mockCreateFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, 'create-key', {});
 
     mockCreateFactoryConfigurationForOwner.mockResolvedValueOnce({
       status: 'replayed',
@@ -416,6 +418,103 @@ describe('Factory configuration routes', () => {
       ),
       409,
       'idempotency_conflict'
+    );
+  });
+
+  it('validates workflow defaults on create and edit before storage', async () => {
+    const { POST } = await collectionRoute();
+    const url = 'https://example.com/api/factory/configurations';
+    mockCreateFactoryConfigurationForOwner.mockResolvedValue({
+      status: 'applied',
+      response: summary,
+    });
+    const created = await POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: { 'idempotency-key': 'workflow-create-key' },
+        body: { workflow: quickFixWorkflow },
+      })
+    );
+    expect(created.status).toBe(201);
+    expect(mockCreateFactoryConfigurationForOwner).toHaveBeenCalledWith(
+      ownerId,
+      'workflow-create-key',
+      { workflow: quickFixWorkflow }
+    );
+
+    for (const workflow of [
+      { ...quickFixWorkflow, schemaVersion: 2 },
+      { ...quickFixWorkflow, permissions: { admin: true } },
+      { ...quickFixWorkflow, safetyOverrides: { requireApproval: false } },
+      {
+        ...quickFixWorkflow,
+        taskMachine: { ...quickFixWorkflow.taskMachine, command: 'echo owned' },
+      },
+    ]) {
+      await expectErrorResponse(
+        await POST(
+          jsonRequest(url, {
+            method: 'POST',
+            headers: { 'idempotency-key': 'workflow-create-key' },
+            body: { workflow },
+          })
+        ),
+        400,
+        'invalid_request'
+      );
+    }
+
+    const { PATCH } = await itemRoute();
+    const editUrl = `https://example.com/api/factory/configurations/${configurationId}`;
+    const params = { params: Promise.resolve({ configurationId }) };
+    mockReviseFactoryConfigurationForOwner.mockResolvedValue({
+      status: 'applied',
+      response: summary,
+    });
+    const edited = await PATCH(
+      jsonRequest(editUrl, {
+        method: 'PATCH',
+        headers: { 'idempotency-key': 'workflow-edit-key' },
+        body: { expectedVersion: 1, workflow: prdDrivenWorkflow },
+      }),
+      params
+    );
+    expect(edited.status).toBe(200);
+    expect(mockReviseFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, configurationId, {
+      idempotencyKey: 'workflow-edit-key',
+      expectedVersion: 1,
+      workflow: prdDrivenWorkflow,
+    });
+
+    const cleared = await PATCH(
+      jsonRequest(editUrl, {
+        method: 'PATCH',
+        headers: { 'idempotency-key': 'workflow-clear-key' },
+        body: { expectedVersion: 1, workflow: null },
+      }),
+      params
+    );
+    expect(cleared.status).toBe(200);
+    expect(mockReviseFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, configurationId, {
+      idempotencyKey: 'workflow-clear-key',
+      expectedVersion: 1,
+      workflow: null,
+    });
+
+    await expectErrorResponse(
+      await PATCH(
+        jsonRequest(editUrl, {
+          method: 'PATCH',
+          headers: { 'idempotency-key': 'workflow-edit-key' },
+          body: {
+            expectedVersion: 1,
+            workflow: { ...prdDrivenWorkflow, permissions: ['all'] },
+          },
+        }),
+        params
+      ),
+      400,
+      'invalid_request'
     );
   });
 

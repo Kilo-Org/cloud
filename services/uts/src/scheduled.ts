@@ -1,3 +1,5 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
 import { type WaitUntil, withIdentityStore } from './db/client';
@@ -17,11 +19,21 @@ import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import { type MailSettings, logMisconfigured, mailSettingsFor } from './signin/providers/config';
 import { KEY_SET_ACTIVE_SHARD_COUNT, readKeySetShard } from './signer-keys';
 
+/** Bounds each audit relay shard's startup RPC so one stalled shard cannot starve the cron. */
+export const AUDIT_RELAY_START_DEADLINE_MS = 5_000;
+
 /** Arms each shard's relay object; logs `uts.audit_relay.not_started` for one that failed or refused. */
 export async function startRelays(env: Env, config: UtsConfig): Promise<void> {
   const shards = Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => shard);
   const results = await Promise.allSettled(
-    shards.map(shard => getAuditRelayStub(env, config, shard).ensureStarted())
+    shards.map(shard => {
+      const deadlineAt = Date.now() + AUDIT_RELAY_START_DEADLINE_MS;
+      return withCallScope({ deadlineAt }, () =>
+        getAuditRelayStub(env, config, shard, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).ensureStarted()
+      );
+    })
   );
   results.forEach((result, shard) => {
     if (result.status === 'rejected' || !result.value) {
@@ -82,6 +94,9 @@ export async function backchannelLogoutStep(
   });
 }
 
+/** Bounds the login rotation RPC so a stalled rotation object cannot hang the scheduled invocation. */
+export const LOGIN_ROTATION_DEADLINE_MS = 30_000;
+
 /**
  * The cron's login rotation step (design 5.2): one call to the rotation object, which runs at most
  * one cycle's next transitions and returns. The object itself refuses a second run in parallel.
@@ -89,7 +104,11 @@ export async function backchannelLogoutStep(
  */
 export async function loginRotationStep(env: Env, config: UtsConfig): Promise<void> {
   if (config.loginRotation.status === 'off') return;
-  const result = await getLoginRotationStub(env, config).run();
+  const deadlineAt = Date.now() + LOGIN_ROTATION_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const result = await withCallScope({ deadlineAt }, () =>
+    plainRpcResult(getLoginRotationStub(env, config, { retry }).run())
+  );
   const fields = { event: 'uts.login_rotation.run', ...result };
   if (result.status === 'misconfigured') console.error(JSON.stringify(fields));
   else console.log(JSON.stringify(fields));

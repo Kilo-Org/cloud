@@ -208,3 +208,72 @@ export const mcpRemoteUrlSchema = z
     MAX_MCP_REMOTE_URL_LENGTH,
     `Remote MCP server URL must be at most ${MAX_MCP_REMOTE_URL_LENGTH} characters`
   );
+
+/** Caller-supplied RSA+AES secret envelope accepted by the web input and Worker persistence. */
+export const encryptedEnvelopeSchema = z.object({
+  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH).describe('AES-encrypted value (base64)'),
+  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH).describe('RSA-encrypted DEK (base64)'),
+  algorithm: z.literal('rsa-aes-256-gcm'),
+  version: z.literal(1),
+});
+
+/** A plain MCP environment or header value: capped at the attach schema's value limit. */
+export const mcpPlainSecretValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
+
+/** A caller's MCP env or header value: a plain string or a caller secret envelope. */
+export const mcpSecretValueSchema = z.union([mcpPlainSecretValueSchema, encryptedEnvelopeSchema]);
+
+/**
+ * MCP server timeout in milliseconds: a positive integer no greater than the
+ * attach schema's cap. Expressed with `.min(1)` plus an integer refinement
+ * rather than `.int().positive()` so the generated JSON Schema keeps its
+ * published `type: number, minimum: 1` contract.
+ */
+const mcpTimeoutSchema = z
+  .number()
+  .min(1)
+  .max(MAX_MCP_TIMEOUT_MS)
+  .refine(value => Number.isInteger(value), {
+    message: 'MCP server timeout must be an integer number of milliseconds',
+  });
+
+/**
+ * Timeout of a stored MCP server. Persisted metadata and credential snapshots
+ * written before integer validation was unified may carry fractional
+ * milliseconds, so reading them keeps the previous tolerance instead of making
+ * the session unreadable.
+ */
+export const storedMcpTimeoutSchema = z.number().min(1).max(MAX_MCP_TIMEOUT_MS);
+
+/**
+ * MCP server configuration shape shared by the web input, Worker persistence,
+ * and sandbox attach protocol. The caller supplies the value schema because
+ * attach only accepts plaintext while storage may also carry envelopes. The
+ * timeout schema defaults to the integer rule used for new caller input and the
+ * attach protocol; persisted metadata passes `storedMcpTimeoutSchema` instead.
+ */
+export function mcpServerConfigSchema<ValueSchema extends z.ZodType>(
+  valueSchema: ValueSchema,
+  timeoutSchema: z.ZodType<number> = mcpTimeoutSchema
+) {
+  return z.discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('local'),
+        command: mcpCommandSchema,
+        environment: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
+        enabled: z.boolean().optional(),
+        timeout: timeoutSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('remote'),
+        url: mcpRemoteUrlSchema,
+        headers: mcpEnvOrHeadersRecordSchema(valueSchema).optional(),
+        enabled: z.boolean().optional(),
+        timeout: timeoutSchema.optional(),
+      })
+      .strict(),
+  ]);
+}

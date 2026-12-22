@@ -2151,6 +2151,53 @@ describe('active-sessions-router', () => {
       });
     });
 
+    it('rejects malformed session ids before calling upstream', async () => {
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const caller = await utsCaller();
+      const input = {
+        organizationId: null,
+        sessionId: 'bad/session',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+      };
+
+      await expect(caller.activeSessions.interruptScopedSession(input)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('accepts legacy stored session ids', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:live.command' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const caller = await utsCaller();
+      const input = {
+        organizationId: null,
+        sessionId: 'legacy_session-1',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+      };
+
+      await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
+        interrupted: true,
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+        ...input,
+        command: 'interrupt',
+      });
+    });
+
     it.each([
       ['legacy', () => `${'a'.repeat(64)}.${randomUUID()}`],
       [

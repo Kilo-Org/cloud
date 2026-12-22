@@ -47,8 +47,11 @@ function alarmTimeMs(time: number | Date | string): number {
  * the REAL generated migration SQL, and real SQLite semantics inside plain node
  * vitest.
  */
-export function createFakeDoState(db: DatabaseSync, recorder?: FakeDoStateRecorder) {
-  const kv = new Map<string, unknown>();
+export function createFakeDoState(
+  db: DatabaseSync,
+  recorder?: FakeDoStateRecorder,
+  kv: Map<string, unknown> = new Map()
+) {
   let ready: Promise<unknown> = Promise.resolve();
   let alarm: number | null = null;
   return {

@@ -3528,7 +3528,7 @@
         "dataCollection": {
           "allowed": "అనుమతించబడింది",
           "denied": "నిరాకరించబడింది",
-          "followSetting": "ఎక్స్టెన్షన్ సెట్టింగ్‌ను అనుసరిస్తుంది"
+          "followSetting": "Kilo డిఫాల్ట్"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4977,6 +4977,23 @@
       "page": "పేజీ {{page}} · 100 వరకు వరుసలు",
       "previous": "మునుపటి",
       "next": "తదుపరి"
+    },
+    "filters": {
+      "title": "వినియోగాన్ని ఫిల్టర్ చేయండి",
+      "open": "ఫిల్టర్ జోడించండి",
+      "dimensionPicker": "ఫిల్టర్ డైమెన్షన్",
+      "directionPicker": "ఫిల్టర్ దిశ",
+      "exclude": "మినహాయించండి",
+      "searchPlaceholder": "విలువలను వెతకండి",
+      "emptyTitle": "సరిపోలే విలువలు లేవు",
+      "emptyDescription": "వేరే శోధన లేదా డైమెన్షన్‌ను ప్రయత్నించండి.",
+      "activeFilters": "క్రియాశీల ఫిల్టర్‌లు",
+      "removeFilter": "{{filter}} ఫిల్టర్‌ను తీసివేయండి",
+      "chipInclude": "{{dimension}}: {{value}} చేర్చండి",
+      "chipExclude": "{{dimension}}: {{value}} మినహాయించండి",
+      "dimensions": {
+        "feature": "ఫీచర్"
+      }
     }
   },
   "integrations": {

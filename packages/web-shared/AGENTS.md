@@ -230,6 +230,18 @@ Data Collection Policy maps to `data_collection`, never `zdr`. Provider
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 
+**Deliberate decision: no organization-wide ZDR setting.** It would block too many
+models. Do not add one, or a ZDR option to the Data Collection Policy, without an
+explicit request to change this. Requests can still set `provider.zdr`. Enterprise
+organizations that need tighter control select specific models and providers.
+
+Under a stored `deny`, organization model lists on every plan hide models that may
+train on prompts, unless the organization's own provider key serves the model. An
+OpenRouter or Vercel AI Gateway key does not count, because those gateways enforce
+the denial. No key exempts free models, which Kilo refuses before routing. Auto
+candidate selection excludes these models even with a provider key, so new custom
+router pool entries reject them.
+
 ## R2 request logs and provider metadata
 
 The AI provider metadata bucket (`R2_AI_PROVIDER_METADATA_BUCKET_NAME`, including

@@ -1,0 +1,396 @@
+/* eslint-disable max-lines -- the sheet states and connected search contracts share one mounted suite */
+import { createElement } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { i18n } from '@/i18n';
+import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
+import { act } from '@/test/renderer';
+import { renderWithProviders } from '@/test/render-with-providers';
+
+import { UsageFilterSheet, UsageFilterSheetView } from './usage-filter-sheet';
+import {
+  addUsageFilter,
+  clearUsageFilters,
+  type UsageDimension,
+  type UsageFilterDirection,
+  type UsageFilters,
+} from './usage-filters';
+
+const org = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  result: {
+    data: undefined as
+      | { members: { id: string; status: string; email?: string; name?: string }[] }
+      | undefined,
+    isPending: false,
+  },
+}));
+
+vi.mock('react-native', () => ({
+  I18nManager: { isRTL: false },
+  Platform: { OS: 'ios' },
+  ScrollView: 'ScrollView',
+  View: 'View',
+}));
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
+vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
+vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
+vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
+vi.mock('@/lib/hooks/use-usage-analytics', () => ({ useUsageFilterSuggestions: vi.fn() }));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgWithMembers: (...args: unknown[]) => {
+    org.calls.push(args);
+    return org.result;
+  },
+}));
+
+const PERSONAL: UsageScope = { kind: 'personal' };
+const ORG: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+
+afterEach(() => {
+  org.result = { data: undefined, isPending: false };
+  org.calls = [];
+  vi.mocked(useUsageFilterSuggestions).mockReset();
+});
+
+type SuggestionState = {
+  keys: readonly string[];
+  isLoading: boolean;
+  isFetching: boolean;
+  error: unknown;
+  refetch: () => void;
+};
+
+function suggestions(overrides: Partial<SuggestionState> = {}): SuggestionState {
+  return {
+    keys: [],
+    isLoading: false,
+    isFetching: false,
+    error: null,
+    refetch: vi.fn((): void => undefined),
+    ...overrides,
+  };
+}
+
+type ViewProps = {
+  visible?: boolean;
+  onClose?: () => void;
+  scope?: UsageScope;
+  filters?: UsageFilters;
+  dimension?: UsageDimension;
+  direction?: UsageFilterDirection;
+  search?: string;
+  onDimensionChange?: (dimension: UsageDimension) => void;
+  onDirectionChange?: (direction: UsageFilterDirection) => void;
+  onSearchChange?: (search: string) => void;
+  onAddFilter?: (dimension: UsageDimension, direction: UsageFilterDirection, value: string) => void;
+  suggestions?: SuggestionState;
+};
+
+function props(overrides: ViewProps = {}) {
+  return {
+    visible: true,
+    onClose: vi.fn(),
+    scope: PERSONAL,
+    filters: clearUsageFilters(),
+    dimension: 'feature' as UsageDimension,
+    direction: 'include' as UsageFilterDirection,
+    search: '',
+    onDimensionChange: vi.fn(),
+    onDirectionChange: vi.fn(),
+    onSearchChange: vi.fn(),
+    onAddFilter: vi.fn(),
+    suggestions: suggestions({ keys: ['code-review', 'slack'] }),
+    ...overrides,
+  };
+}
+
+const type = (name: string) => (node: { type: unknown }) => Object.is(node.type, name);
+
+describe('UsageFilterSheetView states', () => {
+  it('shows row skeletons while suggestions load', async () => {
+    const ui = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: suggestions({ isLoading: true }) }))
+    );
+    expect(ui.renderer.root.findAll(type('RowSkeleton'))).toHaveLength(5);
+    expect(ui.renderer.root.findAll(type('EmptyState'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    ui.unmount();
+  });
+
+  it('shows the empty state when the dimension has no values', async () => {
+    const ui = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: suggestions({ keys: [] }) }))
+    );
+    expect(ui.renderer.root.findAll(type('EmptyState'))).toHaveLength(1);
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(0);
+    ui.unmount();
+  });
+
+  it('shows the error state and retries its query', async () => {
+    const refetch = vi.fn((): void => undefined);
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({
+            error: { data: { code: 'INTERNAL_SERVER_ERROR', message: 'failed' } },
+            refetch,
+          }),
+        })
+      )
+    );
+    const error = ui.renderer.root.findAll(type('QueryError'));
+    expect(error).toHaveLength(1);
+    expect(error[0]?.props.variant).toBe('server');
+    expect(error[0]?.props.onRetry).toBe(refetch);
+    ui.unmount();
+  });
+
+  it('lists happy suggestions and adds the pressed value in the chosen direction', async () => {
+    const onAddFilter = vi.fn((): void => undefined);
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'model',
+          direction: 'exclude',
+          onAddFilter,
+          suggestions: suggestions({ keys: ['acme/model', 'acme/other'] }),
+        })
+      )
+    );
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual(['acme/model', 'acme/other']);
+    expect(rows[0]?.props.multi).toBe(true);
+    const firstRow = rows[0];
+    if (firstRow === undefined) {
+      throw new Error('expected a suggestion row');
+    }
+    (firstRow.props.onPress as () => void)();
+    expect(onAddFilter).toHaveBeenCalledWith('model', 'exclude', 'acme/model');
+    ui.unmount();
+  });
+
+  it('marks an active value selected and disabled', async () => {
+    const filters = addUsageFilter(clearUsageFilters(), 'feature', 'include', 'code-review');
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, props({ filters })));
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows[0]?.props.selected).toBe(true);
+    expect(rows[0]?.props.disabled).toBe(true);
+    expect(rows[1]?.props.selected).toBe(false);
+    ui.unmount();
+  });
+
+  it('resolves organization-wide user suggestions through member labels', async () => {
+    org.result = {
+      data: {
+        members: [{ id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' }],
+      },
+      isPending: false,
+    };
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          scope: ORG,
+          dimension: 'user',
+          suggestions: suggestions({ keys: ['user-1', 'missing-user'] }),
+        })
+      )
+    );
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual(['ada@example.com', 'missing-user']);
+    expect(org.calls.at(-1)).toEqual(['org-1']);
+    ui.unmount();
+  });
+
+  it('keeps resolved user labels while dismissing then drops the member lookup', async () => {
+    org.result = {
+      data: {
+        members: [{ id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' }],
+      },
+      isPending: false,
+    };
+    const viewProps = props({
+      visible: true,
+      scope: ORG,
+      dimension: 'user',
+      suggestions: suggestions({ keys: ['user-1'] }),
+    });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const updateVisible = (visible: boolean) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, { ...viewProps, visible })
+          )
+        );
+      });
+    };
+    updateVisible(false);
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual(['ada@example.com']);
+    expect(org.calls.at(-1)).toEqual(['org-1']);
+
+    const sheet = ui.renderer.root.findAll(type('Sheet'))[0];
+    if (sheet === undefined) {
+      throw new Error('expected a sheet');
+    }
+    act(() => {
+      (sheet.props.onDismiss as () => void)();
+    });
+    expect(org.calls.at(-1)).toEqual([null]);
+    ui.unmount();
+  });
+
+  it('folds diacritics and compatibility forms when filtering suggestions', async () => {
+    const accented = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          search: 'espanol',
+          suggestions: suggestions({ keys: ['Español', 'plain'] }),
+        })
+      )
+    );
+    const accentedRows = accented.renderer.root.findAll(type('ChoiceRow'));
+    expect(accentedRows.map(row => row.props.label)).toEqual(['Español']);
+    accented.unmount();
+
+    const compatibility = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          search: 'turkce',
+          suggestions: suggestions({ keys: ['Ｔürkçe', 'plain'] }),
+        })
+      )
+    );
+    const compatibilityRows = compatibility.renderer.root.findAll(type('ChoiceRow'));
+    expect(compatibilityRows.map(row => row.props.label)).toEqual(['Ｔürkçe']);
+    compatibility.unmount();
+  });
+
+  it('offers user only in an organization-wide scope and both directions', async () => {
+    const personal = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ scope: PERSONAL }))
+    );
+    const personalDirection = personal.renderer.root.findAll(type('SegmentedControl'));
+    expect(personalDirection).toHaveLength(1);
+    const directionOptions = personalDirection[0]?.props.options as { value: string }[] | undefined;
+    expect(directionOptions?.map(o => o.value)).toEqual(['include', 'exclude']);
+    const personalStrip = personal.renderer.root
+      .findAll(type('ScrollView'))
+      .find(node => node.props.accessibilityRole === 'tablist');
+    expect(personalStrip?.props.horizontal).toBe(true);
+    expect(personalStrip?.props.accessibilityLabel).toBe(i18n.t('usage.filters.dimensionPicker'));
+    const personalChips = personal.renderer.root.findAll(type('FilterChip'));
+    const personalDimensions = personalChips.map(chip =>
+      String(chip.props.testID).replace('usage-filter-dimension-', '')
+    );
+    expect(personalDimensions).toEqual(['feature', 'model', 'mode', 'provider', 'project']);
+    personal.unmount();
+
+    const wide = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ scope: ORG }))
+    );
+    const wideChips = wide.renderer.root.findAll(type('FilterChip'));
+    const wideDimensions = wideChips.map(chip =>
+      String(chip.props.testID).replace('usage-filter-dimension-', '')
+    );
+    expect(wideDimensions).toContain('user');
+    expect(wideDimensions).toHaveLength(6);
+    wide.unmount();
+  });
+});
+
+describe('UsageFilterSheet connected search state', () => {
+  it('clears the search query when the sheet closes', async () => {
+    vi.mocked(useUsageFilterSuggestions).mockReturnValue({
+      keys: ['code-review', 'slack'],
+      isLoading: false,
+      isFetching: false,
+      error: null,
+      refetch: vi.fn((): void => undefined),
+    });
+    const connectedProps = {
+      onClose: vi.fn(),
+      scope: PERSONAL,
+      range: '7d' as const,
+      filters: clearUsageFilters(),
+      onAddFilter: vi.fn(),
+    };
+    const ui = await renderWithProviders(
+      createElement(UsageFilterSheet, { ...connectedProps, visible: true })
+    );
+    // Keep the provider at the root so updating `visible` preserves the
+    // connected sheet's state instead of remounting it.
+    const updateVisible = (visible: boolean) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheet, { ...connectedProps, visible })
+          )
+        );
+      });
+    };
+    const searchField = () => ui.renderer.root.findAll(type('SearchField'))[0];
+    const changeSearchText = (text: string) => {
+      const field = searchField();
+      if (field === undefined) {
+        throw new Error('expected a search field');
+      }
+      (field.props.onChangeText as (text: string) => void)(text);
+    };
+
+    expect(searchField()?.props.hasText).toBe(false);
+    act(() => {
+      changeSearchText('code');
+    });
+    expect(searchField()?.props.hasText).toBe(true);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+
+    updateVisible(false);
+    expect(searchField()?.props.hasText).toBe(true);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+
+    const sheet = ui.renderer.root.findAll(type('Sheet'))[0];
+    if (sheet === undefined) {
+      throw new Error('expected a sheet');
+    }
+    act(() => {
+      (sheet.props.onDismiss as () => void)();
+    });
+    expect(searchField()?.props.hasText).toBe(false);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+      'slack',
+    ]);
+
+    updateVisible(true);
+    expect(searchField()?.props.hasText).toBe(false);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+      'slack',
+    ]);
+    ui.unmount();
+  });
+});

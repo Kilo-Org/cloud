@@ -58,6 +58,7 @@ const createSession = ({
   axNodesByFrame,
   boxes = {},
   consoleMessages = [],
+  consoleMessagesSinceNavigation = consoleMessages,
   frameOwnerBackendNodeId = 99,
   frameTree,
   freshFrame,
@@ -68,13 +69,14 @@ const createSession = ({
   responseBody,
   runtimeResult,
   screenshot = 'QUJD',
-  timeOrigin,
 }: {
   attachError?: Error;
   axNodes?: BrowserAriaNode[];
   axNodesByFrame?: Record<string, BrowserAriaNode[]>;
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
   consoleMessages?: BrowserConsoleMessage[];
+  /** What `consoleMessages({ all: false })` returns after a navigation; defaults to the whole buffer. */
+  consoleMessagesSinceNavigation?: BrowserConsoleMessage[];
   frameOwnerBackendNodeId?: number;
   frameTree?: Record<string, unknown>;
   /** The frame the tab's screencast would hand back; absent means the session could not force one. */
@@ -86,7 +88,6 @@ const createSession = ({
   responseBody?: { base64Encoded?: boolean; body?: string };
   runtimeResult?: (expression: string) => Record<string, unknown>;
   screenshot?: string;
-  timeOrigin?: number;
 } = {}): {
   commands: RecordedCommand[];
   freshRequests: string[];
@@ -110,7 +111,8 @@ const createSession = ({
 
       return freshFrame;
     },
-    consoleMessages: () => consoleMessages,
+    consoleMessages: options =>
+      options?.all === true ? consoleMessages : consoleMessagesSinceNavigation,
     networkRequestsSinceLoad: () => requestsSinceLoad,
     registerRefs: () => undefined,
     resolveTarget: async (target: string) => {
@@ -165,10 +167,6 @@ const createSession = ({
 
       if (method === 'Runtime.evaluate') {
         const expression = String(params?.['expression'] ?? '');
-
-        if (expression.includes('performance.timeOrigin')) {
-          return { result: { value: timeOrigin } };
-        }
 
         if (runtimeResult !== undefined) {
           return runtimeResult(expression);
@@ -456,7 +454,6 @@ describe('shared frame reader', () => {
         },
       ],
       frameTree: MAIN_ONLY_FRAME_TREE,
-      timeOrigin: 0,
     });
     const { calls, readFrames } = trackReadFrames();
 
@@ -1933,7 +1930,6 @@ describe('browser_console_messages', () => {
         consoleMessage('warning', 'warning line'),
         consoleMessage('error', 'error line'),
       ],
-      timeOrigin: 0,
     });
 
     const info = await runReadBrowserTool('browser_console_messages', {}, session);
@@ -1952,7 +1948,6 @@ describe('browser_console_messages', () => {
         consoleMessage('log', 'console.log line'),
         consoleMessage('verbose', 'verbose line'),
       ],
-      timeOrigin: 0,
     });
 
     const info = await runReadBrowserTool('browser_console_messages', {}, session);
@@ -1962,13 +1957,13 @@ describe('browser_console_messages', () => {
     expect(text).not.toContain('verbose line');
   });
 
-  it('drops messages from before the current navigation unless all is true', async () => {
-    const { session } = createSession({
+  it('scopes buffered messages through the session navigation boundary without evaluating performance.timeOrigin', async () => {
+    const { commands, session } = createSession({
       consoleMessages: [
         consoleMessage('info', 'before nav', 100),
         consoleMessage('info', 'after nav', 200),
       ],
-      timeOrigin: 150,
+      consoleMessagesSinceNavigation: [consoleMessage('info', 'after nav', 200)],
     });
 
     const since = await runReadBrowserTool('browser_console_messages', {}, session);
@@ -1977,10 +1972,18 @@ describe('browser_console_messages', () => {
     expect(String(since.ok ? since.value : '')).not.toContain('before nav');
     expect(String(since.ok ? since.value : '')).toContain('after nav');
     expect(String(all.ok ? all.value : '')).toContain('before nav');
+    expect(String(all.ok ? all.value : '')).toContain('after nav');
+    expect(
+      commands.filter(
+        command =>
+          command.method === 'Runtime.evaluate' &&
+          String(command.params?.['expression'] ?? '').includes('performance.timeOrigin')
+      )
+    ).toStrictEqual([]);
   });
 
   it('returns the empty sentinel', async () => {
-    const { session } = createSession({ timeOrigin: 0 });
+    const { session } = createSession();
     const result = await runReadBrowserTool('browser_console_messages', {}, session);
 
     expect(result).toMatchObject({ ok: true, value: 'No console messages.' });

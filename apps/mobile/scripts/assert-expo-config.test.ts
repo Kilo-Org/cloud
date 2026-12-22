@@ -28,7 +28,7 @@ afterEach(() => {
 type AppExtension = { targetName: string; entitlements: Record<string, unknown> };
 type MutableFixture = {
   scheme: string | string[];
-  ios: { entitlements: Record<string, unknown> };
+  ios: { entitlements: Record<string, unknown>; infoPlist: Record<string, unknown> };
   extra: {
     [key: string]: unknown;
     eas: { build: { experimental: { ios: { appExtensions: AppExtension[] } } } };
@@ -87,6 +87,12 @@ describe('assert-expo-config', () => {
     expect(output).toContain('profile: production');
   });
 
+  it('passes the committed fixture when no profile is specified', () => {
+    const { status, output } = run(['--config', fixturePath]);
+    expect(status).toBe(0);
+    expect(output).toContain('profile: none');
+  });
+
   it('passes the committed fixture under the development profile', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'development']);
     expect(status).toBe(0);
@@ -133,6 +139,33 @@ describe('assert-expo-config', () => {
   it('allows the File Provider testing-mode extension entitlement under development', () => {
     const { status } = run(['--config', withExtensionTestingMode(), '--profile', 'development']);
     expect(status).toBe(0);
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is false', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.ITSAppUsesNonExemptEncryption = false;
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is missing', () => {
+    const path = writeVariant(config => {
+      delete config.ios.infoPlist.ITSAppUsesNonExemptEncryption;
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
+  });
+
+  it('fails when ITSAppUsesNonExemptEncryption is not strictly true', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.ITSAppUsesNonExemptEncryption = 'true';
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('ITSAppUsesNonExemptEncryption');
   });
 
   it('fails a renamed File Provider extension target under production', () => {

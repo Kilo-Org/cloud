@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Baimenduta",
           "denied": "Ukatuta",
-          "followSetting": "Luzapenaren ezarpenari jarraitzen dio"
+          "followSetting": "Kiloren lehenetsia"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "{{page}}. orria · Gehienez 100 errenkada",
       "previous": "Aurrekoa",
       "next": "Hurrengoa"
+    },
+    "filters": {
+      "title": "Iragazi erabilera",
+      "open": "Gehitu iragazkia",
+      "dimensionPicker": "Iragazkiaren dimensioa",
+      "directionPicker": "Iragazkiaren norabidea",
+      "exclude": "Baztertu",
+      "searchPlaceholder": "Bilatu balioak",
+      "emptyTitle": "Ez dago bat datorren baliorik",
+      "emptyDescription": "Saiatu beste bilaketa edo dimensio batekin.",
+      "activeFilters": "Iragazki aktiboak",
+      "removeFilter": "Kendu {{filter}} iragazkia",
+      "chipInclude": "Sartu {{dimension}}: {{value}}",
+      "chipExclude": "Baztertu {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funtzioa"
+      }
     }
   },
   "integrations": {

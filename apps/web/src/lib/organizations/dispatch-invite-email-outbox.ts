@@ -18,7 +18,7 @@ import {
   markInviteEmailRetry,
   reclaimStaleInviteEmails,
 } from '@kilocode/db/external-side-effect-outbox';
-import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
+import type { ExternalSideEffectOutboxRow, InviteEmailOutboxPayload } from '@kilocode/db/schema';
 
 const logInfo = sentryLogger('invite-email-outbox', 'info');
 const logWarning = sentryLogger('invite-email-outbox', 'warning');
@@ -115,7 +115,7 @@ async function dispatchInviteEmail(
     return 'failed';
   }
 
-  const payload = row.payload;
+  const payload = row.payload as InviteEmailOutboxPayload;
 
   let result;
   try {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   device_auth_requests,
   device_refresh_tokens,
@@ -21,6 +21,7 @@ import {
   userAuthorityActor,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { legacyDeliveryTokenCleanupCtes } from '../session-revocation';
 
 export function accountDeletedAuthorityEvent(actorId: string | null) {
   return {
@@ -106,6 +107,11 @@ export async function disableUserAccessForDeletion(
     );
 
   await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, params.userId));
+  await tx.execute(sql`
+    WITH
+      ${legacyDeliveryTokenCleanupCtes(sql`${params.userId}`)}
+    SELECT 1
+  `);
   if (!params.prepared) {
     await captureDeletedUserAuthority(
       tx,

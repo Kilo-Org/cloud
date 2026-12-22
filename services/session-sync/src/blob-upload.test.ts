@@ -62,6 +62,7 @@ function nativeR2Put(options: R2PutOptions) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -228,7 +229,7 @@ describe('uploadBlob', () => {
   it('fails with upload_timeout when the deadline passes before the body completes', async () => {
     const bytes = encoder.encode('late');
     const hash = await sha256(bytes);
-    const { bucket } = fakeBucket(async (_key, value) => {
+    const { bucket, put } = fakeBucket(async (_key, value) => {
       await consume(value);
     });
     const stalled = new ReadableStream<Uint8Array>({
@@ -247,6 +248,226 @@ describe('uploadBlob', () => {
       ok: false,
       error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
     });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('times out a stalled object-store commit after body flush and deletes the late object', async () => {
+    const bytes = encoder.encode('stalled commit');
+    const hash = await sha256(bytes);
+    const key = 'blob/stalled-commit';
+    const flushed = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {});
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      flushed.resolve();
+      await gate.promise;
+    });
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+    const waitUntil = vi.fn((_promise: Promise<unknown>) => {});
+
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const deadline = Date.UTC(2026, 0, 1) + 1000;
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength,
+      waitUntil
+    );
+    await flushed.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    for (let attempt = 0; attempt < 10 && waitUntil.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    gate.resolve();
+    const result = await resultPromise;
+    await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+    });
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledWith(key);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes the object and reports upload_timeout when put resolves at the deadline', async () => {
+    const bytes = encoder.encode('late commit');
+    const hash = await sha256(bytes);
+    const key = 'blob/late-commit';
+    const flushed = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {});
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      flushed.resolve();
+      await gate.promise;
+    });
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let now = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const deadline = now + 1000;
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+    await flushed.promise;
+    now = deadline;
+    gate.resolve();
+
+    expect(await resultPromise).toEqual({
+      ok: false,
+      error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+    });
+    expect(deleteSpy).toHaveBeenCalledWith(key);
+  });
+
+  it('hands an at-deadline delete to waitUntil without delaying the timeout result', async () => {
+    const bytes = encoder.encode('late delete');
+    const hash = await sha256(bytes);
+    const key = 'blob/late-delete';
+    const flushed = Promise.withResolvers<void>();
+    const putGate = Promise.withResolvers<void>();
+    const deleteGate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {
+      await deleteGate.promise;
+    });
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      flushed.resolve();
+      await putGate.promise;
+    });
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+    const waited: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      waited.push(promise);
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let now = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline: now + 1000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength,
+      waitUntil
+    );
+    try {
+      await flushed.promise;
+      now += 1000;
+      putGate.resolve();
+      for (let attempt = 0; attempt < 50 && waitUntil.mock.calls.length === 0; attempt++) {
+        await Promise.resolve();
+      }
+
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(deleteSpy).toHaveBeenCalledWith(key);
+      expect(await resultPromise).toEqual({
+        ok: false,
+        error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+      });
+      deleteGate.resolve();
+      await Promise.all(waited);
+    } finally {
+      deleteGate.resolve();
+    }
+  });
+
+  it('aborts an unfinished stream transfer when the deadline expires before put settles', async () => {
+    const bytes = encoder.encode('streaming');
+    const hash = await sha256(bytes);
+    const key = 'blob/aborted';
+    const cancel = vi.fn();
+    const gate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {});
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(bytes.subarray(0, 1));
+        return new Promise<never>(() => {});
+      },
+      cancel,
+    });
+    const putSpy = vi.fn(() => gate.promise);
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+    const waitUntil = vi.fn((_promise: Promise<unknown>) => {});
+
+    const now = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now });
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline: now + 1000 },
+      body,
+      hash,
+      bytes.byteLength,
+      waitUntil
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    for (let attempt = 0; attempt < 10 && waitUntil.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    gate.resolve();
+    const result = await resultPromise;
+    await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+    });
+    expect(cancel).toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalledWith(key);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('absorbs a stalled store rejection after the timeout without deleting the key', async () => {
+    const bytes = encoder.encode('late failure');
+    const hash = await sha256(bytes);
+    const key = 'blob/late-failure';
+    const flushed = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {});
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      flushed.resolve();
+      await gate.promise;
+    });
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+    const waitUntil = vi.fn((_promise: Promise<unknown>) => {});
+
+    const now = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now });
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline: now + 1000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength,
+      waitUntil
+    );
+    await flushed.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    for (let attempt = 0; attempt < 10 && waitUntil.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    gate.reject(new Error('Synthetic late store failure'));
+    const result = await resultPromise;
+    await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+    });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
   });
 
   it('does not instantiate crypto.DigestStream', async () => {

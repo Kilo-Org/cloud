@@ -97,7 +97,10 @@ export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
-const RepositoryAccessSchema = z.object({ permissions: z.object({ push: z.boolean() }) });
+const RepositoryAccessSchema = z.object({
+  full_name: z.string().min(1),
+  permissions: z.object({ push: z.boolean() }),
+});
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 
@@ -129,13 +132,20 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
   async selectUserAuthorization(params: {
     userId: string;
     githubRepo: string;
-    strictRepositoryLookup?: boolean;
     /** A v2 capability may carry signing; a task-scoped capability never does. */
     allowCommitSigning?: boolean;
   }): Promise<UserAuthorizationSelection> {
     if (!this.env.HYPERDRIVE) {
       return { selected: false, reason: 'refresh_failed' };
     }
+    const repoParts = params.githubRepo.split('/');
+    if (
+      repoParts.length !== 2 ||
+      repoParts.some(part => part.length === 0 || part === '.' || part === '..')
+    ) {
+      return { selected: false, reason: 'insufficient_user_access' };
+    }
+    const [owner, repo] = repoParts as [string, string];
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
     let [authorization] = await db
       .select()
@@ -187,7 +197,6 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       }
 
       const token = await this.decryptCredential(authorization, 'access');
-      const repoParts = params.githubRepo.split('/');
       // Same base override the PR-review client honors (apps/web), so a dev
       // stub serving api.github.com is probed through the stub instead of
       // rejecting the stub token against real GitHub and revoking the row. An
@@ -197,16 +206,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       const apiBaseUrl = (
         this.env.GITHUB_API_BASE_URL?.trim() || DEFAULT_GITHUB_API_BASE_URL
       ).replace(/\/+$/, '');
-      const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(repoParts[0])}/${encodeURIComponent(repoParts[1])}`;
+      const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
       let response: Response;
       try {
         response = await fetch(endpoint, {
-          ...(params.strictRepositoryLookup
-            ? {
-                redirect: 'manual' as const,
-                signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
-              }
-            : {}),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
           headers: {
             Accept: 'application/vnd.github+json',
             Authorization: `Bearer ${token}`,
@@ -218,27 +223,34 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       }
       if (response.status === 401) {
         await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
-        if (params.strictRepositoryLookup) {
-          await response.body?.cancel().catch(() => undefined);
-        }
-        return { selected: false, reason: 'revoked' };
-      }
-      if (params.strictRepositoryLookup && response.status !== 200) {
         try {
           await response.body?.cancel();
         } catch {
-          return { selected: false, reason: 'insufficient_user_access' };
+          // A failed body cancellation must not change the revocation outcome.
+        }
+        return { selected: false, reason: 'revoked' };
+      }
+      if (response.status !== 200) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // A failed body cancellation still fails closed.
         }
         return { selected: false, reason: 'insufficient_user_access' };
       }
-      if (!response.ok) return { selected: false, reason: 'insufficient_user_access' };
 
-      const repositoryAccess = RepositoryAccessSchema.safeParse(
-        params.strictRepositoryLookup
-          ? response.body && (await readBoundedJsonBody(response.body, 64 * 1024))
-          : await response.json()
-      );
-      if (!repositoryAccess.success || !repositoryAccess.data.permissions.push) {
+      let repositoryBody: unknown;
+      try {
+        repositoryBody = response.body && (await readBoundedJsonBody(response.body, 64 * 1024));
+      } catch {
+        return { selected: false, reason: 'insufficient_user_access' };
+      }
+      const repositoryAccess = RepositoryAccessSchema.safeParse(repositoryBody);
+      if (
+        !repositoryAccess.success ||
+        !repositoryAccess.data.permissions.push ||
+        repositoryAccess.data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
+      ) {
         return { selected: false, reason: 'insufficient_user_access' };
       }
 

@@ -16,6 +16,7 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+  getBaseUpgradeTopUpCentsForIssuance,
   issueBonusCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
@@ -219,36 +220,42 @@ type UsageTriggeredBonusExecutionPlan = {
 
 async function loadIssuanceItemsForBonus(
   db: DrizzleConnection,
-  params: { issuanceId: string }
+  params: { subscriptionId: string; issuanceId: string }
 ): Promise<{
   baseItem: UsageTriggeredBonusExecutionPlan['baseItem'];
   alreadyIssuedItem: boolean;
 }> {
   // Base and bonus-like issuance items are checked in one read.
-  const issuanceItems = await db
-    .select({
-      id: kilo_pass_issuance_items.id,
-      kind: kilo_pass_issuance_items.kind,
-      creditTransactionId: kilo_pass_issuance_items.credit_transaction_id,
-      amountUsd: kilo_pass_issuance_items.amount_usd,
-    })
-    .from(kilo_pass_issuance_items)
-    .where(
-      and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, params.issuanceId),
-        inArray(kilo_pass_issuance_items.kind, [
-          KiloPassIssuanceItemKind.Base,
-          ...KILO_PASS_BONUS_LIKE_ITEM_KINDS,
-        ])
-      )
-    );
+  const [issuanceItems, topUpCents] = await Promise.all([
+    db
+      .select({
+        id: kilo_pass_issuance_items.id,
+        kind: kilo_pass_issuance_items.kind,
+        creditTransactionId: kilo_pass_issuance_items.credit_transaction_id,
+        amountUsd: kilo_pass_issuance_items.amount_usd,
+      })
+      .from(kilo_pass_issuance_items)
+      .where(
+        and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, params.issuanceId),
+          inArray(kilo_pass_issuance_items.kind, [
+            KiloPassIssuanceItemKind.Base,
+            ...KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+          ])
+        )
+      ),
+    getBaseUpgradeTopUpCentsForIssuance(db, {
+      subscriptionId: params.subscriptionId,
+      issuanceId: params.issuanceId,
+    }),
+  ]);
 
   const baseItemRow = issuanceItems.find(row => row.kind === KiloPassIssuanceItemKind.Base);
   const baseItem = baseItemRow
     ? {
         id: baseItemRow.id,
         creditTransactionId: baseItemRow.creditTransactionId,
-        amountUsd: baseItemRow.amountUsd,
+        amountUsd: (Math.round(baseItemRow.amountUsd * 100) + topUpCents) / 100,
       }
     : null;
   const alreadyIssuedItem = issuanceItems.some(row => row.kind !== KiloPassIssuanceItemKind.Base);
@@ -384,6 +391,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
   }
 
   const { baseItem, alreadyIssuedItem } = await loadIssuanceItemsForBonus(db, {
+    subscriptionId: subscription.subscriptionId,
     issuanceId: issuance.issuanceId,
   });
 

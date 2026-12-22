@@ -930,6 +930,29 @@ describe('getSession safe auxiliary metadata', () => {
     expect(result).not.toHaveProperty('session');
   });
 
+  it('degrades to no associated PR when the cached sync timestamp is invalid', async () => {
+    const harness = setup();
+    const row = catalogRow();
+    row.pr_last_synced_at = 'not-a-timestamp';
+    getPgDb.mockReturnValue(database([row]).db);
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.associatedPr).toBeNull();
+  });
+
+  it('keeps a pending partial with an invalid timestamp inside the output schema', async () => {
+    const harness = setup();
+    const row = catalogRow();
+    row.pr_url = null;
+    row.session.updated_at = 'not-a-timestamp';
+    getPgDb.mockReturnValue(database([row]).db);
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.associatedPr?.lastSyncedAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+  });
+
   it('uses catalog origin only when grouped metadata does not contain it', async () => {
     const harness = setup();
     const metadata = await harness.stub.getMetadata();
@@ -1201,6 +1224,24 @@ describe('getSessionAuxiliaryMetadata', () => {
       expect(result?.associatedPr).toBeNull();
     }
   );
+
+  it('omits a cache row whose sync timestamp cannot be normalized', async () => {
+    const row = catalogRow();
+    row.pr_last_synced_at = 'not-a-timestamp';
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    expect(result?.associatedPr).toBeNull();
+  });
+
+  it('normalizes an unparseable pending-partial timestamp to valid ISO', async () => {
+    const row = catalogRow();
+    row.pr_url = null;
+    row.session.updated_at = 'not-a-timestamp';
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    const lastSyncedAt = result?.associatedPr?.lastSyncedAt;
+    expect(lastSyncedAt).toBeDefined();
+    expect(Number.isNaN(Date.parse(lastSyncedAt ?? ''))).toBe(false);
+    expect(new Date(lastSyncedAt ?? '').toISOString()).toBe(lastSyncedAt);
+  });
 
   it.each(['approved', 'changes_requested', 'review_required', 'unexpected', null])(
     'allowlists cached review decision %s',

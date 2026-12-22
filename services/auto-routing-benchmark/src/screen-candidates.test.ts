@@ -114,6 +114,33 @@ describe('candidate screening', () => {
     ).toEqual(['fixture/free', 'fixture/new']);
   });
 
+  it('uses shared catalog capability eligibility with legacy defaults', () => {
+    const catalog = ScreeningCatalogSchema.parse({
+      data: [
+        {
+          ...catalogModel,
+          id: 'cap/legacy',
+          supported_parameters: undefined,
+          architecture: undefined,
+        },
+        {
+          ...catalogModel,
+          id: 'cap/text-image',
+          architecture: { output_modalities: ['text', 'image'] },
+        },
+        { ...catalogModel, id: 'cap/no-tools', supported_parameters: ['temperature'] },
+        { ...catalogModel, id: 'cap/empty-tools', supported_parameters: [] },
+        { ...catalogModel, id: 'cap/image', architecture: { output_modalities: ['image'] } },
+        { ...catalogModel, id: 'cap/audio', architecture: { output_modalities: ['audio'] } },
+        { ...catalogModel, id: 'cap/empty-output', architecture: { output_modalities: [] } },
+      ],
+    });
+    expect(selectScreenCandidates(catalog, [], 3).map(model => model.id)).toEqual([
+      'cap/legacy',
+      'cap/text-image',
+    ]);
+  });
+
   it('keeps only the cheapest prompt-priced models with a deterministic tie break', () => {
     const catalog = ScreeningCatalogSchema.parse({
       data: [

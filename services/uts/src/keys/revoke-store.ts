@@ -1,7 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { tokenKidLive } from '../account/credential-reads';
-import { staffStepUpInterval, subjectNotRevoked } from '../bff/session-queries';
+import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -38,7 +38,7 @@ export async function readStaffSession(
         ssoOrganizationId: browserSessions.ssoOrganizationId,
         stepUpSatisfied:
           sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
-          and ${browserSessions.handleAuthTime} > now() - ${staffStepUpInterval}
+          and ${browserSessions.handleAuthTime} > now() - ${recentSignInInterval}
           and ${browserSessions.handleStepUpPurpose} = ${expectedPurpose}) is true`.as(
             'step_up_satisfied'
           ),

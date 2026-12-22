@@ -84,6 +84,19 @@ export const InstallationTargetRenamedPayloadSchema = z.object({
   target_type: z.string(),
 });
 
+export const RepositoryRenamedPayloadSchema = z.object({
+  action: z.literal('renamed'),
+  installation: z.object({
+    id: z.number(),
+  }),
+  repository: z.object({
+    id: z.number(),
+    name: z.string().min(1),
+    full_name: z.string().min(1),
+    private: z.boolean().optional(),
+  }),
+});
+
 export const InstallationRepositoriesPayloadSchema = z.object({
   action: z.enum(['added', 'removed']),
   installation: z.object({
@@ -296,6 +309,7 @@ export type InstallationUnsuspendPayload = z.infer<typeof InstallationUnsuspendP
 export type InstallationTargetRenamedPayload = z.infer<
   typeof InstallationTargetRenamedPayloadSchema
 >;
+export type RepositoryRenamedPayload = z.infer<typeof RepositoryRenamedPayloadSchema>;
 export type InstallationRepositoriesPayload = z.infer<typeof InstallationRepositoriesPayloadSchema>;
 export type PushEventPayload = z.infer<typeof PushEventPayloadSchema>;
 export type PullRequestPayload = z.infer<typeof PullRequestPayloadSchema>;

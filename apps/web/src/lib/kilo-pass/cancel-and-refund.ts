@@ -11,6 +11,7 @@ import {
 import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -60,6 +61,16 @@ export type CancelAndRefundKiloPassParams = {
 };
 
 function isAlreadyCanceledStripeSubscriptionError(error: unknown): boolean {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'resource_missing' &&
+    'statusCode' in error &&
+    error.statusCode === 404
+  ) {
+    return true;
+  }
   const message = error instanceof Error ? error.message : String(error);
   const normalizedMessage = message.toLowerCase();
   return (
@@ -108,7 +119,7 @@ export async function cancelAndRefundKiloPassForUser({
     return { status: 'skipped', reason: { kind: 'no_subscription' } };
   }
 
-  if (subscription.status === 'canceled') {
+  if (isStripeSubscriptionEnded(subscription.status)) {
     return { status: 'skipped', reason: { kind: 'already_canceled' } };
   }
 

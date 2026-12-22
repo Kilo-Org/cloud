@@ -22,6 +22,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
+  getOrganizationById: jest.fn(),
+}));
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
 );
@@ -32,6 +35,11 @@ const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
 );
 
+const { getOrganizationById } = jest.requireMock(
+  '@kilocode/web-shared/lib/organizations/organizations'
+);
+
+const mockedGetOrganization = jest.mocked(getOrganizationById);
 const mockedGetEnhanced = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetByokUser = jest.mocked(getDirectByokModelsForUser);
 const mockedGetByokOrg = jest.mocked(getDirectByokModelsForOrganization);
@@ -118,6 +126,31 @@ describe('buildEligibleCatalog', () => {
     expect([...catalog.ownerCatalogIds]).toEqual(['anthropic/claude-sonnet-4']);
     expect(catalog.organizationId).toBe('org-1');
   });
+
+  test.each([
+    ['deny', false],
+    ['allow', true],
+    [undefined, true],
+  ])(
+    'with data collection %s, admits a listed model that may train on prompts: %s',
+    async (dataCollection, admitted) => {
+      const training = {
+        ...model('minimax/minimax-m3'),
+        mayTrainOnYourPrompts: true,
+        hasUserByokAvailable: true,
+      };
+      const other = model('anthropic/claude-sonnet-4');
+      mockedGetOrganization.mockResolvedValue({ settings: { data_collection: dataCollection } });
+      mockedGetEnhanced.mockResolvedValue({ data: [training, other] });
+      mockedGetOrgModels.mockResolvedValue({ data: [training, other] });
+
+      const catalog = await buildEligibleCatalog({ userId: 'user-1', organizationId: 'org-1' });
+
+      expect(catalog.byId.has(training.id)).toBe(admitted);
+      expect(catalog.dataCollectionDeniedIds.has(training.id)).toBe(!admitted);
+      expect(catalog.byId.has(other.id)).toBe(true);
+    }
+  );
 
   test("excludes the organization's private provider models, which only its private providers serve", async () => {
     const privateModel = model('private-a1b2c3d4e5/acme/coder');

@@ -154,6 +154,27 @@ describe('the /v1 error envelope', () => {
     expect(response.headers.get('retry-after')).toBe('2');
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
+
+  it('challenges every 401 and 403 insufficient_scope response with WWW-Authenticate', () => {
+    expect(
+      v1Error(401, 'unauthorized', 'Authentication is required').headers.get('www-authenticate')
+    ).toBe('Bearer');
+    expect(
+      v1Error(403, 'insufficient_scope', 'The credential does not permit this route').headers.get(
+        'www-authenticate'
+      )
+    ).toBe('Bearer error="insufficient_scope"');
+    expect(v1Error(403, 'forbidden', 'Forbidden').headers.get('www-authenticate')).toBeNull();
+  });
+
+  it('preserves the auth gate challenge verbatim when supplied', () => {
+    const challenge =
+      'Bearer error="insufficient_scope", scope="cloud-agent-next:sandboxes.v1.use", resource_metadata="https://example.test/.well-known/oauth-protected-resource"';
+    const response = v1Error(403, 'insufficient_scope', 'Denied', {
+      wwwAuthenticate: challenge,
+    });
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+  });
 });
 
 describe('the /v1 idempotency contract', () => {
@@ -259,7 +280,9 @@ describe('the /v1 authentication refusals before any credential check', () => {
     app.request('https://example.test/v1/me', { headers }, env({}));
 
   it('refuses a missing credential', async () => {
-    expect((await request()).status).toBe(401);
+    const response = await request();
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
   });
 
   it('refuses an organization bot key explicitly', async () => {

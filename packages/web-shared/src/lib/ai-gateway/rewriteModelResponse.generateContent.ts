@@ -18,7 +18,7 @@ import {
 
 type GenerateContentBody = ResponseMetadata & {
   responseId?: unknown;
-  modelVersion?: unknown;
+  modelVersion?: string;
   usageMetadata?: ResponseUsage & GenerateContentTokenCounts;
   error?: unknown;
 };
@@ -44,10 +44,7 @@ function rewriteGenerateContentBody(
     });
   }
   if (body.modelVersion !== undefined) {
-    body.modelVersion = reportedModelId(
-      usageContext.requested_model,
-      typeof body.modelVersion === 'string' ? body.modelVersion : null
-    );
+    body.modelVersion = reportedModelId(usageContext.requested_model, body.modelVersion);
   }
   rewriteResponseMetadata(body, usageContext);
   rewriteGenerateContentResponseId(body, responseIds);

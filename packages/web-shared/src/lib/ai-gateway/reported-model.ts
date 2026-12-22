@@ -43,8 +43,8 @@ export function normalizeServedModelId(served: string): string {
 
 /** Report the concrete model for a routed request without consulting today's catalog. */
 export function reportedModelId(requested: string, served: string | null | undefined): string {
-  if (!isModelRewriteExempt(requested)) return requested;
-  const id = served?.trim();
+  if (!isModelRewriteExempt(requested) || typeof served !== 'string') return requested;
+  const id = served.trim();
   if (!id || id.startsWith(LATEST_MODEL_PREFIX) || id === 'unknown' || id.startsWith(':'))
     return requested;
   const normalized = normalizeServedModelId(id);

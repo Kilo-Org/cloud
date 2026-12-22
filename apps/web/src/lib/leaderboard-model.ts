@@ -12,15 +12,10 @@ export const LEADERBOARD_MODEL_SQL = `coalesce(mu.requested_model, mu.model)`;
 export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
         and coalesce(mu.requested_model, mu.model, '') !~ '^${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_PREFIX}${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}/'`;
 
-// Only trust OpenRouter router results from OpenRouter itself. Direct BYOK can
-// serve a public catalog ID from a private endpoint with a private model name.
-export const LEADERBOARD_SERVED_MODEL_SQL = sql`case when ${routedModelSql(
-  sql`mu.requested_model`,
-  {
-    routerAllowed: sql`mu.provider = 'openrouter'`,
-    aliasAllowed: sql`mu.provider != 'direct-byok'`,
-  }
-)} then mu.model end`;
+// Direct BYOK can serve a public catalog ID under a private upstream name.
+export const LEADERBOARD_SERVED_MODEL_SQL = sql`case
+  when mu.provider != 'direct-byok' and ${routedModelSql(sql`mu.requested_model`)} then mu.model
+end`;
 
 export function normalizeLeaderboardModel(model: string): string {
   const withoutTrailingSlashes = model.trim().replace(/\/+$/, '');

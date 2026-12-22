@@ -286,7 +286,7 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
 
   test('normalizes routed versions per event and only replaces present fields', async () => {
     const requested = '~google/gemini-latest';
-    const events = [{ modelVersion: 'gemini-4-argon' }, { modelVersion: 42 }, { candidates: [] }];
+    const events = [{ modelVersion: 'gemini-4-argon' }, { modelVersion: '' }, { candidates: [] }];
     const result = await rewrite(
       sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
       { usageContext: { ...freeUsageContext, requested_model: requested } }

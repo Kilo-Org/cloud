@@ -171,7 +171,7 @@ export type ResponseUsage = {
 
 export type ResponseMetadata = {
   id?: string;
-  model?: unknown;
+  model?: string;
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
   /** Vercel's generation id, a second copy of the upstream response id. */
@@ -180,10 +180,7 @@ export type ResponseMetadata = {
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
   if (value.model !== undefined) {
-    value.model = reportedModelId(
-      context.requested_model,
-      typeof value.model === 'string' ? value.model : null
-    );
+    value.model = reportedModelId(context.requested_model, value.model);
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
     delete value.provider_metadata;

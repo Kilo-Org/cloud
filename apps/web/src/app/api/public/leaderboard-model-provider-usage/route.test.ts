@@ -181,10 +181,10 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('only attributes OpenRouter router ids to the served model for OpenRouter provider rows', async () => {
+  test('uses the served router model across gateways but hides direct BYOK names', async () => {
     await insertLeaderboardUsage([
       {
-        provider: 'openrouter',
+        provider: 'vercel',
         requested_model: 'openrouter/auto',
         model: 'anthropic/claude-sonnet-4.5',
         input_tokens: 2_000_000,

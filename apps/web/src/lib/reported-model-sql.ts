@@ -10,14 +10,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
-/** The public reports can trust aliases and routers on different routes. */
-export function routedModelSql(
-  model: SQL,
-  options: { aliasAllowed?: SQL; routerAllowed?: SQL } = {}
-): SQL {
+export function routedModelSql(model: SQL): SQL {
   const alias = sql`starts_with(${model}, ${LATEST_MODEL_PREFIX})`;
   const router = sql`(starts_with(${model}, ${ROUTER_MODEL_PREFIX}) OR ${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[]))`;
-  return sql`(${options.aliasAllowed ? sql`(${options.aliasAllowed} AND ${alias})` : alias} OR ${options.routerAllowed ? sql`(${options.routerAllowed} AND ${router})` : router})`;
+  return sql`(${alias} OR ${router})`;
 }
 
 /** Compile the gateway's served-ID rules for grouped labels and lookup values. */
@@ -62,7 +58,7 @@ export function usageModelSql(
     value =>
       sql`${trim(value)} NOT IN ('', 'unknown') AND left(${trim(value)}, 1) NOT IN (${LATEST_MODEL_PREFIX}, ':')`
   );
-  const routed = test(requested, value => routedModelSql(value));
+  const routed = test(requested, routedModelSql);
   const free = test(requested, value => sql`right(${value}, 5) = ':free'`);
   const normalize = (value: SQL) => normalizeServedModelSql(trim(value));
   // A free alias can only match a :free filter. Skip the second lookup scan

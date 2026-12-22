@@ -193,7 +193,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('only attributes OpenRouter router ids to the served model for OpenRouter provider rows', async () => {
+  test('keeps the router ID for direct BYOK or a missing served name', async () => {
     await insertLeaderboardUsage([
       {
         provider: 'openrouter',
@@ -277,10 +277,10 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('attributes named OpenRouter routers to the served model only on OpenRouter', async () => {
+  test('attributes named routers across gateways while hiding direct BYOK names', async () => {
     const model = 'deepseek/deepseek-v4.1-flash-1017';
     await insertLeaderboardUsage([
-      { requested_model: 'typesafe/jev-router', model },
+      { requested_model: 'typesafe/jev-router', provider: 'partner', model },
       { requested_model: 'nvidia/switchyard', model },
       { requested_model: 'typesafe/jev-router', provider: 'direct-byok', model: 'internal-only' },
     ]);

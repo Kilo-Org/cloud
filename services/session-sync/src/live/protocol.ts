@@ -1,7 +1,9 @@
 import {
+  encodeLiveEnvelope,
   LIVE_RECONNECT_BOUNDS_MS,
   LIVE_TICKET_SUBPROTOCOL_PREFIX,
   type LiveEnvelope,
+  type LiveEnvelopeHeader,
 } from '@kilocode/session-ingest-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
@@ -72,8 +74,8 @@ function sendText(ws: WebSocket, text: () => string): boolean {
   }
 }
 
-export function sendEncoded(ws: WebSocket, text: string): boolean {
-  return sendText(ws, () => text);
+export function sendEnvelope(ws: WebSocket, header: LiveEnvelopeHeader, body: unknown): boolean {
+  return sendText(ws, () => encodeLiveEnvelope(header, body));
 }
 
 export function send(ws: WebSocket, value: unknown): boolean {

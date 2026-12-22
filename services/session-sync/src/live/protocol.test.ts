@@ -7,7 +7,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { reconnectHint, socketProtocol, socketTicket } from './protocol';
+import { reconnectHint, sendEnvelope, socketProtocol, socketTicket } from './protocol';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -65,6 +65,37 @@ describe('socket credential transport', () => {
         })
       )
     ).toBeUndefined();
+  });
+});
+
+describe('live envelope sends', () => {
+  const header = {
+    channel: 'control' as const,
+    seq: 1,
+    from: 'server',
+    at: 9,
+    type: 'test',
+  };
+
+  it('writes the canonical envelope through the socket', () => {
+    const sent: string[] = [];
+    const ws = {
+      send: (text: string) => sent.push(text),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+    expect(sendEnvelope(ws, header, { ok: true })).toBe(true);
+    expect(sent).toEqual([encodeLiveEnvelope(header, { ok: true })]);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it('contains encoding failures like transport failures', () => {
+    const ws = {
+      send: vi.fn(),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+    expect(sendEnvelope(ws, header, 1n)).toBe(false);
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalledWith(1011, 'Transport unavailable');
   });
 });
 

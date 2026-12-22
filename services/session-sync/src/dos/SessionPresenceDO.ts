@@ -19,7 +19,7 @@ import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  sendEncoded,
+  sendEnvelope,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
@@ -1152,18 +1152,16 @@ export class SessionPresenceDO extends DurableObject<Env> {
     state.seq++;
     this.saveAttachment(ws, state);
     if (
-      !sendEncoded(
+      !sendEnvelope(
         ws,
-        encodeLiveEnvelope(
-          {
-            channel,
-            seq: state.seq,
-            from,
-            at: Date.now(),
-            type,
-          },
-          body
-        )
+        {
+          channel,
+          seq: state.seq,
+          from,
+          at: Date.now(),
+          type,
+        },
+        body
       )
     ) {
       this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');

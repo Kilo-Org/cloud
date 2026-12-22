@@ -147,6 +147,7 @@ import {
   kiloclaw_inbound_email_aliases,
   kiloclaw_access_codes,
   user_feedback,
+  app_reported_messages,
   cloud_agent_feedback,
   security_advisor_scans,
   kilo_pass_scheduled_changes,
@@ -2252,6 +2253,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - payment_methods (soft-deleted, address/name/IP fields nulled)
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (deleted, including feedback text and context JSON)
+ * - app_reported_messages (deleted, including reported chat payloads)
  * - cloud_agent_feedback (deleted, including feedback text and recent messages)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
@@ -3444,6 +3446,7 @@ export async function anonymizeCloudUserData(
 
   // ── 4. Delete owned content and nullify FK references ───────────────
   await tx.delete(user_feedback).where(eq(user_feedback.kilo_user_id, userId));
+  await tx.delete(app_reported_messages).where(eq(app_reported_messages.kilo_user_id, userId));
   await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
   await tx
     .update(stripe_early_fraud_warning_cases)

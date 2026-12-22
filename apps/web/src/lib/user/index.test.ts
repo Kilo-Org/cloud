@@ -48,6 +48,7 @@ import {
   security_audit_log,
   organizations,
   user_feedback,
+  app_reported_messages,
   cloud_agent_feedback,
   code_indexing_manifest,
   code_indexing_search,
@@ -533,6 +534,7 @@ describe('User', () => {
     await db.delete(microdollar_usage_metadata);
     await db.delete(microdollar_usage);
     await db.delete(user_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(cloud_agent_feedback);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
@@ -5931,6 +5933,55 @@ describe('User', () => {
           .from(device_session_realtime_closes)
           .where(inArray(device_session_realtime_closes.id, [userClose.id, otherClose.id]))
       ).toEqual([expect.objectContaining({ id: otherClose.id })]);
+    });
+
+    it('deletes app_reported_messages rows for the deleted user and leaves other users rows', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'app-reported-messages-delete@example.com',
+      });
+      const otherUser = await insertTestUser();
+
+      const [userReport, otherReport] = await db
+        .insert(app_reported_messages)
+        .values([
+          {
+            report_type: 'unparsed',
+            signature: { canary: 'synthetic signature canary' },
+            message: { canary: 'synthetic reported chat canary' },
+            kilo_user_id: user.id,
+            cli_session_id: null,
+            mode: null,
+            model: null,
+          },
+          {
+            report_type: 'unstyled',
+            signature: { other: true },
+            message: { other: true },
+            kilo_user_id: otherUser.id,
+            cli_session_id: null,
+            mode: null,
+            model: null,
+          },
+        ])
+        .returning();
+      if (!userReport || !otherReport) {
+        throw new Error('Failed to seed app_reported_messages rows');
+      }
+
+      await softDeleteUser(user.id);
+
+      expect(
+        await db
+          .select()
+          .from(app_reported_messages)
+          .where(eq(app_reported_messages.report_id, userReport.report_id))
+      ).toHaveLength(0);
+      expect(
+        await db
+          .select()
+          .from(app_reported_messages)
+          .where(eq(app_reported_messages.report_id, otherReport.report_id))
+      ).toHaveLength(1);
     });
 
     it("deletes the user's activity tokens and leaves other users' tokens", async () => {

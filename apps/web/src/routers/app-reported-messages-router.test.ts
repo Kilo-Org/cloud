@@ -39,6 +39,7 @@ describe('app-reported-messages-router', () => {
     expect(row).toBeDefined();
     expect(row.report_type).toBe('unparsed');
     expect(row.message).toEqual(message);
+    expect(row.kilo_user_id).toBe(user.id);
 
     await db
       .delete(app_reported_messages)
@@ -73,6 +74,41 @@ describe('app-reported-messages-router', () => {
 
     expect(row).toBeDefined();
     expect(row.signature).toEqual(expectedSignature);
+
+    await db
+      .delete(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it('stores the authenticated owner even when the client supplies another owner', async () => {
+    const other = await insertTestUser({
+      google_user_email: 'app-reported-messages-other@example.com',
+      google_user_name: 'Other App Reported Messages User',
+      is_admin: false,
+    });
+    const caller = await createCallerForUser(user.id);
+
+    const input = {
+      report_type: 'unparsed' as const,
+      message: { synthetic: 'owner-override canary' },
+      cli_session_id: null,
+      mode: null,
+      model: null,
+      kilo_user_id: other.id,
+    };
+    const result = await caller.appReportedMessages.createReport(input);
+
+    const [row] = await db
+      .select({
+        kilo_user_id: app_reported_messages.kilo_user_id,
+        signature: app_reported_messages.signature,
+      })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+
+    expect(row).toBeDefined();
+    expect(row.kilo_user_id).toBe(user.id);
+    expect(row.kilo_user_id).not.toBe(other.id);
 
     await db
       .delete(app_reported_messages)

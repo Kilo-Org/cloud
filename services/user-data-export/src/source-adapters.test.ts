@@ -183,6 +183,7 @@ describe('warehouse scoping guard', () => {
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
     'userFeedbackUserQuery',
+    'appReportedMessagesUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -363,6 +364,7 @@ describe('warehouse availability probe', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -433,6 +435,7 @@ describe('source adapters', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -873,6 +876,83 @@ describe('source adapters', () => {
 
     await expect(
       requireAdapter(adapters, 'user_feedback').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
+  it('exports app reported message fields keyed by report_id for the user subject', async () => {
+    const row = {
+      report_id: '11111111-1111-4111-8111-111111111111',
+      report_type: 'unparsed',
+      signature: { canary: 'synthetic signature canary' },
+      message: { canary: 'synthetic reported message canary' },
+      created_at: '2026-08-08T12:00:00.000Z',
+      cli_session_id: '22222222-2222-4222-8222-222222222222',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM app_reported_messages'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('$2::uuid IS NULL OR report_id > $2::uuid');
+    expect(warehouseCalls[0]?.text).not.toContain('$2::text');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'signature',
+        value: '{"canary":"synthetic signature canary"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'message',
+        value: '{"canary":"synthetic reported message canary"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'created_at',
+        value: '2026-08-08T12:00:00.000Z',
+      },
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'cli_session_id',
+        value: '22222222-2222-4222-8222-222222222222',
+      },
+      { source: 'app_reported_messages', id: row.report_id, field: 'mode', value: 'code' },
+      {
+        source: 'app_reported_messages',
+        id: row.report_id,
+        field: 'model',
+        value: 'openai/gpt-4.1',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('refuses an organization read of app reported messages rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'app_reported_messages').readPage?.(ORG_READ_PAGE_INPUT)
     ).rejects.toThrow('no organization scope');
   });
 

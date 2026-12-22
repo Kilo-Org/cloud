@@ -19,6 +19,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the app reported messages retention cleanup', () => {
+    expect(vercelConfig.schedules['cleanup-app-reported-messages']).toEqual({
+      schedule: '55 3 * * *',
+      path: '/api/cron/cleanup-app-reported-messages',
+      requestMethod: 'GET',
+    });
+  });
+
   it('runs the realtime-close drainer every minute', () => {
     expect(vercelConfig.schedules['dispatch-device-session-realtime-closes']).toEqual({
       schedule: '* * * * *',

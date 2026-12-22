@@ -102,6 +102,11 @@
       "path": "/api/cron/cleanup-user-feedback",
       "requestMethod": "GET"
     },
+    "cleanup-app-reported-messages": {
+      "schedule": "55 3 * * *",
+      "path": "/api/cron/cleanup-app-reported-messages",
+      "requestMethod": "GET"
+    },
     "cleanup-auth-audit-logs": {
       "schedule": "40 3 * * *",
       "path": "/api/cron/cleanup-auth-audit-logs",

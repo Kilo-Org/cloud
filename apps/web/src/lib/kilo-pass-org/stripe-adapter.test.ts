@@ -804,9 +804,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
     const seatOnly = subscription({
       items: { ...subscription().items, data: [subscription().items.data[0]!] },
     });
-    retrieve
-      .mockResolvedValueOnce(seatOnly)
-      .mockRejectedValueOnce(new Error('stripe unavailable'));
+    retrieve.mockResolvedValueOnce(seatOnly).mockRejectedValueOnce(new Error('stripe unavailable'));
     createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
     update.mockRejectedValueOnce(new Error('stripe timeout'));
     const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');

@@ -1,4 +1,7 @@
-import type { KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  type KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
+} from '@kilocode/uts-contracts';
 import { JsonRpcFailure } from '../types';
 
 /** JSON-RPC codes, as in index.ts and call.ts. */
@@ -39,11 +42,6 @@ export const DELEGATION_TIMEOUT_MS = 5_000;
 const REUSE_FRACTION = 0.8;
 /** Isolate cache bound: one entry per live MCP access token. */
 export const DELEGATION_CACHE_ENTRIES = 1_024;
-/**
- * UTS answers `invalid_grant` for a subject token with less than this left (p3, 2026-11-26T16:15Z),
- * so kilo-mcp asks the client to refresh instead of spending the exchange.
- */
-export const MIN_SUBJECT_REMAINING_SECONDS = 30;
 /** The longest local wait a 503 or 429 answer sets, whatever `Retry-After` says. */
 export const MAX_UNAVAILABLE_WINDOW_SECONDS = 60;
 /** The most exchanges one isolate runs at once; above it a miss is a retryable refusal. */
@@ -122,7 +120,9 @@ export function createKiloApiAuthorizer(): {
       const cached = held.get(cacheKey);
       if (cached !== undefined && cached.reuseUntil > now) return cached.authorization;
       held.delete(cacheKey);
-      if (subject.expiresAt - now < MIN_SUBJECT_REMAINING_SECONDS) {
+      // UTS answers `invalid_grant` for a subject token with less than this left, so kilo-mcp
+      // asks the client to refresh instead of spending the exchange.
+      if (subject.expiresAt - now < UTS_EXCHANGE_MIN_SUBJECT_SECONDS) {
         throw new DelegationRefused({ reason: 'invalid_grant' });
       }
       if (now < unavailableUntil) throw retryable(Math.ceil(unavailableUntil - now));

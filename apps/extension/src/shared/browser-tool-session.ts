@@ -561,7 +561,12 @@ export interface BrowserToolSession {
     args?: Record<string, unknown>,
     scope?: BrowserToolCallScope
   ) => Promise<BrowserToolCallResult>;
-  readonly consoleMessages: () => BrowserConsoleMessage[];
+  /**
+   * Console messages retained by the session. By default only messages since
+   * the latest top-level navigation are returned; `all: true` returns the whole
+   * retained buffer (which is cleared on a cross-origin top-level navigation).
+   */
+  readonly consoleMessages: (options?: { readonly all?: boolean }) => BrowserConsoleMessage[];
   /**
    * The WebMCP tools the tab's top-level document registers: the cached
    * discovery when the session already holds one, otherwise a fresh one.
@@ -766,6 +771,15 @@ const frameNavigatedParamsSchema = z.object({
     url: z.string().optional(),
   }),
 });
+/**
+ * Whether two top-level document origins are known to be the same origin. An
+ * unknown or opaque origin is never trusted as equal, so prior-document console
+ * messages survive only same-origin top-level navigations.
+ */
+const sameDocumentOrigin = (previous: string | undefined, next: string | undefined): boolean =>
+  previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
+const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
+  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
 const attachedToTargetParamsSchema = z.object({
   sessionId: z.string(),
   targetInfo: z.object({
@@ -1604,8 +1618,6 @@ export const createBrowserToolSession = ({
   const pageLoadListeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
   // Monotonic ref numbering for scripting snapshots, so refs stay e1, e2, ... rather than restarting per snapshot.
   let scriptingRefCount = 0;
-  // Console messages pushed since the last main-frame navigation, for `all: false`.
-  let consoleMessagesSinceNavigation = 0;
   // `(child session, Runtime.executionContextId)` → frame id, so a console entry can be attributed to its frame without colliding across renderers.
   const frameIdByExecutionContext = new Map<string, string>();
   const executionContextKey = (sessionId: string | undefined, executionContextId: number): string =>
@@ -1634,6 +1646,10 @@ export const createBrowserToolSession = ({
   const frameOrigins = new Map<string, string>();
   // The tab's main frame id, learned from `Page.frameNavigated`. A `Document` request in this frame is a page load.
   let mainFrameId: string | undefined = undefined;
+  // The current top-level document's origin, from the browser or the tab URL; `all: true` console reads stop at a cross-origin navigation.
+  let mainDocumentOrigin: string | undefined = undefined;
+  // Console messages pushed since the last top-level navigation, for `all: false`.
+  let consoleMessagesSinceNavigation = 0;
   let webMcpDiscovery: { documentId: string; tools: readonly WebMcpToolDescriptor[] } | undefined =
     undefined;
 
@@ -1681,6 +1697,7 @@ export const createBrowserToolSession = ({
     frameIdByExecutionContext.clear();
     networkById.clear();
     mainFrameId = undefined;
+    mainDocumentOrigin = undefined;
     childFrames.clear();
     frameOrigins.clear();
     isolatedWorld.executionContextId = undefined;
@@ -1692,9 +1709,14 @@ export const createBrowserToolSession = ({
   };
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
-  const invalidateDocument = (): void => {
+  const invalidateDocument = (options?: { readonly clearConsole?: boolean }): void => {
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
+
+    if (options?.clearConsole === true) {
+      consoleBuffer.length = 0;
+    }
+
     webMcpDiscovery = undefined;
     isolatedWorld.executionContextId = undefined;
     probeWorlds.invalidate();
@@ -1708,6 +1730,21 @@ export const createBrowserToolSession = ({
     while (consoleBuffer.length > MAX_BROWSER_TOOL_CONSOLE_MESSAGES) {
       consoleBuffer.shift();
     }
+  };
+
+  /**
+   * Console messages since the latest top-level navigation by default, or the
+   * whole retained buffer for `all: true`. Scoping uses the trusted navigation
+   * boundary rather than an in-page timing value the page could spoof.
+   */
+  const readConsoleMessages = (options?: { readonly all?: boolean }): BrowserConsoleMessage[] => {
+    if (options?.all === true) {
+      return [...consoleBuffer];
+    }
+
+    const count = Math.min(consoleMessagesSinceNavigation, consoleBuffer.length);
+
+    return consoleBuffer.slice(consoleBuffer.length - count);
   };
 
   const handleConsoleApiCalled = (
@@ -1967,6 +2004,14 @@ export const createBrowserToolSession = ({
       }
 
       recordFrameTree(parsed.data.frameTree);
+
+      if (isTopLevel) {
+        const origin = normalizeDocumentOrigin(frameOrigins.get(parsed.data.frameTree.frame.id));
+
+        if (origin !== undefined) {
+          mainDocumentOrigin = origin;
+        }
+      }
     }
   };
 
@@ -2009,6 +2054,12 @@ export const createBrowserToolSession = ({
     }
 
     const { frame } = parsed.data;
+    // Read the outgoing document's origin before this event replaces the frame tree.
+    const previousOrigin =
+      mainDocumentOrigin ??
+      normalizeDocumentOrigin(
+        mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
+      );
 
     if (frame.id !== undefined && frame.securityOrigin !== undefined) {
       // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
@@ -2035,6 +2086,10 @@ export const createBrowserToolSession = ({
       mainFrameId = frame.id;
     }
 
+    const nextOrigin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
+
+    mainDocumentOrigin = nextOrigin;
+
     // A new top-level document replaces every frame the old one held: only its own origin is still known.
     frameOrigins.clear();
 
@@ -2042,7 +2097,8 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
-    invalidateDocument();
+    // Keep prior documents' console messages for `all: true` only across same-origin navigations; a cross-origin or unknown transition clears them.
+    invalidateDocument({ clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin) });
   };
 
   const enableChildSessionDomains = (sessionId: string): void => {
@@ -2293,10 +2349,24 @@ export const createBrowserToolSession = ({
   // The scripting backend gets no document events: the tab starting a new load is the navigation that makes every ref stale.
   const handleScriptingTabUpdated = (
     updatedTabId: number,
-    changeInfo: { readonly status?: string }
+    changeInfo: {
+      readonly pendingUrl?: string;
+      readonly status?: string;
+      readonly url?: string;
+    },
+    tab?: { readonly url?: string }
   ): void => {
     if (updatedTabId === tabId && changeInfo.status === 'loading') {
-      invalidateDocument();
+      const previousOrigin = mainDocumentOrigin;
+      const nextOrigin = toBrowserOrigin(tab?.url ?? changeInfo.url ?? changeInfo.pendingUrl);
+
+      if (nextOrigin !== undefined) {
+        mainDocumentOrigin = nextOrigin;
+      }
+
+      invalidateDocument({
+        clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin),
+      });
     }
   };
 
@@ -2386,6 +2456,10 @@ export const createBrowserToolSession = ({
 
     if (!resolution.ok) {
       throw new Error(resolution.error);
+    }
+
+    if (mainDocumentOrigin === undefined && resolution.tab?.url !== undefined) {
+      mainDocumentOrigin = toBrowserOrigin(resolution.tab.url);
     }
 
     if (debuggerApi === undefined) {
@@ -3407,11 +3481,13 @@ export const createBrowserToolSession = ({
         return { error: 'browser_console_messages arguments were invalid.', ok: false };
       }
 
-      const all = parsed.data.all ?? false;
-      const count = all ? consoleBuffer.length : consoleMessagesSinceNavigation;
-      const messages = consoleBuffer.slice(Math.max(0, consoleBuffer.length - count));
-
-      return { ok: true, value: formatConsoleMessages(messages, parsed.data.level ?? 'info') };
+      return {
+        ok: true,
+        value: formatConsoleMessages(
+          readConsoleMessages({ all: parsed.data.all === true }),
+          parsed.data.level ?? 'info'
+        ),
+      };
     }
 
     if (baseName === 'browser_network_requests') {
@@ -4150,7 +4226,7 @@ export const createBrowserToolSession = ({
         return captureViewportImage(format, options, callGuard ?? guard);
       },
       childFrames: () => new Map(childFrames),
-      consoleMessages: () => [...consoleBuffer],
+      consoleMessages: readConsoleMessages,
       discoverWebMcpTools,
       // A caller view owns only its ref registry: disposing it must not detach the tab's shared attachment.
       dispose: () => {
@@ -4215,7 +4291,7 @@ export const createBrowserToolSession = ({
       }),
     captureViewportImage,
     childFrames: () => new Map(childFrames),
-    consoleMessages: () => [...consoleBuffer],
+    consoleMessages: readConsoleMessages,
     discoverWebMcpTools,
     dispose,
     disposeCaller: callerKey => {

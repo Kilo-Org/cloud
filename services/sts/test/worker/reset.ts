@@ -34,6 +34,7 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
       'bundle-keys',
       'bundle-fill-id',
       'bundle-generation',
+      'retained_since',
       'producer_last_event_at',
       'bundle-delivered-key-index-v1-through-seq',
       'audit-relay-next-at',

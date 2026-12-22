@@ -40,7 +40,6 @@ beforeEach(() => {
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
@@ -91,7 +90,11 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
   });
 
   it('renders the NextAuth form where the deployment does not serve UTS', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('<h1>Welcome.</h1>');
     expect(mockBrowserState).not.toHaveBeenCalled();

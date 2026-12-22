@@ -28,10 +28,26 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { blockUser } from './block';
 
-const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const browserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
+
+function enableBrowserSessions() {
+  delete process.env.VERCEL;
+  process.env.VERCEL_ENV = 'development';
+  process.env.VERCEL_TARGET_ENV = 'development';
+}
+
+function disableBrowserSessions() {
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+}
 
 async function insertTestUser() {
   const user = await seedUser();
@@ -40,13 +56,17 @@ async function insertTestUser() {
 }
 
 beforeEach(() => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  enableBrowserSessions();
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
-  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (browserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = browserEnv.VERCEL;
+  if (browserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
+  if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
   if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
   else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   const ids = fixtureIds.splice(0);
@@ -285,7 +305,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('leaves the legacy mutation in place without creating an event while copy is off', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    disableBrowserSessions();
     const user = await insertTestUser();
     await expect(blockUser({ kiloUserId: user.id, reason: 'proof' })).resolves.toBe(true);
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
@@ -420,7 +440,7 @@ describe('Web lifecycle authority outbox', () => {
       .update(uts_web_authority_versions)
       .set({ hold_required: true })
       .where(eq(uts_web_authority_versions.subject, user.id));
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    disableBrowserSessions();
     await expect(
       db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
     ).rejects.toThrow('Hold-enrolled authority deletion requires active copy transport');
@@ -471,7 +491,7 @@ describe('Web lifecycle authority outbox', () => {
       lease_id: randomUUID(),
       due_at: sql`clock_timestamp() + interval '75 seconds'`,
     });
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    disableBrowserSessions();
     await expect(
       db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
     ).rejects.toThrow('Unresolved Web authority intent blocks deletion');
@@ -492,7 +512,7 @@ describe('Web lifecycle authority outbox', () => {
         primaryEmailAuthorityEvent('fixture@example.invalid', actor)
       )
     );
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    disableBrowserSessions();
     await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
     await expect(
       drainWebAuthority({
@@ -509,7 +529,7 @@ describe('Web lifecycle authority outbox', () => {
     ).resolves.toEqual([
       expect.objectContaining({ kind: 'revoke', body: { actor, reason: 'account_deleted' } }),
     ]);
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    enableBrowserSessions();
     await expect(
       drainWebAuthority({ send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ done: 1 });
@@ -594,7 +614,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('revokes read-proxy access for a mailbox move while authority capture is off', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    disableBrowserSessions();
     const user = await insertTestUser();
     await db
       .update(kilocode_users)

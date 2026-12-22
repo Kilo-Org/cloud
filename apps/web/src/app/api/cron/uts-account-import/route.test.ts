@@ -49,7 +49,13 @@ const request = (authorization?: string) =>
   });
 
 beforeEach(() => {
-  process.env = { ...originalEnv, CRON_SECRET: syntheticSecret, UTS_BROWSER_SESSIONS: 'off' };
+  process.env = {
+    ...originalEnv,
+    CRON_SECRET: syntheticSecret,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  };
   jest.clearAllMocks();
   config.mockReturnValue(canary);
 });
@@ -87,7 +93,7 @@ it('answers a retryable 503, never 401, when the cron secret cannot be read', as
   expect(drainUtsAccounts).not.toHaveBeenCalled();
 });
 
-it('short-circuits when off, including before secret access or telemetry', async () => {
+it('short-circuits outside a serving deployment, including before secret access or telemetry', async () => {
   const read = jest.fn(async () => syntheticSecret);
   installServerSecretRead(read);
   const log = jest.spyOn(console, 'info').mockImplementation(() => {});

@@ -55,7 +55,10 @@ import {
   withLegacyBrowserAttempt,
   workosProvenanceProofHash,
 } from '@/lib/auth/legacy-browser-attempt';
-import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionPepperBinding,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
   discardUtsAuthHandoff: jest.fn(),
@@ -218,11 +221,37 @@ test('preflight resolves the provider user in one lookup and reuses the entry br
   });
 });
 
-const switchEnvironment = process.env.UTS_BROWSER_SESSIONS;
+const savedDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+
+function restoreDeployment(): void {
+  if (savedDeployment.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (savedDeployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = savedDeployment.VERCEL_ENV;
+  if (savedDeployment.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = savedDeployment.VERCEL_TARGET_ENV;
+}
+
+function setUtsBrowserSessionsServed(served: boolean): void {
+  if (served) {
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+  } else {
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+  }
+}
 
 afterEach(() => {
-  if (switchEnvironment === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = switchEnvironment;
+  restoreDeployment();
 });
 
 beforeEach(() => {
@@ -230,7 +259,7 @@ beforeEach(() => {
   jest
     .mocked(browserSessionSetup)
     .mockImplementation((_runtime, _fetch, mode) =>
-      mode === 'existing' || process.env.UTS_BROWSER_SESSIONS === 'on' ? setup : null
+      mode === 'existing' || utsBrowserSessionEnvironment() !== null ? setup : null
     );
   jest.mocked(getImpactTrackingContextFromAuthFlow).mockResolvedValue({
     affiliateTrackingId: null,
@@ -266,7 +295,7 @@ beforeEach(() => {
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
   jest
     .mocked(servesUtsBrowserSignIn)
-    .mockImplementation(() => process.env.UTS_BROWSER_SESSIONS === 'on');
+    .mockImplementation(() => utsBrowserSessionEnvironment() !== null);
 });
 
 test.each([
@@ -278,7 +307,7 @@ test.each([
 ] as const)(
   'scoped fallback proof on an ended binding (%s, UTS serves the browser: %s)',
   async (marker, utsServes, status) => {
-    process.env.UTS_BROWSER_SESSIONS = utsServes ? 'on' : 'off';
+    setUtsBrowserSessionsServed(utsServes);
     jest.mocked(readBrowserAuthority).mockResolvedValue({
       kind: 'ended',
       authority: { ...authority, state: 'ended', last_end_hash: marker },
@@ -711,7 +740,7 @@ test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_requi
 test.each([true, false])(
   'parks only the existing mailbox facts for a new GitHub account (verified: %s)',
   async verified => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setUtsBrowserSessionsServed(true);
     const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
       '@/lib/user/next-auth-options'
     );
@@ -823,7 +852,7 @@ function settleUnverifiedParkedAppleCallback(email: string) {
 }
 
 test('refuses a new parked signup whose mailbox was never verified', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  setUtsBrowserSessionsServed(true);
   const email = `unverified-${crypto.randomUUID()}@gmail.com`;
 
   const response = await settleUnverifiedParkedAppleCallback(email);
@@ -842,7 +871,7 @@ test('refuses a new parked signup whose mailbox was never verified', async () =>
 });
 
 test('parks a pending link when an unverified callback names a mailbox with another provider', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  setUtsBrowserSessionsServed(true);
   const owner = await insertTestUserAndGoogleAuth({
     google_user_email: `existing-${crypto.randomUUID()}@gmail.com`,
   });
@@ -950,8 +979,7 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
 );
 
 test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
-  const prior = process.env.UTS_BROWSER_SESSIONS;
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  setUtsBrowserSessionsServed(false);
   try {
     const guided = {
       ...proof,
@@ -967,8 +995,7 @@ test('a parked guided proof is refused, not settled as a sign-in, once the move 
     expect(createOrUpdateUser).not.toHaveBeenCalled();
     expect(publishBrowserAuthority).not.toHaveBeenCalled();
   } finally {
-    if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = prior;
+    restoreDeployment();
   }
 });
 
@@ -1196,7 +1223,7 @@ test.each([
       reservation_rotated: false,
     } as BrowserAuthority;
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
-    process.env.UTS_BROWSER_SESSIONS = utsServes ? 'on' : 'off';
+    setUtsBrowserSessionsServed(utsServes);
     const store = new Map<string, BrowserContinuation>();
     jest
       .mocked(storeBrowserContinuation)

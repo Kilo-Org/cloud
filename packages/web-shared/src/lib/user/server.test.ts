@@ -110,6 +110,32 @@ import {
 // Same namespace UUID used in user.server.ts
 const USER_UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
+const DEPLOYMENT_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+
+function saveDeployment(): () => void {
+  const vercel = process.env.VERCEL;
+  const env = process.env.VERCEL_ENV;
+  const target = process.env.VERCEL_TARGET_ENV;
+  return () => {
+    if (vercel === '1') process.env.VERCEL = '1';
+    else delete process.env.VERCEL;
+    if (env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env;
+    if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = target;
+  };
+}
+
+function useUnregisteredDeployment(): void {
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+}
+
+function useDevelopmentDeployment(): void {
+  for (const name of DEPLOYMENT_VARIABLES) delete process.env[name];
+}
+
 beforeEach(() => {
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
@@ -1630,8 +1656,8 @@ describe('credential issuance authentication guards', () => {
   });
 
   test('reads a legacy session from supplied request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    delete process.env.UTS_BROWSER_SESSIONS;
+    const restoreDeployment = saveDeployment();
+    useUnregisteredDeployment();
     try {
       const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
       const requestHeaders = new Headers({
@@ -1660,14 +1686,13 @@ describe('credential issuance authentication guards', () => {
         headers: { cookie: 'next-auth.session-token=test-session' },
       });
     } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
   test('captures request headers once for a legacy session read without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    delete process.env.UTS_BROWSER_SESSIONS;
+    const restoreDeployment = saveDeployment();
+    useUnregisteredDeployment();
     try {
       const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
       const requestHeaders = new Headers({
@@ -1696,14 +1721,13 @@ describe('credential issuance authentication guards', () => {
         headers: { cookie: 'next-auth.session-token=test-session' },
       });
     } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
   test('treats a retired NextAuth cookie from captured request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const requestHeaders = new Headers({
@@ -1725,14 +1749,13 @@ describe('credential issuance authentication guards', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
   test('treats a retired NextAuth cookie from supplied request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const requestHeaders = new Headers({
@@ -1755,8 +1778,7 @@ describe('credential issuance authentication guards', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
@@ -3139,8 +3161,8 @@ describe('userOrRedirect', () => {
   });
 
   test('redirects a supplied retired NextAuth cookie to reconnect without reading ambient headers', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     try {
       const requestHeaders = new Headers({
         'x-pathname': '/profile',
@@ -3156,8 +3178,7 @@ describe('userOrRedirect', () => {
       );
       expect(mockHeaders).not.toHaveBeenCalled();
     } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 

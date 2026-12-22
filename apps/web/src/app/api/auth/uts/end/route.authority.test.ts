@@ -54,7 +54,7 @@ let mockEnvironment = 'development';
 let mockSwitchOff = false;
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  // The bare call asks whether UTS_BROWSER_SESSIONS is on.
+  // The bare call asks whether UTS browser sessions are served.
   browserSessionSetup: (...args: unknown[]) =>
     args.length === 0 && mockSwitchOff
       ? null
@@ -573,8 +573,16 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
 });
 
 test('a rollback initial binding still requires UTS confirmation', async () => {
-  const savedSessions = process.env.UTS_BROWSER_SESSIONS;
-  delete process.env.UTS_BROWSER_SESSIONS;
+  const savedDeployment = {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+  Object.assign(process.env, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
   try {
     mockSwitchOff = true;
     const legacy =
@@ -612,8 +620,12 @@ test('a rollback initial binding still requires UTS confirmation', async () => {
       ['development', oldUser.id, 'pepper:none'],
     ]);
   } finally {
-    if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = savedSessions;
+    if (savedDeployment.VERCEL === '1') process.env.VERCEL = '1';
+    else delete process.env.VERCEL;
+    if (savedDeployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = savedDeployment.VERCEL_ENV;
+    if (savedDeployment.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = savedDeployment.VERCEL_TARGET_ENV;
   }
 });
 
@@ -894,7 +906,7 @@ test('in production a bridge sign out everywhere prepared before a rollback answ
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
-test('a bridge sign out everywhere that rotated the pepper still needs UTS after UTS_BROWSER_SESSIONS is turned off', async () => {
+test('a bridge sign out everywhere that rotated the pepper still needs UTS after UTS browser sessions are turned off', async () => {
   authority = { ...authority, family: 'nextauth' };
   const commit = await prepare();
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false).mockResolvedValueOnce(false);

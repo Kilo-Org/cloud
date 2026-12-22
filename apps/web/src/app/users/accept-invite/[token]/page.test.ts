@@ -188,8 +188,11 @@ describe('an invite rejected after UTS sign-in', () => {
 });
 
 describe.each([
-  ['with the switch off', { UTS_BROWSER_SESSIONS: undefined }],
-  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' }],
+  [
+    'in an unregistered Vercel preview deployment',
+    { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+  ],
+  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' } as const],
 ])('the NextAuth browser session %s', (_case, env) => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, ...env });

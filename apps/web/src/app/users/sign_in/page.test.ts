@@ -48,7 +48,6 @@ beforeEach(() => {
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
@@ -247,7 +246,11 @@ describe('SignInPage', () => {
   });
 
   it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(
       await SignInPage({
         searchParams: Promise.resolve({ signup: 'true', error: 'DIFFERENT-OAUTH' }),
@@ -285,7 +288,11 @@ describe('SignInPage', () => {
   });
 
   it('shows the local-only notice above the rollback sign-in form', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(
       await SignInPage({ searchParams: Promise.resolve({ signout_scope: 'local' }) })
     );
@@ -295,8 +302,12 @@ describe('SignInPage', () => {
     expect(html).toContain('<h1>Welcome.</h1>');
   });
 
-  it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+  it('serves the NextAuth create form for ?signup=true outside a serving deployment', async () => {
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(
       await SignInPage({
         searchParams: Promise.resolve({ signup: 'true', callbackPath: '/profile' }),
@@ -308,8 +319,6 @@ describe('SignInPage', () => {
   });
 
   it.each([
-    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
-    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
     [
       'a preview deployment serves no UTS sign-in',
       { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },

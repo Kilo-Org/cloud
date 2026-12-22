@@ -130,6 +130,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   for (const name of SWITCH_VARIABLES) delete process.env[name];
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
 });
@@ -233,15 +235,16 @@ describe('the retired NextAuth cookie', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  test.each([
-    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
-    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
-    ['a preview deployment', { VERCEL_TARGET_ENV: 'preview' }],
-  ])('where %s, a NextAuth session signs the browser in exactly as before', async (_case, env) => {
+  test('where the deployment serves no UTS browser sessions, a NextAuth session signs the browser in exactly as before', async () => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
-    jest.replaceProperty(process, 'env', { ...process.env, ...env });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     fetchSpy.mockClear();
     requestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(legacyUser);
@@ -255,7 +258,7 @@ describe('the retired NextAuth cookie', () => {
     });
     expect(await getUserFromAuthOrRedirect()).toMatchObject({ id: legacyUser.id });
     expect(mockRedirect).not.toHaveBeenCalled();
-    // The UTS cookie is not read where the switch does not select UTS.
+    // The UTS cookie is not read where the deployment serves no UTS browser sessions.
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // A rotated pepper still ends that NextAuth session.

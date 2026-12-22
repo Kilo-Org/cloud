@@ -27,7 +27,7 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// Reached only by the tests that set `UTS_BROWSER_SESSIONS` and send its cookie.
+// Reached only by the tests that serve UTS browser sessions and send their cookie.
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
@@ -172,12 +172,34 @@ function legacyToken(user: Pick<User, 'id' | 'api_token_pepper'>): string {
   return signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
 }
 
-const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+const originalDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const UNREGISTERED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+const DEVELOPMENT_DEPLOYMENT = {
+  VERCEL: undefined,
+  VERCEL_ENV: undefined,
+  VERCEL_TARGET_ENV: undefined,
+} as const;
+function setVercelDeployment(env: Readonly<Record<string, string | undefined>>): void {
+  if (env.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (env.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = env.VERCEL_ENV;
+  if (env.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+}
 
 beforeEach(() => {
-  // The NextAuth session cases here run where `UTS_BROWSER_SESSIONS` does not select UTS; a case
-  // that selects UTS sets the switch itself.
-  delete process.env.UTS_BROWSER_SESSIONS;
+  // The NextAuth session cases here run where the deployment serves no UTS browser sessions; a
+  // case that serves UTS sets the development deployment itself.
+  setVercelDeployment(UNREGISTERED_DEPLOYMENT);
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
@@ -191,8 +213,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
+  setVercelDeployment(originalDeployment);
 });
 
 describe('legacy bearer admission', () => {
@@ -1287,7 +1308,6 @@ describe('a database failure while a UTS credential is admitted', () => {
 
   afterEach(() => {
     logs.restore();
-    delete process.env.UTS_BROWSER_SESSIONS;
   });
 
   /** What Drizzle throws for a failed statement: its message holds the SQL and the parameters. */
@@ -1335,7 +1355,7 @@ describe('a database failure while a UTS credential is admitted', () => {
   });
 
   test('a selected UTS browser session gets the retryable 503, and NextAuth never answers', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
     mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
     mockReadBrowserSession.mockResolvedValue({
@@ -1684,7 +1704,7 @@ describe('an opted-in request without any credential', () => {
   });
 
   test('a browser session that could not be checked keeps its retryable 503', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     mockReadBrowserSession.mockResolvedValue({
       status: 'unavailable',
       reason: 'fixture',
@@ -1703,7 +1723,7 @@ describe('an opted-in request without any credential', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(mockVerifierState).not.toHaveBeenCalled();
     } finally {
-      delete process.env.UTS_BROWSER_SESSIONS;
+      setVercelDeployment(UNREGISTERED_DEPLOYMENT);
     }
   });
 });
@@ -1795,12 +1815,8 @@ describe('the discovery challenge needs a request that presented no session', ()
   });
 
   describe('a UTS session cookie this deployment did not read', () => {
-    afterEach(() => {
-      delete process.env.UTS_BROWSER_SESSIONS;
-    });
-
     test.each(['kilo-web-session=handle', '__Host-kilo-web-session=handle'])(
-      'with the switch off (%j) keeps the plain 401',
+      'with the deployment not serving UTS browser sessions (%j) keeps the plain 401',
       async cookie => {
         mockHeaders.mockResolvedValue(new Headers({ cookie }));
         mockGetServerSession.mockResolvedValue(null);
@@ -1821,7 +1837,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     ])(
       'with its setup %s answers the retryable 503; a valid NextAuth session does not answer',
       async (_label, setup) => {
-        process.env.UTS_BROWSER_SESSIONS = 'on';
+        setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
         mockBrowserSessionSetup.mockImplementation(setup);
         const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
         mockHeaders.mockResolvedValue(
@@ -1851,8 +1867,8 @@ describe('the discovery challenge needs a request that presented no session', ()
       }
     );
 
-    test('a request without one still gets the challenge with the switch on', async () => {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+    test('a request without one still gets the challenge where UTS browser sessions are served', async () => {
+      setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
       mockHeaders.mockResolvedValue(new Headers({ cookie: 'theme=dark' }));
       mockGetServerSession.mockResolvedValue(null);
 

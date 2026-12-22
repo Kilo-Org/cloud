@@ -977,11 +977,7 @@ vars:
     production: apple,claude,openai,anaconda,linkedin
     targets:
       - vercel:kilocode-app
-  UTS_BROWSER_SESSIONS:
-    description: Production non-secret Vercel config for UTS_BROWSER_SESSIONS.
-    production: 'on'
-    targets:
-      - vercel:kilocode-app
+
   VERCEL_SUPPORT_LARGE_REQUEST_BODY:
     description: Production non-secret Vercel config for VERCEL_SUPPORT_LARGE_REQUEST_BODY.
     production: '1'

@@ -75,10 +75,9 @@ describe('GetStartedSlackPage', () => {
     jest.clearAllMocks();
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: undefined,
-      VERCEL: undefined,
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
     });
   });
   afterEach(() => jest.restoreAllMocks());
@@ -135,7 +134,9 @@ describe('GetStartedSlackPage', () => {
   });
 
   test('links a signed-out visitor to the UTS sign-up with one auth read', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: 'on' });
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 
     const html = renderToStaticMarkup(await renderPage({ utm_source: 'blog' }));
@@ -149,7 +150,9 @@ describe('GetStartedSlackPage', () => {
   });
 
   test('renders error guidance on the UTS surface with one auth read', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: 'on' });
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 
     const html = renderToStaticMarkup(await renderPage({ error: 'DIFFERENT-OAUTH' }));

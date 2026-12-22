@@ -914,11 +914,8 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
   assertNoConnectionEffects();
 });
 
-test.each([
-  ['with the switch off', { UTS_BROWSER_SESSIONS: 'off' }],
-  ['without a UTS browser callback', { VERCEL_TARGET_ENV: 'preview' }],
-])('a deployment %s keeps the raw NextAuth OpenAI sign-in', async (_case, env) => {
-  Object.assign(process.env, env);
+test('a deployment without a UTS browser callback keeps the raw NextAuth OpenAI sign-in', async () => {
+  Object.assign(process.env, { VERCEL_TARGET_ENV: 'preview' });
   const request = new NextRequest(
     `${app}/api/auth/signin/openai?scope=legacy&force_reconsent=true`,
     { method: 'POST', body: new URLSearchParams({ callbackUrl: '/profile' }) }

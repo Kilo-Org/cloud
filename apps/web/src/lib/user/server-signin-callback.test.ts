@@ -226,11 +226,12 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 const originalEnv = process.env;
 beforeEach(() => {
   mockCredentialSession = null;
-  process.env = { ...originalEnv };
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env = {
+    ...originalEnv,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  };
 });
 afterEach(() => {
   process.env = originalEnv;

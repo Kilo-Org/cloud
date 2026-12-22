@@ -84,14 +84,18 @@ const base = {
   },
 };
 
+const originalBrowserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
-  process.env.UTS_BROWSER_SESSIONS = 'off';
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest
     .mocked(storeBrowserContinuation)
@@ -124,6 +128,15 @@ beforeEach(() => {
       stored.set(proof, { ...row, kind: 'legacy_sign_in', facts });
       return true;
     });
+});
+
+afterAll(() => {
+  if (originalBrowserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalBrowserEnv.VERCEL;
+  if (originalBrowserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = originalBrowserEnv.VERCEL_ENV;
+  if (originalBrowserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = originalBrowserEnv.VERCEL_TARGET_ENV;
 });
 
 function request(path: string, headers: Record<string, string> = {}, body?: URLSearchParams) {

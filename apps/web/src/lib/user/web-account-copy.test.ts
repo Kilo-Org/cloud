@@ -64,7 +64,6 @@ async function settleBackgroundDeliveries() {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -125,94 +124,90 @@ it('rolls back the block, dirty version, and unsent revoke together', async () =
 it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
-] as const)(
-  'sends %s %s during a browser rollback and retries the same operation',
-  async (environment, reason) => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: environment,
-      UTS_BROWSER_SESSIONS: 'off',
+] as const)('sends %s %s and retries the same operation', async (environment, reason) => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: environment,
+  });
+  jest.mocked(stsServiceToken).mockClear();
+  const user = await insertTestUser();
+  const [{ subject_key }] = await keyUtsImportSubjects([user.id]);
+  const calls: {
+    path: string;
+    operation: string;
+    reason: string;
+    blocked: boolean;
+    status?: string;
+  }[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).origin !== UTS_ENDPOINTS[environment].issuer)
+      throw new Error('Unexpected origin');
+    const payload = SubjectOperationRequestSchema.parse(await request.json());
+    const [source] = await db
+      .select({ blocked: kilocode_users.blocked_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, payload.subject));
+    const marker = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(copyOutbox.subject_key, subject_key),
     });
-    jest.mocked(stsServiceToken).mockClear();
-    const user = await insertTestUser();
-    const [{ subject_key }] = await keyUtsImportSubjects([user.id]);
-    const calls: {
-      path: string;
-      operation: string;
-      reason: string;
-      blocked: boolean;
-      status?: string;
-    }[] = [];
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).origin !== UTS_ENDPOINTS[environment].issuer)
-        throw new Error('Unexpected origin');
-      const payload = SubjectOperationRequestSchema.parse(await request.json());
-      const [source] = await db
-        .select({ blocked: kilocode_users.blocked_at })
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, payload.subject));
-      const marker = await db.query.uts_account_import_outbox.findFirst({
-        where: eq(copyOutbox.subject_key, subject_key),
-      });
-      calls.push({
-        path: new URL(request.url).pathname,
-        operation: payload.operation_id,
-        reason: payload.reason,
-        blocked: Boolean(source.blocked),
-        status: marker?.status,
-      });
-      return calls.length === 1
-        ? new Response(null, { status: 503 })
-        : Response.json({ outcome: 'applied', operation_id: payload.operation_id });
+    calls.push({
+      path: new URL(request.url).pathname,
+      operation: payload.operation_id,
+      reason: payload.reason,
+      blocked: Boolean(source.blocked),
+      status: marker?.status,
     });
+    return calls.length === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ outcome: 'applied', operation_id: payload.operation_id });
+  });
 
-    if (reason === 'access_block') {
-      await expect(blockUser({ kiloUserId: user.id, reason: 'fixture' })).resolves.toBe(true);
-    } else {
-      await withWebAuthorityWriter(tx =>
-        disableUserAccessForDeletion(tx, {
-          userId: user.id,
-          requestedByKiloUserId: null,
-          nowIso: new Date().toISOString(),
-        })
-      );
-    }
-    await settleBackgroundDeliveries();
-    expect(calls).toEqual([
-      {
-        path: '/internal/subjects/revoke',
-        operation: expect.any(String),
-        reason,
-        blocked: true,
-        status: reason === 'access_block' ? 'pending' : 'deleted',
-      },
-    ]);
-    const [{ operation_id, attempts }] = await db
-      .select()
-      .from(authorityOutbox)
-      .where(and(eq(authorityOutbox.stream, 'user'), eq(authorityOutbox.subject, user.id)));
-    expect({ operation_id, attempts }).toEqual({ operation_id: calls[0].operation, attempts: 1 });
-    await db
-      .update(authorityOutbox)
-      .set({ due_at: sql`now()` })
-      .where(eq(authorityOutbox.operation_id, operation_id));
-    await expect(drainWebAuthority()).resolves.toMatchObject({
-      done: 1,
-    });
-    expect(stsServiceToken).toHaveBeenCalledWith(environment, {
-      audience: 'uts',
-      scope: 'uts:subjects.revoke',
-    });
-    expect(calls).toEqual([calls[0], calls[0]]);
-    expect(
-      await db.query.uts_web_authority_outbox.findFirst({
-        where: eq(authorityOutbox.operation_id, operation_id),
+  if (reason === 'access_block') {
+    await expect(blockUser({ kiloUserId: user.id, reason: 'fixture' })).resolves.toBe(true);
+  } else {
+    await withWebAuthorityWriter(tx =>
+      disableUserAccessForDeletion(tx, {
+        userId: user.id,
+        requestedByKiloUserId: null,
+        nowIso: new Date().toISOString(),
       })
-    ).toBeUndefined();
+    );
   }
-);
+  await settleBackgroundDeliveries();
+  expect(calls).toEqual([
+    {
+      path: '/internal/subjects/revoke',
+      operation: expect.any(String),
+      reason,
+      blocked: true,
+      status: reason === 'access_block' ? 'pending' : 'deleted',
+    },
+  ]);
+  const [{ operation_id, attempts }] = await db
+    .select()
+    .from(authorityOutbox)
+    .where(and(eq(authorityOutbox.stream, 'user'), eq(authorityOutbox.subject, user.id)));
+  expect({ operation_id, attempts }).toEqual({ operation_id: calls[0].operation, attempts: 1 });
+  await db
+    .update(authorityOutbox)
+    .set({ due_at: sql`now()` })
+    .where(eq(authorityOutbox.operation_id, operation_id));
+  await expect(drainWebAuthority()).resolves.toMatchObject({
+    done: 1,
+  });
+  expect(stsServiceToken).toHaveBeenCalledWith(environment, {
+    audience: 'uts',
+    scope: 'uts:subjects.revoke',
+  });
+  expect(calls).toEqual([calls[0], calls[0]]);
+  expect(
+    await db.query.uts_web_authority_outbox.findFirst({
+      where: eq(authorityOutbox.operation_id, operation_id),
+    })
+  ).toBeUndefined();
+});
 
 it('keeps the invalidation floor when a later positive mutation reopens the copy', async () => {
   const user = await insertTestUser();

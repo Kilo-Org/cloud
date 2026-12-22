@@ -7,16 +7,26 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createControlTokenForRequest } from './resource-delegation';
 
 // Credential issuance reads a NextAuth session. Keep the modern UTS family out of
-// this test so the legacy read path runs as it does where the switch is off.
-const previousBrowserSessionSwitch = process.env.UTS_BROWSER_SESSIONS;
+// this test so the legacy read path runs as it does outside registered deployments.
+const previousBrowserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 
 beforeAll(() => {
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
 });
 
 afterAll(() => {
-  if (previousBrowserSessionSwitch === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = previousBrowserSessionSwitch;
+  if (previousBrowserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = previousBrowserEnv.VERCEL;
+  if (previousBrowserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = previousBrowserEnv.VERCEL_ENV;
+  if (previousBrowserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = previousBrowserEnv.VERCEL_TARGET_ENV;
 });
 
 test('issues a Cloud Agent control token from captured headers after rendering', async () => {

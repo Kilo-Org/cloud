@@ -132,6 +132,30 @@ async function putBundle(
   return await target.putBundleV2({ ...bundle, generation: seedGeneration }, retainedSince);
 }
 
+/** True when an `Object.keys` argument looks like a map of sealed bundle secrets. */
+function isBundleSecretsMap(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') continue;
+    const entry = (value as Record<string, unknown>)[key];
+    if (typeof entry === 'object' && entry !== null && 'value' in entry && 'version' in entry) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Counts `Object.keys` calls whose argument is a map of bundle secrets. */
+function spySecretKeyScans(): { count: () => number } {
+  const original = Object.keys;
+  let count = 0;
+  vi.spyOn(Object, 'keys').mockImplementation(value => {
+    if (isBundleSecretsMap(value)) count++;
+    return original(value);
+  });
+  return { count: () => count };
+}
+
 describe('bundle delivery', () => {
   it('refuses a full delivery at the unrelayed audit backlog ceiling, returning no secrets', async () => {
     StsBundleDO.maxUnrelayedRows = 1;
@@ -1733,6 +1757,203 @@ describe('retained last-good stamping and stale marking', () => {
           O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
         },
       });
+    });
+  });
+
+  it.each(['absent', 'empty', 'malformed'] as const)(
+    'skips opening and scanning secrets on a fresh conditional read with a %s retained_since sidecar',
+    async sidecar => {
+      const stub = getBundleStub(env, config, 'o11y');
+      await runInDurableObject(stub, async (_instance, state) => {
+        const object = new BundleDO(state, env);
+        const bundle = await workloadBundle({
+          O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+          O11Y_CF_AE_API_TOKEN: { version: 1 },
+        });
+        if (sidecar === 'empty') {
+          expect(await putBundle(object, bundle, {})).toMatchObject({ status: 'stored' });
+        } else if (sidecar === 'malformed') {
+          expect(
+            await putBundle(object, bundle, { O11Y_SLACK_WEBHOOK_PAGE: Date.now() })
+          ).toMatchObject({ status: 'stored' });
+          state.storage.kv.put('retained_since', { O11Y_SLACK_WEBHOOK_PAGE: 'not-a-stamp' });
+        } else {
+          expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+        }
+        const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
+        // Throttle the revalidation sample so the read reaches only the staleness check.
+        state.storage.kv.put(`revalidation-audit:${etag}`, Date.now());
+        const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
+        const scans = spySecretKeyScans();
+        expect(
+          await object.getBundle(
+            'o11y',
+            'development',
+            { ifNoneMatch: etag },
+            null,
+            workerBindingDigest
+          )
+        ).toMatchObject({ status: 'not_modified', stale: false });
+        expect(decrypt).not.toHaveBeenCalled();
+        expect(scans.count()).toBe(0);
+      });
+    }
+  );
+
+  it('marks a stored bundle stale without scanning all of its secret names', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+        O11Y_CF_AE_API_TOKEN: { version: 1 },
+        O11Y_SLACK_WEBHOOK_TICKET: { version: 1 },
+      });
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - STALE_AFTER_MS - 1_000,
+        })
+      ).toMatchObject({ status: 'stored' });
+      const first = await object.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+      if (first.status !== 'ok') throw new Error(`expected ok, got ${first.status}`);
+      expect(first.stale).toBe(true);
+      // The first delivery warmed the opened-bundle cache and the revalidation throttle,
+      // so the conditional read reaches the staleness check without decrypting again.
+      const scans = spySecretKeyScans();
+      expect(
+        await object.getBundle(
+          'o11y',
+          'development',
+          { ifNoneMatch: first.etag },
+          null,
+          workerBindingDigest
+        )
+      ).toMatchObject({ status: 'not_modified', stale: true });
+      expect(scans.count()).toBe(0);
+    });
+  });
+
+  it('marks a narrowed bundle stale from its missing list without rescanning served secrets', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle(
+        { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
+        { policyHash: '/workloads/o11y:policy-before-the-deploy' }
+      );
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - STALE_AFTER_MS - 1_000,
+        })
+      ).toMatchObject({ status: 'stored' });
+      const first = await object.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+      if (first.status !== 'ok') throw new Error(`expected ok, got ${first.status}`);
+      expect(first.stale).toBe(true);
+      const scans = spySecretKeyScans();
+      expect(
+        await object.getBundle(
+          'o11y',
+          'development',
+          { ifNoneMatch: first.etag },
+          null,
+          workerBindingDigest
+        )
+      ).toMatchObject({ status: 'not_modified', stale: true });
+      // Only the narrowed ETag computation scans the served secrets; the staleness check
+      // reads the retention stamps and the missing list instead.
+      expect(scans.count()).toBe(1);
+    });
+  });
+
+  it('ignores retained_since own keys that match Object.prototype properties', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+        O11Y_CF_AE_API_TOKEN: { version: 1 },
+      });
+      const stale = Date.now() - STALE_AFTER_MS - 1_000;
+      const retainedSince = Object.fromEntries([
+        ['toString', stale],
+        ['constructor', stale],
+        ['hasOwnProperty', stale],
+      ]) as RetainedSinceMap;
+      expect(await putBundle(object, bundle, retainedSince)).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: {
+          O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
+          O11Y_CF_AE_API_TOKEN: { value: 'value-for-O11Y_CF_AE_API_TOKEN', version: 1 },
+        },
+      });
+    });
+  });
+
+  it('treats a retained stamp exactly STALE_AFTER_MS old as fresh and one millisecond older as stale', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+      });
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      expect(
+        await putBundle(object, bundle, { O11Y_SLACK_WEBHOOK_PAGE: now - STALE_AFTER_MS })
+      ).toMatchObject({ status: 'stored' });
+      const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
+      // Throttle the revalidation sample so the conditional read stops at the staleness check.
+      state.storage.kv.put(`revalidation-audit:${etag}`, now);
+      const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
+      expect(
+        await object.getBundle(
+          'o11y',
+          'development',
+          { ifNoneMatch: etag },
+          null,
+          workerBindingDigest
+        )
+      ).toMatchObject({ status: 'not_modified', stale: false });
+      // Exactly at the boundary the stored bundle does not even open for the check.
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(
+        await putBundle(object, bundle, { O11Y_SLACK_WEBHOOK_PAGE: now - STALE_AFTER_MS - 1 })
+      ).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle(
+          'o11y',
+          'development',
+          { ifNoneMatch: etag },
+          null,
+          workerBindingDigest
+        )
+      ).toMatchObject({ status: 'not_modified', stale: true });
+      expect(decrypt).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('treats a narrowed retained stamp exactly STALE_AFTER_MS old as fresh', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle(
+        { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
+        { policyHash: '/workloads/o11y:policy-before-the-deploy' }
+      );
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: now - STALE_AFTER_MS,
+        })
+      ).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({ status: 'ok', stale: false });
     });
   });
 });

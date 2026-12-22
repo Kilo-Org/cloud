@@ -19,7 +19,7 @@ import {
 } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
 import { DENIAL_FLUSH_PER_ALARM } from '../../src/constants';
-import { MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
+import { DENIAL_FLUSH_CHUNK_SIZE, MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
 import { getDenialStub } from '../../src/dos/stubs';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject } from './reset';
@@ -491,6 +491,343 @@ describe('denial stream', () => {
     }
     const flooded = batches[batches.length - 1] ?? [];
     expect(flooded.length).toBeGreaterThan(2 * MAX_ISOLATE_DISTINCT_PER_MINUTE);
+  });
+
+  it('commits a record batch in one storage transaction and merges duplicate keys', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const batch: DenialCount[] = [
+      { denial: githubDenial('refs/heads/tx-a'), count: 2, overflow: false, minute },
+      { denial: githubDenial('refs/heads/tx-b'), count: 3, overflow: false, minute },
+      { denial: githubDenial('refs/heads/tx-a'), count: 4, overflow: false, minute },
+      {
+        denial: {
+          channel: 'http',
+          reason: 'unknown_workload',
+          actor: 'tx-overflow',
+          claims: {},
+        },
+        count: 1,
+        overflow: true,
+        minute,
+      },
+    ];
+    const observed = await runInDurableObject(stub, async (instance, state) => {
+      const originalTx = state.storage.transactionSync.bind(state.storage);
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      let depth = 0;
+      let transactions = 0;
+      let outsideTx = 0;
+      const txSpy = vi
+        .spyOn(state.storage, 'transactionSync')
+        .mockImplementation(<T>(callback: () => T): T => {
+          transactions += 1;
+          depth += 1;
+          try {
+            return originalTx(callback);
+          } finally {
+            depth -= 1;
+          }
+        });
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        if (depth === 0 && /denial_window/i.test(query)) outsideTx += 1;
+        return originalExec(query, ...bindings);
+      }) as typeof state.storage.sql.exec);
+      try {
+        await instance.record(batch);
+      } finally {
+        txSpy.mockRestore();
+        execSpy.mockRestore();
+      }
+      return { transactions, outsideTx };
+    });
+    expect(observed).toEqual({ transactions: 1, outsideTx: 0 });
+    const rows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ key: string; count: number }>(
+          'SELECT key, count FROM denial_window WHERE minute = ? ORDER BY key',
+          minute
+        )
+        .toArray()
+    );
+    expect(rows.find(row => row.key === denialKey(githubDenial('refs/heads/tx-a')))?.count).toBe(6);
+    expect(rows.find(row => row.key === denialKey(githubDenial('refs/heads/tx-b')))?.count).toBe(3);
+    expect(rows.find(row => row.key.endsWith(':unknown_workload:tx-overflow'))?.count).toBe(1);
+  });
+
+  it('rolls back a failed record batch and keeps its earliest minute out of state', async () => {
+    const frozen = Math.ceil((Date.now() + 60 * 60 * 1000) / 60_000) * 60_000 + 30_000;
+    vi.useFakeTimers({ now: frozen, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const currentMinute = utcMinute(Date.now());
+      const oldMinute = utcMinute(Date.now() - 3 * 60_000);
+      const failed = await runInDurableObject(stub, async (instance, state) => {
+        const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+        let inserts = 0;
+        const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          if (/^\s*insert\s+into\s+"?denial_window"?/i.test(query)) {
+            inserts += 1;
+            if (inserts === 2) throw new Error('injected denial write failure');
+          }
+          return originalExec(query, ...bindings);
+        }) as typeof state.storage.sql.exec);
+        let error: unknown;
+        try {
+          await instance.record([
+            {
+              denial: githubDenial('refs/heads/rollback-a'),
+              count: 1,
+              overflow: false,
+              minute: oldMinute,
+            },
+            {
+              denial: {
+                channel: 'http',
+                reason: 'unknown_workload',
+                actor: 'rollback-overflow',
+                claims: {},
+              },
+              count: 1,
+              overflow: true,
+              minute: oldMinute,
+            },
+          ]);
+        } catch (caught) {
+          error = caught;
+        } finally {
+          execSpy.mockRestore();
+        }
+        const remaining = state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM denial_window')
+          .one().count;
+        return {
+          message: error instanceof Error ? error.message : String(error),
+          remaining,
+          alarm: await state.storage.getAlarm(),
+        };
+      });
+      expect(failed.message).toContain('injected denial write failure');
+      expect(failed).toEqual({
+        message: expect.stringContaining('injected denial write failure'),
+        remaining: 0,
+        alarm: null,
+      });
+
+      await stub.record([
+        {
+          denial: githubDenial('refs/heads/rollback-ok'),
+          count: 1,
+          overflow: false,
+          minute: currentMinute,
+        },
+      ]);
+      const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+      expect(alarm).toBe(Date.parse(`${currentMinute}:00.000Z`) + 61_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aggregates named distinct caps in SQLite without selecting denial payloads', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const minute = now();
+      await stub.record([
+        { denial: githubDenial('refs/heads/aggregate-seed'), count: 1, overflow: false, minute },
+        {
+          denial: {
+            channel: 'http',
+            reason: 'unknown_workload',
+            actor: 'aggregate-overflow',
+            claims: {},
+          },
+          count: 1,
+          overflow: true,
+          minute,
+        },
+      ]);
+      const selects = await runInDurableObject(stub, async (instance, state) => {
+        const queries: string[] = [];
+        const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+        const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          queries.push(query);
+          return originalExec(query, ...bindings);
+        }) as typeof state.storage.sql.exec);
+        try {
+          await instance.record([
+            {
+              denial: githubDenial('refs/heads/aggregate-new'),
+              count: 1,
+              overflow: false,
+              minute,
+            },
+          ]);
+        } finally {
+          execSpy.mockRestore();
+        }
+        return queries.filter(
+          query =>
+            /^\s*select\b/i.test(query) &&
+            query.includes('denial_window') &&
+            !/\border by\b/i.test(query)
+        );
+      });
+      expect(selects).toHaveLength(1);
+      expect(selects[0]).toMatch(/json_extract\s*\(/i);
+      expect(selects[0]).toMatch(/count\s*\(\s*\*\s*\)/i);
+      expect(selects[0]).toMatch(/\bgroup\s+by\b/i);
+      expect(selects[0]).not.toMatch(/\bselect\s+("denial"|denial)\s+from\b/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes closed windows in bounded chunk transactions', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const total = DENIAL_FLUSH_CHUNK_SIZE * 2 + 3;
+      await runInDurableObject(stub, async (_instance, state) => {
+        for (let index = 0; index < total; index += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO denial_window (minute, key, count, denial) VALUES (?, ?, 1, ?)',
+            '2020-01-01T00:00',
+            `key-${index}`,
+            JSON.stringify(githubDenial(`refs/heads/chunk-${index}`))
+          );
+        }
+      });
+      const observed = await runInDurableObject(stub, async (instance, state) => {
+        const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(0);
+        const pruneSpy = vi.spyOn(AuditLog.prototype, 'pruneIfDue').mockImplementation(() => {});
+        const prepareSpy = vi.spyOn(AuditLog.prototype, 'prepareAppend');
+        const originalTx = state.storage.transactionSync.bind(state.storage);
+        let transactions = 0;
+        const txSpy = vi
+          .spyOn(state.storage, 'transactionSync')
+          .mockImplementation(<T>(callback: () => T): T => {
+            transactions += 1;
+            return originalTx(callback);
+          });
+        let prepares = 0;
+        try {
+          await instance.alarm();
+          prepares = prepareSpy.mock.calls.length;
+        } finally {
+          txSpy.mockRestore();
+          prepareSpy.mockRestore();
+          pruneSpy.mockRestore();
+          relaySpy.mockRestore();
+        }
+        return { transactions, prepares };
+      });
+      const chunks = Math.ceil(total / DENIAL_FLUSH_CHUNK_SIZE);
+      expect(observed).toEqual({ transactions: chunks, prepares: chunks });
+      expect(await events()).toHaveLength(total);
+      expect(await remainingWindows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to per-row commits when a multi-row flush chunk fails', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const minute = utcMinute(Date.now() - 3 * 60_000);
+      for (const ref of ['healthy-a', 'poison', 'healthy-b']) {
+        await stub.record([
+          { denial: githubDenial(`refs/heads/${ref}`), count: 1, overflow: false, minute },
+        ]);
+      }
+      const prepare = AuditLog.prototype.prepareAppend;
+      await runInDurableObject(stub, async instance => {
+        const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(0);
+        const pruneSpy = vi.spyOn(AuditLog.prototype, 'pruneIfDue').mockImplementation(() => {});
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const prepareSpy = vi
+          .spyOn(AuditLog.prototype, 'prepareAppend')
+          .mockImplementation(async function (this: AuditLog, ...args) {
+            if (JSON.stringify(args[1]).includes('refs/heads/poison')) {
+              throw new Error('poisoned denial event');
+            }
+            return await prepare.apply(this, args);
+          });
+        try {
+          await instance.alarm();
+        } finally {
+          prepareSpy.mockRestore();
+          pruneSpy.mockRestore();
+          relaySpy.mockRestore();
+          errorSpy.mockRestore();
+        }
+      });
+      expect((await events()).map(event => event.data.attributes.count)).toHaveLength(2);
+      expect(await remainingWindows()).toBe(1);
+      await runInDurableObject(stub, instance => instance.alarm());
+      expect((await events()).map(event => event.data.attributes.count)).toHaveLength(3);
+      expect(await remainingWindows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps late counts for a sibling row when a multi-row flush chunk commits', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const minute = utcMinute(Date.now() - 3 * 60_000);
+      const entries = ['late-a', 'late-b', 'late-c'].map(ref => ({
+        denial: githubDenial(`refs/heads/${ref}`),
+        count: 2,
+        overflow: false,
+        minute,
+      }));
+      await stub.record(entries);
+      await runInDurableObject(stub, async instance => {
+        const prepare = AuditLog.prototype.prepareAppend;
+        const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(0);
+        const pruneSpy = vi.spyOn(AuditLog.prototype, 'pruneIfDue').mockImplementation(() => {});
+        const prepareSpy = vi
+          .spyOn(AuditLog.prototype, 'prepareAppend')
+          .mockImplementationOnce(async function (this: AuditLog, ...args) {
+            const lateEntry = entries[1];
+            if (lateEntry === undefined) throw new Error('missing late entry');
+            await instance.record([{ ...lateEntry, count: 3 }]);
+            return await prepare.apply(this, args);
+          });
+        try {
+          await instance.alarm();
+        } finally {
+          prepareSpy.mockRestore();
+          pruneSpy.mockRestore();
+          relaySpy.mockRestore();
+        }
+      });
+      expect((await events()).map(event => event.data.attributes.count)).toEqual([2, 2, 2]);
+      const remaining = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql.exec<{ count: number }>('SELECT count FROM denial_window').toArray()
+      );
+      expect(remaining).toEqual([{ count: 3 }]);
+      await runInDurableObject(stub, instance => instance.alarm());
+      expect(
+        (await events()).map(event => Number(event.data.attributes.count)).sort((a, b) => a - b)
+      ).toEqual([2, 2, 2, 3]);
+      expect(await remainingWindows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

@@ -3886,6 +3886,13 @@
       "when": 1797945831901,
       "tag": "0554_email_otp_purpose_scoping",
       "breakpoints": true
+    },
+    {
+      "idx": 555,
+      "version": "7",
+      "when": 1797947000000,
+      "tag": "0555_kilocode_users_created_at_index",
+      "breakpoints": true
     }
   ]
 }

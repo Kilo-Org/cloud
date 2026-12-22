@@ -1,4 +1,4 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import type { PaymentMethod, User } from '@kilocode/db/schema';
 import { payment_methods } from '@kilocode/db/schema';
 import { inArray, eq, and, isNull } from 'drizzle-orm';
@@ -24,8 +24,13 @@ export const describePaymentMethods = (
   return 'has ineligible';
 };
 
-export async function getPaymentStatusByUserIds(userIds: string[]) {
-  const paymentMethodsData = await db.query.payment_methods.findMany({
+export async function getPaymentStatusByUserIds(
+  userIds: string[],
+  database: DrizzleDatabase = db
+): Promise<Partial<Record<string, PaymentMethod[]>>> {
+  if (userIds.length === 0) return {};
+
+  const paymentMethodsData = await database.query.payment_methods.findMany({
     where: inArray(payment_methods.user_id, userIds),
   });
 

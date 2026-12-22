@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES } from '@kilocode/app-shared/code-review';
 import { useTRPC } from '@/lib/trpc/utils';
 
 type ReviewMemoryPanelProps = {
@@ -25,15 +26,7 @@ type ReviewMemoryPanelProps = {
   platform: 'github';
 };
 
-const ACTIVE_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-] as const;
-
-const statusLabels: Record<(typeof ACTIVE_PROPOSAL_STATUSES)[number], string> = {
+const statusLabels: Record<(typeof REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES)[number], string> = {
   open: 'Open',
   edited: 'Edited',
   opening_change_request: 'Opening PR',
@@ -55,7 +48,7 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
   const proposalsQuery = useQuery(
     trpc.reviewMemory.listProposals.queryOptions({
       ...ownerInput,
-      statuses: [...ACTIVE_PROPOSAL_STATUSES],
+      statuses: [...REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES],
       limit: 50,
     })
   );
@@ -124,7 +117,7 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
       queryClient.invalidateQueries({
         queryKey: trpc.reviewMemory.listProposals.queryKey({
           ...ownerInput,
-          statuses: [...ACTIVE_PROPOSAL_STATUSES],
+          statuses: [...REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES],
           limit: 50,
         }),
       }),

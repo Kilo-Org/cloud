@@ -1677,7 +1677,7 @@ jobs:
       # libatk-1.0.so.0).
       - name: Install Playwright Chromium
         run: |
-          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -q 'libatk-1\.0\.so\.0'; then
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null; then
             timeout 180 pnpm --filter web exec playwright install-deps chromium
           fi
           pnpm --filter web exec playwright install chromium

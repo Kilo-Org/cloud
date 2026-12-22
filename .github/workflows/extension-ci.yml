@@ -339,7 +339,7 @@ jobs:
       - name: Install Playwright Chromium
         # Skip apt-get when the runner image already ships Chromium system libs and xvfb (x86 images); install bounded deps when missing (ARM64 images lack libatk-1.0.so.0).
         run: |
-          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -q 'libatk-1\.0\.so\.0' || ! command -v xvfb-run >/dev/null; then
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null || ! command -v xvfb-run >/dev/null; then
             timeout 180 pnpm --filter kilo-extension exec playwright install-deps chromium
           fi
           pnpm --filter kilo-extension exec playwright install chromium

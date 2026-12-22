@@ -412,11 +412,13 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
           error instanceof MobileUtsError &&
           (error.code === 'email_unverified' || error.code === 'method_in_use')
         ) {
-          // The account exists, but its mailbox needs an existing sign-in method to confirm it:
-          // another code cannot clear this, so keep the refusal and offer the methods control.
+          // The code step already consumed the OTP, so another code cannot clear this refusal:
+          // the account's existing sign-in method, under the methods control, is the way on.
+          // `authErrors.differentOauth` names that control; keep `authErrors.emailUnverified`
+          // for the OAuth sign-in path where email sign-in is still the next step.
           return {
             ok: false,
-            message: refusalMessage(error),
+            message: i18n.t('authErrors.differentOauth'),
             recovery: 'options',
             deadEnd: true,
           };

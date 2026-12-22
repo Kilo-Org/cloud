@@ -406,21 +406,22 @@ describe('IdleAuth email sign-in', () => {
         await Promise.resolve();
       });
 
-      const expectedKey =
-        code === 'email_unverified' ? 'authErrors.emailUnverified' : 'authErrors.differentOauth';
-      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      // On the code step an existing sign-in method is the way on: the copy names the
+      // options control beside the message instead of sending the person back to email.
+      const expectedMessage = i18n.t('authErrors.differentOauth');
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
       expect(codeStep(renderer.root).props.recovery).toBe('options');
 
       act(() => {
         (codeStep(renderer.root).props.onCodeChange as () => void)();
       });
-      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
       expect(codeStep(renderer.root).props.recovery).toBe('options');
 
       await act(async () => {
         await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
       });
-      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      expect(codeStep(renderer.root).props.error).toBe(expectedMessage);
       expect(codeStep(renderer.root).props.recovery).toBe('options');
       act(() => {
         renderer.unmount();

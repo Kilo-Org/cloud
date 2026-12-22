@@ -267,6 +267,7 @@ describe('admin.claudeBilling', () => {
       .select()
       .from(claude_billing_connection_grants)
       .where(eq(claude_billing_connection_grants.payer_connection_id, payer.id));
+    expect(grants).toHaveLength(2);
     expect(grants.every(g => g.removed_at === null)).toBe(true);
     expect(mockRetireRemote).not.toHaveBeenCalled();
   });

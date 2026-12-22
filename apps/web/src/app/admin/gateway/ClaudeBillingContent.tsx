@@ -237,7 +237,7 @@ export function ClaudeBillingContent() {
                   </p>
                   <p>
                     {unlink.data.localConnectionRemoved
-                      ? `Retired ${unlink.data.retiredGrantCount} active Kilo grant(s) and removed the local connection.${unlink.data.remoteProfileDeleted === false ? ' Remote profile deletion was deferred; run unlink again to retry cleanup.' : ''}`
+                      ? `Retired ${unlink.data.retiredGrantCount} active Kilo grant(s) and removed the local connection.${unlink.data.remoteProfileDeleted === false ? ' Remote profile deletion was deferred; look up this user_profile_id again and run unlink to retry cleanup.' : ''}`
                       : 'No local Kilo connection row existed (remote profile was left untouched).'}
                   </p>
                 </AlertDescription>

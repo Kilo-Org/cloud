@@ -908,7 +908,12 @@ export async function retireClaudeBillingPayerForAdmin(
         organization_id: claude_billing_connections.organization_id,
       })
       .from(claude_billing_connections)
-      .where(eq(claude_billing_connections.id, initial.id))
+      .where(
+        and(
+          eq(claude_billing_connections.id, initial.id),
+          eq(claude_billing_connections.user_profile_id, userProfileId)
+        )
+      )
       .limit(1);
     if (!payer) return { kind: 'missing' as const };
 

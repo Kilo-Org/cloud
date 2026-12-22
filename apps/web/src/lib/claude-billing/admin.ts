@@ -202,6 +202,8 @@ export async function lookupClaudeBillingConnectionForAdmin(
   };
 }
 
+const MAX_ADMIN_UNLINK_ATTEMPTS = 3;
+
 /**
  * Unlinks a Claude Linked Billing user profile at Anthropic and retires the
  * local payer row and all of its active grants. When `userProfileId` has no
@@ -209,8 +211,6 @@ export async function lookupClaudeBillingConnectionForAdmin(
  * remote profile DELETE) so an admin cannot delete an unrelated passthrough
  * Anthropic user profile.
  */
-const MAX_ADMIN_UNLINK_ATTEMPTS = 3;
-
 export async function adminUnlinkClaudeBillingProfile(
   userProfileId: string,
   timeoutMs = 15_000

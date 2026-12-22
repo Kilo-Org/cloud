@@ -1,0 +1,105 @@
+import type { TemplateAdminClient } from './template-db';
+import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
+
+function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
+  const query = jest.fn((sql: string) => {
+    if (sql.startsWith('CREATE DATABASE ')) return createImpl(sql);
+    return Promise.resolve();
+  });
+  return { adminClient: { query } as unknown as TemplateAdminClient, query };
+}
+
+function postgresError(code: string): Error {
+  return Object.assign(new Error(`postgres error ${code}`), { code });
+}
+
+describe('templateDbNameFor', () => {
+  it('appends the template suffix to the target database name', () => {
+    expect(templateDbNameFor('postgres')).toBe('postgres-template');
+    expect(templateDbNameFor('kilo-test')).toBe('kilo-test-template');
+  });
+});
+
+describe('cloneWorkerDatabase', () => {
+  it('clones the template database on the first attempt', async () => {
+    const { adminClient, query } = createAdminClient(() => Promise.resolve());
+
+    await cloneWorkerDatabase({
+      adminClient,
+      dbName: 'postgres-1',
+      templateName: 'postgres-template',
+    });
+
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'DROP DATABASE IF EXISTS "postgres-1" WITH (FORCE)',
+      'CREATE DATABASE "postgres-1" TEMPLATE "postgres-template"',
+    ]);
+  });
+
+  it('retries when the template is locked and succeeds on the third attempt', async () => {
+    const createImpl = jest
+      .fn<(sql: string) => Promise<unknown>>()
+      .mockRejectedValueOnce(postgresError('55006'))
+      .mockRejectedValueOnce(new Error('locked', { cause: postgresError('55006') }))
+      .mockResolvedValueOnce(undefined);
+    const { adminClient, query } = createAdminClient(createImpl);
+
+    await cloneWorkerDatabase({
+      adminClient,
+      dbName: 'postgres-2',
+      templateName: 'postgres-template',
+    });
+
+    expect(createImpl).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(4);
+  });
+
+  it('fails immediately when the template database is missing', async () => {
+    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+      Promise.reject(postgresError('3D000'))
+    );
+    const { adminClient } = createAdminClient(createImpl);
+
+    await expect(
+      cloneWorkerDatabase({
+        adminClient,
+        dbName: 'postgres-3',
+        templateName: 'postgres-template',
+      })
+    ).rejects.toThrow(/Template database "postgres-template" does not exist; globalSetup/);
+    expect(createImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails immediately on other database errors', async () => {
+    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+      Promise.reject(postgresError('42501'))
+    );
+    const { adminClient } = createAdminClient(createImpl);
+
+    await expect(
+      cloneWorkerDatabase({
+        adminClient,
+        dbName: 'postgres-4',
+        templateName: 'postgres-template',
+      })
+    ).rejects.toThrow(/Failed to clone database "postgres-4".*SQLSTATE 42501/);
+    expect(createImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails after exhausting retries while the template stays locked', async () => {
+    const createImpl = jest.fn<(sql: string) => Promise<unknown>>(() =>
+      Promise.reject(postgresError('55006'))
+    );
+    const { adminClient } = createAdminClient(createImpl);
+
+    await expect(
+      cloneWorkerDatabase({
+        adminClient,
+        dbName: 'postgres-5',
+        templateName: 'postgres-template',
+        maxAttempts: 3,
+      })
+    ).rejects.toThrow(/after 3 attempts.*SQLSTATE 55006/);
+    expect(createImpl).toHaveBeenCalledTimes(3);
+  });
+});

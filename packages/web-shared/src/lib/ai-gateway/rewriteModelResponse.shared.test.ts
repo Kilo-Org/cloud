@@ -324,6 +324,29 @@ describe('rewriteSseStream', () => {
     expect(capture.setBody).toHaveBeenCalledTimes(1);
   });
 
+  test('cancels upstream when an unexpected stream error ends the rewrite', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {not-json}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+
+    const result = rewriteTestSse(sseResponse(body));
+    const reader = result.body!.getReader();
+    await Promise.race([
+      expect(reader.read()).rejects.toBeInstanceOf(SyntaxError),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('stream waited for upstream cancellation')), 1000);
+      }),
+    ]);
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
   test('rejects a complete oversized event whose closing bytes arrive in the next slice', async () => {
     const encoder = new TextEncoder();
     const prefix = encoder.encode('data: {"a":"');

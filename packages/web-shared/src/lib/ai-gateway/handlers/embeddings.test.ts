@@ -755,11 +755,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     expect(response.status).toBe(200);
     expect(getUpstreamBody().provider).toEqual(provider);
-    // The accounting reads the upstream body once, for the ledger and the response.
+    // The bounded response reads the upstream body once and accounting reads that response.
     expect(cloneSpy).not.toHaveBeenCalled();
     expect(getReaderSpy).toHaveBeenCalledTimes(1);
     expect(countAndStoreEmbeddingUsage).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[0]).toBe(upstreamResponse);
+    const accountedResponse = jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[0];
+    expect(accountedResponse).toBeInstanceOf(Response);
+    expect(accountedResponse).not.toBe(upstreamResponse);
     expect(emitApiMetricsForResponse).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 200 }),
       expect.any(Promise),

@@ -40,6 +40,10 @@ import {
   getChatApiPath,
   getChatApiSearch,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import {
+  MAX_JSON_RESPONSE_BYTES,
+  UpstreamResponseTooLargeError,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -73,6 +77,12 @@ export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
 
 /** Keep the known refusal rather than starting another attempt with too little time. */
 export const MIN_RETRY_BUDGET_MS = 30_000;
+
+/**
+ * Cap on bytes read from a streamed (SSE) upstream response. Non-streamed
+ * responses use `MAX_JSON_RESPONSE_BYTES`, which the parsers already enforce.
+ */
+export const MAX_UPSTREAM_STREAM_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 /**
  * Exhaustive pool tier map per provider type. Only the two high-volume,
@@ -311,6 +321,85 @@ function clientDisconnectResponse(vercelRequestId: string | null | undefined) {
   );
 }
 
+function isStreamingRequestBody(body: object): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    'stream' in body &&
+    (body as { stream?: unknown }).stream === true
+  );
+}
+
+function upstreamResponseByteLimit(response: Response, requestStreaming: boolean): number {
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (contentType.includes('application/json')) return MAX_JSON_RESPONSE_BYTES;
+  if (contentType !== '' || requestStreaming) return MAX_UPSTREAM_STREAM_RESPONSE_BYTES;
+  return MAX_JSON_RESPONSE_BYTES;
+}
+
+function oversizedResponseBody(error: UpstreamResponseTooLargeError): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(error);
+    },
+  });
+}
+
+/**
+ * Returns a response whose body errors with `UpstreamResponseTooLargeError` once
+ * more than `limit` bytes have been read, cancelling the upstream reader.
+ */
+function boundUpstreamResponse(response: Response, limit: number): Response {
+  const body = response.body;
+  if (!body) return response;
+  const reader = body.getReader();
+  let totalBytes = 0;
+  let finished = false;
+  const bounded = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) {
+          finished = true;
+          controller.close();
+          reader.releaseLock();
+          return;
+        }
+        totalBytes += value.byteLength;
+        if (totalBytes > limit) {
+          const error = new UpstreamResponseTooLargeError(
+            `The upstream response exceeded the maximum allowed size of ${limit} bytes.`
+          );
+          finished = true;
+          void reader.cancel(error).catch(() => undefined);
+          controller.error(error);
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        if (finished) return;
+        finished = true;
+        try {
+          controller.error(error);
+        } catch {
+          // The consumer cancelled while the upstream read was settling.
+        }
+      }
+    },
+    async cancel(reason) {
+      if (finished) return;
+      finished = true;
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(bounded, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 function upstreamFetchFailureResponse(
   failureFamily: UpstreamFetchFailureFamily,
   vercelRequestId: string | null | undefined,
@@ -449,6 +538,8 @@ type UpstreamFetchInput = {
   vercelRequestId?: string | null;
   reasoningEffort?: string | null;
   requestErrorMessage?: string;
+  /** Whether the request asked for a streamed response. */
+  requestStreaming?: boolean;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -468,6 +559,7 @@ async function sendUpstreamFetch({
   vercelRequestId,
   reasoningEffort = null,
   requestErrorMessage,
+  requestStreaming,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -685,7 +777,30 @@ async function sendUpstreamFetch({
       budgetSignal.removeEventListener('abort', onBudgetExceeded);
       return { type: 'error', response: redirectRejection };
     }
-    return { type: 'success', response };
+    const responseByteLimit = upstreamResponseByteLimit(
+      response,
+      requestStreaming ?? isStreamingRequestBody(body)
+    );
+    const declaredLength = response.headers.get('content-length');
+    if (declaredLength !== null) {
+      const parsedLength = Number(declaredLength);
+      if (Number.isFinite(parsedLength) && parsedLength > responseByteLimit) {
+        budgetSignal.removeEventListener('abort', onBudgetExceeded);
+        const error = new UpstreamResponseTooLargeError(
+          `The upstream response exceeded the maximum allowed size of ${responseByteLimit} bytes.`
+        );
+        void response.body?.cancel(error).catch(() => undefined);
+        return {
+          type: 'success',
+          response: new Response(oversizedResponseBody(error), {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          }),
+        };
+      }
+    }
+    return { type: 'success', response: boundUpstreamResponse(response, responseByteLimit) };
   } catch (error) {
     // No response body to bound; a later fallback attempt must not be blamed
     // for this attempt's budget.
@@ -854,6 +969,7 @@ export async function upstreamRequest({
     signal,
     vercelRequestId,
     reasoningEffort,
+    requestStreaming: isStreamingRequestBody(request.body),
     durationBudgetMs,
   });
 }

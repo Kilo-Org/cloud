@@ -1907,12 +1907,15 @@ export function parseMicrodollarUsageFromString(
  * `servingProvider` is the provider that served the request. Its key looks up
  * the generation, so a request made with a user's own gateway key is looked up
  * in that user's account.
+ *
+ * Resolves the final usage stats and applies the billed pricing without recording the usage.
+ * Callers that report the billed cost in the response resolve once and then record the same stats.
  */
-export async function processTokenData(
+export async function prepareTokenData(
   usageStats: MicrodollarUsageStats | null,
   usageContext: MicrodollarUsageContext,
   servingProvider?: Provider
-): Promise<UsageAccountingResult | null> {
+): Promise<MicrodollarUsageStats | null> {
   if (!usageStats) {
     captureMessage('SUSPICIOUS: No usage information', {
       level: 'error',
@@ -2007,7 +2010,19 @@ export async function processTokenData(
 
   applyUsagePricing(usageStats, usageContext);
 
-  return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
+  return usageStats;
+}
+
+/**
+ * Resolves usage stats against the provider's generation lookup and records them in the ledger.
+ */
+export async function processTokenData(
+  usageStats: MicrodollarUsageStats | null,
+  usageContext: MicrodollarUsageContext,
+  servingProvider?: Provider
+): Promise<UsageAccountingResult | null> {
+  const prepared = await prepareTokenData(usageStats, usageContext, servingProvider);
+  return prepared ? logMicrodollarUsageAndReportToBouncer(prepared, usageContext) : null;
 }
 
 /**

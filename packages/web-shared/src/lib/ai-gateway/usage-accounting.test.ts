@@ -38,12 +38,24 @@ const mockedProcessTokenData = jest.fn(
     _servingProvider?: Provider
   ) => {}
 );
+const mockedPrepareTokenData = jest.fn(
+  async (
+    stats: MicrodollarUsageStats | null,
+    _ctx: MicrodollarUsageContext,
+    _servingProvider?: Provider
+  ) => stats
+);
 jest.mock('./processUsage', () => ({
   ...(jest.requireActual('./processUsage') as Record<string, unknown>),
   logMicrodollarUsageAndReportToBouncer: (
     stats: MicrodollarUsageStats,
     ctx: MicrodollarUsageContext
   ) => mockedLogMicrodollarUsage(stats, ctx),
+  prepareTokenData: (
+    stats: MicrodollarUsageStats | null,
+    ctx: MicrodollarUsageContext,
+    servingProvider?: Provider
+  ) => mockedPrepareTokenData(stats, ctx, servingProvider),
   processTokenData: (
     stats: MicrodollarUsageStats | null,
     ctx: MicrodollarUsageContext,
@@ -74,6 +86,7 @@ describe('countAndStoreEmbeddingUsage', () => {
   beforeEach(() => {
     mockedLogMicrodollarUsage.mockClear();
     mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
     jest.mocked(after).mockClear();
     jest.mocked(sharedUsage.selectUsageCostFields).mockClear();
     jest.mocked(captureException).mockClear();
@@ -162,7 +175,7 @@ describe('countAndStoreEmbeddingUsage', () => {
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
     });
 
-    it('falls back to generation accounting when a paid response lacks inline cost', async () => {
+    it('prices a paid response without inline cost through the generation lookup', async () => {
       const context: MicrodollarUsageContext = {
         ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
         api_kind: 'embeddings',
@@ -174,13 +187,19 @@ describe('countAndStoreEmbeddingUsage', () => {
         model: 'test/embedding',
         usage: { prompt_tokens: 10 },
       });
+      mockedPrepareTokenData.mockImplementationOnce(async stats => ({
+        ...stats!,
+        cost_mUsd: 2500,
+        market_cost: 2500,
+      }));
 
       const accounting = countAndStoreEmbeddingUsage(response, context, undefined, servingProvider);
       await accounting.usagePromise;
 
-      await expect(accounting.pricedStatsPromise).resolves.toBeNull();
-      expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
-      expect(mockedProcessTokenData).toHaveBeenCalledWith(
+      const billed = await accounting.pricedStatsPromise;
+      expect(billed).toMatchObject({ cost_mUsd: 2500, market_cost: 2500 });
+      expect(mockedPrepareTokenData).toHaveBeenCalledTimes(1);
+      expect(mockedPrepareTokenData).toHaveBeenCalledWith(
         expect.objectContaining({
           messageId: 'embedding-body-id',
           inputTokens: 10,
@@ -190,7 +209,9 @@ describe('countAndStoreEmbeddingUsage', () => {
         context,
         servingProvider
       );
-      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      expect(mockedProcessTokenData).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(billed);
       expect(captureException).not.toHaveBeenCalled();
     });
 
@@ -621,6 +642,7 @@ describe.each<{
   beforeEach(() => {
     mockedLogMicrodollarUsage.mockClear();
     mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
     jest.mocked(after).mockClear();
     jest.mocked(captureException).mockClear();
     jest.mocked(captureMessage).mockClear();

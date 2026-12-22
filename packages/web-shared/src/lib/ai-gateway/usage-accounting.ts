@@ -3,6 +3,7 @@ import * as z from 'zod';
 import {
   countAndStoreUsage,
   logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { captureMessage } from '@sentry/nextjs';
@@ -224,8 +225,9 @@ function priceTranscriptionUsage(
 /**
  * Reads the upstream response body once, for both the ledger and the response: `bodyPromise`
  * hands the body to the response and rejects with the read error. `pricedStatsPromise` resolves
- * to the stats the ledger bills, or null when the body cannot be priced and the ledger falls back
- * to the generation lookup.
+ * to the stats the ledger bills, including the generation lookup when a paid response carries no
+ * inline cost, or null when the body cannot be priced and the ledger falls back to generation
+ * accounting.
  */
 export function countAndStoreEmbeddingUsage(
   response: Response,
@@ -267,7 +269,8 @@ export function countAndStoreEmbeddingUsage(
       json.usage?.cost == null &&
       !hasVercelCost
     ) {
-      return null;
+      // The response reports the generation-derived cost the ledger bills, not zero.
+      return prepareTokenData(usageStats, usageContext, servingProvider);
     }
     priceEmbeddingUsage(usageStats, json, provider);
 

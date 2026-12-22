@@ -42,6 +42,7 @@ import {
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import {
   logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
@@ -112,6 +113,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/processUsage'),
   logMicrodollarUsageAndReportToBouncer: jest.fn(),
+  prepareTokenData: jest.fn(),
   processTokenData: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
@@ -1468,14 +1470,27 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
           usage: { prompt_tokens: 12 },
         })
       );
+      jest.mocked(prepareTokenData).mockImplementationOnce(async stats => ({
+        ...stats!,
+        cost_mUsd: 25_000,
+        market_cost: 25_000,
+      }));
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
-      await response.json();
+      const reported = (await response.json()) as { usage: { cost: number } };
       await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
 
-      expect(processTokenData).toHaveBeenCalledTimes(1);
-      expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+      expect(prepareTokenData).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokens: 12, cost_mUsd: 0, hasError: false }),
+        expect.anything(),
+        expect.anything()
+      );
+      expect(processTokenData).not.toHaveBeenCalled();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      const [billed] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0] ?? [];
+      expect(reported.usage.cost).toBe(0.025);
+      expect(billed?.cost_mUsd).toBe(25_000);
     });
 
     it.each([

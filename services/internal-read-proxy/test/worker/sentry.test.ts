@@ -1368,6 +1368,18 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('stays linear on long closing-bracket runs after bracketed and unquoted values', () => {
+    const closers = ')'.repeat(200_000);
+    const started = performance.now();
+    expect(Event.parse({ eventID: EVENT_ID, message: `jwt: [abc])${closers}tail` }).message).toBe(
+      '[redacted-header]=[secret]'
+    );
+    expect(Event.parse({ eventID: EVENT_ID, message: `jwt: ${closers}tail` }).message).toBe(
+      '[redacted-header]=[secret]'
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

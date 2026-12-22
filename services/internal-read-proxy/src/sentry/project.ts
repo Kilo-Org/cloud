@@ -24,11 +24,11 @@ const DELIMITER_CHARS = '\r\n,}]) \t;';
 
 // A closing bracket only delimits a value when no non-delimiter text is glued after it, so
 // `[secret])tail` / `[secret]]tail` consume the glued tail while `[secret])` stays intact.
-function isClosingBracketBoundary(text: string, index: number): boolean {
+// Returns the index just past the `)`/`]` run so callers advance across each run once.
+function closingBracketRunEnd(text: string, index: number): number {
   let next = index + 1;
   while (next < text.length && (text[next] === ')' || text[next] === ']')) next++;
-  const after = text[next];
-  return after === undefined || DELIMITER_CHARS.includes(after);
+  return next;
 }
 
 function secretValueEnd(text: string, start: number): number {
@@ -71,16 +71,21 @@ function secretValueEnd(text: string, start: number): number {
           let end = cursor + 1;
           while (end < text.length) {
             const tail = text[end];
+            if (tail === ')' || tail === ']') {
+              const runEnd = closingBracketRunEnd(text, end);
+              const after = text[runEnd];
+              if (after === undefined || DELIMITER_CHARS.includes(after)) break;
+              end = runEnd;
+              continue;
+            }
             if (
-              tail === ')' || tail === ']'
-                ? isClosingBracketBoundary(text, end)
-                : tail === '\r' ||
-                  tail === '\n' ||
-                  tail === ',' ||
-                  tail === '}' ||
-                  tail === ';' ||
-                  tail === ' ' ||
-                  tail === '\t'
+              tail === '\r' ||
+              tail === '\n' ||
+              tail === ',' ||
+              tail === '}' ||
+              tail === ';' ||
+              tail === ' ' ||
+              tail === '\t'
             ) {
               break;
             }
@@ -97,16 +102,21 @@ function secretValueEnd(text: string, start: number): number {
     let pos = from;
     while (pos < text.length) {
       const char = text[pos];
+      if (char === ')' || char === ']') {
+        const runEnd = closingBracketRunEnd(text, pos);
+        const after = text[runEnd];
+        if (after === undefined || DELIMITER_CHARS.includes(after)) break;
+        pos = runEnd;
+        continue;
+      }
       if (
-        char === ')' || char === ']'
-          ? isClosingBracketBoundary(text, pos)
-          : char === '\r' ||
-            char === '\n' ||
-            char === ',' ||
-            char === '}' ||
-            char === ';' ||
-            char === ' ' ||
-            char === '\t'
+        char === '\r' ||
+        char === '\n' ||
+        char === ',' ||
+        char === '}' ||
+        char === ';' ||
+        char === ' ' ||
+        char === '\t'
       ) {
         break;
       }

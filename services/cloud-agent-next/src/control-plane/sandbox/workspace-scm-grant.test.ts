@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { describe, expect, it } from 'vitest';
 import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import {
@@ -90,6 +91,75 @@ describe('workspace SCM grant provider contract', () => {
         );
       }
     }
+  });
+
+  it('holds at most one fewer additional repository than an environment may hold', async () => {
+    const grant = await issueWorkspaceScmGrant({
+      env: githubEnv({ 'o/r': null }),
+      owner: {
+        workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+        allocationId: 'allocation-1',
+        sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        userId: 'user-1',
+        provider: 'cloudflare-containers',
+        outboundContainerId: 'oc_1',
+      },
+      targets: workspaceScmTargets({
+        git: { url: 'https://github.com/o/r', platform: 'github' },
+      }),
+      existing: null,
+      now: 1_000,
+      expiresAt: 2_000,
+      deadlineAt: Date.now() + 5_000,
+    });
+    const additional = { repository: grant.repository, scm: grant.scm };
+    expect(
+      workspaceScmGrantSchema.safeParse({
+        ...grant,
+        additionalRepositories: Array.from(
+          { length: ENVIRONMENT_LIMITS.MAX_REPOSITORIES - 1 },
+          () => additional
+        ),
+      }).success
+    ).toBe(true);
+    expect(
+      workspaceScmGrantSchema.safeParse({
+        ...grant,
+        additionalRepositories: Array.from(
+          { length: ENVIRONMENT_LIMITS.MAX_REPOSITORIES },
+          () => additional
+        ),
+      }).success
+    ).toBe(false);
+  });
+
+  it('refuses more total repositories than an environment may hold before any broker call', async () => {
+    const targets = workspaceScmTargets({
+      git: { url: 'https://github.com/acme/repo-0', platform: 'github' },
+      roots: Array.from({ length: ENVIRONMENT_LIMITS.MAX_REPOSITORIES }, (_, index) => ({
+        directory: `/workspace/repo-${index + 1}`,
+        repoFullName: `acme/repo-${index + 1}`,
+        git: { url: `https://github.com/acme/repo-${index + 1}`, platform: 'github' as const },
+      })),
+    });
+    await expect(
+      issueWorkspaceScmGrant({
+        env: githubEnv(),
+        owner: {
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+          allocationId: 'allocation-1',
+          sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          userId: 'user-1',
+          provider: 'cloudflare-containers',
+          outboundContainerId: 'oc_1',
+        },
+        targets,
+        existing: null,
+        now: 1_000,
+        expiresAt: 2_000,
+        deadlineAt: Date.now() + 5_000,
+      })
+    ).rejects.toThrow('Invalid workspace repositories');
   });
 });
 

@@ -1,4 +1,5 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
@@ -103,7 +104,10 @@ export const workspaceSpecPayloadSchema = z
     payer: billingSubjectSchema,
     /** The exact input that establishes the provider pin on first launch. */
     placement: workspacePlacementSchema,
-    repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    repositories: z
+      .array(workspaceRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
+      .default([]),
     repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositoryAuthority: repositoryAuthoritySchema.optional(),
     environment: environmentReferenceSchema.nullable().default(null),

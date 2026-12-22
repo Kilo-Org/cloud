@@ -11,6 +11,7 @@ import {
   GithubRepositoryNameSchema,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
@@ -1916,6 +1917,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     }
     if (!isRegisteredStsScope(audience, scope, registry)) {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
+    }
+    if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
+      const allowedWorkloads: readonly string[] =
+        STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      if (!allowedWorkloads.includes(policy.workload)) {
+        problems.push(
+          `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
+        );
+      }
     }
   }
   for (const audience of policy.audiences) {

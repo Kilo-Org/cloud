@@ -3,8 +3,12 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
   STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_O11Y_ALERTING_READ,
+  STS_O11Y_ALERTING_WRITE,
+  STS_O11Y_API_METRICS_WRITE,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
@@ -400,6 +404,22 @@ describe('policy token grants', () => {
     expectGrantThrow(
       `scopes: ['gateway:admin']\n`,
       'scope gateway:admin is not in STS_SCOPE_REGISTRY'
+    );
+  });
+
+  it('refuses a workload-pinned scope for a workload outside the shared allowlist', () => {
+    expectGrantThrow(
+      `scopes: ['${STS_O11Y_API_METRICS_WRITE.scope}']\n`,
+      `scope ${STS_O11Y_API_METRICS_WRITE.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope].join(', ')}`
+    );
+    expect(() =>
+      loadPolicies({
+        'app-one.yaml': withGrants(
+          `scopes: []\nenvironmentGrants:\n  production:\n    scopes: ['${STS_O11Y_ALERTING_READ.scope}']\n`
+        ),
+      })
+    ).toThrow(
+      `production: scope ${STS_O11Y_ALERTING_READ.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope].join(', ')}`
     );
   });
 
@@ -2125,9 +2145,9 @@ describe('dual-accept grants of the shipped policies', () => {
   const CALLERS: Readonly<Record<string, readonly string[]>> = {
     'web:usage.record': ['usage-ingest'],
     'usage-ingest:usage.publish': ['ai-gateway', 'web'],
-    'o11y:api-metrics.write': ['ai-gateway', 'web'],
-    'o11y:alerting.read': ['web'],
-    'o11y:alerting.write': ['web'],
+    [STS_O11Y_API_METRICS_WRITE.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope],
+    [STS_O11Y_ALERTING_READ.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope],
+    [STS_O11Y_ALERTING_WRITE.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_WRITE.scope],
     'ai-gateway-secure-proxy:request.forward': ['ai-gateway'],
   };
 

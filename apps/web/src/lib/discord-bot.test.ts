@@ -492,6 +492,63 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(result.cloudAgentSessionId).toBe('cloud-session-1');
   });
 
+  it('does not log prompts or account identifiers when starting a session', async () => {
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    const syntheticPromptMarker = 'CANARY_PROMPT_DO_NOT_LOG_7f3a';
+    const syntheticMessageMarker = 'CANARY_USER_MESSAGE_DO_NOT_LOG_9c2d';
+    const consoleLines: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      jest.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        consoleLines.push(
+          args
+            .map(arg => {
+              if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
+              try {
+                return JSON.stringify(arg) ?? String(arg);
+              } catch {
+                return String(arg);
+              }
+            })
+            .join(' ')
+        );
+      });
+    }
+    mockRunBot.mockImplementationOnce(async input => {
+      const toolResult = await input.toolExecutor(
+        spawnToolCallWithArguments(
+          JSON.stringify({
+            githubRepo: CONNECTED_REPOSITORY,
+            prompt: syntheticPromptMarker,
+          })
+        )
+      );
+      return {
+        response: toolResult.directResponse ?? toolResult.content,
+        toolCallsMade: ['spawn_cloud_agent'],
+      };
+    });
+
+    const result = await processDiscordBotMessage(
+      syntheticMessageMarker,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.cloudAgentSessionId).toBe('cloud-session-1');
+    const output = consoleLines.join('\n');
+    for (const marker of [
+      syntheticPromptMarker,
+      syntheticMessageMarker,
+      discordUserId,
+      installationOwner.id,
+      guildId,
+      CONNECTED_REPOSITORY,
+    ]) {
+      expect(output).not.toContain(marker);
+    }
+  });
+
   it.each([
     { label: 'malformed JSON arguments', args: '{not-json' },
     { label: 'missing githubRepo', args: JSON.stringify({ prompt: 'Inspect the repository.' }) },

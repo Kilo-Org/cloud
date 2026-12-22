@@ -199,18 +199,10 @@ async function spawnCloudAgentSession(
   },
   requesterInfo?: DiscordRequesterInfo
 ): Promise<{ response: string; sessionId?: string; direct?: boolean }> {
-  console.log(
-    '[DiscordBot] spawnCloudAgentSession called with args:',
-    JSON.stringify(args, null, 2)
-  );
-  console.log('[DiscordBot] Owner:', JSON.stringify(owner, null, 2));
-
   const repository = await resolveGitHubRepositoryForOwner(owner, args.githubRepo);
   if (!repository) {
     console.log('[DiscordBot] Rejected session for a repository outside the installation', {
-      discordUserId: sessionRequester.discordUserId,
-      kiloUserId: sessionRequester.kiloUserId,
-      githubRepo: args.githubRepo,
+      ownerType: owner.type,
     });
     return {
       response:
@@ -219,9 +211,7 @@ async function spawnCloudAgentSession(
   }
 
   console.log('[DiscordBot] Starting Cloud Agent session', {
-    discordUserId: sessionRequester.discordUserId,
-    kiloUserId: sessionRequester.kiloUserId,
-    githubRepo: repository.full_name,
+    ownerType: owner.type,
     model,
   });
 
@@ -340,9 +330,7 @@ export async function processDiscordBotMessage(
   // A suspended connection keeps its row, so the message must not reach the model.
   if (!isPlatformIntegrationActive(installation)) {
     console.log('[DiscordBot] Refused message for inactive installation', {
-      guildId,
       integrationStatus: installation.integration_status,
-      suspendedAt: installation.suspended_at,
     });
     return {
       response: '',
@@ -366,14 +354,12 @@ export async function processDiscordBotMessage(
 
   const authorization = await authorizeDiscordSessionRequester(owner, discordEventContext?.userId);
   console.log('[DiscordBot] Session authorization', {
-    discordUserId: authorization.discordUserId ?? null,
     authorized: authorization.authorized,
     reason: authorization.authorized ? undefined : authorization.reason,
   });
 
   if (!authorization.authorized) {
     console.log('[DiscordBot] Refused message', {
-      discordUserId: authorization.discordUserId ?? null,
       reason: authorization.reason,
     });
     return {
@@ -389,7 +375,7 @@ export async function processDiscordBotMessage(
   // querying it again.
   const selectedModel = await getModel(owner, installation);
   if (!selectedModel) {
-    console.error('[DiscordBot] No model configured for owner:', owner);
+    console.error('[DiscordBot] No model configured for owner type:', owner.type);
     return {
       response:
         'Error: No AI model is configured for this Discord integration. Please configure a model in the integration settings.',

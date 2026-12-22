@@ -892,3 +892,107 @@ it('rechecks credential expiry before a terminal drain iteration starts another 
     if (reader !== undefined) await reader.cancel().catch(() => undefined);
   }
 });
+
+it('keeps reading after an expired credential revalidates successfully', async () => {
+  vi.useFakeTimers();
+  const base = 1_800_000_000_000;
+  vi.setSystemTime(base);
+  const expiresAtMs = base - 1_000;
+  const pending = stalledRead();
+  const readWorkspaceProcessOutput = vi
+    .fn()
+    .mockImplementationOnce(() => pending.promise)
+    .mockResolvedValue({ ok: true as const, chunks: [], process: process('exited') });
+  const revalidate = vi.fn(async () => true);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(expiresAtMs / 1000, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(revalidate).toHaveBeenCalled();
+
+    pending.resolve({
+      ok: true,
+      chunks: [{ seq: 0, stream: 'stdout', data: btoa('after-revalidation') }],
+      process: process('exited'),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const output = await reader.read();
+    expect(output.done).toBe(false);
+    expect(JSON.parse(new TextDecoder().decode(output.value))).toEqual({
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      data: btoa('after-revalidation'),
+      encoding: 'base64',
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await readFramesUntilDone(reader)).toEqual([
+      { type: 'exit', exitCode: 0, timedOut: false },
+    ]);
+    reader = undefined;
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+});
+
+it('bounds the read timeout before expiry even if the clock moves while sampling it', async () => {
+  vi.useFakeTimers();
+  const base = 1_800_000_000_000;
+  vi.setSystemTime(base);
+  const expiresAtMs = base + 450;
+  // Advance the clock on each sample so the guard sees a pre-expiry time and a second
+  // sample would land past expiry, exercising the expiry-to-deadline handoff.
+  let samples = 0;
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => base + samples++ * 100);
+  const pending = stalledRead();
+  const readWorkspaceProcessOutput = vi.fn(() => pending.promise);
+  const revalidate = vi.fn(async () => false);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(expiresAtMs / 1000, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    const first = await reader.read();
+    if (first.done) throw new Error('expected a start frame');
+    expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual({ type: 'start', pid });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+
+    let next: ReadableStreamReadResult<Uint8Array> | undefined;
+    void reader.read().then(result => {
+      next = result;
+    });
+    // The read must stop at the credential expiry (under 100ms), not run to the 30s cap.
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(next).toBeDefined();
+    if (next === undefined || next.done) throw new Error('expected an exit frame');
+    expect(JSON.parse(new TextDecoder().decode(next.value))).toEqual({
+      type: 'exit',
+      exitCode: null,
+      error: 'unauthorized',
+    });
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await readFramesUntilDone(reader)).toEqual([]);
+    reader = undefined;
+  } finally {
+    nowSpy.mockRestore();
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+});

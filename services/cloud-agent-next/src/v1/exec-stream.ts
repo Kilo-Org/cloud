@@ -160,10 +160,14 @@ export function streamExec(
       try {
         const drain = async () => {
           if (!(await waitForCapacity())) return null;
-          if (Date.now() >= auth.previewCredential.exp * 1000 && !(await authorized())) {
+          const now = Date.now();
+          if (now >= auth.previewCredential.exp * 1000 && !(await authorized())) {
             return null;
           }
-          const remainingMs = auth.previewCredential.exp * 1000 - Date.now();
+          // Re-read expiry after revalidation and sample the clock only once: an expired
+          // credential that revalidates successfully was valid for this read, so a
+          // non-positive remaining budget keeps the full read timeout instead of 0ms.
+          const remainingMs = auth.previewCredential.exp * 1000 - now;
           const read = await limited(
             () =>
               control.readWorkspaceProcessOutput({

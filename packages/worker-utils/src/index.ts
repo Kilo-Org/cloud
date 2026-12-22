@@ -325,6 +325,7 @@ export type {
 
 export {
   activeOrganizationAccessSql,
+  activeServiceAccountMembershipCondition,
   activeOrganizationJoinCondition,
   findEffectiveOrganizationMemberRole,
   hasEffectiveOrganizationAccess,

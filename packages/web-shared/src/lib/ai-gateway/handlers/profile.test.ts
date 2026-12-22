@@ -575,9 +575,21 @@ describe('handleGatewayProfileRequest', () => {
     const joinQueries = capture.joins.map(join => renderSql(join.condition));
     expect(joinQueries).toHaveLength(9);
     expect(joinQueries[0]).toEqual({
-      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1)',
+      sql: expect.stringContaining(
+        '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1 and NOT EXISTS ('
+      ),
       params: [USER_ID],
     });
+    expect(joinQueries[0]?.sql).toContain(
+      'FROM "organization_service_accounts" AS "active_member_service_account"'
+    );
+    expect(joinQueries[0]?.sql).toContain(`"active_member_service_account"."status" <> 'active'`);
+    expect(joinQueries[0]?.sql).toContain(
+      '"active_member_service_account"."deleted_at" is not null'
+    );
+    expect(joinQueries[0]?.sql).toContain(
+      '"active_member_service_account"."organization_id" <> "organization_memberships"."organization_id"'
+    );
     expect(joinQueries[1]).toEqual({
       sql: '"kilocode_users"."id" = $1',
       params: [USER_ID],
@@ -607,9 +619,20 @@ describe('handleGatewayProfileRequest', () => {
       params: [],
     });
     expect(joinQueries[8]).toEqual({
-      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4)) and "parent_organizations"."id" is not null)',
+      sql: expect.stringContaining(
+        '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4) and NOT EXISTS ('
+      ),
       params: [USER_ID, 'owner', 'admin', 'billing_manager'],
     });
+    expect(joinQueries[8]?.sql).toContain(
+      'FROM "organization_service_accounts" AS "active_member_service_account"'
+    );
+    expect(joinQueries[8]?.sql).toContain(
+      '"active_member_service_account"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id"'
+    );
+    expect(joinQueries[8]?.sql).toContain(
+      '"active_member_service_account"."organization_id" <> "parent_organization_memberships"."organization_id"'
+    );
     expect(renderSql(capture.where)).toEqual({
       sql: '("organizations"."id" = $1 and "organizations"."deleted_at" is null)',
       params: [ORG_A],

@@ -31,6 +31,7 @@ jobs:
           ids=$(gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${HEAD_SHA}&event=merge_group&per_page=100" \
             --jq '.workflow_runs[] | select((.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") and (.id != (env.GITHUB_RUN_ID | tonumber))) | .id')
+          failed=0
           while IFS= read -r id; do
             [ -n "$id" ] || continue
             if out=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/cancel" 2>&1); then
@@ -39,6 +40,7 @@ jobs:
               echo "Workflow run ${id} already completed"
             else
               echo "Failed to cancel workflow run ${id}: ${out}" >&2
-              exit 1
+              failed=1
             fi
           done <<< "$ids"
+          exit "$failed"

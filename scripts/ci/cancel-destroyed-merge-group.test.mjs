@@ -133,13 +133,25 @@ test('fails closed on missing/malformed HEAD_SHA and non-409 cancel errors', () 
   const serverErr = runCancelStep({
     stubScript: `
       if [[ "$1" == "api" && "$2" == "--paginate" ]]; then
-        echo 201
+        printf '%s\\n' 201 202
         exit 0
       fi
-      echo "gh: Internal Server Error (HTTP 500)" >&2
-      exit 1
+      if [[ "$1" == "api" && "$2" == "-X" && "$3" == "POST" ]]; then
+        echo "POST $4" >> "$CALL_LOG"
+        if [[ "$4" == *"/201/cancel" ]]; then
+          echo "gh: Internal Server Error (HTTP 500)" >&2
+          exit 1
+        fi
+        exit 0
+      fi
+      exit 99
     `,
   });
   assert.notEqual(serverErr.status, 0);
   assert.match(serverErr.stderr, /HTTP 500/);
+  assert.deepEqual(serverErr.calls, [
+    'POST repos/Kilo-Org/cloud/actions/runs/201/cancel',
+    'POST repos/Kilo-Org/cloud/actions/runs/202/cancel',
+  ]);
+  assert.match(serverErr.stdout, /Cancelled workflow run 202/);
 });

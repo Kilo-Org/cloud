@@ -109,6 +109,7 @@ import {
   blacklisted_domains,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
@@ -630,26 +631,35 @@ describe('gateway models audience authentication', () => {
       const headers = new Headers({ authorization: `Bearer ${token}` });
       const loadCatalog = (target = organizationId) =>
         handler(
-          new NextRequest(`http://localhost/api/v1/organizations/${target}/models${suffix}`, {
+          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
             headers,
             method,
             body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
           }),
           { params: Promise.resolve({ id: target }) }
         );
+      const expectLegacyRefusal = async (response: Response) => {
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'access_denied',
+          message: 'Sign in again to use this organization.',
+        });
+        expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      };
 
-      const admitted = await loadCatalog();
-      expect(admitted.status).toBe(200);
-      if (method === 'POST') await expect(admitted.json()).resolves.toEqual({ valid: true });
-      expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
-        organizationId,
-        expect.objectContaining({ kiloUserId: user.id }),
-        'member',
-        expect.anything()
-      );
-      getAvailableModelsForOrganization.mockClear();
+      // A caller who names no accessible org in the header still needs access to the path org.
+      const nonMemberOrganizationId = crypto.randomUUID();
+      await db
+        .insert(organizations)
+        .values({ id: nonMemberOrganizationId, name: 'Other catalog fixture' });
+      const inaccessible = await loadCatalog(nonMemberOrganizationId);
+      expect(inaccessible.status).toBe(401);
+      await expect(inaccessible.json()).resolves.toMatchObject({
+        error: 'You do not have access to this organization',
+      });
 
-      headers.set(ORGANIZATION_ID_HEADER, organizationId);
       headers.set('x-kilo-client', 'mobile');
       headers.set('x-kilo-app-platform', 'ios');
       headers.set('x-kilo-app-version', '0.9.9');
@@ -661,16 +671,13 @@ describe('gateway models audience authentication', () => {
       });
       expect(jest.mocked(after)).not.toHaveBeenCalled();
 
+      // Omitting or blanking the header no longer skips the path organization policy.
       headers.set('x-kilo-app-version', '2.0.0');
-      const refused = await loadCatalog();
-      expect(refused.status).toBe(403);
-      expect(refused.headers.get('cache-control')).toBe('no-store');
-      await expect(refused.json()).resolves.toEqual({
-        success: false,
-        error: 'access_denied',
-        message: 'Sign in again to use this organization.',
-      });
-      expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      await expectLegacyRefusal(await loadCatalog());
+      headers.set(ORGANIZATION_ID_HEADER, '   ');
+      await expectLegacyRefusal(await loadCatalog());
+      headers.set(ORGANIZATION_ID_HEADER, organizationId);
+      await expectLegacyRefusal(await loadCatalog());
 
       const [report] = jest.mocked(after).mock.calls.at(-1) ?? [];
       if (typeof report !== 'function') throw new Error('Expected catalog telemetry callback');
@@ -685,15 +692,83 @@ describe('gateway models audience authentication', () => {
       );
 
       // A caller who names an accessible org in the header still needs access to the path org.
-      const nonMemberOrganizationId = crypto.randomUUID();
-      await db
-        .insert(organizations)
-        .values({ id: nonMemberOrganizationId, name: 'Other catalog fixture' });
-      const inaccessible = await loadCatalog(nonMemberOrganizationId);
-      expect(inaccessible.status).toBe(401);
-      await expect(inaccessible.json()).resolves.toMatchObject({
+      const nonMemberWithHeader = await loadCatalog(nonMemberOrganizationId);
+      expect(nonMemberWithHeader.status).toBe(401);
+      await expect(nonMemberWithHeader.json()).resolves.toMatchObject({
         error: 'You do not have access to this organization',
       });
+    }
+  );
+
+  test.each([
+    { method: 'GET', suffix: '', handler: organizationModels },
+    { method: 'POST', suffix: '/validate', handler: validateOrganizationModel },
+  ])(
+    '$method enforces reject_sso_orgs without an organization header and admits non-SSO orgs',
+    async ({ method, suffix, handler }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_sso_orgs',
+      });
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const ssoOrganizationId = crypto.randomUUID();
+      await db.insert(organizations).values({ id: ssoOrganizationId, name: 'SSO catalog fixture' });
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganizationId,
+        domain: `sso-${crypto.randomUUID()}.example`,
+      });
+      await db.insert(organization_memberships).values({
+        organization_id: ssoOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const nonSsoOrganizationId = crypto.randomUUID();
+      await db
+        .insert(organizations)
+        .values({ id: nonSsoOrganizationId, name: 'Non-SSO catalog fixture' });
+      await db.insert(organization_memberships).values({
+        organization_id: nonSsoOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const token = signToken(user.id, user.api_token_pepper);
+      const headers = new Headers({ authorization: `Bearer ${token}` });
+      const loadCatalog = (target: string) =>
+        handler(
+          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
+            headers,
+            method,
+            body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
+          }),
+          { params: Promise.resolve({ id: target }) }
+        );
+      const expectSsoRefusal = async (response: Response) => {
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'access_denied',
+          message: 'Sign in again using your organization’s SSO.',
+        });
+        expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      };
+
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+      headers.set(ORGANIZATION_ID_HEADER, '   ');
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+      headers.set(ORGANIZATION_ID_HEADER, ssoOrganizationId);
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+
+      headers.delete(ORGANIZATION_ID_HEADER);
+      const admitted = await loadCatalog(nonSsoOrganizationId);
+      expect(admitted.status).toBe(200);
+      if (method === 'POST') await expect(admitted.json()).resolves.toEqual({ valid: true });
+      expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
+        nonSsoOrganizationId,
+        expect.objectContaining({ kiloUserId: user.id }),
+        'member',
+        expect.anything()
+      );
     }
   );
 

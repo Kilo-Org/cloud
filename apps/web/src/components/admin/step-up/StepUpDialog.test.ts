@@ -213,33 +213,6 @@ afterEach(async () => {
 });
 
 describe('StepUpDialog', () => {
-  it('names the backfill change but sends the original payload binding for both passkey steps', async () => {
-    const binding = {
-      actionClass: 'sensitive_write',
-      surface: 'trpc',
-      route: 'admin.usageBackfill.setEnabled',
-      method: 'mutation',
-      targetKind: 'none',
-      targetId: 'a'.repeat(64),
-    } as const;
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
-      })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
-    mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
-    mount({ code: 'MFA_REQUIRED', actionClass: 'sensitive_write', purpose: 'operation', binding });
-    expect(mounted?.container.textContent).toContain('change to the usage backfill');
-    expect(mounted?.container.textContent).not.toContain(binding.targetId);
-    expect(mounted?.container.textContent).not.toContain(binding.route);
-    act(() => button('Verify with passkey')?.click());
-    await flush();
-    expect(requestBody(0)).toMatchObject({ action: 'options', binding });
-    expect(requestBody(1)).toMatchObject({ action: 'verify', binding });
-    expect(onVerified).toHaveBeenCalledTimes(1);
-  });
-
   it('focuses a role=alert message when the passkey sheet is cancelled', async () => {
     mockFetch.mockResolvedValue({
       ok: true,

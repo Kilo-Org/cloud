@@ -1224,8 +1224,9 @@ export class SecretCrudDO extends DurableObject<Env> {
    * with `slotTokenHash` and `claimAttemptId` redacted to `null`.
    *
    * The legacy omitted-`staffSub` path (used by pre-subject settlement) returns `null`
-   * when the row requires settlement auth, when the requester is no longer staff, or when
-   * the row is neither `executing` nor `executed` within
+   * when the row requires settlement auth, when CRUD is disabled/frozen, when the
+   * requester is no longer staff (or CRUD staff authorization is otherwise refused, e.g.
+   * `not_configured`), or when the row is neither `executing` nor `executed` within
    * `LEGACY_EXECUTED_READBACK_WINDOW_MS` (60 seconds, based on `updatedAt`); otherwise it
    * returns the unredacted row.
    */

@@ -1,6 +1,7 @@
 import {
   PaidBenchmarkCaseStatusSchema,
   type AutoRouter,
+  type BenchmarkPayerType,
   type PaidBenchmarkAdminCase,
   type PaidBenchmarkAdminListResponse,
   type PaidBenchmarkAdminPayer,
@@ -89,7 +90,7 @@ function usageTotals(
 
 type PayerRow = {
   request_id: string;
-  owner_type: 'user' | 'organization' | null;
+  owner_type: BenchmarkPayerType | null;
   owner_id: string | null;
   billed: number;
   spend: number;
@@ -97,7 +98,7 @@ type PayerRow = {
 
 type DetachRow = {
   request_id: string;
-  owner_type: 'user' | 'organization' | null;
+  owner_type: BenchmarkPayerType | null;
   owner_id: string | null;
   detach_reason: string | null;
 };
@@ -156,7 +157,7 @@ function payerBreakdown(
     if (seen.has(key)) continue;
     const [requestId, ownerType, ownerId] = JSON.parse(key) as [
       string,
-      'user' | 'organization' | null,
+      BenchmarkPayerType | null,
       string | null,
     ];
     if (requestId !== usage.request_id || ownerId === null) continue;

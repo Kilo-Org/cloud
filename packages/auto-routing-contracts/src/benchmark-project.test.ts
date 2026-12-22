@@ -32,14 +32,19 @@ import {
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+  BENCHMARK_PAYER_TYPES,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  BenchmarkPayerSchema,
+  BenchmarkPayerTypeSchema,
+  BenchmarkUsageReceiptSchema,
   benchmarkCaseProtocolConfig,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
-const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
+const ROUTER_ID = '123e4567-e89b-12d3-a456-426614174000';
+const USAGE_ID = '00000000-0000-0000-0000-000000000000';
 
 describe('benchmark inference wire contract', () => {
   it('keeps the case-stop header and reasons canonical', () => {
@@ -115,6 +120,48 @@ describe('benchmark inference wire contract', () => {
     expect(BENCHMARK_CASE_TTL_MS).toBe(15 * 60_000);
     expect(BENCHMARK_CASE_CLOCK_SKEW_MS).toBe(5_000);
     expect(BENCHMARK_CASE_MAX_ENCODED_LENGTH).toBe(4096);
+  });
+
+  it('shares one canonical payer vocabulary across assignments and usage receipts', () => {
+    expect([...BENCHMARK_PAYER_TYPES]).toEqual(['user', 'organization']);
+    expect(BenchmarkPayerTypeSchema.options).toEqual([...BENCHMARK_PAYER_TYPES]);
+    for (const type of BENCHMARK_PAYER_TYPES) {
+      expect(BenchmarkPayerTypeSchema.parse(type)).toBe(type);
+      expect(BenchmarkPayerSchema.parse({ type, id: 'payer-1' })).toEqual({
+        type,
+        id: 'payer-1',
+      });
+      expect(
+        BenchmarkUsageReceiptSchema.parse({
+          usageId: USAGE_ID,
+          status: 'recorded',
+          microdollars: 1,
+          payerType: type,
+          payerId: 'payer-1',
+          projectId: null,
+          requestedModel: null,
+          model: null,
+          createdAt: null,
+        }).payerType
+      ).toBe(type);
+    }
+    expect(BenchmarkPayerSchema.safeParse({ type: 'org', id: 'payer-1' }).success).toBe(false);
+    const receipt = {
+      usageId: USAGE_ID,
+      status: 'recorded' as const,
+      microdollars: 1,
+      payerId: null,
+      projectId: null,
+      requestedModel: null,
+      model: null,
+      createdAt: null,
+    };
+    expect(BenchmarkUsageReceiptSchema.safeParse({ ...receipt, payerType: null }).success).toBe(
+      true
+    );
+    expect(BenchmarkUsageReceiptSchema.safeParse({ ...receipt, payerType: 'org' }).success).toBe(
+      false
+    );
   });
 });
 
@@ -224,7 +271,7 @@ describe('benchmark assignment schema', () => {
         payer: null,
         requestId: null,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
-        platformOrganizationId: '7a1c2f3a-1111-4a2b-8c3d-4e5f60718293',
+        platformOrganizationId: USAGE_ID,
       }).success
     ).toBe(true);
     // org payer with a user-scope project is refused

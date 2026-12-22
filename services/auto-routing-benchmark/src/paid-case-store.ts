@@ -24,6 +24,7 @@
  * the payer set or the case result is possible.
  */
 import type {
+  BenchmarkPayerType,
   PaidBenchmarkCaseStatus,
   PaidBenchmarkPauseReason,
   PaidBenchmarkProgress,
@@ -70,7 +71,7 @@ export {
 } from './settled-pending-recovery';
 
 export type PaidCreditOwner = {
-  ownerType: 'user' | 'organization';
+  ownerType: BenchmarkPayerType;
   ownerId: string;
 };
 
@@ -118,7 +119,7 @@ export type PaidCasePayerRow = {
   rep: number;
   case_id: string;
   generation: number;
-  owner_type: 'user' | 'organization';
+  owner_type: BenchmarkPayerType;
   owner_id: string;
   request_id: string;
   status: PaidCasePayerStatus;
@@ -143,7 +144,7 @@ export type PaidModelRequestRow = {
   project_id: string | null;
   usage_id: string | null;
   platform_organization_id: string | null;
-  owner_type: 'user' | 'organization' | null;
+  owner_type: BenchmarkPayerType | null;
   owner_id: string | null;
   platform_covered: number;
   reason: string | null;
@@ -160,7 +161,7 @@ export type PaidAttemptUsageRow = {
   rep: number;
   case_id: string;
   generation: number;
-  owner_type: 'user' | 'organization';
+  owner_type: BenchmarkPayerType;
   owner_id: string;
   microdollars: number;
   platform_covered: number;
@@ -169,7 +170,7 @@ export type PaidAttemptUsageRow = {
 
 export type PaidBenchmarkRequestRow = {
   id: string;
-  owner_type: 'user' | 'organization';
+  owner_type: BenchmarkPayerType;
   owner_id: string;
   organization_id: string | null;
   router: string;
@@ -199,7 +200,7 @@ export type PaidBenchmarkRequestRow = {
 
 export type PaidBenchmarkQuoteRow = {
   id: string;
-  owner_type: 'user' | 'organization';
+  owner_type: BenchmarkPayerType;
   owner_id: string;
   organization_id: string | null;
   router: string;
@@ -227,7 +228,7 @@ export type PaidBillingOutboxRow = {
   case_variant: string | null;
   case_rep: number | null;
   case_id: string | null;
-  owner_type: 'user' | 'organization';
+  owner_type: BenchmarkPayerType;
   owner_id: string;
   amount_microdollars: number;
   status: PaidBillingOutboxStatus;

@@ -5,6 +5,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BenchmarkPayerType } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidBillingEnv } from './paid-billing';
 import {
@@ -31,7 +32,7 @@ let db: D1Database;
 function insertRequest(
   overrides: Partial<{
     id: string;
-    ownerType: 'user' | 'organization';
+    ownerType: BenchmarkPayerType;
     ownerId: string;
     status: 'preparing' | 'active' | 'paused' | 'completed' | 'failed';
     charged: number;
@@ -116,7 +117,7 @@ function insertModelRequest(
   modelRequestId: string,
   caseId: string,
   options: {
-    ownerType?: 'user' | 'organization';
+    ownerType?: BenchmarkPayerType;
     ownerId?: string;
     platformCovered?: boolean;
     state?: 'selecting' | 'admitted' | 'refused' | 'completed';
@@ -151,7 +152,7 @@ function insertModelRequest(
 function insertRefusedAttempt(
   modelRequestId: string,
   assignmentId: string,
-  options: { ownerId?: string; ownerType?: 'user' | 'organization'; reason?: string } = {}
+  options: { ownerId?: string; ownerType?: BenchmarkPayerType; reason?: string } = {}
 ) {
   sqlite
     .prepare(
@@ -180,7 +181,7 @@ function insertUsage(
   options: {
     microdollars: number;
     platformCovered?: boolean;
-    ownerType?: 'user' | 'organization';
+    ownerType?: BenchmarkPayerType;
     ownerId?: string;
     requestId?: string;
   }

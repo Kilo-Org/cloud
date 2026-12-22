@@ -23,6 +23,8 @@ import {
   BenchmarkUsageReceiptResponseSchema,
   PaidBenchmarkWorkerRequestSchema,
   benchmarkProjectId,
+  type BenchmarkPayerType,
+  type BenchmarkUsageReceipt,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkProgress,
   type PaidBenchmarkQuote,
@@ -1292,7 +1294,7 @@ export async function reconcilePaidUsageReceipts(
     case_id: string;
     generation: number;
     pool_request_id: string | null;
-    owner_type: 'user' | 'organization' | null;
+    owner_type: BenchmarkPayerType | null;
     owner_id: string | null;
     platform_covered: number;
     usage_id: string;
@@ -1406,7 +1408,7 @@ export async function reconcilePaidUsageReceipts(
       continue;
     }
     const platformOrgId = platformCovered ? row.platform_organization_id : null;
-    const expectedPayerType: 'user' | 'organization' | null = platformCovered
+    const expectedPayerType: BenchmarkPayerType | null = platformCovered
       ? 'organization'
       : row.owner_type;
     const expectedPayerId = platformCovered ? platformOrgId : row.owner_id;
@@ -1484,7 +1486,7 @@ export async function reconcilePaidPayerReceipts(
   // without casting to this worker's full `Env`.
   env: UsageReceiptsEnv,
   input: {
-    ownerType: 'user' | 'organization';
+    ownerType: BenchmarkPayerType;
     ownerId: string;
     limit?: number;
     fetchImpl?: typeof fetch;
@@ -1518,18 +1520,6 @@ export async function reconcilePaidPayerReceipts(
   });
 }
 
-type UsageReceipt = {
-  usageId: string;
-  status: 'recorded' | 'pending';
-  microdollars: number | null;
-  payerType: 'user' | 'organization' | null;
-  payerId: string | null;
-  projectId: string | null;
-  requestedModel: string | null;
-  model: string | null;
-  createdAt: string | null;
-};
-
 /** The authoritative receipt read (primary), or null when it cannot be reached. */
 async function readUsageReceipts(
   env: UsageReceiptsEnv,
@@ -1537,7 +1527,7 @@ async function readUsageReceipts(
   fetchImpl: typeof fetch,
   limits: { signal?: AbortSignal; deadline?: number } = {},
   ctx?: SecretsExecutionContext
-): Promise<UsageReceipt[] | null> {
+): Promise<BenchmarkUsageReceipt[] | null> {
   // The read itself is bounded by the caller's abort *and* whatever budget is left, so a slow
   // native read cannot outlive the request that asked for it. Without a caller budget the
   // original 10 s ceiling still applies.

@@ -30,13 +30,17 @@ const PATH_PROPERTY_KEYS = new Set([
 
 const TEXT_PROPERTY_KEYS = new Set(['$elements_chain', '$el_text']);
 
-const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__action']);
+const BARE_ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['href', 'src', 'action']);
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
 // Embedded absolute, custom-scheme, and root-relative URLs in text fields.
+// Balanced parentheses stay part of the URL while unmatched closers (such as
+// `url(...)` boundaries) end it so neighboring embedded URLs remain matchable.
 const EMBEDDED_URL_PATTERN =
-  /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`{}|\\^]+|(^|[^a-z0-9])(\/[^\s"'<>`{}|\\^]+)/gi;
+  /[a-z][a-z0-9+.-]*:\/\/(?:[^\s"'<>`{}|\\^()]|\([^\s"'<>`{}|\\^()]*\))+|(^|[^a-z0-9])(\/(?:[^\s"'<>`{}|\\^()]|\([^\s"'<>`{}|\\^()]*\))+)/gi;
+// Query-only and fragment-only URLs embedded in text fields.
+const RELATIVE_URL_PATTERN = /(^|[\s"'`<>()\[\]{},;:|\\=])([?#][^\s"'<>`{}|\\^]+)/g;
 const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?']);
 const TRAILING_CLOSERS = new Map([
   [')', '('],
@@ -73,6 +77,7 @@ function hasSensitiveFragment(fragment: string): boolean {
 
 function hasSensitiveNestedPath(value: string, depth: number): boolean {
   if (depth >= MAX_NESTED_PATH_DEPTH) return true;
+  if (sanitizeAnalyticsText(value) !== value) return true;
   const fragmentStart = value.indexOf('#');
   const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
   const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
@@ -156,8 +161,26 @@ function sanitizeEmbeddedUrl(value: string): string {
   return typeof sanitized === 'string' ? sanitized : value;
 }
 
+function sanitizeRelativeUrl(value: string): string {
+  if (value.startsWith('?')) {
+    const fragmentStart = value.indexOf('#');
+    const searchParams = fragmentStart === -1 ? value.slice(1) : value.slice(1, fragmentStart);
+    const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+    if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(fragment)) return value;
+    return sanitizeAnalyticsUrl('', '', searchParams, fragment);
+  }
+
+  if (value.startsWith('#')) {
+    const fragment = value.slice(1);
+    if (!hasSensitiveFragment(fragment)) return value;
+    return sanitizeAnalyticsUrl('', '', '', fragment);
+  }
+
+  return value;
+}
+
 function sanitizeEmbeddedUrls(value: string): string {
-  return value.replace(
+  const withEmbeddedUrls = value.replace(
     EMBEDDED_URL_PATTERN,
     (match, prefix: string | undefined, rootRelative: string | undefined) => {
       const raw = rootRelative ?? match;
@@ -168,6 +191,14 @@ function sanitizeEmbeddedUrls(value: string): string {
         : `${sanitized}${suffix}`;
     }
   );
+
+  return withEmbeddedUrls.replace(
+    RELATIVE_URL_PATTERN,
+    (match, prefix: string | undefined, relative: string) => {
+      const [url, suffix] = splitTrailingPunctuation(relative);
+      return `${prefix ?? ''}${sanitizeRelativeUrl(url)}${suffix}`;
+    }
+  );
 }
 
 function sanitizeTextValue(value: unknown): unknown {
@@ -175,14 +206,31 @@ function sanitizeTextValue(value: unknown): unknown {
   return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
 }
 
+function sanitizeAttributeValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (/\s/.test(value)) return sanitizeTextValue(value);
+
+  if (value.startsWith('?') || value.startsWith('#')) {
+    return sanitizeTextValue(sanitizeRelativeUrl(value));
+  }
+
+  const isDirectUrl =
+    value.startsWith('/') ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ||
+    (/^[a-z][a-z0-9+.-]*:/i.test(value) && !value.includes('://') && !/[()[\]{}|\\]/.test(value));
+  const direct =
+    isDirectUrl && hasSensitiveUrlData(value) ? sanitizeAnalyticsUrlValue(value) : value;
+  return typeof direct === 'string' ? sanitizeTextValue(direct) : direct;
+}
+
 function sanitizeAttributes(attributes: Properties): Properties {
   let changed = false;
   const sanitized: Properties = { ...attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in attributes)) continue;
-    const value = sanitizeAnalyticsUrlValue(attributes[key]);
-    if (value !== attributes[key]) {
+  for (const [key, attributeValue] of Object.entries(attributes)) {
+    if (!key.startsWith('attr__')) continue;
+    const value = sanitizeAttributeValue(attributeValue);
+    if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -194,28 +242,33 @@ function sanitizeAttributes(attributes: Properties): Properties {
 function sanitizeElement(element: unknown): unknown {
   if (!isRecord(element)) return element;
 
-  const attributes = isRecord(element.attributes)
-    ? sanitizeAttributes(element.attributes)
-    : element.attributes;
+  let changed = false;
+  const sanitized: Properties = { ...element };
 
-  let changed = attributes !== element.attributes;
-  const sanitized: Properties = { ...element, attributes };
-
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeAnalyticsUrlValue(element[key]);
-    if (value !== element[key]) {
-      sanitized[key] = value;
+  if (isRecord(element.attributes)) {
+    const attributes = sanitizeAttributes(element.attributes);
+    if (attributes !== element.attributes) {
+      sanitized.attributes = attributes;
       changed = true;
     }
   }
 
-  for (const key of TEXT_PROPERTY_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeTextValue(element[key]);
-    if (value !== element[key]) {
-      sanitized[key] = value;
-      changed = true;
+  for (const [key, elementValue] of Object.entries(element)) {
+    if (key === 'attributes') continue;
+    if (key.startsWith('attr__') || BARE_ELEMENT_URL_ATTRIBUTE_KEYS.has(key)) {
+      const value = sanitizeAttributeValue(elementValue);
+      if (value !== elementValue) {
+        sanitized[key] = value;
+        changed = true;
+      }
+      continue;
+    }
+    if (TEXT_PROPERTY_KEYS.has(key)) {
+      const value = sanitizeTextValue(elementValue);
+      if (value !== elementValue) {
+        sanitized[key] = value;
+        changed = true;
+      }
     }
   }
 
@@ -315,8 +368,11 @@ function sanitizePersonProperties(value: unknown): unknown {
 }
 
 function sanitizeProperty(key: string, value: unknown): unknown {
-  if (URL_PROPERTY_KEYS.has(key) || key.startsWith('attr__')) {
+  if (URL_PROPERTY_KEYS.has(key)) {
     return sanitizeAnalyticsUrlValue(value);
+  }
+  if (key.startsWith('attr__')) {
+    return sanitizeAttributeValue(value);
   }
   if (PATH_PROPERTY_KEYS.has(key)) {
     return typeof value === 'string' ? sanitizeAnalyticsPathname(value) : value;

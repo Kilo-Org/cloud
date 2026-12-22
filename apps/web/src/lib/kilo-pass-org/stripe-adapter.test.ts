@@ -78,6 +78,7 @@ const createPendingAgreement =
   jest.fn<(input: unknown) => Promise<{ agreementId: string; created: boolean }>>();
 const bindProviderSeatAddOnItem = jest.fn();
 const endAgreementAfterPassItemRemoved = jest.fn();
+const scheduleOrganizationPassCapacity = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
@@ -117,6 +118,7 @@ jest.mock('./service', () => ({
   createParentSupplement,
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
+  scheduleOrganizationPassCapacity,
   suspendAgreementForPaymentReview: jest.fn(),
 }));
 jest.mock('@/lib/organizations/organization-billing', () => ({
@@ -749,6 +751,25 @@ describe('organization Kilo Pass Stripe adapter', () => {
       })
     ).rejects.toThrow('KILO_PASS_ORG_ALREADY_EXISTS');
     expect(update).not.toHaveBeenCalled();
+  });
+
+  test('ends the pending agreement when the seat subscription update fails', async () => {
+    retrieve.mockResolvedValue(
+      subscription({ items: { ...subscription().items, data: [subscription().items.data[0]!] } })
+    );
+    createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
+    update.mockRejectedValueOnce(new Error('stripe unavailable'));
+    const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
+
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toThrow('stripe unavailable');
+    expect(updateSet).toHaveBeenCalledWith({ state: 'ended' });
   });
 
   test('releases a stale owned schedule before adding the pass at checkout', async () => {
@@ -1695,6 +1716,73 @@ describe('organization Kilo Pass Stripe adapter', () => {
     expect(activatePaidAgreement).toHaveBeenCalledWith(
       expect.objectContaining({ agreementId: 'agreement_1' })
     );
+  });
+
+  test('syncs a reduced external seat count to the pass item and schedules capacity', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const reduced = subscription({
+      items: {
+        data: [
+          { ...seat, quantity: 2, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+
+    await expect(handleOrganizationKiloPassSubscriptionEvent(reduced)).resolves.toBe(true);
+    expect(update).toHaveBeenCalledWith('sub_1', {
+      proration_behavior: 'none',
+      items: [{ id: 'si_pass', quantity: 2 }],
+    });
+    expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
+      organizationId: 'org_1',
+      paidSeatCount: 2,
+    });
+  });
+
+  test('syncs an increased external seat count to the pass item without scheduling capacity', async () => {
+    const { handleOrganizationKiloPassSubscriptionEvent } = await import('./stripe-adapter');
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          orderBy: () => ({
+            limit: async () => [
+              dbAgreement({ parent_organization_id: 'org_1', purchased_pass_capacity: 3 }),
+            ],
+          }),
+        }),
+      }),
+    });
+    const seat = subscription().items.data[0]!;
+    const pass = subscription().items.data[1]!;
+    const increased = subscription({
+      items: {
+        data: [
+          { ...seat, quantity: 5, price: { ...seat.price, unit_amount: 1900 } },
+          { ...pass, quantity: 3 },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+
+    await expect(handleOrganizationKiloPassSubscriptionEvent(increased)).resolves.toBe(true);
+    expect(update).toHaveBeenCalledWith('sub_1', {
+      proration_behavior: 'create_prorations',
+      items: [{ id: 'si_pass', quantity: 5 }],
+    });
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
 
   test('reverses a scheduled cancellation once the provider has no pending removal', async () => {

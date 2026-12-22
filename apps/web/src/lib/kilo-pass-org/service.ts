@@ -1013,6 +1013,7 @@ export async function retryOrganizationPassRun(input: { agreementId: string; run
       .for('update');
     if (!run) throw new Error('processing run not found');
     if (
+      run.state !== KiloPassOrgProcessingRunState.Pending &&
       run.state !== KiloPassOrgProcessingRunState.Blocked &&
       run.state !== KiloPassOrgProcessingRunState.Failed
     ) {

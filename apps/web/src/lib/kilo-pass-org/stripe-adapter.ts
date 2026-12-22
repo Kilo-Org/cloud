@@ -22,7 +22,10 @@ import {
   getKnownStripePriceIdsForKiloPass,
   getStripePriceIdForKiloPass,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
-import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import {
+  isSeatLineItem,
+  SEAT_PRICE_IDS,
+} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
   handleKiloPassInvoiceCreated,
@@ -83,6 +86,7 @@ import {
   createParentSupplement,
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
+  scheduleOrganizationPassCapacity,
   suspendAgreementForPaymentReview,
 } from './service';
 import { getActiveKiloPassSeatSubscription } from './seat-subscription';
@@ -209,6 +213,16 @@ function paidSeatItem(subscription: Stripe.Subscription) {
   const item = subscription.items.data.find(isSeatLineItem);
   if (!item) throw new Error(`Subscription ${subscription.id} has no seat item`);
   return item;
+}
+
+function paidSeatItemForQuantitySync(
+  subscription: Stripe.Subscription
+): Stripe.SubscriptionItem | undefined {
+  return subscription.items.data.find(
+    item =>
+      SEAT_PRICE_IDS.has(item.price.id) ||
+      (isSeatLineItem(item) && (item.price.unit_amount ?? 0) > 0)
+  );
 }
 
 export type OrganizationKiloPassServiceFeeAttachment = {
@@ -1023,7 +1037,9 @@ export async function createOrganizationKiloPassCheckout(input: {
 }): Promise<
   { kind: 'payment_action'; clientSecret: string } | { kind: 'completed' } | { kind: 'pending' }
 > {
-  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId, {
+    bypassCache: true,
+  });
   if (!activeSeats) throw new Error('An active organization seat subscription is required');
   const { stripe, subscription } = activeSeats;
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });
@@ -1114,6 +1130,16 @@ export async function createOrganizationKiloPassCheckout(input: {
         stripe: input.serviceFee?.stripe,
       });
     }
+    await db
+      .update(kilo_pass_org_agreements)
+      .set({ state: KiloPassOrgAgreementState.Ended })
+      .where(
+        and(
+          eq(kilo_pass_org_agreements.id, pending.agreementId),
+          eq(kilo_pass_org_agreements.state, KiloPassOrgAgreementState.PendingPayment),
+          eq(kilo_pass_org_agreements.provider_seat_add_on_item_id, `pending:${subscription.id}`)
+        )
+      );
     throw error;
   }
   const passItem = organizationPassItem(updated);
@@ -1707,6 +1733,25 @@ export async function handleOrganizationKiloPassSubscriptionEvent(
     agreement.state !== KiloPassOrgAgreementState.CancelAtPeriodEnd
   ) {
     return true;
+  }
+  const seatItem = paidSeatItemForQuantitySync(subscription);
+  if (
+    typeof seatItem?.quantity === 'number' &&
+    typeof item.quantity === 'number' &&
+    seatItem.quantity !== item.quantity &&
+    seatItem.quantity > 0
+  ) {
+    const stripe = await getStripeClient();
+    await stripe.subscriptions.update(subscription.id, {
+      proration_behavior: seatItem.quantity < item.quantity ? 'none' : 'create_prorations',
+      items: [{ id: item.id, quantity: seatItem.quantity }],
+    });
+    if (seatItem.quantity < agreement.purchased_pass_capacity) {
+      await scheduleOrganizationPassCapacity({
+        organizationId: agreement.parent_organization_id,
+        paidSeatCount: seatItem.quantity,
+      });
+    }
   }
   if (subscription.cancel_at_period_end) {
     await db

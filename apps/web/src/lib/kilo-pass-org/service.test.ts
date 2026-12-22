@@ -1370,6 +1370,95 @@ describe('Kilo Pass organization agreement service', () => {
     expect(augustSnapshots).toHaveLength(1);
   });
 
+  it('retries a pending processing run after allocation reconciliation', async () => {
+    const owner = await insertTestUser();
+    const childOwner = await insertTestUser();
+    const parent = await createOrganization(`kpo-pending-retry-${crypto.randomUUID()}`, owner.id);
+    const child = await createOrganization(
+      `kpo-pending-retry-child-${crypto.randomUUID()}`,
+      childOwner.id
+    );
+    organizationIds.push(parent.id, child.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const pending = await createPendingAgreement({
+      parentOrganizationId: parent.id,
+      actorUserId: owner.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 2,
+      issuanceAnchorAt: window.start,
+      providerSubscriptionId: `sub_${crypto.randomUUID()}`,
+      providerSeatAddOnItemId: `si_${crypto.randomUUID()}`,
+      initialAllocations: [{ organizationId: child.id, passCapacity: 2 }],
+    });
+    const blocked = await activatePaidAgreement({
+      agreementId: pending.agreementId,
+      recipientUserId: owner.id,
+      paidFrom: window.start,
+      paidUntil: window.end,
+      paidSeatCount: 1,
+      firstWindow: window,
+      isBridge: false,
+    });
+    expect(blocked).toEqual({ issued: false, blocked: true });
+    const [blockedRun] = await db
+      .select()
+      .from(kilo_pass_org_processing_runs)
+      .where(
+        and(
+          eq(kilo_pass_org_processing_runs.agreement_id, pending.agreementId),
+          eq(kilo_pass_org_processing_runs.window_start, window.start.toISOString())
+        )
+      );
+    if (!blockedRun) throw new Error('blocked processing run was not created');
+    expect(blockedRun.state).toBe('blocked');
+
+    await organizationKiloPassService.updateAllocation({
+      organizationId: parent.id,
+      actorUserId: owner.id,
+      expectedPlanVersion: 1,
+      allocations: [{ childOrganizationId: child.id, passCount: 1 }],
+    });
+    const [pendingRun] = await db
+      .select()
+      .from(kilo_pass_org_processing_runs)
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
+    expect(pendingRun?.state).toBe('pending');
+
+    await expect(
+      organizationKiloPassService.retryRun({
+        organizationId: parent.id,
+        runId: blockedRun.id,
+        actorUserId: owner.id,
+      })
+    ).resolves.toEqual({
+      runId: blockedRun.id,
+      window: {
+        startsAt: window.start.toISOString(),
+        endsAt: window.end.toISOString(),
+      },
+    });
+    const [succeededRun] = await db
+      .select()
+      .from(kilo_pass_org_processing_runs)
+      .where(eq(kilo_pass_org_processing_runs.id, blockedRun.id));
+    expect(succeededRun?.state).toBe('succeeded');
+    await expect(
+      db
+        .select({ id: kilo_pass_org_issuance_snapshots.id })
+        .from(kilo_pass_org_issuance_snapshots)
+        .where(
+          and(
+            eq(kilo_pass_org_issuance_snapshots.agreement_id, pending.agreementId),
+            eq(kilo_pass_org_issuance_snapshots.window_start, window.start.toISOString())
+          )
+        )
+    ).resolves.toHaveLength(1);
+  });
+
   it('reconciles a snapshotless blocked allocation window at its original boundary', async () => {
     const owner = await insertTestUser();
     const childOwner = await insertTestUser();

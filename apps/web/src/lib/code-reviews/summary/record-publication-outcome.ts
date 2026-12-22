@@ -1,14 +1,14 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
-import type { PlatformIntegration } from '@kilocode/db/schema';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import {
   findKiloReviewComment,
   type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
-import { resolveReviewProviderIntegration, type ReviewOwner } from '../provider-integration';
+import { resolveReviewProviderIntegration, reviewOwnerScope } from '../provider-integration';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
+  getCodeReviewById,
   type RecordPublicationOutcomeResult as PersistenceOutcome,
 } from '../db/code-reviews';
 import {
@@ -76,28 +76,25 @@ function delay(ms: number): Promise<void> {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
+type PublicationReviewScope = Pick<
+  CloudAgentCodeReview,
+  'platform' | 'owned_by_organization_id' | 'owned_by_user_id' | 'platform_integration_id'
+>;
+
 async function resolvePublicationIntegration(
-  platformIntegrationId: string | null
+  platformIntegrationId: string | null,
+  reviewId: string,
+  platform: string,
+  review?: PublicationReviewScope
 ): Promise<PlatformIntegration | null> {
   if (!platformIntegrationId) return null;
-  const raw = await getIntegrationById(platformIntegrationId);
-  if (!raw) return null;
-  const owner: ReviewOwner | null =
-    raw.owned_by_organization_id !== null && raw.owned_by_user_id === null
-      ? { type: 'org', id: raw.owned_by_organization_id }
-      : raw.owned_by_user_id !== null && raw.owned_by_organization_id === null
-        ? { type: 'user', id: raw.owned_by_user_id }
-        : null;
+  const scope = review ?? (await getCodeReviewById(reviewId));
+  if (!scope) return null;
+  if (scope.platform !== platform) return null;
+  if (scope.platform_integration_id !== platformIntegrationId) return null;
+  const owner = reviewOwnerScope(scope);
   if (!owner) return null;
-  return resolveReviewProviderIntegration(
-    {
-      platform: raw.platform,
-      owned_by_organization_id: raw.owned_by_organization_id,
-      owned_by_user_id: raw.owned_by_user_id,
-      platform_integration_id: platformIntegrationId,
-    },
-    owner
-  );
+  return resolveReviewProviderIntegration(scope, owner);
 }
 
 /**
@@ -116,6 +113,7 @@ export async function recordCodeReviewPublicationOutcome(params: {
   reviewId: string;
   platform: string;
   platformIntegrationId: string | null;
+  review?: PublicationReviewScope;
   integration?: PlatformIntegration | null;
   clientScope?: GitHubInstallationClientScope;
   repoFullName: string;
@@ -169,7 +167,12 @@ export async function recordCodeReviewPublicationOutcome(params: {
     const integration =
       params.integration !== undefined
         ? params.integration
-        : await resolvePublicationIntegration(params.platformIntegrationId);
+        : await resolvePublicationIntegration(
+            params.platformIntegrationId,
+            params.reviewId,
+            params.platform,
+            params.review
+          );
     const installationId = integration?.platform_installation_id;
     if (!installationId) {
       return {

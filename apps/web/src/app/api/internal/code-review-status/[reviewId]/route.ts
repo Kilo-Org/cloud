@@ -80,7 +80,9 @@ import { sanitizeGitLabErrorName } from '@/lib/cloud-agent/gitlab-repositories-f
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   resolveReviewProviderIntegration,
+  resolveReviewProviderIntegrationState,
   reviewOwnerScope,
+  type ReviewProviderIntegrationResolution as IntegrationResolution,
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -1583,16 +1585,20 @@ export async function POST(
     // row whose integration belongs to another owner resolves to null, so the completion still
     // records while no foreign credential is used.
     const reviewOwner = reviewOwnerScope(review);
-    let ownerScopedIntegrationResolved = false;
-    let ownerScopedIntegration: PlatformIntegration | null = null;
-    const getOwnerScopedIntegration = async (): Promise<PlatformIntegration | null> => {
-      if (!shouldPublishToProvider || !reviewOwner) return null;
-      if (!ownerScopedIntegrationResolved) {
-        ownerScopedIntegrationResolved = true;
-        ownerScopedIntegration = await resolveReviewProviderIntegration(review, reviewOwner);
+    let ownerScopedIntegrationResolution: IntegrationResolution | null = null;
+    const getOwnerScopedIntegrationResolution = async (): Promise<IntegrationResolution> => {
+      if (!shouldPublishToProvider || !reviewOwner) {
+        return { integration: null, unavailableReason: 'missing' };
       }
-      return ownerScopedIntegration;
+      if (ownerScopedIntegrationResolution) return ownerScopedIntegrationResolution;
+      ownerScopedIntegrationResolution = await resolveReviewProviderIntegrationState(
+        review,
+        reviewOwner
+      );
+      return ownerScopedIntegrationResolution;
     };
+    const getOwnerScopedIntegration = async (): Promise<PlatformIntegration | null> =>
+      (await getOwnerScopedIntegrationResolution()).integration;
 
     const callbackCompletedAt = new Date();
     let attempt: CloudAgentCodeReviewAttempt;
@@ -1649,56 +1655,75 @@ export async function POST(
         return NextResponse.json({ success: true, message: staleMessage });
       }
 
-      const integration = await getOwnerScopedIntegration();
+      const callbackDelivery = readCallbackDeliveryAttempt(req.headers);
+      const integrationResolution = await getOwnerScopedIntegrationResolution();
+      const integration = integrationResolution.integration;
       if (!integration) {
+        const unhealthy = integrationResolution.unavailableReason === 'unhealthy';
         logExceptInTest('[code-review-status] code_review_gitlab_summary_unverified', {
           reviewId,
           attemptId,
-          reason: 'integration_unavailable',
+          sessionId,
+          cliSessionId,
+          reason: unhealthy ? 'integration_unhealthy' : 'integration_unavailable',
+          ...(callbackDelivery
+            ? {
+                deliveryAttempt: callbackDelivery.attempt,
+                deliveryAttemptLimit: callbackDelivery.limit,
+              }
+            : {}),
+          finalDelivery: callbackDelivery?.last ?? false,
         });
-        return NextResponse.json(
-          {
-            error: 'GitLab review summary could not be verified',
-            reason: 'code_review_gitlab_summary_unverified',
-          },
-          { status: 500 }
-        );
+        if (!unhealthy || !callbackDelivery?.last) {
+          return NextResponse.json(
+            {
+              error: 'GitLab review summary could not be verified',
+              reason: 'code_review_gitlab_summary_unverified',
+            },
+            { status: 500 }
+          );
+        }
+        // The integration exists for this review but is no longer active and
+        // healthy. The last delivery must still claim completion, recording the
+        // publication outcome as unknown without using a provider credential.
+        verifiedNoteStatus = CodeReviewPublicationStatus.Unknown;
       }
 
       // Resolve the access token once and reuse it for the observation and every
       // later provider effect. A token or lookup failure is an unknown
       // `lookup_error`, never a confirmed missing publication.
-      const callbackDelivery = readCallbackDeliveryAttempt(req.headers);
       let verification: GitLabReviewSummaryVerification | null = null;
       let lookupFailure: GitLabSummaryLookupFailure | null = null;
       let lookupStep: GitLabSummaryLookupStep = 'instance';
-      try {
-        const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview);
-        if (!instanceUrl) {
-          lookupFailure = { gitlabCall: 'instance' };
-        } else {
-          if (!providerReview.gitlab_instance_url)
-            providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
-          lookupStep = 'credential';
-          gitlabPublicationAccessToken = await resolveGitLabAccessToken(
-            integration,
-            review.platform_project_id,
-            instanceUrl
-          );
-          lookupStep = 'observation';
-          verification = await verifyGitLabSummaryForCompletion({
-            review,
-            integration,
-            accessToken: gitlabPublicationAccessToken,
-            attempt: latestAttempt,
-          });
+      if (integration) {
+        try {
+          const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview);
+          if (!instanceUrl) {
+            lookupFailure = { gitlabCall: 'instance' };
+          } else {
+            if (!providerReview.gitlab_instance_url)
+              providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
+            lookupStep = 'credential';
+            gitlabPublicationAccessToken = await resolveGitLabAccessToken(
+              integration,
+              review.platform_project_id,
+              instanceUrl
+            );
+            lookupStep = 'observation';
+            verification = await verifyGitLabSummaryForCompletion({
+              review,
+              integration,
+              accessToken: gitlabPublicationAccessToken,
+              attempt: latestAttempt,
+            });
+          }
+        } catch (error) {
+          lookupFailure = describeGitLabSummaryLookupFailure(lookupStep, error);
         }
-      } catch (error) {
-        lookupFailure = describeGitLabSummaryLookupFailure(lookupStep, error);
+        if (verification === null) verification = { kind: 'unknown', reason: 'lookup_error' };
       }
-      if (verification === null) verification = { kind: 'unknown', reason: 'lookup_error' };
 
-      if (verification.kind === 'unknown') {
+      if (integration && verification && verification.kind === 'unknown') {
         // A lookup error, changed author identity, or incomplete scan is not a
         // missing publication. It stays retryable while the sender has attempts
         // left, so a transient failure or a note that lands late can still
@@ -1735,10 +1760,10 @@ export async function POST(
         gitlabTokenUnavailable =
           gitlabPublicationAccessToken === undefined &&
           (lookupFailure?.gitlabCall === 'instance' || lookupFailure?.gitlabCall === 'credential');
-      } else if (verification.kind === 'verified') {
+      } else if (integration && verification && verification.kind === 'verified') {
         gitlabVerifiedNote = { noteId: verification.noteId, body: verification.body };
         verifiedNoteStatus = verification.status;
-      } else {
+      } else if (integration && verification) {
         // Confirmed missing. Terminalize the accepted attempt and the parent
         // atomically, then fall through to the shared failed-only effects.
         const acceptedAttempt = latestAttempt;
@@ -1885,6 +1910,7 @@ export async function POST(
             reviewId,
             platform: review.platform,
             platformIntegrationId: integration?.id ?? null,
+            review,
             integration,
             clientScope: githubClientScope,
             repoFullName: review.repo_full_name,
@@ -2022,6 +2048,7 @@ export async function POST(
           reviewId,
           platform: review.platform,
           platformIntegrationId: integration?.id ?? null,
+          review,
           integration,
           clientScope: githubClientScope,
           repoFullName: review.repo_full_name,
@@ -2561,6 +2588,7 @@ export async function POST(
           reviewId,
           platform: review.platform,
           platformIntegrationId: integration?.id ?? null,
+          review,
           integration,
           clientScope: githubClientScope,
           repoFullName: review.repo_full_name,

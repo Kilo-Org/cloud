@@ -6872,6 +6872,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reviewId: REVIEW_ID,
         platform: 'github',
         platformIntegrationId: review.platform_integration_id,
+        review,
         integration: expect.objectContaining({ id: 'int-1' }),
         clientScope: mockGitHubClientScope,
         repoFullName: review.repo_full_name,
@@ -7856,6 +7857,108 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         otherAuthorMarker: false,
       });
     }
+
+    it('keeps an inactive GitLab integration retryable before the last delivery', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          platform: 'gitlab',
+          platform_installation_id: null,
+          integration_status: 'inactive',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        reason: 'code_review_gitlab_summary_unverified',
+      });
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unhealthy',
+          deliveryAttempt: 1,
+          deliveryAttemptLimit: 5,
+          finalDelivery: false,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockGetValidGitLabProjectAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('completes with publication unknown on the last delivery for an inactive GitLab integration', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          platform: 'gitlab',
+          platform_installation_id: null,
+          integration_status: 'inactive',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unhealthy',
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockGetValidGitLabProjectAccessToken).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+    });
+
+    it('keeps a missing GitLab integration retryable even on the last delivery', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(null as unknown as PlatformIntegration);
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unavailable',
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+    });
 
     describe.each([false, true])('with analytics enabled: %s', analytics => {
       beforeEach(() => {

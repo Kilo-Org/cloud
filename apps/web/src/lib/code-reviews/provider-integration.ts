@@ -54,6 +54,41 @@ export function isProviderIntegrationOwnedByReview(
   );
 }
 
+export type ReviewProviderIntegrationUnavailableReason = 'missing' | 'mismatch' | 'unhealthy';
+
+export type ReviewProviderIntegrationResolution =
+  | { integration: PlatformIntegration; unavailableReason: null }
+  | { integration: null; unavailableReason: ReviewProviderIntegrationUnavailableReason };
+
+/**
+ * Resolve the integration a review's provider work may use together with why it
+ * was refused when it resolves to null. Callers that must distinguish an
+ * inactive integration from a missing or mismatched row can use the reason
+ * without re-reading the row.
+ */
+export async function resolveReviewProviderIntegrationState(
+  review: ReviewOwnershipColumns & Pick<CloudAgentCodeReview, 'platform_integration_id'>,
+  owner: ReviewOwner
+): Promise<ReviewProviderIntegrationResolution> {
+  if (!review.platform_integration_id) {
+    return { integration: null, unavailableReason: 'missing' };
+  }
+  const integration = await getIntegrationById(
+    review.platform_integration_id,
+    owner.type === 'org' ? owner.id : undefined
+  );
+  if (!integration) {
+    return { integration: null, unavailableReason: 'missing' };
+  }
+  if (!isProviderIntegrationOwnedByReview(integration, review, owner)) {
+    return { integration: null, unavailableReason: 'mismatch' };
+  }
+  if (!isPlatformIntegrationHealthy(integration)) {
+    return { integration: null, unavailableReason: 'unhealthy' };
+  }
+  return { integration, unavailableReason: null };
+}
+
 /**
  * Resolve the integration a review's provider work may use. Returns null when the
  * review has no integration, when the row does not belong to the review's owner,
@@ -64,12 +99,6 @@ export async function resolveReviewProviderIntegration(
   review: ReviewOwnershipColumns & Pick<CloudAgentCodeReview, 'platform_integration_id'>,
   owner: ReviewOwner
 ): Promise<PlatformIntegration | null> {
-  if (!review.platform_integration_id) return null;
-  const integration = await getIntegrationById(
-    review.platform_integration_id,
-    owner.type === 'org' ? owner.id : undefined
-  );
-  if (!integration) return null;
-  if (!isProviderIntegrationOwnedByReview(integration, review, owner)) return null;
-  return isPlatformIntegrationHealthy(integration) ? integration : null;
+  const resolution = await resolveReviewProviderIntegrationState(review, owner);
+  return resolution.integration;
 }

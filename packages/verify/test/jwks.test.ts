@@ -144,6 +144,38 @@ it('skips mismatched algorithm metadata and private AKP material', async () => {
   expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
 });
 
+it('accepts extra metadata on AKP keys and skips non-signature AKP keys', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const keys = [
+    {
+      ...modern.jwk,
+      kid: 'extra-sig',
+      use: 'sig',
+      key_ops: ['verify'],
+      x5t: 'thumbprint',
+      custom: 'metadata',
+    },
+    {
+      ...modern.jwk,
+      kid: 'extra-no-use',
+      use: undefined,
+      key_ops: ['verify'],
+      custom: { nested: true },
+    },
+    { ...modern.jwk, kid: 'enc', use: 'enc' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['extra-sig', 'extra-no-use']);
+  for (const kid of ['extra-sig', 'extra-no-use']) {
+    const key = imported.tokenKeys.get(kid);
+    expect(key).toBeInstanceOf(CryptoKey);
+    expect(key?.type).toBe('public');
+    expect(key?.algorithm.name).toBe('ML-DSA-87');
+    expect(key?.usages).toEqual(['verify']);
+  }
+  expect(imported.tokenKeys.has('enc')).toBe(false);
+});
+
 describe('AKP key reuse and rotation', () => {
   it('reuses unchanged AKP token and feed keys without importing', async () => {
     const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');

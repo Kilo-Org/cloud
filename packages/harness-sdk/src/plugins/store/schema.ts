@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { EFFORTS } from '../../core/model.js';
 
 /**
@@ -43,6 +43,10 @@ const sessions = sqliteTable('sessions', {
    * AGENTS.md, "A session names its tools; the registry defines them".
    */
   tools: text('tools'),
+  compactAt: real('compact_at'),
+  summaryTokens: integer('summary_tokens'),
+  inlineFor: text('inline_for'),
+  maxRounds: integer('max_rounds'),
 });
 
 /**

@@ -1,5 +1,5 @@
 import { Context, Data, Effect, Option } from 'effect';
-import type { Effort } from './model.js';
+import type { SessionOptions } from './options.js';
 import type { Turn } from './turn.js';
 
 /** A store failed to read or to write. */
@@ -21,18 +21,9 @@ class StoreError extends Data.TaggedError('harness/StoreError')<{
  * next question compacts first. Absent means no request has been recorded yet,
  * which is a new session, or one written before this package stored the count.
  */
-interface StoredSession {
+interface StoredSession extends SessionOptions {
   readonly id: string;
-  readonly system: string;
-  readonly model: string;
-  readonly effort?: Effort;
-  readonly maxTokens?: number;
   readonly prompted?: number;
-  /**
-   * The tools the session offers, by name, in the order the model sees them.
-   * Absent means none: a session that named none is reopened offering none.
-   */
-  readonly tools?: readonly string[];
 }
 
 /**

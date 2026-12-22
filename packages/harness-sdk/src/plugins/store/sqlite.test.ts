@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { Effect, Layer, Option } from 'effect';
+import { Duration, Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { EFFORTS } from '../../core/model.js';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
@@ -313,6 +313,89 @@ it('gives back the options a session was opened with, absent ones included', asy
     model: 'claude-opus-5',
     effort: 'high',
   });
+});
+
+it('round-trips every session option, including every duration input form', async () => {
+  const db = database();
+  const inputs: readonly Duration.Input[] = [
+    '5 seconds',
+    1500,
+    500_000_000n,
+    [2, 500_000_000] as const,
+    Duration.minutes(2),
+    { seconds: 3, nanoseconds: 5 },
+    'Infinity',
+    '-Infinity',
+    Duration.infinity,
+    Duration.negativeInfinity,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ];
+  const stored = await use(db, store =>
+    Effect.forEach(inputs, (inlineFor, index) =>
+      Effect.gen(function* () {
+        const id = `ses_${String(index)}`;
+        yield* store.create({
+          id,
+          system: 'sys',
+          model: 'claude-opus-5',
+          effort: 'high',
+          maxTokens: 512,
+          compactAt: 0.75,
+          summaryTokens: 128,
+          tools: ['weather', 'question'],
+          inlineFor,
+          maxRounds: 6,
+        });
+        return Option.getOrThrow(yield* store.read(id));
+      })
+    )
+  );
+
+  for (const [index, input] of inputs.entries()) {
+    const one = stored[index];
+    expect(one).toMatchObject({
+      system: 'sys',
+      model: 'claude-opus-5',
+      effort: 'high',
+      maxTokens: 512,
+      compactAt: 0.75,
+      summaryTokens: 128,
+      tools: ['weather', 'question'],
+      maxRounds: 6,
+    });
+    expect(
+      Duration.equals(
+        Duration.fromInputUnsafe(one?.inlineFor ?? 0),
+        Duration.fromInputUnsafe(input)
+      )
+    ).toBe(true);
+  }
+});
+
+it('refuses a persisted inline duration it cannot parse', async () => {
+  const db = database();
+  await use(db, store =>
+    Effect.andThen(store.create({ ...session, inlineFor: 5000 }), store.read(session.id))
+  );
+  db.prepare('UPDATE sessions SET inline_for = ? WHERE id = ?').run('not a duration', session.id);
+
+  const failed = await use(db, store => Effect.flip(store.read(session.id)));
+
+  expect(failed).toMatchObject({ operation: 'read' });
+});
+
+it('refuses a persisted option the schema cannot explain', async () => {
+  const db = database();
+  await use(db, store =>
+    Effect.andThen(store.create({ ...session, compactAt: 0.8 }), store.read(session.id))
+  );
+  db.prepare('UPDATE sessions SET compact_at = ? WHERE id = ?').run('broken', session.id);
+
+  const failed = await use(db, store => Effect.flip(store.read(session.id)));
+
+  expect(failed).toMatchObject({ operation: 'read' });
+  expect(String(failed.cause)).toContain('compactAt');
 });
 
 it('stores every canonical effort level', async () => {

@@ -1,3 +1,4 @@
+import { Duration } from 'effect';
 import { createAssert } from 'typia';
 import type { Effort } from '../../core/model.js';
 import type { StoredSession } from '../../core/storage.js';
@@ -22,6 +23,11 @@ interface SessionRow {
   readonly prompted: number | null;
   /** A JSON array of tool names, as `toolsIn` writes it. */
   readonly tools: string | null;
+  readonly compactAt: number | null;
+  readonly summaryTokens: number | null;
+  /** A canonical duration string, as `inlineForIn` writes it. */
+  readonly inlineFor: string | null;
+  readonly maxRounds: number | null;
 }
 
 interface TurnRow {
@@ -121,10 +127,37 @@ const asStoredSession = (row: SessionRow): StoredSession => ({
   ...(row.maxTokens === null ? {} : { maxTokens: row.maxTokens }),
   ...(row.prompted === null ? {} : { prompted: row.prompted }),
   ...(row.tools === null ? {} : { tools: assertNames(JSON.parse(row.tools)) }),
+  ...(row.compactAt === null ? {} : { compactAt: row.compactAt }),
+  ...(row.summaryTokens === null ? {} : { summaryTokens: row.summaryTokens }),
+  ...(row.inlineFor === null ? {} : { inlineFor: inlineForOut(row.inlineFor) }),
+  ...(row.maxRounds === null ? {} : { maxRounds: row.maxRounds }),
 });
 
 /** The tool names as one column. A session that names none leaves it empty. */
 const toolsIn = (names: readonly string[] | undefined): string | undefined =>
   names === undefined || names.length === 0 ? undefined : JSON.stringify(names);
 
-export { assertParts, assertSessions, assertTurns, asStoredSession, byTurn, toolsIn };
+/** The wait as one column: a canonical duration string for any input form, infinity included. */
+const inlineForIn = (input: Duration.Input | undefined): string | undefined =>
+  input === undefined ? undefined : Duration.fromInputUnsafe(input).toString();
+
+/**
+ * The stored duration as the narrowest equivalent input. Milliseconds stay a
+ * number, sub-millisecond precision stays a bigint of nanos, and infinities
+ * stay numbers, so a row stored before or after this mapping reads the same.
+ */
+const inlineForOut = (stored: string): Duration.Input => {
+  const value = Duration.fromInputUnsafe(stored as Duration.Input).value;
+  switch (value._tag) {
+    case 'Millis':
+      return value.millis;
+    case 'Nanos':
+      return value.nanos;
+    case 'Infinity':
+      return Infinity;
+    case 'NegativeInfinity':
+      return -Infinity;
+  }
+};
+
+export { assertParts, assertSessions, assertTurns, asStoredSession, byTurn, inlineForIn, toolsIn };

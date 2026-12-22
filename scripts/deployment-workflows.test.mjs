@@ -954,20 +954,20 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
-test('change-detection gates keep full history and blobs lazy', () => {
+test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // The deployment gates diff a candidate against a base the run does not own,
   // so they need every commit and keep the mirror off to stay within budget: a
   // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
   // for the deploy gate leaves target_sha empty and silently stops every
-  // deployment. The CI change detectors are read-only and use the mirror, which
-  // serves their history locally. Every gate leaves blobs lazy because its diffs
-  // compare trees only.
+  // deployment. The CI change detectors are read-only, use the mirror, and
+  // fetch a missing base commit lazily from a shallow blobless checkout. Every
+  // gate leaves blobs lazy because its diffs compare trees only.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
     [gate, 'check', 0, blacksmithCheckout, true],
     [workers, 'detect-changes', 0, blacksmithCheckout, true],
     [ci, 'changes', 2, mirrorCheckout, false],
-    [extensionCi, 'changes', 0, mirrorCheckout, false],
+    [extensionCi, 'changes', 2, mirrorCheckout, false],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
   ]) {
     const name = `${workflow.name} ${job}`;

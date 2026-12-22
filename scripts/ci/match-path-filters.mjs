@@ -33,7 +33,7 @@ const RELATED_WEB_ROOTS = [
 ];
 
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6];
 
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.
@@ -87,7 +87,7 @@ export function evaluateFilters({
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
 
   const forceFullWeb =
-    eventName !== 'pull_request' ||
+    (eventName !== 'pull_request' && eventName !== 'merge_group') ||
     changedFiles.length === 0 ||
     changedFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>

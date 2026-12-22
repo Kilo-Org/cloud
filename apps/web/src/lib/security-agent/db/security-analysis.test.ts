@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { inspect } from 'util';
 import type * as analysisDbModule from './security-analysis';
 
@@ -6,22 +7,25 @@ const mockReturning: jest.Mock = jest.fn();
 const mockWhere: jest.Mock = jest.fn(() => ({ returning: mockReturning }));
 const mockSet: jest.Mock = jest.fn(() => ({ where: mockWhere }));
 const mockUpdate: jest.Mock = jest.fn(() => ({ set: mockSet }));
+const mockExecute: jest.Mock = jest.fn();
 const mockCaptureException: jest.Mock = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     update: mockUpdate,
+    execute: mockExecute,
   },
 }));
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 
 let cleanupStaleAnalyses: typeof analysisDbModule.cleanupStaleAnalyses;
+let countRunningAnalyses: typeof analysisDbModule.countRunningAnalyses;
 let enqueueBacklogFindings: typeof analysisDbModule.enqueueBacklogFindings;
 let updateAnalysisStatus: typeof analysisDbModule.updateAnalysisStatus;
 
 beforeAll(async () => {
-  ({ cleanupStaleAnalyses, enqueueBacklogFindings, updateAnalysisStatus } =
+  ({ cleanupStaleAnalyses, countRunningAnalyses, enqueueBacklogFindings, updateAnalysisStatus } =
     await import('./security-analysis'));
 });
 
@@ -51,6 +55,25 @@ describe('retired web sync queue policy surface', () => {
     expect('isFindingEligibleForAutoAnalysis' in analysisDb).toBe(false);
     expect('syncAutoAnalysisQueueForFinding' in analysisDb).toBe(false);
     expect('dequeueSupersededFindings' in analysisDb).toBe(false);
+  });
+});
+
+describe('countRunningAnalyses', () => {
+  it('splits inflight counting into disjoint finding and queue index arms', async () => {
+    mockExecute.mockImplementationOnce(async () => ({ rows: [{ total: '2' }] }));
+
+    await expect(countRunningAnalyses({ userId: 'user-1' })).resolves.toBe(2);
+
+    expect(mockExecute).toHaveBeenCalledTimes(1);
+    const query = new PgDialect().sqlToQuery(mockExecute.mock.calls[0]![0] as never);
+    expect(query.sql.toLowerCase()).not.toContain('left join');
+    expect(query.sql).toContain('FROM security_findings AS f');
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain('FROM security_analysis_queue AS q');
+    expect(query.sql).toContain('INNER JOIN security_findings AS f ON f.id = q.finding_id');
+    expect(query.sql).toContain('f.analysis_status IS NULL');
+    expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.params).toContain('user-1');
   });
 });
 

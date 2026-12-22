@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   SecurityFindingAnalysisStatus,
+  isActiveAnalysisQueueStatus,
   resolveSecurityAnalysisLifecycle,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
@@ -121,11 +122,14 @@ export async function POST(
         queueStatus: finding.queueStatus,
         findingAnalysisStatus: finding.analysisStatus,
       });
-      if (!lifecycle.isActive) {
+      // An active queue row still owns the callback even when a legacy terminal
+      // finding projection overrides it; forwarding lets the Worker's
+      // already-terminal transition heal the stale queue row.
+      if (!isActiveAnalysisQueueStatus(finding.queueStatus)) {
         if (
           lifecycle.isTerminal &&
-          lifecycle.findingAnalysisStatus !== null &&
-          lifecycle.effectiveStatus === lifecycle.findingAnalysisStatus
+          lifecycle.queueStatus !== null &&
+          lifecycle.findingAnalysisStatus === lifecycle.queueStatus
         ) {
           return NextResponse.json({ success: true, message: 'Callback already settled' });
         }

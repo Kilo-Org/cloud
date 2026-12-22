@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { security_analysis_queue, security_findings } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
@@ -2315,6 +2317,55 @@ describe('owner sync lease', () => {
   });
 });
 
+type QueueSyncUpdateCall = {
+  table: unknown;
+  values: Record<string, unknown>;
+  where?: unknown;
+};
+
+function createQueueSyncDb(
+  options: {
+    returning?: (call: QueueSyncUpdateCall) => Array<{ findingId: string }>;
+    inserted?: unknown[];
+  } = {}
+) {
+  const calls: QueueSyncUpdateCall[] = [];
+  const tx = {
+    update: (table: unknown) => ({
+      set: (values: Record<string, unknown>) => {
+        const call: QueueSyncUpdateCall = { table, values };
+        calls.push(call);
+        return {
+          where: (where: unknown) => {
+            call.where = where;
+            return {
+              returning: async (_selection: unknown) => options.returning?.(call) ?? [],
+              then: (
+                resolve: (value: undefined) => unknown,
+                reject?: (error: unknown) => unknown
+              ) => Promise.resolve(undefined).then(resolve, reject),
+            };
+          },
+        };
+      },
+    }),
+    insert: () => ({
+      values: (values: unknown) => ({
+        onConflictDoNothing: () => ({
+          returning: async () => {
+            options.inserted?.push(values);
+            return [];
+          },
+        }),
+      }),
+    }),
+  };
+  const db = {
+    transaction: async (callback: (transaction: typeof tx) => Promise<void>) => callback(tx),
+  };
+  return { db, calls };
+}
+
 describe('Worker auto-analysis queue sync', () => {
   it('matches automatic-analysis eligibility boundaries for newly synced findings', () => {
     expect(
@@ -2402,6 +2453,102 @@ describe('Worker auto-analysis queue sync', () => {
       queue_status: 'queued',
       severity_rank: 0,
     });
+  });
+
+  it('does not clear a pending finding reservation when no queue row transitions', async () => {
+    const { db, calls } = createQueueSyncDb({ returning: () => [] });
+
+    await expect(
+      syncAutoAnalysisQueueForFinding(db as never, {
+        owner: { organizationId: 'sync-test-org' },
+        findingId: 'sync-test-finding',
+        findingCreatedAt: '2026-05-18T08:00:00.000Z',
+        previousStatus: null,
+        currentStatus: 'open',
+        severity: 'high',
+        isAgentEnabled: true,
+        autoAnalysisEnabled: true,
+        autoAnalysisMinSeverity: 'high',
+        ownerAutoAnalysisEnabledAt: '2026-05-18T09:00:00.000Z',
+      })
+    ).resolves.toEqual({
+      enqueueCount: 0,
+      eligibleCount: 0,
+      boundarySkipCount: 1,
+      unknownSeverityCount: 0,
+    });
+    expect(calls.every(call => call.table === security_analysis_queue)).toBe(true);
+    expect(calls.some(call => call.table === security_findings)).toBe(false);
+  });
+
+  it('clears the pending finding projection from the queue rows transitioned in this sync', async () => {
+    const findingId = 'sync-test-finding';
+    const { db, calls } = createQueueSyncDb({
+      returning: call =>
+        call.values.failure_code === 'SKIPPED_NO_LONGER_ELIGIBLE' ? [{ findingId }] : [],
+    });
+
+    await syncAutoAnalysisQueueForFinding(db as never, {
+      owner: { organizationId: 'sync-test-org' },
+      findingId,
+      findingCreatedAt: '2026-05-18T08:00:00.000Z',
+      previousStatus: null,
+      currentStatus: 'open',
+      severity: 'high',
+      isAgentEnabled: true,
+      autoAnalysisEnabled: true,
+      autoAnalysisMinSeverity: 'high',
+      ownerAutoAnalysisEnabledAt: '2026-05-18T09:00:00.000Z',
+    });
+
+    const skipIndex = calls.findIndex(
+      call => call.values.failure_code === 'SKIPPED_NO_LONGER_ELIGIBLE'
+    );
+    const findingIndex = calls.findIndex(call => call.table === security_findings);
+    expect(skipIndex).toBeGreaterThanOrEqual(0);
+    expect(findingIndex).toBeGreaterThan(skipIndex);
+    const rendered = new PgDialect().sqlToQuery(calls[findingIndex]?.where as never);
+    const renderedText = `${rendered.sql} ${JSON.stringify(rendered.params)}`;
+    expect(renderedText).toContain(findingId);
+    expect(renderedText).toContain('pending');
+    expect(rendered.sql).not.toContain('security_analysis_queue');
+  });
+
+  it('requeues a reopened row before clearing the finding projection from returned ids', async () => {
+    const findingId = 'sync-test-finding';
+    const { db, calls } = createQueueSyncDb({
+      returning: call => ('reopen_requeue_count' in call.values ? [{ findingId }] : []),
+    });
+
+    await expect(
+      syncAutoAnalysisQueueForFinding(db as never, {
+        owner: { organizationId: 'sync-test-org' },
+        findingId,
+        findingCreatedAt: '2026-05-18T10:00:00.000Z',
+        previousStatus: 'fixed',
+        currentStatus: 'open',
+        severity: 'high',
+        isAgentEnabled: true,
+        autoAnalysisEnabled: true,
+        autoAnalysisMinSeverity: 'high',
+        ownerAutoAnalysisEnabledAt: '2026-05-18T09:00:00.000Z',
+      })
+    ).resolves.toEqual({
+      enqueueCount: 0,
+      eligibleCount: 1,
+      boundarySkipCount: 0,
+      unknownSeverityCount: 0,
+    });
+
+    const requeueIndex = calls.findIndex(call => 'reopen_requeue_count' in call.values);
+    const findingIndex = calls.findIndex(call => call.table === security_findings);
+    expect(requeueIndex).toBeGreaterThanOrEqual(0);
+    expect(findingIndex).toBeGreaterThan(requeueIndex);
+    const rendered = new PgDialect().sqlToQuery(calls[findingIndex]?.where as never);
+    const renderedText = `${rendered.sql} ${JSON.stringify(rendered.params)}`;
+    expect(renderedText).toContain(findingId);
+    expect(renderedText).toContain('pending');
+    expect(rendered.sql).not.toContain('security_analysis_queue');
   });
 
   it('enqueues unknown severity at the all threshold using the durable low queue rank', async () => {

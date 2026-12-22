@@ -397,16 +397,25 @@ export async function updateQueueFromPending(
       ? 'start-failed-terminal'
       : params.status === 'queued'
         ? 'prelaunch-requeue'
-        : 'prelaunch-skip';
+        : params.status === 'running'
+          ? 'start-sandbox-running'
+          : 'prelaunch-skip';
   const projection = projectFindingAnalysisStatus(projectionTransition);
   const findingProjectionSql =
     projection.type === 'set'
-      ? sql`
-          analysis_status = ${sqlStringLiteral(projection.status)},
-          analysis_error = ${params.errorMessage},
-          analysis_completed_at = now(),
-          updated_at = now()
-        `
+      ? projection.status === SecurityFindingAnalysisStatus.RUNNING
+        ? sql`
+            analysis_status = ${sqlStringLiteral(projection.status)},
+            analysis_error = NULL,
+            analysis_started_at = coalesce(analysis_started_at, now()),
+            updated_at = now()
+          `
+        : sql`
+            analysis_status = ${sqlStringLiteral(projection.status)},
+            analysis_error = ${params.errorMessage},
+            analysis_completed_at = now(),
+            updated_at = now()
+          `
       : sql`
           analysis_status = NULL,
           updated_at = now()
@@ -710,7 +719,7 @@ export async function transitionManualAnalysisQueueFromStart(
     projection.type === 'clear-pending'
       ? sql`analysis_status = ${sqlStringLiteral(SecurityFindingAnalysisStatus.PENDING)}`
       : projection.type === 'set'
-        ? sql`true`
+        ? sql`analysis_status IS NULL OR NOT (analysis_status IN (${terminalFindingStatusListSql}))`
         : sql`analysis_status IN (${inflightFindingStatusListSql})`;
 
   await db.execute(sql`

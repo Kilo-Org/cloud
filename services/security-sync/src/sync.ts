@@ -1778,7 +1778,7 @@ export async function syncAutoAnalysisQueueForFinding(
       );
 
     if (!eligible) {
-      await tx
+      const skipped = await tx
         .update(security_analysis_queue)
         .set({
           queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED,
@@ -1793,25 +1793,25 @@ export async function syncAutoAnalysisQueueForFinding(
             eq(security_analysis_queue.finding_id, params.findingId),
             eq(security_analysis_queue.queue_status, SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED)
           )
-        );
-      await tx
-        .update(security_findings)
-        .set({
-          analysis_status: null,
-          updated_at: sql`now()`,
-        })
-        .where(
-          and(
-            eq(security_findings.id, params.findingId),
-            eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING),
-            sql`EXISTS (
-              SELECT 1 FROM ${security_analysis_queue}
-              WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-                AND ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED}
-                AND ${security_analysis_queue.failure_code} = 'SKIPPED_NO_LONGER_ELIGIBLE'
-            )`
-          )
-        );
+        )
+        .returning({ findingId: security_analysis_queue.finding_id });
+      if (skipped.length > 0) {
+        await tx
+          .update(security_findings)
+          .set({
+            analysis_status: null,
+            updated_at: sql`now()`,
+          })
+          .where(
+            and(
+              inArray(
+                security_findings.id,
+                skipped.map(row => row.findingId)
+              ),
+              eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING)
+            )
+          );
+      }
     }
 
     const reopened =
@@ -1819,28 +1819,7 @@ export async function syncAutoAnalysisQueueForFinding(
         params.previousStatus === SecurityFindingStatus.IGNORED) &&
       params.currentStatus === SecurityFindingStatus.OPEN;
     if (reopened && eligible) {
-      await tx
-        .update(security_findings)
-        .set({
-          analysis_status: null,
-          updated_at: sql`now()`,
-        })
-        .where(
-          and(
-            eq(security_findings.id, params.findingId),
-            eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING),
-            sql`EXISTS (
-              SELECT 1 FROM ${security_analysis_queue}
-              WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-                AND (
-                  ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.COMPLETED}
-                  OR ${security_analysis_queue.queue_status} = ${SECURITY_ANALYSIS_QUEUE_STATUS.FAILED}
-                )
-                AND ${security_analysis_queue.reopen_requeue_count} < ${AUTO_ANALYSIS_REOPEN_REQUEUE_CAP}
-            )`
-          )
-        );
-      await tx
+      const requeued = await tx
         .update(security_analysis_queue)
         .set({
           queue_status: SECURITY_ANALYSIS_QUEUE_STATUS.QUEUED,
@@ -1864,7 +1843,25 @@ export async function syncAutoAnalysisQueueForFinding(
             ),
             sql`${security_analysis_queue.reopen_requeue_count} < ${AUTO_ANALYSIS_REOPEN_REQUEUE_CAP}`
           )
-        );
+        )
+        .returning({ findingId: security_analysis_queue.finding_id });
+      if (requeued.length > 0) {
+        await tx
+          .update(security_findings)
+          .set({
+            analysis_status: null,
+            updated_at: sql`now()`,
+          })
+          .where(
+            and(
+              inArray(
+                security_findings.id,
+                requeued.map(row => row.findingId)
+              ),
+              eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.PENDING)
+            )
+          );
+      }
       await tx
         .update(security_analysis_queue)
         .set({

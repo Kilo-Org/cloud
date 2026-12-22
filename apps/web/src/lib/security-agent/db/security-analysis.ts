@@ -21,7 +21,7 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { eq, and, sql, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
+import { eq, and, sql, type SQL, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
@@ -31,11 +31,12 @@ import type {
   SecurityFindingAnalysisStatus,
 } from '../core/types';
 import {
+  ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES,
+  INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES,
   SECURITY_ANALYSIS_QUEUE_STATUS,
   SecurityFindingAnalysisStatus as CanonicalFindingAnalysisStatus,
   TERMINAL_SECURITY_FINDING_ANALYSIS_STATUSES,
   activeAnalysisQueuePredicate,
-  effectiveInflightAnalysisPredicate,
   isTerminalFindingAnalysisStatus,
   projectFindingAnalysisStatus,
   projectedFindingAnalysisStatus,
@@ -49,6 +50,9 @@ import {
 } from '../core/constants';
 
 export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
+
+const activeQueueStatusListSql = sqlStatusListSql(ACTIVE_SECURITY_ANALYSIS_QUEUE_STATUSES);
+const inflightFindingStatusListSql = sqlStatusListSql(INFLIGHT_SECURITY_FINDING_ANALYSIS_STATUSES);
 
 type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
@@ -84,6 +88,47 @@ function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
     case 'all':
       return severityRankBySeverity.low;
   }
+}
+
+/**
+ * Counts inflight analyses with two disjoint, index-friendly arms:
+ * findings whose own projection is in-flight, plus legacy null-projection
+ * findings backed by an active queue row. Splitting the arms lets the planner
+ * use the owner partial in-flight indexes on either table instead of scanning
+ * every owner finding to evaluate a cross-table OR over a left join.
+ */
+function inflightAnalysisCountQuery(owner: Owner, excludeFindingId?: string): SQL {
+  const ownerFindingMatch =
+    owner.type === 'org'
+      ? sql`f.owned_by_organization_id = ${owner.id}::uuid`
+      : sql`f.owned_by_user_id = ${owner.id}`;
+  const ownerQueueMatch =
+    owner.type === 'org'
+      ? sql`q.owned_by_organization_id = ${owner.id}::uuid`
+      : sql`q.owned_by_user_id = ${owner.id}`;
+  const excludeFinding =
+    excludeFindingId === undefined ? sql`` : sql`AND f.id <> ${excludeFindingId}::uuid`;
+
+  return sql`
+    SELECT (
+      (
+        SELECT count(*)::int
+        FROM security_findings AS f
+        WHERE ${ownerFindingMatch}
+          AND f.analysis_status IN (${inflightFindingStatusListSql})
+          ${excludeFinding}
+      ) + (
+        SELECT count(*)::int
+        FROM security_analysis_queue AS q
+        INNER JOIN security_findings AS f ON f.id = q.finding_id
+        WHERE ${ownerQueueMatch}
+          AND ${ownerFindingMatch}
+          AND f.analysis_status IS NULL
+          AND q.queue_status IN (${activeQueueStatusListSql})
+          ${excludeFinding}
+      )
+    ) AS total
+  `;
 }
 
 /**
@@ -317,24 +362,11 @@ export async function clearAnalysisStatus(findingId: string): Promise<void> {
 export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
   try {
     const ownerConverted = toOwner(owner);
-    const result = await db
-      .select({ count: countDistinct(security_findings.id) })
-      .from(security_findings)
-      .leftJoin(
-        security_analysis_queue,
-        eq(security_analysis_queue.finding_id, security_findings.id)
-      )
-      .where(
-        and(
-          ownerFindingsCondition(ownerConverted),
-          effectiveInflightAnalysisPredicate(
-            security_findings.analysis_status,
-            security_analysis_queue.queue_status
-          )
-        )
-      );
+    const result = await db.execute<{ total: number | string | null }>(
+      inflightAnalysisCountQuery(ownerConverted)
+    );
 
-    return result[0]?.count || 0;
+    return Number(result.rows[0]?.total ?? 0);
   } catch (error) {
     captureException(error, {
       tags: { operation: 'countRunningAnalyses' },
@@ -494,41 +526,22 @@ function ownerCondition(owner: Owner) {
     : eq(security_analysis_owner_state.owned_by_user_id, owner.id);
 }
 
-function ownerFindingsCondition(owner: Owner) {
-  return owner.type === 'org'
-    ? eq(security_findings.owned_by_organization_id, owner.id)
-    : eq(security_findings.owned_by_user_id, owner.id);
-}
-
 /**
  * Inflight = findings already flipped to pending/running, plus scheduled queue
  * claims that reserve a slot while the finding status is still null. Distinct
- * by finding: a finding counted in the first term cannot add a second slot
- * through its queue row. Callers must hold the owner's
- * `security_analysis_owner_state` row lock `FOR UPDATE`.
+ * by finding: the index-friendly arms cannot overlap and the unique queue row
+ * per finding matches the distinct finding count. Callers must hold the
+ * owner's `security_analysis_owner_state` row lock `FOR UPDATE`.
  */
 async function countInflightAnalysesUnderOwnerLock(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   owner: Owner,
   excludeFindingId?: string
 ): Promise<number> {
-  const [inflight] = await tx
-    .select({ total: countDistinct(security_findings.id) })
-    .from(security_findings)
-    .leftJoin(security_analysis_queue, eq(security_analysis_queue.finding_id, security_findings.id))
-    .where(
-      and(
-        ownerFindingsCondition(owner),
-        effectiveInflightAnalysisPredicate(
-          security_findings.analysis_status,
-          security_analysis_queue.queue_status
-        ),
-        excludeFindingId === undefined
-          ? undefined
-          : sql`${security_findings.id} <> ${excludeFindingId}::uuid`
-      )
-    );
-  return inflight?.total ?? 0;
+  const result = await tx.execute<{ total: number | string | null }>(
+    inflightAnalysisCountQuery(owner, excludeFindingId)
+  );
+  return Number(result.rows[0]?.total ?? 0);
 }
 
 /**

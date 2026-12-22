@@ -644,6 +644,7 @@ describe('idle workspace snapshot capture activation', () => {
       activate?: () => AbortSignal | Promise<AbortSignal>;
       enqueue?: <T>(operation: () => Promise<T>) => Promise<T>;
       routes?: RouteRecord[] | (() => Promise<RouteRecord[]>);
+      timeoutMs?: number;
     } = {}
   ): Parameters<typeof captureIdleWorkspaceSnapshot>[0] => ({
     db,
@@ -659,6 +660,7 @@ describe('idle workspace snapshot capture activation', () => {
     eligible: () => true,
     stored: async () => {},
     ...(options.activate === undefined ? {} : { activate: options.activate }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   });
 
   it('does not activate or call provider capture when the fence rejects', async () => {
@@ -919,5 +921,105 @@ describe('idle workspace snapshot capture activation', () => {
     releaseCapture();
     await first;
     expect(owners.snapshots.capturing()).toBe(false);
+  });
+
+  it('aborts a superseded capture and ignores its stale endCapture', () => {
+    const { db } = fakeDatabase();
+    const snapshots = createWorkspaceSnapshotState(db);
+    const idle = snapshots.beginCapture();
+    const stop = snapshots.beginCapture();
+
+    expect(idle.aborted).toBe(true);
+    expect(stop.aborted).toBe(false);
+    expect(snapshots.capturing()).toBe(true);
+
+    snapshots.endCapture(idle);
+    expect(snapshots.capturing()).toBe(true);
+
+    snapshots.abortCapture();
+    expect(stop.aborted).toBe(true);
+    snapshots.endCapture(stop);
+    expect(snapshots.capturing()).toBe(false);
+  });
+
+  it('settles a stalled provider immediately on abort with its rejection handled', async () => {
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    const controller = new AbortController();
+    let markStarted = () => {};
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    let rejectProvider = (_error: Error) => {};
+    const capture = vi.fn(() => {
+      return new Promise<SnapshotCaptureResult>((_resolve, reject) => {
+        rejectProvider = reject;
+        markStarted();
+      });
+    });
+    const result = captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, {
+        activate: () => controller.signal,
+      })
+    );
+    await started;
+    controller.abort();
+    await expect(result).resolves.toBe('failed');
+
+    rejectProvider(new Error('late provider failure'));
+  });
+
+  it('fails a stalled provider at the client-side timeout', async () => {
+    vi.useFakeTimers();
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    let markStarted = () => {};
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const capture = vi.fn(() => {
+      markStarted();
+      return new Promise<SnapshotCaptureResult>(() => {});
+    });
+    const result = captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, { timeoutMs: 1_000 })
+    );
+    let settled = false;
+    void result.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await started;
+    expect(capture).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.resolve();
+    expect(settled).toBe(true);
+    await expect(result).resolves.toBe('failed');
+  });
+
+  it('fails without calling the provider when the capture deadline is not positive', async () => {
+    const { db } = fakeDatabase({
+      allocation: allocationFixture({ idleConnectionId: 'conn-1' }),
+    });
+    const capture = vi.fn(async () => storedResult);
+
+    const result = await captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, { timeoutMs: 0 })
+    );
+
+    expect(result).toBe('failed');
+    expect(capture).not.toHaveBeenCalled();
+    expect(readWorkspaceSnapshotAllocation(db)?.captureId).toBeUndefined();
   });
 });

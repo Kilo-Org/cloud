@@ -287,19 +287,21 @@ describe('handlePosthog', () => {
     });
   });
 
-  it('deletes a shared person instead of blocking', async () => {
+  it('blocks deletion when the person is shared with another active user', async () => {
     const extra = await insertTestUser({
       google_user_email: `extra-${crypto.randomUUID()}@example.com`,
     });
     const { request, step, context, email } = await setupLookupRequest();
-    mockPosthogFetch({
+    const fetchSpy = mockPosthogFetch({
       email,
       persons: [{ uuid: PERSON_A, emails: [email, extra.google_user_email] }],
     });
 
     const outcome = await handlePosthog({ request, step, context });
-    expect(outcome.kind).not.toBe('needs_attention');
-    expect(outcome.kind).toBe('succeeded');
+    expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'posthog_shared_identity' });
+    expect(
+      fetchSpy.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+    ).toBe(false);
 
     const activity = await db
       .select()
@@ -319,12 +321,15 @@ describe('handlePosthog', () => {
     );
   });
 
-  it('batches extra-identity email lookups into a single query', async () => {
+  it('batches extra-identity email and distinct_id lookups into a single query', async () => {
     const extraA = await insertTestUser({
       google_user_email: `extra-a-${crypto.randomUUID()}@example.com`,
     });
     const extraB = await insertTestUser({
       google_user_email: `extra-b-${crypto.randomUUID()}@example.com`,
+    });
+    const extraC = await insertTestUser({
+      google_user_email: `extra-c-${crypto.randomUUID()}@example.com`,
     });
     const { request, step, context, email } = await setupLookupRequest();
     mockPosthogFetch({
@@ -333,6 +338,7 @@ describe('handlePosthog', () => {
         {
           uuid: PERSON_A,
           emails: [email, extraA.google_user_email, extraB.google_user_email],
+          distinctIds: [email, extraA.google_user_email, extraB.google_user_email, extraC.id],
         },
       ],
     });
@@ -344,7 +350,7 @@ describe('handlePosthog', () => {
       return selection !== null && typeof selection === 'object' && 'blocked_reason' in selection;
     });
     selectSpy.mockRestore();
-    expect(outcome.kind).toBe('succeeded');
+    expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'posthog_shared_identity' });
     expect(userLookupCalls).toHaveLength(1);
     const activity = await db
       .select()
@@ -363,8 +369,152 @@ describe('handlePosthog', () => {
         expect.objectContaining({
           details_json: { resource_hmac: await hmacResourceRef(extraB.id) },
         }),
+        expect.objectContaining({
+          details_json: { resource_hmac: await hmacResourceRef(extraC.id) },
+        }),
       ])
     );
+  });
+
+  it('ignores soft-deleted and subject users when checking shared identities', async () => {
+    const deleted = await insertTestUser({
+      google_user_email: `deleted-${crypto.randomUUID()}@example.com`,
+      blocked_reason: 'soft-deleted at 2026-08-26T00:00:00.000Z',
+    });
+    const { request, step, context, email } = await setupLookupRequest();
+    const fetchSpy = mockPosthogFetch({
+      email,
+      persons: [
+        {
+          uuid: PERSON_A,
+          emails: [email, deleted.google_user_email],
+          distinctIds: [email, deleted.id],
+        },
+      ],
+    });
+
+    const outcome = await handlePosthog({ request, step, context });
+    expect(outcome.kind).toBe('succeeded');
+    expect(
+      fetchSpy.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+    ).toBe(true);
+  });
+
+  it('matches email-like distinct IDs against kilo user IDs', async () => {
+    const sharedUserId = `oauth/email:${crypto.randomUUID()}@example.com`;
+    const shared = await insertTestUser({
+      id: sharedUserId,
+      google_user_email: `shared-${crypto.randomUUID()}@example.com`,
+    });
+    const { request, step, context, email } = await setupLookupRequest();
+    mockPosthogFetch({
+      email,
+      persons: [
+        {
+          uuid: PERSON_A,
+          emails: [email],
+          distinctIds: [email, shared.id],
+        },
+      ],
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'posthog_shared_identity',
+    });
+  });
+
+  it('allows deletion when a shared identity belongs to a user already being deleted', async () => {
+    const deleting = await insertTestUser({
+      google_user_email: `deleting-${crypto.randomUUID()}@example.com`,
+      blocked_reason: 'deletion-in-progress at 2026-08-26T00:00:00.000Z',
+    });
+    const { request, step, context, email } = await setupLookupRequest();
+    const fetchSpy = mockPosthogFetch({
+      email,
+      persons: [
+        {
+          uuid: PERSON_A,
+          emails: [email, deleting.google_user_email],
+          distinctIds: [email, deleting.id],
+        },
+      ],
+    });
+
+    const outcome = await handlePosthog({ request, step, context });
+    expect(outcome.kind).toBe('succeeded');
+    expect(
+      fetchSpy.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+    ).toBe(true);
+  });
+
+  it.each([
+    { distinct_ids: undefined },
+    { distinct_ids: null },
+    { distinct_ids: 'email' },
+    { distinct_ids: [null] },
+  ])(
+    'does not treat an email lookup with malformed distinct_ids as complete: %j',
+    async ({ distinct_ids }) => {
+      const { request, step, context, email } = await setupLookupRequest();
+      const person: Record<string, unknown> = {
+        uuid: PERSON_A,
+        properties: { email },
+      };
+      if (distinct_ids !== undefined) person.distinct_ids = distinct_ids;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(jsonResponse({ results: [person] }));
+
+      await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+        kind: 'needs_attention',
+        errorCode: 'posthog_lookup_incomplete',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([{ results: [null] }, { results: [], next: 'https://posthog.test/persons/?offset=100' }])(
+    'does not treat an incomplete email lookup as absence: %j',
+    async payload => {
+      const { request, step, context } = await setupLookupRequest();
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(payload));
+
+      await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+        kind: 'needs_attention',
+        errorCode: 'posthog_lookup_incomplete',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('ignores email lookup records that do not carry the target email', async () => {
+    const other = await insertTestUser({
+      google_user_email: `other-${crypto.randomUUID()}@example.com`,
+    });
+    const { request, step, context } = await setupLookupRequest();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/persons/')) {
+        return jsonResponse({
+          results: [
+            {
+              uuid: PERSON_A,
+              distinct_ids: [other.google_user_email],
+              properties: { email: other.google_user_email },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+      kind: 'not_applicable',
+    });
+    expect(
+      fetchSpy.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+    ).toBe(false);
   });
 
   it('returns manual_action_required on 401', async () => {

@@ -104,6 +104,17 @@ describe('gateUtsSocketFrame', () => {
     });
   });
 
+  it('records the confirmation time when a live recheck is slow', async () => {
+    const feed = Promise.withResolvers<'live'>();
+    const pending = gateUtsSocketFrame(state, () => feed.promise, 1_000_000);
+    vi.setSystemTime(1_010_000);
+    feed.resolve('live');
+    await expect(pending).resolves.toEqual({
+      action: 'allow',
+      patch: { utsRevocationCheckedAt: 1_010_000 },
+    });
+  });
+
   it('closes with a retryable code when the feed is unavailable', async () => {
     const gate = await gateUtsSocketFrame(state, async () => 'unavailable', 1_000_000);
     expect(gate).toMatchObject({ action: 'close', closeCode: UTS_SOCKET_RETRY_CLOSE_CODE });

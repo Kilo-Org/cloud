@@ -68,6 +68,41 @@ export {
   type FeedAuth,
   type StsFeedEnv,
 } from './feed-auth';
+export {
+  checkUtsSocketRecordRevocation,
+  type UtsSocketRevocationFeed,
+  type UtsSocketRevocationGate,
+} from './socket-revocation';
+export {
+  gateUtsSocketFrame,
+  nextUtsLivenessAlarm,
+  setUtsSocketHeaders,
+  utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
+  utsSocketRecheckDue,
+  utsSocketRecordFromHeaders,
+  utsSocketRecordFromLiveness,
+  utsSocketRecordSchema,
+  utsSocketUncheckedGap,
+  UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
+  UTS_SOCKET_EXPIRES_AT_HEADER,
+  UTS_SOCKET_ISSUED_AT_HEADER,
+  UTS_SOCKET_KID_HEADER,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
+  UTS_SOCKET_SID_HEADER,
+  UTS_SOCKET_SUB_HEADER,
+  type UtsSocketGateResult,
+  type UtsSocketHeaderState,
+  type UtsSocketLivenessState,
+  type UtsSocketRecord,
+  type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
+  type UtsSocketSessionRecord,
+} from './socket-revocation';
 
 /** A deployment whose UTS configuration is complete. */
 type UtsConfig = UserBearerEnv & {

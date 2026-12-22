@@ -33,6 +33,22 @@ const createLocalStorage = (
   };
 };
 
+const AGENT_CONVERSATION_ITEM_STORE_NAME = ACCOUNT_STORE_KEYS.agentConversationItem.slice(
+  'local:'.length
+);
+
+const scopedStoreName = (base: string, subject: string): string => {
+  const name = base.slice('local:'.length);
+  return name === AGENT_CONVERSATION_ITEM_STORE_NAME
+    ? `${name}:${encodeURIComponent(subject)}::conv-1`
+    : `${name}:${subject}`;
+};
+
+const legacyStoreName = (base: string): string => {
+  const name = base.slice('local:'.length);
+  return name === AGENT_CONVERSATION_ITEM_STORE_NAME ? `${name}::conv-1` : name;
+};
+
 describe('account storage on sign-out', () => {
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
@@ -164,12 +180,9 @@ describe('account storage on sign-out', () => {
   });
 
   it('attributes every registered account store to only its own account', async () => {
-    const itemBase = ACCOUNT_STORE_KEYS.agentConversationItem.slice('local:'.length);
-    const keyFor = (name: string, subject: string) =>
-      name === itemBase ? `${name}:${encodeURIComponent(subject)}::conv-1` : `${name}:${subject}`;
     const entries = Object.values(ACCOUNT_STORE_KEYS).flatMap(base =>
       (['user-1', 'user-2'] as const).map(
-        subject => [keyFor(base.slice('local:'.length), subject), { base, owner: subject }] as const
+        subject => [scopedStoreName(base, subject), { base, owner: subject }] as const
       )
     );
     const initial = Object.fromEntries(entries);
@@ -180,21 +193,16 @@ describe('account storage on sign-out', () => {
     expect(Object.fromEntries(local)).toStrictEqual(
       Object.fromEntries(
         Object.values(ACCOUNT_STORE_KEYS).map(
-          base =>
-            [keyFor(base.slice('local:'.length), 'user-2'), { base, owner: 'user-2' }] as const
+          base => [scopedStoreName(base, 'user-2'), { base, owner: 'user-2' }] as const
         )
       )
     );
   });
 
   it('migrates unkeyed data for every registered account store', async () => {
-    const itemBase = ACCOUNT_STORE_KEYS.agentConversationItem.slice('local:'.length);
-    const sourceName = (name: string) => (name === itemBase ? `${name}::conv-1` : name);
     const { local, storage } = createLocalStorage(
       Object.fromEntries(
-        Object.values(ACCOUNT_STORE_KEYS).map(
-          base => [sourceName(base.slice('local:'.length)), { base }] as const
-        )
+        Object.values(ACCOUNT_STORE_KEYS).map(base => [legacyStoreName(base), { base }] as const)
       )
     );
 
@@ -202,13 +210,9 @@ describe('account storage on sign-out', () => {
 
     expect(Object.fromEntries(local)).toStrictEqual(
       Object.fromEntries(
-        Object.values(ACCOUNT_STORE_KEYS).map(base => {
-          const name = base.slice('local:'.length);
-          return [
-            name === itemBase ? `${name}:user-1::conv-1` : `${name}:user-1`,
-            { base },
-          ] as const;
-        })
+        Object.values(ACCOUNT_STORE_KEYS).map(
+          base => [scopedStoreName(base, 'user-1'), { base }] as const
+        )
       )
     );
   });

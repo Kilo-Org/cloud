@@ -474,13 +474,13 @@ export const seedExtensionStorageAndReload = async (
 ): Promise<void> => {
   await page.evaluate(
     async ({
-      items: storageItems,
-      scopedStoreKeys,
       itemStoreKey,
+      scopedStoreKeys,
+      storageItems,
     }: {
-      items: Record<string, unknown>;
-      scopedStoreKeys: readonly string[];
       itemStoreKey: string;
+      scopedStoreKeys: readonly string[];
+      storageItems: Record<string, unknown>;
     }) => {
       const subject =
         (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
@@ -514,9 +514,9 @@ export const seedExtensionStorageAndReload = async (
       globalThis.location.reload();
     },
     {
-      items,
-      scopedStoreKeys: ACCOUNT_SCOPED_STORAGE_KEYS,
       itemStoreKey: AGENT_CONVERSATION_ITEM_STORAGE_KEY,
+      scopedStoreKeys: ACCOUNT_SCOPED_STORAGE_KEYS,
+      storageItems: items,
     }
   );
 };
@@ -527,13 +527,13 @@ export const setExtensionStorage = async (
 ): Promise<void> => {
   await page.evaluate(
     ({
-      items: storageItems,
-      scopedStoreKeys,
       itemStoreKey,
+      scopedStoreKeys,
+      storageItems,
     }: {
-      items: Record<string, unknown>;
-      scopedStoreKeys: readonly string[];
       itemStoreKey: string;
+      scopedStoreKeys: readonly string[];
+      storageItems: Record<string, unknown>;
     }) =>
       new Promise<void>((resolve, reject) => {
         const chromeApi = (
@@ -588,9 +588,9 @@ export const setExtensionStorage = async (
         });
       }),
     {
-      items,
-      scopedStoreKeys: ACCOUNT_SCOPED_STORAGE_KEYS,
       itemStoreKey: AGENT_CONVERSATION_ITEM_STORAGE_KEY,
+      scopedStoreKeys: ACCOUNT_SCOPED_STORAGE_KEYS,
+      storageItems: items,
     }
   );
 };

@@ -1,10 +1,14 @@
 import { CONNECTION_TICKET_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
 
-type ConnectionTicketNamespace = Pick<
-  Env['CONNECTION_TICKET_DO'],
-  'newUniqueId' | 'idFromString' | 'get'
->;
+type CreateConnectionTicketNamespace = Pick<Env['CONNECTION_TICKET_DO'], 'idFromName' | 'get'>;
+type ResolveConnectionTicketNamespace = Pick<Env['CONNECTION_TICKET_DO'], 'idFromString' | 'get'>;
+
+export const CONNECTION_TICKET_SHARD_COUNT = 8;
+
+export function connectionTicketShardName(index: number): string {
+  return `ticket-shard-${index}`;
+}
 
 const encoder = new TextEncoder();
 
@@ -143,14 +147,17 @@ export function isConnectionTicketFormat(ticket: string): boolean {
 /**
  * Create the object and opaque signed ticket for a new one-use connection ticket.
  *
- * The object uses `newUniqueId`, not `idFromName`: the first access to a named
- * object waits for a global check that no other location created the same
- * name. The object id routes the consume, the expiry bounds it, and the random
- * secret authorizes it. The subscription marker is part of the secret and MAC so
- * an old parser or stripped capability cannot upgrade the ticket.
+ * Minting picks one of `CONNECTION_TICKET_SHARD_COUNT` warm named shards
+ * (`ticket-shard-0`..`ticket-shard-7`) with the runtime CSPRNG instead of a fresh
+ * unnamed object id, so tickets avoid per-ticket cold SQLite Durable Object
+ * provisioning while preserving the exact signed opaque wire format. Each shard
+ * stores a per-secret keyed slot. The object id routes the consume, the expiry
+ * bounds it, and the random secret authorizes it. The subscription marker is part
+ * of the secret and MAC so an old parser or stripped capability cannot upgrade
+ * the ticket.
  */
 export async function createConnectionTicket(
-  namespace: ConnectionTicketNamespace,
+  namespace: CreateConnectionTicketNamespace,
   signingSecret: string,
   expiresAt: number,
   subscriptionOnly = false
@@ -159,7 +166,10 @@ export async function createConnectionTicket(
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
     throw new TypeError('Invalid connection ticket expiry');
   }
-  const id = namespace.newUniqueId();
+  const shardBytes = new Uint8Array(1);
+  crypto.getRandomValues(shardBytes);
+  const shard = (shardBytes[0] ?? 0) & (CONNECTION_TICKET_SHARD_COUNT - 1);
+  const id = namespace.idFromName(connectionTicketShardName(shard));
   const random = crypto.randomUUID();
   const secret = subscriptionOnly ? `subscription.${random}` : random;
   const prefix = await signConnectionTicket(
@@ -181,7 +191,7 @@ export async function createConnectionTicket(
  * before the Durable Object namespace is touched.
  */
 export async function resolveConnectionTicket(
-  namespace: ConnectionTicketNamespace,
+  namespace: ResolveConnectionTicketNamespace,
   ticket: string,
   signingSecret: string,
   now = Date.now()

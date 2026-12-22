@@ -32,7 +32,7 @@ const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: testSts({ NEXTAUTH_SECRET: SECRET }),
   CONNECTION_TICKET_DO: {
-    newUniqueId: () => ({ toString: () => 'a'.repeat(64) }),
+    idFromName: () => ({ toString: () => 'a'.repeat(64) }),
     idFromString: () => ({}),
     get: () => ({ consumeInterrupt, mintInterrupt }),
   },
@@ -247,7 +247,7 @@ describe('scoped interrupt dispatch', () => {
 
 describe('scoped interrupt ticket signing secret availability', () => {
   it('answers retryable without allocating or consuming when the signing secret is unavailable', async () => {
-    const newUniqueId = vi.fn(() => ({ toString: () => OBJECT_ID }));
+    const idFromName = vi.fn(() => ({ toString: () => OBJECT_ID }));
     const idFromString = vi.fn(() => ({}));
     const get = vi.fn(() => ({ consumeInterrupt, mintInterrupt }));
     const unavailableEnv = {
@@ -255,7 +255,7 @@ describe('scoped interrupt ticket signing secret availability', () => {
       STS: {
         getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
       },
-      CONNECTION_TICKET_DO: { newUniqueId, idFromString, get },
+      CONNECTION_TICKET_DO: { idFromName, idFromString, get },
     } as unknown as Env;
     const secret = crypto.randomUUID();
     const expiredPrefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() - 1);
@@ -270,7 +270,7 @@ describe('scoped interrupt ticket signing secret availability', () => {
     expect((await mintTicket(selection, unavailableEnv)).status).toBe(503);
     expect((await interrupt({ ticket: `${prefix}.${secret}` }, unavailableEnv)).status).toBe(503);
 
-    expect(newUniqueId).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
     expect(idFromString).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
     expect(mintInterrupt).not.toHaveBeenCalled();

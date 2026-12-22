@@ -1,7 +1,7 @@
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -1178,9 +1178,15 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #storedFolders(): Promise<Map<schema.SnapshotFolder, StoredFolder>> {
     const kv = this.ctx.storage.kv;
-    // Capture SQL and KV before decryption yields to a concurrent refresh.
+    // Capture SQL and KV before decryption yields to a concurrent refresh. Metadata is narrow
+    // so warm cache hits never materialize sealed ciphertext blobs.
     const rows = this.#db
-      .select()
+      .select({
+        folder: schema.managerFolder.folder,
+        etag: schema.managerFolder.etag,
+        fetchedAt: schema.managerFolder.fetchedAt,
+        iv: schema.managerFolder.iv,
+      })
       .from(schema.managerFolder)
       .all()
       .map(row => ({
@@ -1198,10 +1204,9 @@ export class RefresherDO extends DurableObject<Env> {
         sharedRow !== undefined &&
         row.fetchedAt === sharedRow.fetchedAt &&
         row.iv === sharedRow.iv &&
-        row.ciphertext === sharedRow.ciphertext &&
         snapshots.sameSidecar(row.sidecar, sharedRow.sidecar)
     );
-    const misses = rows.filter(row => {
+    const missedRows = rows.filter(row => {
       if (row === sharedPair) return false;
       const cached = this.#cachedFolders.get(row.folder);
       if (
@@ -1221,6 +1226,30 @@ export class RefresherDO extends DurableObject<Env> {
       }
       return true;
     });
+    // Read ciphertext only for misses, still synchronously with the metadata and KV capture.
+    const misses: Array<(typeof missedRows)[number] & { ciphertext: string }> = [];
+    if (missedRows.length > 0) {
+      const ciphertexts = new Map(
+        this.#db
+          .select({
+            folder: schema.managerFolder.folder,
+            ciphertext: schema.managerFolder.ciphertext,
+          })
+          .from(schema.managerFolder)
+          .where(
+            inArray(
+              schema.managerFolder.folder,
+              missedRows.map(row => row.folder)
+            )
+          )
+          .all()
+          .map(row => [row.folder, row.ciphertext] as const)
+      );
+      for (const row of missedRows) {
+        const ciphertext = ciphertexts.get(row.folder);
+        if (ciphertext !== undefined) misses.push({ ...row, ciphertext });
+      }
+    }
     const inlineSources: {
       folder: schema.SnapshotFolder;
       iv: string;
@@ -1266,7 +1295,7 @@ export class RefresherDO extends DurableObject<Env> {
             fetchedAt: row.fetchedAt,
             copy: opened.copy,
           });
-          if (row === sharedRow && sharedPair !== undefined) {
+          if (row.folder === sharedRow?.folder && sharedPair !== undefined) {
             inlineSources.push({
               folder: sharedPair.folder,
               iv: sharedPair.iv,

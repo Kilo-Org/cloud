@@ -60,14 +60,6 @@ import {
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
 
-/**
- * The user's message-preview choice, mirroring the server's
- * `notification_previews` column: `full` shows the session title, and `generic`
- * — the server's default, and the fallback here — shows the shared generic
- * copy.
- */
-export type { NotificationPreviews };
-
 /** One published notification, as the next plan remembers it. */
 export type NeedsInputNotificationRow = {
   sessionId: string;

@@ -43,6 +43,7 @@ import {
   createCodeReviewAttempt,
   updateCodeReviewStatus,
 } from '@/lib/code-reviews/db/code-reviews';
+import { findIntegrationByInstallationId } from './platform-integrations';
 import {
   bindGitHubIntegrationToCanonicalInstallation,
   claimGitHubInstallationDelivery,
@@ -54,7 +55,6 @@ import {
   lockGitHubInstallationIdentity,
   materializeGitHubInstallationIdentity,
   disconnectGitHubInstallation,
-  isSharedGitHubInstallation,
   observeGitHubInstallationLifecycle,
   recordCompletedGitHubInstallationDelivery,
   releaseGitHubInstallationDelivery,
@@ -1025,12 +1025,26 @@ describe('GitHub installation persistence', () => {
       { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
     ]);
 
-    // Legacy roleless organization workflow associations route through installation-level dispatch.
+    // Eligible roleless organization workflow associations resolve via the org-aware lookup while
+    // disconnected ones remain excluded.
     await db
       .update(platform_integrations)
       .set({ github_connection_role: null })
       .where(eq(platform_integrations.id, connected.integrationId));
-    await expect(isSharedGitHubInstallation('773005', 'standard')).resolves.toBe(true);
+    await expect(
+      findIntegrationByInstallationId('github', '773005', 'standard', {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      })
+    ).resolves.toMatchObject({ id: connected.integrationId });
+    await db
+      .update(platform_integrations)
+      .set({ github_disconnected_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, connected.integrationId));
+    await expect(
+      findIntegrationByInstallationId('github', '773005', 'standard', {
+        includeEligibleRolelessOrganizationWorkflow: true,
+      })
+    ).resolves.toBeNull();
   });
 
   test('serializes shared attach commit before a concurrent agent enable recheck', async () => {

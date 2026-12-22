@@ -684,7 +684,8 @@ async function processGitHubWebhook(
       const integration = await findIntegrationByInstallationId(
         PLATFORM.GITHUB,
         installationId,
-        appType
+        appType,
+        { includeEligibleRolelessOrganizationWorkflow: true }
       );
       if (!integration) {
         console.warn(`Integration not found${logSuffix}:`, installationId);

@@ -61,8 +61,12 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   findIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
-    githubAppType?: string
-  ) => mockFindIntegrationByInstallationId(platform, installationId, githubAppType),
+    githubAppType?: string,
+    options?: unknown
+  ) =>
+    options === undefined
+      ? mockFindIntegrationByInstallationId(platform, installationId, githubAppType)
+      : mockFindIntegrationByInstallationId(platform, installationId, githubAppType, options),
   findConnectedIntegrationByInstallationId: (
     platform: string,
     installationId: string | undefined,
@@ -1569,7 +1573,9 @@ describe('handleGitHubWebhook', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard');
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard', {
+      includeEligibleRolelessOrganizationWorkflow: true,
+    });
     expect(mockHandleRepositoryRenamed).toHaveBeenCalledWith(
       expect.objectContaining(payload),
       'standard'

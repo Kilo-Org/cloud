@@ -166,5 +166,6 @@ export type SlashCommandCatalogStatus = {
 };
 
 export * from './active-session';
+export * from './cloud-agent-commits';
 export * from './pr-observations';
 export * from './session-associated-pr';

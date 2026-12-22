@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
@@ -7,6 +6,11 @@ import {
 import { normalize, type NormalizedEvent } from './normalizer';
 import { setBounded, setBoundedExpiring } from './bounded-map';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
+import { kilocodePayloadSchema } from './schemas';
+import {
+  isNativeTextReasoningEventType,
+  nativeTextReasoningEventDataSchemas,
+} from './native-conversation-reducer';
 import {
   projectKilo2Message,
   readKilo2ContentLayout,
@@ -28,16 +32,12 @@ type EmittedMessage = {
   expiresAt: number;
 };
 
-const conversationEnvelopeSchema = z.object({ type: z.string(), properties: z.unknown() });
-
-const conversationTextEventDataSchema = z.object({
-  assistantMessageID: z.string(),
-  ordinal: z.number().int().nonnegative(),
-  delta: z.string().optional(),
-  text: z.string().optional(),
-});
-
 export type ConversationSource = { version: 'v1' } | { version: 'v2' };
+
+function textEventStringField(data: object, key: 'delta' | 'text'): string | undefined {
+  const value = (data as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : undefined;
+}
 
 function layoutFromProjected(
   message: SessionSnapshot['messages'][number]
@@ -145,13 +145,9 @@ export function createConversationSourceReader() {
     if (!parsed.success) return [];
     const event = parsed.data.event;
     if (event.type === 'rpc.kilocode.board.changed') return [{ type: 'agent-board.invalidated' }];
-    const kind = event.type.startsWith('session.text.')
-      ? 'text'
-      : event.type.startsWith('session.reasoning.')
-        ? 'reasoning'
-        : undefined;
-    if (!kind) return [];
-    const data = conversationTextEventDataSchema.safeParse(event.data);
+    if (!isNativeTextReasoningEventType(event.type)) return [];
+    const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
+    const data = nativeTextReasoningEventDataSchemas[event.type].safeParse(event.data);
     if (!data.success) return [];
     if (event.type.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
     const id = kilo2PartId(
@@ -167,7 +163,7 @@ export function createConversationSourceReader() {
           messageId: data.data.assistantMessageID,
           partId: id,
           field: 'text',
-          delta: data.data.delta ?? '',
+          delta: textEventStringField(data.data, 'delta') ?? '',
         },
       ];
     let reasoningTime: { start: number; end?: number } | undefined;
@@ -188,7 +184,7 @@ export function createConversationSourceReader() {
           id,
           sessionID: parsed.data.sessionID,
           messageID: data.data.assistantMessageID,
-          text: data.data.text ?? '',
+          text: textEventStringField(data.data, 'text') ?? '',
           ...(reasoningTime
             ? ({ type: 'reasoning', time: reasoningTime } as const)
             : ({ type: 'text' } as const)),
@@ -218,7 +214,7 @@ export function createConversationSourceReader() {
     /** Select the native reader at the SDK boundary. Renderers receive display events. */
     read(raw: CloudAgentEvent): { source: ConversationSource; events: NormalizedEvent[] } {
       if (raw.streamEventType === 'kilocode') {
-        const envelope = conversationEnvelopeSchema.safeParse(raw.data);
+        const envelope = kilocodePayloadSchema.safeParse(raw.data);
         if (envelope.success && envelope.data.type.startsWith('conversation.'))
           return {
             source: { version: 'v2' },

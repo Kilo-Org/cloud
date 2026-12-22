@@ -272,7 +272,12 @@ describe('versioned native conversation sources', () => {
           event: {
             id: 'evt_reasoning',
             type: 'session.reasoning.ended',
-            data: { sessionID: session.id, assistantMessageID: message.id, ordinal: 0 },
+            data: {
+              sessionID: session.id,
+              assistantMessageID: message.id,
+              ordinal: 0,
+              text: 'Summarizing',
+            },
           },
         })
       ).events[0]
@@ -487,6 +492,30 @@ describe('versioned native conversation sources', () => {
       wire('conversation.message.updated', { sessionID: session.id, source, message: assistant })
     );
     expect(reader.read(raw)).toEqual([]);
+  });
+
+  it('rejects malformed native text and reasoning payloads without throwing', () => {
+    const reader = createConversationSourceReader();
+    const emit = (type: string, data: Record<string, unknown>) =>
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal: 0, ...data },
+          },
+        })
+      ).events;
+
+    expect(emit('session.text.delta', { delta: 1 })).toEqual([]);
+    expect(emit('session.text.delta', {})).toEqual([]);
+    expect(emit('session.text.ended', {})).toEqual([]);
+    expect(emit('session.reasoning.ended', { text: 2 })).toEqual([]);
+    expect(emit('session.text.started', {})).toEqual([
+      expect.objectContaining({ type: 'message.part.updated' }),
+    ]);
   });
 
   it('ignores late deltas after a completed projected snapshot', () => {

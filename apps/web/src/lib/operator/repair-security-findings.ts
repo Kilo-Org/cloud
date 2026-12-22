@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import {
@@ -148,6 +148,7 @@ export async function runRepairSecurityFindingsBatch(
     // records its updated repository coordinates in the close audit snapshot.
     const plannedRepoTargets = new Set<string>();
     const plannedProviderTargets = new Set<string>();
+    const vacatedFindingIds = new Set<string>();
     for (const item of renames) {
       const existing = byId.get(item.findingId);
       if (!existing) {
@@ -185,7 +186,10 @@ export async function runRepairSecurityFindingsBatch(
             ),
             eq(security_findings.source, existing.source),
             eq(security_findings.source_id, existing.source_id),
-            sql`${security_findings.id} <> ${existing.id}`
+            sql`${security_findings.id} <> ${existing.id}`,
+            ...(vacatedFindingIds.size > 0
+              ? [notInArray(security_findings.id, [...vacatedFindingIds])]
+              : [])
           )
         )
         .limit(1);
@@ -195,6 +199,7 @@ export async function runRepairSecurityFindingsBatch(
       }
 
       if (context.mode !== 'apply') {
+        vacatedFindingIds.add(existing.id);
         plannedRepoTargets.add(repoTargetKey);
         plannedProviderTargets.add(providerTargetKey);
         counts.rename_eligible += 1;
@@ -272,12 +277,33 @@ export async function runRepairSecurityFindingsBatch(
       }
 
       const occurredAt = new Date().toISOString();
+      // Transition queued/pending analysis rows before locking security_findings to match the
+      // analysis lifecycle's lock order (queue row first, then finding row) and preserve
+      // reopen_requeue_count.
+      await tx
+        .update(security_analysis_queue)
+        .set({
+          queue_status: 'completed',
+          failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          claim_token: null,
+          claimed_at: null,
+          claimed_by_job_id: null,
+          updated_at: occurredAt,
+        })
+        .where(
+          and(
+            eq(security_analysis_queue.finding_id, existing.id),
+            inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+          )
+        );
+
       const updated = await tx
         .update(security_findings)
         .set({
           status: 'ignored',
           ignored_reason: 'withdrawn',
           ignored_by: 'dependabot:withdrawn',
+          analysis_status: sql`CASE WHEN ${security_findings.analysis_status} = 'pending' THEN NULL ELSE ${security_findings.analysis_status} END`,
           updated_at: occurredAt,
         })
         .where(
@@ -307,6 +333,7 @@ export async function runRepairSecurityFindingsBatch(
           existing.id,
           SecurityAuditLogAction.FindingStatusChange,
           'operator_withdrawn_cleanup',
+          occurredAt,
         ]),
         sourceContext: SecurityFindingAuditSourceContext.Web,
         beforeState: { status: 'open' },
@@ -318,24 +345,6 @@ export async function runRepairSecurityFindingsBatch(
           reason: 'github_alert_withdrawn',
         },
       });
-
-      await tx
-        .delete(security_analysis_queue)
-        .where(
-          and(
-            eq(security_analysis_queue.finding_id, existing.id),
-            inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
-          )
-        );
-      await tx
-        .update(security_findings)
-        .set({ analysis_status: null, updated_at: occurredAt })
-        .where(
-          and(
-            eq(security_findings.id, existing.id),
-            eq(security_findings.analysis_status, 'pending')
-          )
-        );
 
       counts.close_updated += 1;
     }

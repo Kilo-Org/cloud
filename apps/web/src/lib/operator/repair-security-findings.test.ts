@@ -305,7 +305,11 @@ describe('runRepairSecurityFindingsBatch', () => {
       .select()
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, renameAndClose.id));
-    expect(queueRows).toHaveLength(0);
+    expect(queueRows).toHaveLength(1);
+    expect(queueRows[0]).toMatchObject({
+      queue_status: 'completed',
+      failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+    });
 
     const auditRows = await db
       .select()

@@ -1793,25 +1793,21 @@ describe('Factory storage with real PostgreSQL', () => {
             id: 'B',
             milestoneId: 'foundation',
             description: 'Branch B text.',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
           {
             id: 'C',
             milestoneId: 'foundation',
             description: 'Branch C text.',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
           {
             id: 'D',
             milestoneId: 'proof',
             description: 'Join D text.',
             conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'complete' },
-              { condition: 'builtin:work_item_state', workItemId: 'C', state: 'complete' },
+              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+              { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
             ],
           },
         ],
@@ -1834,8 +1830,8 @@ describe('Factory storage with real PostgreSQL', () => {
       expect(branching.units.map(unit => unit.id)).toEqual(['A', 'B', 'C', 'D']);
       expect(branching.units.filter(unit => unit.id === 'D')).toHaveLength(1);
       expect(branching.units[3]?.conditions).toEqual([
-        { condition: 'builtin:work_item_state', workItemId: 'B', state: 'complete' },
-        { condition: 'builtin:work_item_state', workItemId: 'C', state: 'complete' },
+        { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+        { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
       ]);
       expect(branching.graph).toMatchObject({
         roots: ['A'],
@@ -2029,9 +2025,7 @@ describe('Factory storage with real PostgreSQL', () => {
           {
             id: 'B',
             description: 'Task B unit text.',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
         ],
       });
@@ -2058,9 +2052,7 @@ describe('Factory storage with real PostgreSQL', () => {
           {
             id: 'B',
             description: 'Task B unit text.',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
         ],
       });
@@ -2085,9 +2077,7 @@ describe('Factory storage with real PostgreSQL', () => {
           {
             id: 'B',
             description: 'Task B unit text.',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
         ],
       };
@@ -2196,16 +2186,12 @@ describe('Factory storage with real PostgreSQL', () => {
           {
             id: 'A',
             description: 'A',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' }],
           },
           {
             id: 'B',
             description: 'B',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'A', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
           },
         ],
       });
@@ -2220,9 +2206,7 @@ describe('Factory storage with real PostgreSQL', () => {
             id: 'A',
             milestoneId: 'm1',
             description: 'A',
-            conditions: [
-              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'complete' },
-            ],
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' }],
           },
           { id: 'B', milestoneId: 'm2', description: 'B' },
         ],
@@ -2239,7 +2223,7 @@ describe('Factory storage with real PostgreSQL', () => {
               {
                 condition: 'builtin:work_item_state',
                 workItemId: 'A',
-                state: 'complete',
+                state: 'done',
                 taskId: taskBSummary.id,
               },
             ],
@@ -2541,7 +2525,7 @@ describe('Factory storage with real PostgreSQL', () => {
         await client!.query(
           `insert into factory.task_revision_unit_conditions
              (revision_id, unit_id, position, condition, prerequisite_unit_id, prerequisite_state)
-           values ($1, 'B', 0, 'builtin:work_item_state', 'A', 'complete')`,
+           values ($1, 'B', 0, 'builtin:work_item_state', 'A', 'done')`,
           [taskRevisionId]
         );
         await client!.query(

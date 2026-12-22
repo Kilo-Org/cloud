@@ -8,6 +8,8 @@ import { factoryPgConfig, type FactoryDatabase } from './database';
 import { FactoryJournalCursorError, readFactoryJournalPage } from './journal';
 import { applyFactoryMigrations } from './migrate';
 import { contentVersions, taskRevisions } from './schema';
+import type { FactoryWorkflowDefinition } from './workflows';
+import { quickFixWorkflow } from './workflows.fixture';
 import {
   createFactoryTask,
   createFactoryTaskInputSchema,
@@ -60,11 +62,13 @@ function memoryStore(options?: {
 async function createConfigurationPin(
   db: FactoryDatabase,
   store: FactoryBlobStore,
-  ownerId: string
+  ownerId: string,
+  workflow?: FactoryWorkflowDefinition
 ): Promise<{ configurationId: string; configurationRevisionId: string }> {
   const result = await createFactoryConfiguration(db, store, {
     ownerId,
     idempotencyKey: `config-${randomUUID()}`,
+    ...(workflow !== undefined ? { workflow } : {}),
   });
   if (result.status !== 'applied') throw new Error('Expected applied configuration create');
   return {
@@ -116,7 +120,7 @@ async function taskOrThrow(
   return task;
 }
 
-function condition(workItemId: string, state: 'pending' | 'in_progress' | 'complete' = 'complete') {
+function condition(workItemId: string, state: string = 'done') {
   return {
     condition: FACTORY_WORK_ITEM_STATE_CONDITION,
     workItemId,
@@ -316,7 +320,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
           {
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'A',
-            expectedState: 'complete',
+            expectedState: 'done',
             currentState: 'pending',
             reason: 'work_item_state_unsatisfied',
           },
@@ -325,7 +329,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
           {
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'A',
-            expectedState: 'complete',
+            expectedState: 'done',
             currentState: 'pending',
             reason: 'work_item_state_unsatisfied',
           },
@@ -334,14 +338,14 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
           {
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'B',
-            expectedState: 'complete',
+            expectedState: 'done',
             currentState: 'pending',
             reason: 'work_item_state_unsatisfied',
           },
           {
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'C',
-            expectedState: 'complete',
+            expectedState: 'done',
             currentState: 'pending',
             reason: 'work_item_state_unsatisfied',
           },
@@ -665,13 +669,13 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
     expect(
       createFactoryTaskInputSchema.safeParse({
         ...validCreate,
-        machineVersion: 2,
+        machineVersion: 0,
       }).success
     ).toBe(false);
     expect(
       createFactoryTaskInputSchema.safeParse({
         ...validCreate,
-        units: [{ id: 'A', description: 'd', machineVersion: 2 }],
+        units: [{ id: 'A', description: 'd', machineVersion: 0 }],
       }).success
     ).toBe(false);
     expect(
@@ -682,7 +686,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
             id: 'A',
             description: 'd',
             conditions: [
-              { condition: FACTORY_WORK_ITEM_STATE_CONDITION, workItemId: 'B', state: 'unknown' },
+              { condition: FACTORY_WORK_ITEM_STATE_CONDITION, workItemId: 'B', state: 'bad_state' },
             ],
           },
           { id: 'B', description: 'b' },
@@ -764,6 +768,24 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
             description: 'B',
             conditions: [condition('A'), condition('A')],
           },
+        ],
+      },
+      {
+        ...pin,
+        prompt: 'Unsupported machine version',
+        machineVersion: 2,
+      },
+      {
+        ...pin,
+        prompt: 'Unsupported unit machine version',
+        units: [{ id: 'A', description: 'A', machineVersion: 2 }],
+      },
+      {
+        ...pin,
+        prompt: 'Unknown workflow state',
+        units: [
+          { id: 'A', description: 'A' },
+          { id: 'B', description: 'B', conditions: [condition('A', 'unknown')] },
         ],
       },
     ];
@@ -910,6 +932,51 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
     expect(allowedRead.graph.prerequisites.C).toEqual(['A', 'B', 'U1']);
   });
 
+  it('resolves condition states, initial unit state and machine version from the pinned workflow', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const customWorkflow: FactoryWorkflowDefinition = {
+      ...quickFixWorkflow,
+      unitMachine: { ...quickFixWorkflow.unitMachine, version: 2 },
+    };
+    const pin = await createConfigurationPin(db, store, ownerId, customWorkflow);
+
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Use the pinned workflow machine.',
+      units: [
+        { id: 'A', description: 'First unit.' },
+        { id: 'B', description: 'Second unit.', conditions: [condition('A', 'done')] },
+      ],
+    });
+    expect(created.machineVersion).toBe(2);
+    const read = await taskOrThrow(db, store, ownerId, created.id);
+    expect(
+      read.units.map(unit => ({ id: unit.id, state: unit.state, version: unit.machineVersion }))
+    ).toEqual([
+      { id: 'A', state: 'todo', version: 2 },
+      { id: 'B', state: 'todo', version: 2 },
+    ]);
+    expect(read.graph.waiting.B?.[0]).toMatchObject({
+      expectedState: 'done',
+      currentState: 'todo',
+    });
+
+    const invalidCreate = await createFactoryTask(db, store, {
+      ownerId,
+      idempotencyKey: `invalid-state-${randomUUID()}`,
+      input: {
+        ...pin,
+        prompt: 'Reject a state outside the pinned workflow.',
+        units: [
+          { id: 'A', description: 'First unit.' },
+          { id: 'B', description: 'Second unit.', conditions: [condition('A', 'pending')] },
+        ],
+      },
+    });
+    expect(invalidCreate).toEqual({ status: 'invalid_request' });
+  });
+
   it('previews without mutation and enforces idempotency, stale versions and concurrent applies', async () => {
     const { store, objects } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
@@ -969,7 +1036,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
           {
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'A',
-            expectedState: 'complete',
+            expectedState: 'done',
             currentState: 'pending',
             reason: 'work_item_state_unsatisfied',
           },
@@ -999,7 +1066,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
             unitId: 'B',
             condition: FACTORY_WORK_ITEM_STATE_CONDITION,
             workItemId: 'A',
-            state: 'complete',
+            state: 'done',
             action: 'removed',
           },
         ],
@@ -1286,11 +1353,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
     const pin = await createConfigurationPin(db, store, ownerId);
-    const states: Array<'pending' | 'in_progress' | 'complete'> = [
-      'pending',
-      'in_progress',
-      'complete',
-    ];
+    const states = ['pending', 'in-progress', 'done'] as const;
     const checklist = Array.from({ length: MAX_FACTORY_TASK_CHECKLIST_ITEMS }, (_, index) => ({
       id: `c${index}`,
       label: `label ${index}`,
@@ -1370,7 +1433,7 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
       .query(
         `insert into factory.task_revision_unit_conditions
          (revision_id, unit_id, position, condition, prerequisite_unit_id, prerequisite_state)
-       values ($1, 'A', 0, 'builtin:unknown', 'A', 'complete')`,
+       values ($1, 'A', 0, 'builtin:unknown', 'A', 'done')`,
         [task.currentRevisionId]
       )
       .catch(error => error);

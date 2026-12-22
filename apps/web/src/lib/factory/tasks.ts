@@ -16,6 +16,14 @@ import {
 } from './idempotency';
 import { appendFactoryJournalEntry } from './journal';
 import {
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION,
+  factoryWorkflowDefinitionSchema,
+  MAX_FACTORY_WORKFLOW_MACHINE_VERSION,
+  MAX_FACTORY_WORKFLOW_NAME_CHARS,
+  resolveFactoryWorkflowDefinition,
+  type FactoryWorkflowDefinition,
+} from './workflows';
+import {
   configurationRevisions,
   configurations,
   contentVersions,
@@ -40,9 +48,12 @@ export const MAX_FACTORY_TASK_UNIT_CONDITIONS = 100;
 export const MAX_FACTORY_TASK_STABLE_ID_CHARS = 100;
 
 export const FACTORY_WORK_ITEM_STATE_CONDITION = 'builtin:work_item_state' as const;
-export const FACTORY_BUILTIN_MACHINE_VERSION = 1 as const;
-export const FACTORY_BUILTIN_UNIT_MACHINE_STATES = ['pending', 'in_progress', 'complete'] as const;
-export const FACTORY_BUILTIN_UNIT_INITIAL_STATE = 'pending';
+export const FACTORY_BUILTIN_MACHINE_VERSION =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.version;
+export const FACTORY_BUILTIN_UNIT_MACHINE_STATES =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.states;
+export const FACTORY_BUILTIN_UNIT_INITIAL_STATE =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.initial;
 
 const stableIdSchema = z
   .string()
@@ -57,8 +68,15 @@ const taskTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_PROMPT_CHARS);
 const milestoneTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS);
 const unitTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_UNIT_TEXT_CHARS);
 const checklistLabelSchema = z.string().min(1).max(MAX_FACTORY_TASK_CHECKLIST_LABEL_CHARS);
-const conditionStateSchema = z.enum(FACTORY_BUILTIN_UNIT_MACHINE_STATES);
-const machineVersionSchema = z.number().int().positive();
+const conditionStateSchema = z
+  .string()
+  .min(1)
+  .max(MAX_FACTORY_WORKFLOW_NAME_CHARS)
+  .regex(
+    /^[a-z0-9][a-z0-9-]*$/,
+    'Workflow state names must be lowercase, start with a letter or digit, and contain only letters, digits, and dashes'
+  );
+const machineVersionSchema = z.number().int().min(1).max(MAX_FACTORY_WORKFLOW_MACHINE_VERSION);
 
 const conditionInputSchema = z
   .object({
@@ -109,17 +127,6 @@ function validateTaskInputCollections(
   ctx: z.RefinementCtx,
   options: { allowConditionTaskId: boolean }
 ) {
-  if (
-    value.machineVersion !== undefined &&
-    value.machineVersion !== FACTORY_BUILTIN_MACHINE_VERSION
-  ) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['machineVersion'],
-      message: `Supported Factory task machine versions are ${FACTORY_BUILTIN_MACHINE_VERSION}`,
-    });
-  }
-
   const milestoneIds = new Set<string>();
   for (const [index, milestone] of (value.milestones ?? []).entries()) {
     if (milestoneIds.has(milestone.id)) {
@@ -142,16 +149,6 @@ function validateTaskInputCollections(
       });
     }
     unitIds.add(unit.id);
-    if (
-      unit.machineVersion !== undefined &&
-      unit.machineVersion !== FACTORY_BUILTIN_MACHINE_VERSION
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['units', index, 'machineVersion'],
-        message: `Supported Factory unit machine versions are ${FACTORY_BUILTIN_MACHINE_VERSION}`,
-      });
-    }
     const checklistIds = new Set<string>();
     for (const [itemIndex, item] of (unit.checklist ?? []).entries()) {
       if (checklistIds.has(item.id)) {
@@ -621,12 +618,13 @@ type ResolvedTask = {
   units: ResolvedUnit[];
 };
 
-function supportedUnitMachineStates(version: number): readonly string[] | null {
-  return version === FACTORY_BUILTIN_MACHINE_VERSION ? FACTORY_BUILTIN_UNIT_MACHINE_STATES : null;
-}
-
-function validateDraftStructure(draft: DraftTask, options: { taskId: string | null }) {
-  if (draft.machineVersion !== FACTORY_BUILTIN_MACHINE_VERSION) return false;
+function validateDraftStructure(
+  draft: DraftTask,
+  options: { taskId: string | null; workflow: FactoryWorkflowDefinition }
+) {
+  const workflowMachineVersion = options.workflow.unitMachine.version;
+  const workflowStates = new Set(options.workflow.unitMachine.states);
+  if (draft.machineVersion !== workflowMachineVersion) return false;
   const milestoneIds = new Set<string>();
   for (const milestone of draft.milestones) {
     if (
@@ -645,8 +643,9 @@ function validateDraftStructure(draft: DraftTask, options: { taskId: string | nu
       unitById.has(unit.id) ||
       unit.position < 0 ||
       unit.position >= draft.units.length ||
-      supportedUnitMachineStates(unit.machineVersion) === null ||
-      unit.state.length === 0
+      unit.machineVersion !== workflowMachineVersion ||
+      unit.state.length === 0 ||
+      !workflowStates.has(unit.state)
     ) {
       return false;
     }
@@ -671,8 +670,7 @@ function validateDraftStructure(draft: DraftTask, options: { taskId: string | nu
       if (condition.workItemId === unit.id) return false;
       const prerequisite = unitById.get(condition.workItemId);
       if (!prerequisite) return false;
-      const allowedStates = supportedUnitMachineStates(prerequisite.machineVersion);
-      if (!allowedStates?.includes(condition.state)) return false;
+      if (!workflowStates.has(condition.state)) return false;
       const key = `${condition.workItemId}:${condition.state}`;
       if (conditionKeys.has(key)) return false;
       conditionKeys.add(key);
@@ -706,8 +704,13 @@ function validateDraftStructure(draft: DraftTask, options: { taskId: string | nu
   return true;
 }
 
-function buildDraftForCreate(input: CreateFactoryTaskInput, ownerId: string, now: Date): DraftTask {
-  const machineVersion = input.machineVersion ?? FACTORY_BUILTIN_MACHINE_VERSION;
+function buildDraftForCreate(
+  input: CreateFactoryTaskInput,
+  ownerId: string,
+  now: Date,
+  workflow: FactoryWorkflowDefinition
+): DraftTask {
+  const machineVersion = input.machineVersion ?? workflow.unitMachine.version;
   return {
     prompt: { kind: 'new', text: input.prompt },
     configurationId: input.configurationId,
@@ -727,7 +730,7 @@ function buildDraftForCreate(input: CreateFactoryTaskInput, ownerId: string, now
       milestoneId: unit.milestoneId ?? null,
       description: { kind: 'new', text: unit.description },
       machineVersion: unit.machineVersion ?? machineVersion,
-      state: FACTORY_BUILTIN_UNIT_INITIAL_STATE,
+      state: workflow.unitMachine.initial,
       checklist: (unit.checklist ?? []).map((item, itemPosition) => {
         const done = item.done ?? false;
         return {
@@ -753,7 +756,8 @@ function buildDraftForUpdate(
   previous: TaskSnapshot,
   input: UpdateFactoryTaskInput,
   ownerId: string,
-  now: Date
+  now: Date,
+  workflow: FactoryWorkflowDefinition
 ): DraftTask {
   const machineVersion = input.machineVersion ?? previous.machineVersion;
   const configurationId = input.configurationId ?? previous.configurationId;
@@ -805,8 +809,9 @@ function buildDraftForUpdate(
               position,
               milestoneId: unit.milestoneId ?? null,
               description: { kind: 'new', text: unit.description },
-              machineVersion: unit.machineVersion ?? previousUnit?.machineVersion ?? machineVersion,
-              state: previousUnit?.state ?? FACTORY_BUILTIN_UNIT_INITIAL_STATE,
+              machineVersion:
+                unit.machineVersion ?? previousUnit?.machineVersion ?? workflow.unitMachine.version,
+              state: previousUnit?.state ?? workflow.unitMachine.initial,
               checklist: (unit.checklist ?? []).map((item, itemPosition) => {
                 const done = item.done ?? false;
                 const previousItem = previousChecklistById.get(item.id);
@@ -1275,14 +1280,17 @@ async function loadTaskCurrentState(
   return { task, snapshot };
 }
 
-async function validateConfigurationPin(
+async function resolveConfigurationPinWorkflow(
   db: FactoryDatabase,
   ownerId: string,
   configurationId: string,
   configurationRevisionId: string
-): Promise<boolean> {
+): Promise<FactoryWorkflowDefinition | null> {
   const [row] = await db
-    .select({ id: configurations.id })
+    .select({
+      id: configurations.id,
+      workflow: configurationRevisions.workflow,
+    })
     .from(configurations)
     .innerJoin(
       configurationRevisions,
@@ -1296,7 +1304,10 @@ async function validateConfigurationPin(
       )
     )
     .limit(1);
-  return row !== undefined;
+  if (!row) return null;
+  const workflow =
+    row.workflow === null ? null : factoryWorkflowDefinitionSchema.parse(row.workflow);
+  return resolveFactoryWorkflowDefinition(workflow);
 }
 
 const TASK_INSERT_BATCH_ROWS = 2000;
@@ -1371,8 +1382,8 @@ async function insertTaskStructure(
   }
 }
 
-function normalizeCreateRequest(input: CreateFactoryTaskInput) {
-  const machineVersion = input.machineVersion ?? FACTORY_BUILTIN_MACHINE_VERSION;
+function normalizeCreateRequest(input: CreateFactoryTaskInput, defaultMachineVersion: number) {
+  const machineVersion = input.machineVersion ?? defaultMachineVersion;
   return {
     configurationId: input.configurationId,
     configurationRevisionId: input.configurationRevisionId,
@@ -1559,7 +1570,15 @@ export async function createFactoryTask(
   store: FactoryBlobStore,
   input: { ownerId: string; idempotencyKey: string; input: CreateFactoryTaskInput }
 ): Promise<CreateFactoryTaskResult> {
-  const request = normalizeCreateRequest(input.input);
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    input.ownerId,
+    input.input.configurationId,
+    input.input.configurationRevisionId
+  );
+  if (!workflow) return { status: 'invalid_request' };
+
+  const request = normalizeCreateRequest(input.input, workflow.unitMachine.version);
   const scope = 'tasks.create';
   const idempotency = {
     db,
@@ -1573,16 +1592,10 @@ export async function createFactoryTask(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const pinValid = await validateConfigurationPin(
-    db,
-    input.ownerId,
-    input.input.configurationId,
-    input.input.configurationRevisionId
-  );
-  if (!pinValid) return { status: 'invalid_request' };
-
-  const draft = buildDraftForCreate(input.input, input.ownerId, new Date());
-  if (!validateDraftStructure(draft, { taskId: null })) return { status: 'invalid_request' };
+  const draft = buildDraftForCreate(input.input, input.ownerId, new Date(), workflow);
+  if (!validateDraftStructure(draft, { taskId: null, workflow })) {
+    return { status: 'invalid_request' };
+  }
 
   const stagedIds = await stageFactoryContentBatch(
     db,
@@ -1666,17 +1679,23 @@ export async function previewFactoryTask(
     return { status: 'stale_version' };
   }
 
-  const draft = buildDraftForUpdate(current.snapshot, input.input, input.ownerId, new Date());
-  if (!validateDraftStructure(draft, { taskId: input.taskId })) {
-    return { status: 'invalid_request' };
-  }
-  const pinValid = await validateConfigurationPin(
+  const workflow = await resolveConfigurationPinWorkflow(
     db,
     input.ownerId,
-    draft.configurationId,
-    draft.configurationRevisionId
+    input.input.configurationId ?? current.snapshot.configurationId,
+    input.input.configurationRevisionId ?? current.snapshot.configurationRevisionId
   );
-  if (!pinValid) return { status: 'invalid_request' };
+  if (!workflow) return { status: 'invalid_request' };
+  const draft = buildDraftForUpdate(
+    current.snapshot,
+    input.input,
+    input.ownerId,
+    new Date(),
+    workflow
+  );
+  if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
+    return { status: 'invalid_request' };
+  }
 
   const previousTextById = await loadTaskContentTexts(db, store, input.ownerId, current.snapshot);
   const previous = snapshotToDetailed(current.snapshot, previousTextById);
@@ -1920,17 +1939,17 @@ export async function reviseFactoryTask(
   }
 
   const now = new Date();
-  const draft = buildDraftForUpdate(current.snapshot, input.input, input.ownerId, now);
-  if (!validateDraftStructure(draft, { taskId: input.taskId })) {
-    return { status: 'invalid_request' };
-  }
-  const pinValid = await validateConfigurationPin(
+  const workflow = await resolveConfigurationPinWorkflow(
     db,
     input.ownerId,
-    draft.configurationId,
-    draft.configurationRevisionId
+    input.input.configurationId ?? current.snapshot.configurationId,
+    input.input.configurationRevisionId ?? current.snapshot.configurationRevisionId
   );
-  if (!pinValid) return { status: 'invalid_request' };
+  if (!workflow) return { status: 'invalid_request' };
+  const draft = buildDraftForUpdate(current.snapshot, input.input, input.ownerId, now, workflow);
+  if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
+    return { status: 'invalid_request' };
+  }
 
   const stagedIds = await stageFactoryContentBatch(
     db,

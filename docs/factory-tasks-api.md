@@ -113,7 +113,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "state": "pending",
       "checklist": [],
       "conditions": [
-        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "complete" }
+        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "done" }
       ]
     },
     {
@@ -125,7 +125,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "state": "pending",
       "checklist": [],
       "conditions": [
-        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "complete" }
+        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "done" }
       ]
     },
     {
@@ -137,8 +137,8 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
       "state": "pending",
       "checklist": [],
       "conditions": [
-        { "condition": "builtin:work_item_state", "workItemId": "B", "state": "complete" },
-        { "condition": "builtin:work_item_state", "workItemId": "C", "state": "complete" }
+        { "condition": "builtin:work_item_state", "workItemId": "B", "state": "done" },
+        { "condition": "builtin:work_item_state", "workItemId": "C", "state": "done" }
       ]
     }
   ],
@@ -153,7 +153,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
         {
           "condition": "builtin:work_item_state",
           "workItemId": "A",
-          "expectedState": "complete",
+          "expectedState": "done",
           "currentState": "pending",
           "reason": "work_item_state_unsatisfied"
         }
@@ -162,7 +162,7 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
         {
           "condition": "builtin:work_item_state",
           "workItemId": "A",
-          "expectedState": "complete",
+          "expectedState": "done",
           "currentState": "pending",
           "reason": "work_item_state_unsatisfied"
         }
@@ -171,14 +171,14 @@ Task read (`GET /tasks/{taskId}`) adds the revision index, current text and deri
         {
           "condition": "builtin:work_item_state",
           "workItemId": "B",
-          "expectedState": "complete",
+          "expectedState": "done",
           "currentState": "pending",
           "reason": "work_item_state_unsatisfied"
         },
         {
           "condition": "builtin:work_item_state",
           "workItemId": "C",
-          "expectedState": "complete",
+          "expectedState": "done",
           "currentState": "pending",
           "reason": "work_item_state_unsatisfied"
         }
@@ -211,14 +211,15 @@ A dependency binding has this stable transition-consumer shape:
 {
   "condition": "builtin:work_item_state",
   "workItemId": "A",
-  "state": "complete"
+  "state": "done"
 }
 ```
 
 On edit bodies an optional `taskId` UUID may accompany a binding only as a verification input; it
-must equal the task being edited and is rejected otherwise. It is not returned or stored. The only
-built-in unit states accepted in a binding for machine version `1` are `pending`, `in_progress` and
-`complete`.
+must equal the task being edited and is rejected otherwise. It is not returned or stored. A binding
+`state` must name a state declared by the pinned configuration revision's resolved workflow
+`unitMachine.states`. Legacy configuration revisions without workflow defaults resolve to the fixed
+default workflow states `pending`, `in-progress` and `done` (initial `pending`).
 
 ## Pins and legacy compatibility
 
@@ -227,12 +228,14 @@ the exact task graph. The configuration pin must reference an existing immutable
 the authenticated owner; a missing, mismatched or foreign configuration/revision is rejected as
 `400 invalid_request` without revealing whether it exists.
 
-Machine version `1` is the built-in minimal linear manual task and unit machine. Configuration
-revisions saved before workflow defaults existed remain valid pins and resolve to that documented
-minimal default; their content is never rewritten. Future workflow defaults must not change an
-existing task's pin. Repinning is explicit: send both `configurationId` and
-`configurationRevisionId` together (and optionally `machineVersion`) on an edit. Omitting pin fields
-keeps the previous pin.
+Each task revision also pins the `machineVersion` it was created with; it defaults to the pinned
+configuration revision's resolved workflow `unitMachine.version` and, when supplied, must equal it.
+New units start in that workflow's `unitMachine.initial` state and unit `machineVersion` defaults to
+the task machine version. Configuration revisions saved before workflow defaults existed remain
+valid pins and resolve to the fixed legacy workflow (unit machine version `1` with states
+`pending`, `in-progress`, `done`); their content is never rewritten. Future workflow defaults must
+not change an existing task's pin. Repinning is explicit: send both `configurationId` and
+`configurationRevisionId` together on an edit; omitting pin fields keeps the previous pin.
 
 ## Routes
 
@@ -261,7 +264,7 @@ Creates a task from a prompt and configuration pin. Required header: `Idempotenc
       "milestoneId": "foundation",
       "description": "Implement task reads.",
       "conditions": [
-        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "complete" }
+        { "condition": "builtin:work_item_state", "workItemId": "A", "state": "done" }
       ]
     }
   ]
@@ -350,8 +353,9 @@ items and `builtin:work_item_state` condition bindings. Preview contains no user
 
 Preview then apply the same edit. Required header: `Idempotency-Key`. Body fields are the same as
 preview; additionally `configurationId` and `configurationRevisionId` must be supplied together to
-repin explicitly, and `machineVersion` may be supplied to pin a supported machine version. At least
-one of `prompt`, pin fields, `machineVersion`, `milestones` or `units` is required.
+repin explicitly, and `machineVersion` may be supplied only when it equals the pinned
+configuration revision's resolved workflow `unitMachine.version`. At least one of `prompt`, pin
+fields, `machineVersion`, `milestones` or `units` is required.
 
 - `prompt` replaces the task prompt when present; omit it to keep the current prompt text.
 - `milestones` replaces the entire ordered milestone list when present: include kept/updated/new

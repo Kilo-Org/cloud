@@ -109,7 +109,8 @@ export class UserSessionDO extends DurableObject<Env> {
       const mintedAt = parseMintedAt(url.searchParams.get('mintedAt'));
       const utsSessionRejected = (): boolean =>
         utsSession !== undefined &&
-        (utsSession.sub !== this.ctx.id.name || utsSession.expiresAt * 1000 <= Date.now());
+        (utsSession.sub !== this.ctx.id.name ||
+          (utsSession.expiresAt !== undefined && utsSession.expiresAt * 1000 <= Date.now()));
       const watermarkRejected = (): boolean => {
         const revokedAllAt = this.ctx.storage.kv.get<unknown>(REVOCATION_WATERMARK_KEY);
         return typeof revokedAllAt === 'number' && (mintedAt === null || mintedAt <= revokedAllAt);

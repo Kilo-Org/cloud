@@ -43,8 +43,11 @@ function validateAttachments(attachments: Attachments): void {
   for (const filename of attachments.files) {
     const parsed = attachmentFilenameSchema.safeParse(filename);
     if (!parsed.success) {
+      const hasShapeError = parsed.error.issues.some(issue => issue.code !== 'custom');
       const deniedIssue = parsed.error.issues.find(issue => issue.code === 'custom');
-      throw new Error(deniedIssue?.message ?? 'Invalid attachment filename');
+      throw new Error(
+        hasShapeError || !deniedIssue ? 'Invalid attachment filename' : deniedIssue.message
+      );
     }
   }
 }

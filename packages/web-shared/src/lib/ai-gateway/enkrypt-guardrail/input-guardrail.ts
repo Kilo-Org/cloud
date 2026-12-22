@@ -283,7 +283,8 @@ export function startEnkryptInputGuardrail(
     let acquiredApiKey: string | undefined;
     const runScan = async (
       request: EnkryptGuardrailRequest | null,
-      writes: CacheWrites
+      writes: CacheWrites,
+      completedUsage: EnkryptUsageRecord[]
     ): Promise<EnkryptCachedScanResult[]> => {
       if (!request) return [];
       // With a previously acquired key the scan planner can still report calls the deadline
@@ -325,6 +326,7 @@ export function startEnkryptInputGuardrail(
         maxScanCharacters: limits.max_scan_characters,
         admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
         store,
+        onUsage: usageRecords => completedUsage.push(...usageRecords),
         onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
         onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
         requestLog: {
@@ -336,7 +338,10 @@ export function startEnkryptInputGuardrail(
     };
     const blockingWrites: CacheWrites = new Map();
     const logOnlyWrites: CacheWrites = new Map();
-    const blockingResults = runScan(blocking, blockingWrites).catch(
+    // Used only when a scan throws: a scan that returns has the same records in its results.
+    const blockingUsage: EnkryptUsageRecord[] = [];
+    const logOnlyUsage: EnkryptUsageRecord[] = [];
+    const blockingResults = runScan(blocking, blockingWrites, blockingUsage).catch(
       (error: unknown): EnkryptCachedScanResult[] => {
         console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
           error: error instanceof Error ? error.message : String(error),
@@ -344,7 +349,7 @@ export function startEnkryptInputGuardrail(
         return [
           {
             verdict: { action: 'unavailable', reason: 'failed' },
-            usageRecords: [],
+            usageRecords: blockingUsage,
             report: null,
             cacheEntries: [],
           },
@@ -353,12 +358,19 @@ export function startEnkryptInputGuardrail(
     );
     const logOnlyResults = (async (): Promise<EnkryptCachedScanResult[]> => {
       await blockingResults;
-      return runScan(logOnly, logOnlyWrites);
+      return runScan(logOnly, logOnlyWrites, logOnlyUsage);
     })().catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] log-only scan failed unexpectedly', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return [];
+      return [
+        {
+          verdict: { action: 'allow' },
+          usageRecords: logOnlyUsage,
+          report: null,
+          cacheEntries: [],
+        },
+      ];
     });
     /**
      * The outcome of each result's cache writes, which started as each call finished. Settles once

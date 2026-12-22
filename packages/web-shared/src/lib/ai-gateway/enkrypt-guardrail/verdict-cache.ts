@@ -109,6 +109,11 @@ type ReadyConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 type ScanDependencies = EnkryptDetectDependencies & {
   store: EnkryptVerdictCacheStore | null;
   /**
+   * Called with a call's usage records as soon as the call finishes, so they survive a later call
+   * that throws. The same records are also in the part's result, so account for only one of them.
+   */
+  onUsage?: (usageRecords: EnkryptGuardrailScanResult['usageRecords']) => void;
+  /**
    * Called with a call's cache entry as soon as the call finishes, before the next call starts, so
    * the entry can be written while the scan goes on. The same object is also in the part's result.
    */
@@ -992,7 +997,7 @@ function planTools(
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
+  { store, onUsage, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
@@ -1056,6 +1061,7 @@ export async function scanRequestWithVerdictCache(
       continue;
     }
     const result = await scanRequest(scan, scanDeps);
+    onUsage?.(result.usageRecords);
     results.set(scan, result);
     blocked ||= result.verdict.action === 'block';
     const unit = unitOfScan.get(scan);

@@ -759,16 +759,28 @@ const resizedViewports = new WeakSet<object>();
 const viewportKeyOf = (session: BrowserToolPageActionSession): object =>
   session.viewportState ?? session;
 
+const grantsOrigin = (origins: readonly string[], url: string | undefined): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
+
 type NavigationUrlValidation =
   | { readonly ok: true; readonly url: string }
   | { readonly error: string; readonly ok: false };
 
-const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
-  let parsed: URL;
-
+const parseNavigationUrl = (url: string): URL | undefined => {
   try {
-    parsed = new URL(url);
+    return new URL(url);
   } catch {
+    return undefined;
+  }
+};
+
+const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
+  const parsed = parseNavigationUrl(url);
+
+  if (parsed === undefined) {
     return { error: `Refusing to navigate to a relative or malformed URL: ${url}`, ok: false };
   }
 
@@ -788,9 +800,9 @@ const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlVa
 const runNavigate = async (
   session: BrowserToolPageActionSession,
   args: Record<string, unknown>,
-  now: () => number,
   options: BrowserToolPageActionOptions
 ): Promise<EvalTabResult> => {
+  const now = options.now ?? Date.now;
   const url = getStringArgument(args, 'url');
 
   if (url === undefined || url.trim() === '') {
@@ -996,12 +1008,6 @@ const closeTab = async (
   await session?.dispose?.();
 
   return done('Closed the tab.');
-};
-
-const grantsOrigin = (origins: readonly string[], url: string | undefined): boolean => {
-  const origin = toBrowserOrigin(url);
-
-  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
 };
 
 /**
@@ -1364,7 +1370,7 @@ export const runPageBrowserTool = async (
 
     switch (upstreamName) {
       case 'browser_navigate': {
-        return await runNavigate(session, args, now, options);
+        return await runNavigate(session, args, options);
       }
       case 'browser_navigate_back': {
         return await runNavigateBack(session, now);

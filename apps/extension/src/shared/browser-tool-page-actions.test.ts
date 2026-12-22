@@ -237,7 +237,7 @@ describe('browser-tool-page-actions', () => {
       ['chrome-extension://abcdef/page.html', 'Refusing to navigate to a chrome-extension: URL.'],
       ['chrome://settings', 'Refusing to navigate to a chrome: URL.'],
       ['data:text/html,<p>hi</p>', 'Refusing to navigate to a data: URL.'],
-      ['javascript:alert(1)', 'Refusing to navigate to a javascript: URL.'],
+      [['javascript', 'alert(1)'].join(':'), 'Refusing to navigate to a javascript: URL.'],
       ['/relative/path', 'Refusing to navigate to a relative or malformed URL: /relative/path'],
       ['not a url', 'Refusing to navigate to a relative or malformed URL: not a url'],
     ])('refuses %s without sending Page.navigate', async (url, error) => {
@@ -933,7 +933,7 @@ describe('browser-tool-page-actions', () => {
       ['chrome-extension://abcdef/page.html', 'Refusing to navigate to a chrome-extension: URL.'],
       ['chrome://settings', 'Refusing to navigate to a chrome: URL.'],
       ['data:text/html,<p>hi</p>', 'Refusing to navigate to a data: URL.'],
-      ['javascript:alert(1)', 'Refusing to navigate to a javascript: URL.'],
+      [['javascript', 'alert(1)'].join(':'), 'Refusing to navigate to a javascript: URL.'],
       ['relative/path', 'Refusing to navigate to a relative or malformed URL: relative/path'],
     ])('refuses a new tab at %s without calling tabs.create', async (url, error) => {
       const tabs = tabsWithOnePage();

@@ -214,7 +214,7 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     });
   });
 
-  test('returns zero for a billing manager and for a suspended service account', async () => {
+  test('returns zero for a billing manager and refuses suspended or deleted service accounts', async () => {
     const owner = await createAccount();
     const organization = await createTestOrganization('Non-spending org', owner.id, 5_000_000);
 
@@ -225,18 +225,25 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
       isDepleted: true,
     });
 
-    const suspendedBot = await createAccount({ is_bot: true });
-    await addUserToOrganization(organization.id, suspendedBot.id, 'member');
-    await db.insert(organization_service_accounts).values({
-      organization_id: organization.id,
-      kilo_user_id: suspendedBot.id,
-      name: 'Suspended bot',
-      status: 'suspended',
-    });
-    await expect(expectProfileBalance(suspendedBot, organization.id)).resolves.toEqual({
-      balance: 0,
-      isDepleted: true,
-    });
+    for (const [label, overrides] of [
+      ['Suspended bot', { status: 'suspended' as const }],
+      ['Deleted bot', { status: 'active' as const, deleted_at: new Date().toISOString() }],
+    ] as const) {
+      const bot = await createAccount({ is_bot: true });
+      await addUserToOrganization(organization.id, bot.id, 'member');
+      await db.insert(organization_service_accounts).values({
+        organization_id: organization.id,
+        kilo_user_id: bot.id,
+        name: label,
+        ...overrides,
+      });
+      const response = await balanceRequest(bot, organization.id);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        success: false,
+        error: 'Access denied (not a member of the organization)',
+      });
+    }
   });
 
   test('rejects a cross-organization request and reflects ledger changes on the next GET', async () => {

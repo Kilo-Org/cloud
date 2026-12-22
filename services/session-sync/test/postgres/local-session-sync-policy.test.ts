@@ -38,8 +38,8 @@ beforeAll(async () => {
   }
   adminUrl = connectionString;
   admin = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
-  // The account, membership and SSO columns the Worker already reads, plus the one new grant on the
-  // policy projection. The role never gets organizations.settings.
+  // The account, membership, service-account and SSO columns the Worker already reads, plus the one
+  // new grant on the policy projection. The role never gets organizations.settings.
   await admin.db.execute(
     sql.raw(`DO $$ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${READER}') THEN
@@ -50,6 +50,7 @@ beforeAll(async () => {
   for (const statement of [
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
+    `GRANT SELECT (organization_id, kilo_user_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,

@@ -2,6 +2,21 @@
 export const PERSONAL_SCOPE_PREFIX = 'user:';
 export const ORGANIZATION_SCOPE_PREFIX = 'org:';
 
+export const ORGANIZATION_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for scope keys and lookups, so different casings of
+ * one organization id do not create distinct scope keys or miss rows the
+ * database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return ORGANIZATION_ID_PATTERN.test(organizationId)
+    ? organizationId.toLowerCase()
+    : organizationId;
+}
+
 /**
  * The owner a set of spend-alert settings belongs to. Either a user (personal
  * spend) or an organization (organization spend). This is the domain form of
@@ -18,7 +33,7 @@ export function personalScopeKey(userId: string): string {
 
 /** `org:<organizations.id>` — the organization scope key. */
 export function organizationScopeKey(organizationId: string): string {
-  return `${ORGANIZATION_SCOPE_PREFIX}${organizationId}`;
+  return `${ORGANIZATION_SCOPE_PREFIX}${canonicalOrganizationId(organizationId)}`;
 }
 
 /** The stored `scope_key` for a scope. Shared with the sweep. */

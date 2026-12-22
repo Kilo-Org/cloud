@@ -16,7 +16,12 @@ import {
   type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import {
+  ORGANIZATION_ID_PATTERN,
+  canonicalOrganizationId,
+  spendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 import { readSpendTotals } from './spend';
 
 /**
@@ -34,6 +39,7 @@ export const MICRODOLLARS_PER_USD = 1_000_000;
 export const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
 
 export {
+  canonicalOrganizationId,
   personalScopeKey,
   organizationScopeKey,
   spendAlertScopeKey,
@@ -254,7 +260,8 @@ export async function writeSpendAlertSettings(
       .values({
         scope_key: scopeKey,
         kilo_user_id: scope.type === 'personal' ? scope.userId : null,
-        organization_id: scope.type === 'organization' ? scope.organizationId : null,
+        organization_id:
+          scope.type === 'organization' ? canonicalOrganizationId(scope.organizationId) : null,
         enabled: input.enabled,
       })
       .onConflictDoUpdate({
@@ -343,19 +350,6 @@ export async function authorizedBillingContacts(
   const organizationId = canonicalOrganizationId(scope.organizationId);
   const contacts = await authorizedBillingContactsForOrganizations(database, [organizationId]);
   return contacts.get(organizationId) ?? { userIds: [], emails: [] };
-}
-
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
- * inputs to the same casing for map keys and lookups, so an uppercase scope id
- * does not miss rows the database returned in lowercase.
- */
-export function canonicalOrganizationId(organizationId: string): string {
-  return ORGANIZATION_ID_PATTERN.test(organizationId)
-    ? organizationId.toLowerCase()
-    : organizationId;
 }
 
 /**

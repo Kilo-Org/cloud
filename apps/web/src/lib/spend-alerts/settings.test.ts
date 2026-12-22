@@ -18,12 +18,14 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   authorizedBillingContacts,
   authorizedBillingContactsForOrganizations,
+  canonicalOrganizationId,
   effectivePushFor,
   organizationScopeKey,
   parseSpendAlertScopeKey,
   personalScopeKey,
   readSpendAlertSettings,
   saveSpendAlertSettings,
+  spendAlertScopeKey,
   type SpendAlertRuleConfig,
 } from './settings';
 import { effectivePushFor as sharedEffectivePushFor } from './push';
@@ -69,6 +71,16 @@ describe('spend alert scope keys', () => {
     expect(parseSpendAlertScopeKey('team:1')).toBeNull();
     expect(parseSpendAlertScopeKey('user:')).toBeNull();
     expect(parseSpendAlertScopeKey('')).toBeNull();
+  });
+
+  it('canonicalizes organization UUID casing in scope keys while preserving non-UUID ids', () => {
+    const uuid = '550e8400-e29b-41d4-a716-446655440000';
+    expect(canonicalOrganizationId(uuid.toUpperCase())).toBe(uuid);
+    expect(canonicalOrganizationId('org-1')).toBe('org-1');
+    expect(organizationScopeKey(uuid.toUpperCase())).toBe(`org:${uuid}`);
+    expect(spendAlertScopeKey({ type: 'organization', organizationId: uuid.toUpperCase() })).toBe(
+      `org:${uuid}`
+    );
   });
 });
 
@@ -434,6 +446,40 @@ describe('saveSpendAlertSettings', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
     expect(preference?.enabled).toBe(false);
+  });
+
+  it('upserts one settings row for a single organization saved with different UUID casing', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Spend alert uuid casing', user.id);
+    const lowerScope = { type: 'organization', organizationId: organization.id } as const;
+    const upperScope = {
+      type: 'organization',
+      organizationId: organization.id.toUpperCase(),
+    } as const;
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+    ];
+
+    try {
+      await saveSpendAlertSettings(db, upperScope, { enabled: true, rules });
+      await saveSpendAlertSettings(db, lowerScope, { enabled: false, rules });
+
+      const rows = await db
+        .select({
+          scopeKey: spend_alert_settings.scope_key,
+          enabled: spend_alert_settings.enabled,
+        })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([{ scopeKey: `org:${organization.id}`, enabled: false }]);
+
+      const stored = await readSpendAlertSettings(db, upperScope);
+      expect(stored.scopeKey).toBe(`org:${organization.id}`);
+      expect(stored.enabled).toBe(false);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 
   it('is idempotent when replayed', async () => {

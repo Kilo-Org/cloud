@@ -1,11 +1,28 @@
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import type * as SessionSyncInternalClientModule from '@kilocode/worker-utils/session-sync-internal-client';
 import type * as ServiceSenderAuthModule from '@kilocode/web-shared/lib/service-sender-auth';
 
 const mockServiceSenderHeaders = jest.fn();
+const mockClientTimeouts: Array<number | undefined> = [];
 
 jest.mock('@/lib/web-config.server', () => ({
   SESSION_SYNC_WORKER_URL: 'http://127.0.0.1:11917',
 }));
+
+jest.mock('@kilocode/worker-utils/session-sync-internal-client', () => {
+  const actual = jest.requireActual<typeof SessionSyncInternalClientModule>(
+    '@kilocode/worker-utils/session-sync-internal-client'
+  );
+  return {
+    ...actual,
+    createSessionSyncInternalClient: (
+      config: Parameters<typeof actual.createSessionSyncInternalClient>[0]
+    ) => {
+      mockClientTimeouts.push(config.timeoutMs);
+      return actual.createSessionSyncInternalClient(config);
+    },
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/service-sender-auth', () => {
   const actual = jest.requireActual<typeof ServiceSenderAuthModule>(
@@ -359,6 +376,7 @@ describe('cumulative default deadlines across pages and chunks', () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     mockServiceSenderHeaders.mockResolvedValue({ Authorization: 'Bearer test-token' });
+    mockClientTimeouts.length = 0;
   });
 
   afterEach(() => {
@@ -367,6 +385,7 @@ describe('cumulative default deadlines across pages and chunks', () => {
     if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
     else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
     mockServiceSenderHeaders.mockReset();
+    mockClientTimeouts.length = 0;
     jest.restoreAllMocks();
   });
 
@@ -374,8 +393,6 @@ describe('cumulative default deadlines across pages and chunks', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     let clock = 10_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
-    // The client now uses a cancellable setTimeout instead of the pinned AbortSignal.timeout.
-    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementationOnce(async () => {
@@ -400,17 +417,13 @@ describe('cumulative default deadlines across pages and chunks', () => {
 
     expect(result).toEqual({ ok: false, failure: { reason: 'timeout', status: null } });
     // Page 1 gets the full 5s default; page 2 gets only the remaining 1.5s; page 3 never fetches.
-    const timeouts = setTimeoutSpy.mock.calls
-      .map(([, delay]) => delay ?? 0)
-      .filter(delay => delay >= 1_000);
-    expect(timeouts).toEqual([5_000, 1_500]);
+    expect(mockClientTimeouts).toEqual([5_000, 1_500]);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('shares one default deadline across sequential getHostedSessionSummaries chunk batches', async () => {
     let clock = 20_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
-    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
     let calls = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       calls += 1;
@@ -424,9 +437,6 @@ describe('cumulative default deadlines across pages and chunks', () => {
 
     expect(result).toEqual({ ok: true, value: [] });
     // Batch 1 (4 chunks) starts with 5s; batch 2 (5th chunk) gets only the remaining 1.2s.
-    const timeouts = setTimeoutSpy.mock.calls
-      .map(([, delay]) => delay ?? 0)
-      .filter(delay => delay >= 1_000);
-    expect(timeouts).toEqual([5_000, 5_000, 5_000, 5_000, 1_200]);
+    expect(mockClientTimeouts).toEqual([5_000, 5_000, 5_000, 5_000, 1_200]);
   });
 });

@@ -1,3 +1,4 @@
+export * from './kilo-pass-org';
 export * from './purchase-presentation';
 export * from './store-purchase-messages';
 export {

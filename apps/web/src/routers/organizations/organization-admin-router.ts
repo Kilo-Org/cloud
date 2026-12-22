@@ -59,7 +59,12 @@ import {
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_TIERS,
+  KiloPassTier,
+} from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -248,15 +253,8 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
-      state: z.enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended']),
-      processingCondition: z.enum([
-        'ready',
-        'manual',
-        'blocked',
-        'overallocated',
-        'failed',
-        'suspended_for_review',
-      ]),
+      state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES),
+      processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),

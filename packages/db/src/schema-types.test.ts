@@ -1,4 +1,10 @@
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
+} from '@kilocode/app-shared/commerce';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -34,6 +40,8 @@ import {
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
   ModelPricingSchema,
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
   MAX_MODEL_PRICING_TIERS,
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
@@ -1804,6 +1812,36 @@ describe('organization browser control contract', () => {
     for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
       expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
     }
+  });
+});
+
+describe('organization Kilo Pass contract', () => {
+  it('keeps persisted agreement states in sync with the canonical tuple', () => {
+    expect(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATES).toEqual([
+      'pending_payment',
+      'active',
+      'cancel_at_period_end',
+      'ended',
+    ]);
+    expect(Object.values(KiloPassOrgAgreementState)).toEqual([
+      ...APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATES,
+    ]);
+    expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+  });
+
+  it('keeps persisted processing conditions in sync with the canonical tuple', () => {
+    expect(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITIONS).toEqual([
+      'ready',
+      'manual',
+      'blocked',
+      'overallocated',
+      'failed',
+      'suspended_for_review',
+    ]);
+    expect(Object.values(KiloPassOrgProcessingCondition)).toEqual([
+      ...APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITIONS,
+    ]);
+    expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
   });
 });
 

@@ -12,6 +12,7 @@ import { OrganizationSchema } from '@kilocode/web-shared/lib/organizations/organ
 import { type BalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import type { PaginationMetadata } from '@kilocode/web-shared/types/pagination';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { KILO_PASS_ORG_AGREEMENT_STATES } from '@kilocode/app-shared/commerce';
 import type { ClientUser } from '@/lib/user/client-user';
 
 export type PaymentMethodStatus = Awaited<ReturnType<typeof describePaymentMethods>>;
@@ -64,9 +65,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
   subscription_amount_usd: z.number().nullable(),
   latest_stripe_status: z.string().nullable(),
   kilo_pass_tier: z.string().nullable(),
-  kilo_pass_state: z
-    .enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended'])
-    .nullable(),
+  kilo_pass_state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES).nullable(),
   kiloclaw_count: z.number(),
   has_github_integration: z.boolean(),
   has_gitlab_integration: z.boolean(),

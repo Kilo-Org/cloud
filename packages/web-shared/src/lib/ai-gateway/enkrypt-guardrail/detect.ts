@@ -170,6 +170,7 @@ type ScanError =
   | 'rate_limited'
   | 'invalid_config'
   | 'missing_api_key'
+  | 'invalid_api_key'
   | 'request_too_large';
 
 /**
@@ -196,6 +197,7 @@ function isEnkryptFailure(error: ScanError): boolean {
     error !== 'client_aborted' &&
     error !== 'invalid_config' &&
     error !== 'missing_api_key' &&
+    error !== 'invalid_api_key' &&
     error !== 'request_too_large' &&
     error !== 'http_401' &&
     error !== 'http_403'
@@ -341,7 +343,7 @@ async function detectOnce(
       redirect: 'error',
       headers: {
         'content-type': 'application/json',
-        apikey: providerApiKeyHeaderValue(deps.apiKey, 'raw'),
+        apikey: deps.apiKey,
       },
       body,
       signal,
@@ -474,9 +476,14 @@ export async function scanRequest(
     });
   }
 
-  const apiKey = deps.apiKey;
-  if (!apiKey) {
+  if (!deps.apiKey) {
     return failedVerdict([], noTextSent(scope), { error: 'missing_api_key', latencyMs: 0 });
+  }
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(deps.apiKey, 'raw');
+  } catch {
+    return failedVerdict([], noTextSent(scope), { error: 'invalid_api_key', latencyMs: 0 });
   }
 
   const request = {

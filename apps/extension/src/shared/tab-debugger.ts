@@ -815,7 +815,7 @@ const getGuardedEvalExpression = (code: string, expectedOrigin: string): string 
 })()`;
 const failedOriginVerification = (
   expectedOrigin: string,
-  actualOrigin: string | undefined
+  actualOrigin?: string
 ): EvalTabResult => ({
   error: `Origin mismatch: expected ${expectedOrigin}, got ${actualOrigin ?? 'unknown'}.`,
   ok: false,
@@ -824,6 +824,19 @@ const frameOriginOf = (frame: {
   readonly securityOrigin?: string | undefined;
   readonly url?: string | undefined;
 }): string | undefined => toBrowserOrigin(frame.url) ?? toBrowserOrigin(frame.securityOrigin);
+const verifyFrameOrigin = (
+  frame: {
+    readonly securityOrigin?: string | undefined;
+    readonly url?: string | undefined;
+  },
+  expectedOrigin: string
+): EvalTabResult | undefined => {
+  const frameOrigin = frameOriginOf(frame);
+
+  return frameOrigin === undefined || frameOrigin !== expectedOrigin
+    ? failedOriginVerification(expectedOrigin, frameOrigin)
+    : undefined;
+};
 const exceptionDetailsTextSchema = z.object({ text: z.string() });
 const getExceptionMessage = (exceptionDetails: unknown): string => {
   const parsed = exceptionDetailsTextSchema.safeParse(exceptionDetails);
@@ -1154,30 +1167,35 @@ export const evaluateTabCode = async ({
       expectedOrigin === undefined ? undefined : toBrowserOrigin(expectedOrigin);
 
     if (expectedOrigin !== undefined && normalizedExpectedOrigin === undefined) {
-      return failedOriginVerification(expectedOrigin, undefined);
+      return failedOriginVerification(expectedOrigin);
     }
 
     let contextId: number | undefined = undefined;
+    const needsIsolatedWorld =
+      world === 'ISOLATED' && isolatedWorld?.executionContextId === undefined;
 
-    if (world === 'ISOLATED') {
-      if (isolatedWorld?.executionContextId === undefined) {
-        const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
+    if (normalizedExpectedOrigin !== undefined || needsIsolatedWorld) {
+      const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
 
-        if (!frameTree.success) {
-          return {
-            error: 'Debugger returned an invalid frame tree for page evaluation.',
-            ok: false,
-          };
+      if (!frameTree.success) {
+        return {
+          error: 'Debugger returned an invalid frame tree for page evaluation.',
+          ok: false,
+        };
+      }
+
+      if (normalizedExpectedOrigin !== undefined) {
+        const originFailure = verifyFrameOrigin(
+          frameTree.data.frameTree.frame,
+          normalizedExpectedOrigin
+        );
+
+        if (originFailure !== undefined) {
+          return originFailure;
         }
+      }
 
-        if (normalizedExpectedOrigin !== undefined) {
-          const frameOrigin = frameOriginOf(frameTree.data.frameTree.frame);
-
-          if (frameOrigin === undefined || frameOrigin !== normalizedExpectedOrigin) {
-            return failedOriginVerification(normalizedExpectedOrigin, frameOrigin);
-          }
-        }
-
+      if (needsIsolatedWorld) {
         const createdWorld = chromeIsolatedWorldSchema.safeParse(
           await send('Page.createIsolatedWorld', {
             frameId: frameTree.data.frameTree.frame.id,
@@ -1195,41 +1213,11 @@ export const evaluateTabCode = async ({
         if (isolatedWorld !== undefined) {
           isolatedWorld.executionContextId = contextId;
         }
-      } else {
-        if (normalizedExpectedOrigin !== undefined) {
-          const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
-
-          if (!frameTree.success) {
-            return {
-              error: 'Debugger returned an invalid frame tree for page evaluation.',
-              ok: false,
-            };
-          }
-
-          const frameOrigin = frameOriginOf(frameTree.data.frameTree.frame);
-
-          if (frameOrigin === undefined || frameOrigin !== normalizedExpectedOrigin) {
-            return failedOriginVerification(normalizedExpectedOrigin, frameOrigin);
-          }
-        }
-
-        contextId = isolatedWorld.executionContextId;
       }
-    } else if (normalizedExpectedOrigin !== undefined) {
-      const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
+    }
 
-      if (!frameTree.success) {
-        return {
-          error: 'Debugger returned an invalid frame tree for page evaluation.',
-          ok: false,
-        };
-      }
-
-      const frameOrigin = frameOriginOf(frameTree.data.frameTree.frame);
-
-      if (frameOrigin === undefined || frameOrigin !== normalizedExpectedOrigin) {
-        return failedOriginVerification(normalizedExpectedOrigin, frameOrigin);
-      }
+    if (contextId === undefined && world === 'ISOLATED') {
+      contextId = isolatedWorld?.executionContextId;
     }
 
     const response = await send('Runtime.evaluate', {
@@ -1303,7 +1291,7 @@ export const evalInTabWithScripting = async ({
       expectedOrigin === undefined ? undefined : toBrowserOrigin(expectedOrigin);
 
     if (expectedOrigin !== undefined && normalizedExpectedOrigin === undefined) {
-      return failedOriginVerification(expectedOrigin, undefined);
+      return failedOriginVerification(expectedOrigin);
     }
 
     /*

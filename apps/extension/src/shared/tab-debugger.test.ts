@@ -276,19 +276,17 @@ describe('tab debugger helpers', () => {
 
   it('verifies the frame origin before creating an isolated world when an expected origin is given', async () => {
     const calls: string[] = [];
-    const baseSend = createEvalSend({
-      evaluate: { result: { type: 'number', value: 7 } },
-    });
-    const send = (method: string, params?: Record<string, unknown>) => {
+    const responses = new Map<string, Record<string, unknown>>([
+      [
+        'Page.getFrameTree',
+        { frameTree: { frame: { id: 'main', url: 'https://other.example/' } } },
+      ],
+      ['Runtime.evaluate', { result: { type: 'number', value: 7 } }],
+    ]);
+    const send = (method: string) => {
       calls.push(method);
 
-      if (method === 'Page.getFrameTree') {
-        return Promise.resolve({
-          frameTree: { frame: { id: 'main', url: 'https://other.example/' } },
-        });
-      }
-
-      return baseSend(method, params);
+      return Promise.resolve(responses.get(method));
     };
 
     await expect(
@@ -305,19 +303,18 @@ describe('tab debugger helpers', () => {
       readonly method: string;
       readonly params: Record<string, unknown> | undefined;
     }[] = [];
-    const baseSend = createEvalSend({
-      evaluate: { result: { type: 'number', value: 7 } },
-    });
+    const responses = new Map<string, Record<string, unknown>>([
+      ['Page.createIsolatedWorld', { executionContextId: 17 }],
+      [
+        'Page.getFrameTree',
+        { frameTree: { frame: { id: 'main', url: 'https://example.com/page' } } },
+      ],
+      ['Runtime.evaluate', { result: { type: 'number', value: 7 } }],
+    ]);
     const send = (method: string, params?: Record<string, unknown>) => {
       calls.push({ method, params });
 
-      if (method === 'Page.getFrameTree') {
-        return Promise.resolve({
-          frameTree: { frame: { id: 'main', url: 'https://example.com/page' } },
-        });
-      }
-
-      return baseSend(method, params);
+      return Promise.resolve(responses.get(method));
     };
 
     await expect(
@@ -512,7 +509,9 @@ describe('tab debugger helpers', () => {
   });
 
   it('fails a guarded scripting eval closed when the page origin does not match', async () => {
-    (globalThis as { __kiloOriginMismatchExecuted?: boolean }).__kiloOriginMismatchExecuted = false;
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- the test reads a page global by name
+    const scope = globalThis as unknown as Record<string, unknown>;
+    scope['__kiloOriginMismatchExecuted'] = false;
     const scriptingApi: BrowserScriptingApi = {
       executeScript: async details => [{ result: await details.func(...details.args) }],
     };
@@ -525,12 +524,10 @@ describe('tab debugger helpers', () => {
         tabId: 7,
       })
     ).resolves.toMatchObject({
-      error: expect.stringContaining('Origin mismatch'),
+      error: expect.stringContaining('Origin mismatch') as unknown,
       ok: false,
     });
-    expect(
-      (globalThis as { __kiloOriginMismatchExecuted?: boolean }).__kiloOriginMismatchExecuted
-    ).toBe(false);
+    expect(scope['__kiloOriginMismatchExecuted']).toBe(false);
   });
 
   it('runs a guarded scripting eval when the document origin matches', async () => {

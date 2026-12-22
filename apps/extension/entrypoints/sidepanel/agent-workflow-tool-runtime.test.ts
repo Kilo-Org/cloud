@@ -1016,12 +1016,10 @@ describe('run_workflow', () => {
 
     await runDeps.evalInTab(1, 'return 1;', 'https://example.com');
 
-    expect(ctx.evalInTab).toHaveBeenCalledWith(
-      1,
-      'return 1;',
-      expect.objectContaining({ kind: 'workflow' }),
-      'https://example.com'
-    );
+    expect(ctx.evalInTab).toHaveBeenCalledWith(1, 'return 1;', {
+      caller: expect.objectContaining({ kind: 'workflow' }),
+      expectedOrigin: 'https://example.com',
+    });
   });
 
   it('runs in dangerous mode when workflow is found', async () => {

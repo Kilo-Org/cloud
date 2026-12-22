@@ -40,8 +40,7 @@ export interface WorkflowToolContext {
   readonly evalInTab: (
     tabId: number,
     code: string,
-    caller: BrowserCaller,
-    expectedOrigin: string
+    options: { readonly caller: BrowserCaller; readonly expectedOrigin: string }
   ) => Promise<EvalTabResult>;
   /**
    * Takes the tab's lease for a run's caller before the run's first command,
@@ -508,7 +507,7 @@ const executeRunWorkflow = async (
       // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- required for tsc project-reference type identity
       {
         evalInTab: (tabId: number, code: string, expectedOrigin: string) =>
-          ctx.evalInTab(tabId, code, caller, expectedOrigin),
+          ctx.evalInTab(tabId, code, { caller, expectedOrigin }),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
       } as Parameters<typeof runWorkflow>[0],

@@ -52,7 +52,7 @@ const createRuntime = ({
       worlds.push(details.world);
 
       if (details.args.length >= 2) {
-        const expectedOrigin = details.args[1];
+        const [, expectedOrigin] = details.args;
         const actualOrigin = pageOrigin ?? 'https://example.com';
 
         return Promise.resolve([

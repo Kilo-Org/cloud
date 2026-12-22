@@ -117,8 +117,13 @@ export const claimTab = async (
 export const evalInTab = async (
   tabId: number,
   code: string,
-  caller: BrowserCaller,
-  expectedOrigin: string
+  {
+    caller,
+    expectedOrigin,
+  }: {
+    readonly caller: BrowserCaller;
+    readonly expectedOrigin: string;
+  }
 ): Promise<EvalTabResult> => {
   const parsedResponse = await sendTabDebuggerMessage(
     {

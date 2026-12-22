@@ -197,7 +197,9 @@ describe('workflow eval', () => {
 
     const caller = { kind: 'workflow', runId: 'run-1' } as const;
 
-    await expect(evalInTab(7, 'return 42;', caller, 'https://example.com')).resolves.toStrictEqual({
+    await expect(
+      evalInTab(7, 'return 42;', { caller, expectedOrigin: 'https://example.com' })
+    ).resolves.toStrictEqual({
       ok: true,
       value: 42,
     });
@@ -227,7 +229,7 @@ describe('workflow eval', () => {
     mocks.sendMessage.mockRejectedValueOnce(new Error('disconnected'));
 
     await expect(
-      evalInTab(7, 'return 1;', runCaller, 'https://example.com')
+      evalInTab(7, 'return 1;', { caller: runCaller, expectedOrigin: 'https://example.com' })
     ).resolves.toStrictEqual({
       error: 'disconnected',
       ok: false,
@@ -239,7 +241,7 @@ describe('workflow eval', () => {
     mocks.sendMessage.mockResolvedValueOnce({ unexpected: true });
 
     await expect(
-      evalInTab(7, 'return 1;', runCaller, 'https://example.com')
+      evalInTab(7, 'return 1;', { caller: runCaller, expectedOrigin: 'https://example.com' })
     ).resolves.toStrictEqual({
       error: 'Extension background returned an invalid response.',
       ok: false,
@@ -254,7 +256,7 @@ describe('workflow eval', () => {
     });
 
     await expect(
-      evalInTab(7, 'return 1;', runCaller, 'https://example.com')
+      evalInTab(7, 'return 1;', { caller: runCaller, expectedOrigin: 'https://example.com' })
     ).resolves.toStrictEqual({
       error: 'tab closed',
       ok: false,
@@ -270,7 +272,7 @@ describe('workflow eval', () => {
     });
 
     await expect(
-      evalInTab(7, 'return 42;', runCaller, 'https://example.com')
+      evalInTab(7, 'return 42;', { caller: runCaller, expectedOrigin: 'https://example.com' })
     ).resolves.toStrictEqual({
       error: 'Extension background returned the wrong response.',
       ok: false,

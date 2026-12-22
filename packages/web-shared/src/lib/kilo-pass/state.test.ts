@@ -13,7 +13,10 @@ import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
+import {
+  getKiloPassStateForUser,
+  getKiloPassStatesForUsers,
+} from '@kilocode/web-shared/lib/kilo-pass/state';
 
 function stripeSubscriptionFields(prefix: string): {
   provider_subscription_id: string;
@@ -185,6 +188,115 @@ describe('getKiloPassStateForUser', () => {
     const user = await insertTestUser();
     const state = await getKiloPassStateForUser(db, user.id);
     expect(state).toBeNull();
+  });
+
+  test('getKiloPassStatesForUsers projects every user identically to single-user reads', async () => {
+    const activeUser = await insertTestUser();
+    const pausedUser = await insertTestUser();
+    const storeUser = await insertTestUser();
+    const emptyUser = await insertTestUser();
+
+    await db.insert(kilo_pass_subscriptions).values([
+      {
+        kilo_user_id: activeUser.id,
+        ...stripeSubscriptionFields('batch-stripe-ended'),
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'canceled',
+        cancel_at_period_end: false,
+        started_at: '2025-01-01T00:00:00.000Z',
+        ended_at: '2025-02-01T00:00:00.000Z',
+        current_streak_months: 0,
+        next_yearly_issue_at: null,
+      },
+      {
+        kilo_user_id: activeUser.id,
+        ...stripeSubscriptionFields('batch-stripe-active'),
+        tier: KiloPassTier.Tier199,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        cancel_at_period_end: true,
+        started_at: '2025-03-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 7,
+        next_yearly_issue_at: '2025-12-01T00:00:00.000Z',
+      },
+    ]);
+
+    const [pausedSub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: pausedUser.id,
+        ...stripeSubscriptionFields('batch-stripe-paused'),
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 3,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+    await db.insert(kilo_pass_pause_events).values({
+      kilo_pass_subscription_id: pausedSub!.id,
+      paused_at: '2025-07-01T00:00:00.000Z',
+      resumes_at: '2025-08-01T00:00:00.000Z',
+    });
+
+    const storeProviderSubscriptionId = `batch-store-original-${crypto.randomUUID()}`;
+    const [storeSub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: storeUser.id,
+        payment_provider: KiloPassPaymentProvider.AppStore,
+        provider_subscription_id: storeProviderSubscriptionId,
+        stripe_subscription_id: null,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-01-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 1,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+    await db.insert(kilo_pass_store_purchases).values({
+      kilo_pass_subscription_id: storeSub!.id,
+      kilo_user_id: storeUser.id,
+      payment_provider: KiloPassPaymentProvider.AppStore,
+      product_id: 'kilopass.tier19.monthly.v1',
+      provider_subscription_id: storeProviderSubscriptionId,
+      provider_transaction_id: `batch-store-tx-${crypto.randomUUID()}`,
+      provider_original_transaction_id: storeProviderSubscriptionId,
+      environment: 'sandbox',
+      purchased_at: '2025-01-01T00:00:00.000Z',
+      expires_at: '2025-02-01T00:00:00.000Z',
+      raw_payload_json: {},
+    });
+
+    const states = await getKiloPassStatesForUsers(db, [
+      activeUser.id,
+      pausedUser.id,
+      storeUser.id,
+      emptyUser.id,
+    ]);
+
+    expect(states.size).toBe(3);
+    expect(states.has(emptyUser.id)).toBe(false);
+    for (const user of [activeUser, pausedUser, storeUser]) {
+      expect(states.get(user.id)).toEqual(await getKiloPassStateForUser(db, user.id));
+    }
+    expect(states.get(activeUser.id)).toEqual(
+      expect.objectContaining({ status: 'active', cancelAtPeriodEnd: true })
+    );
+    expect(states.get(pausedUser.id)).toEqual(
+      expect.objectContaining({ status: 'paused', resumesAt: '2025-08-01T00:00:00.000Z' })
+    );
+    expect(states.get(storeUser.id)).toEqual(
+      expect.objectContaining({ status: 'canceled', endedAt: '2025-02-01T00:00:00.000Z' })
+    );
   });
 
   test('keeps stripeSubscriptionId null for App Store subscriptions', async () => {

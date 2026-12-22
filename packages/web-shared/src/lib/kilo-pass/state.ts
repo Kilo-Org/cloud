@@ -8,7 +8,7 @@ import {
 import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   type KiloPassPaymentProvider,
   KiloPassPaymentProvider as KiloPassPaymentProviderValue,
@@ -38,12 +38,14 @@ export type KiloPassSubscriptionState = {
 
 /** The columns `getKiloPassStateForUser` reads, keyed to the state they project into. */
 type KiloPassSubscriptionRowForState = Omit<KiloPassSubscriptionState, 'endedAt' | 'resumesAt'> & {
+  kiloUserId: string;
   endedAt: string | null;
   createdAt: string;
 };
 
 /** The subscription columns selected for both the locking and joined reads. */
 const subscriptionStateSelection = {
+  kiloUserId: kilo_pass_subscriptions.kilo_user_id,
   subscriptionId: kilo_pass_subscriptions.id,
   stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
   paymentProvider: kilo_pass_subscriptions.payment_provider,
@@ -240,4 +242,33 @@ export async function getKiloPassStateForUser(
   }
 
   return projectKiloPassSubscriptionState(selected);
+}
+
+export async function getKiloPassStatesForUsers(
+  db: DrizzleConnection,
+  kiloUserIds: readonly string[]
+): Promise<Map<string, KiloPassSubscriptionState>> {
+  const states = new Map<string, KiloPassSubscriptionState>();
+  if (kiloUserIds.length === 0) return states;
+
+  const rows = await selectSubscriptionsWithDetails(db).where(
+    inArray(kilo_pass_subscriptions.kilo_user_id, [...kiloUserIds])
+  );
+  const rowsByUserId = new Map<string, KiloPassSubscriptionRowWithDetails[]>();
+  for (const row of rows) {
+    const existing = rowsByUserId.get(row.kiloUserId);
+    if (existing) {
+      existing.push(row);
+    } else {
+      rowsByUserId.set(row.kiloUserId, [row]);
+    }
+  }
+
+  for (const [kiloUserId, userRows] of rowsByUserId) {
+    const selected = pickKiloPassSubscriptionForProjection(userRows);
+    if (selected) {
+      states.set(kiloUserId, projectKiloPassSubscriptionState(selected));
+    }
+  }
+  return states;
 }

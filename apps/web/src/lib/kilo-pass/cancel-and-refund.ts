@@ -10,7 +10,10 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
+import {
+  getKiloPassStateForUser,
+  type KiloPassSubscriptionState,
+} from '@kilocode/web-shared/lib/kilo-pass/state';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -49,6 +52,12 @@ export type CancelAndRefundKiloPassResult =
       reason: CancelAndRefundKiloPassReason;
     };
 
+export type CancelAndRefundKiloPassPrefetched = {
+  user: { id: string } | null;
+  subscription: KiloPassSubscriptionState | null;
+  scheduledChange: { stripe_schedule_id: string } | null;
+};
+
 export type CancelAndRefundKiloPassParams = {
   db: Db;
   stripe: CancelAndRefundKiloPassStripeClient;
@@ -57,7 +66,25 @@ export type CancelAndRefundKiloPassParams = {
   adminKiloUserId: string;
   refundLatestPayment?: boolean;
   noteSuffix?: string;
+  /** Preloaded per-user reads for bulk callers that batch their lookups. */
+  prefetched?: CancelAndRefundKiloPassPrefetched;
 };
+
+export function getKiloPassCancelSkipReason(
+  subscription: KiloPassSubscriptionState | null
+): CancelAndRefundKiloPassReason | null {
+  if (!subscription) return { kind: 'no_subscription' };
+
+  if (subscription.status === 'canceled') return { kind: 'already_canceled' };
+
+  if (subscription.paymentProvider !== KiloPassPaymentProvider.Stripe) {
+    return { kind: 'store_managed_subscription', paymentProvider: 'apple' };
+  }
+
+  if (!subscription.stripeSubscriptionId) return { kind: 'no_subscription' };
+
+  return null;
+}
 
 function isAlreadyCanceledStripeSubscriptionError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -89,34 +116,32 @@ export async function cancelAndRefundKiloPassForUser({
   adminKiloUserId,
   refundLatestPayment = true,
   noteSuffix,
+  prefetched,
 }: CancelAndRefundKiloPassParams): Promise<CancelAndRefundKiloPassResult> {
   assertNotReservedBlockReason(reason);
-  const user = await db.query.kilocode_users.findFirst({
-    columns: {
-      id: true,
-      stripe_customer_id: true,
-    },
-    where: eq(kilocode_users.id, userId),
-  });
+  const user = prefetched
+    ? prefetched.user
+    : await db.query.kilocode_users.findFirst({
+        columns: {
+          id: true,
+          stripe_customer_id: true,
+        },
+        where: eq(kilocode_users.id, userId),
+      });
 
   if (!user) {
     throw new Error(`User not found: ${userId}`);
   }
 
-  const subscription = await getKiloPassStateForUser(db, userId);
+  const subscription = prefetched
+    ? prefetched.subscription
+    : await getKiloPassStateForUser(db, userId);
   if (!subscription) {
     return { status: 'skipped', reason: { kind: 'no_subscription' } };
   }
-
-  if (subscription.status === 'canceled') {
-    return { status: 'skipped', reason: { kind: 'already_canceled' } };
-  }
-
-  if (subscription.paymentProvider !== KiloPassPaymentProvider.Stripe) {
-    return {
-      status: 'skipped',
-      reason: { kind: 'store_managed_subscription', paymentProvider: 'apple' },
-    };
+  const skipReason = getKiloPassCancelSkipReason(subscription);
+  if (skipReason) {
+    return { status: 'skipped', reason: skipReason };
   }
 
   const stripeSubscriptionId = subscription.stripeSubscriptionId;
@@ -124,13 +149,15 @@ export async function cancelAndRefundKiloPassForUser({
     return { status: 'skipped', reason: { kind: 'no_subscription' } };
   }
 
-  const scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
-    columns: { stripe_schedule_id: true },
-    where: and(
-      eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
-      isNull(kilo_pass_scheduled_changes.deleted_at)
-    ),
-  });
+  const scheduledChange = prefetched
+    ? prefetched.scheduledChange
+    : await db.query.kilo_pass_scheduled_changes.findFirst({
+        columns: { stripe_schedule_id: true },
+        where: and(
+          eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+          isNull(kilo_pass_scheduled_changes.deleted_at)
+        ),
+      });
 
   if (scheduledChange) {
     await releaseScheduledChangeForSubscription({

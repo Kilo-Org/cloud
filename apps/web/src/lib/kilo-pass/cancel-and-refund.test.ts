@@ -276,6 +276,64 @@ describe('cancelAndRefundKiloPassForUser', () => {
     });
   });
 
+  it('cancels the prefetched subscription and schedule without a per-user state read', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockResolvedValue({});
+    const user = await insertTestUser();
+    const prefetchedStripeId = `sub_prefetch_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, prefetchedStripeId);
+    const subscription = await getKiloPassStateForUser(db, user.id);
+
+    // A newer active subscription would win the single-user DB lookup; the
+    // prefetched state must be what the helper acts on.
+    const newerStripeId = `sub_newer_${crypto.randomUUID()}`;
+    const [newer] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        provider_subscription_id: newerStripeId,
+        stripe_subscription_id: newerStripeId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        started_at: '2027-01-01T00:00:00.000Z',
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+      prefetched: {
+        user: { id: user.id },
+        subscription,
+        scheduledChange: null,
+      },
+    });
+
+    expect(result.status).toBe('cancelled');
+    expect(stripeMock.subscriptions.cancel).toHaveBeenCalledWith(prefetchedStripeId);
+    const rows = await db
+      .select({
+        id: kilo_pass_subscriptions.id,
+        stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
+        status: kilo_pass_subscriptions.status,
+      })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.kilo_user_id, user.id));
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stripeSubscriptionId: prefetchedStripeId, status: 'canceled' }),
+        expect.objectContaining({ id: newer!.id, status: 'active' }),
+      ])
+    );
+  });
+
   it('reports a superadmin target was not blocked while still cancelling the subscription', async () => {
     const stripeMock = getStripeMock();
     stripeMock.subscriptions.cancel.mockResolvedValue({});

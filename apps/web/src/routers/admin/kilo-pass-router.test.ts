@@ -4,16 +4,22 @@ import type Stripe from 'stripe';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
+  kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
   kilocode_users,
   user_admin_notes,
   credit_transactions,
 } from '@kilocode/db/schema';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KiloPassCadence,
+  KiloPassScheduledChangeStatus,
+  KiloPassTier,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { eq } from 'drizzle-orm';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { runBulkCancelAndRefundKiloPass as RunBulkCancelAndRefundKiloPass } from './kilo-pass-router';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -62,9 +68,14 @@ function getStripeMock(): StripeMock {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createSessionCallerForUser: (userId: string) => Promise<any>;
+let BULK_CANCEL_CONCURRENCY: number;
+let runBulkCancelAndRefundKiloPass: typeof RunBulkCancelAndRefundKiloPass;
 
 beforeAll(async () => {
   ({ createSessionCallerForUser } = await import('@/routers/test-utils'));
+  const routerModule = await import('./kilo-pass-router');
+  BULK_CANCEL_CONCURRENCY = routerModule.BULK_CANCEL_CONCURRENCY;
+  runBulkCancelAndRefundKiloPass = routerModule.runBulkCancelAndRefundKiloPass;
 });
 
 async function insertActiveKiloPass(kiloUserId: string, stripeSubscriptionId: string) {
@@ -783,6 +794,127 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     expect(sub1?.status).toBe('active');
     expect(sub2?.status).toBe('active');
     expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('batches user, subscription, and scheduled-change lookups in O(1) queries', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails: string[] = [];
+    for (let index = 0; index < 3; index++) {
+      const email = `bulk-batched-${index}@example.com`;
+      emails.push(email);
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_batched_${index}`);
+    }
+
+    const selectSpy = jest.spyOn(db, 'select');
+    let selectCalls = 0;
+    try {
+      const result = await runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'batching',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as Parameters<
+          typeof runBulkCancelAndRefundKiloPass
+        >[0]['stripe'],
+        refundLatestPayment: false,
+      });
+      selectCalls = selectSpy.mock.calls.length;
+      expect(result.summary.cancelled).toBe(3);
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(selectCalls).toBeLessThanOrEqual(5);
+  });
+
+  it('bounds Stripe cancellation concurrency and preserves input result order', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails: string[] = [];
+    for (let index = 0; index < BULK_CANCEL_CONCURRENCY + 3; index++) {
+      const email = `bulk-concurrency-${index}@example.com`;
+      emails.push(email);
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_concurrency_${index}`);
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    stripeMock.subscriptions.cancel.mockImplementation(async (subscriptionId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const index = Number(subscriptionId.split('_').at(-1));
+      await new Promise(resolve => setTimeout(resolve, (emails.length - index) * 5));
+      inFlight -= 1;
+      return {};
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const result = await caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+      emails,
+      reason: 'concurrency',
+      refundLatestPayment: false,
+    });
+
+    const rows = result.results as { email: string; status: string }[];
+    expect(maxInFlight).toBe(BULK_CANCEL_CONCURRENCY);
+    expect(rows.map(row => row.email)).toEqual(emails);
+    expect(rows.every(row => row.status === 'cancelled')).toBe(true);
+    expect(result.summary).toEqual({
+      total: emails.length,
+      cancelled: emails.length,
+      skipped: 0,
+      errored: 0,
+      totalRefundedCents: 0,
+    });
+  });
+
+  it('releases a scheduled change for an actionable bulk cancellation', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    stripeMock.subscriptionSchedules.release.mockResolvedValue({});
+
+    const target = await insertTestUser({ google_user_email: 'bulk-schedule@example.com' });
+    const stripeSubscriptionId = 'sub_bulk_schedule';
+    await insertActiveKiloPass(target.id, stripeSubscriptionId);
+    const scheduleId = 'sub_sched_bulk_schedule';
+    const [scheduledChange] = await db
+      .insert(kilo_pass_scheduled_changes)
+      .values({
+        kilo_user_id: target.id,
+        stripe_subscription_id: stripeSubscriptionId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Monthly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Monthly,
+        stripe_schedule_id: scheduleId,
+        effective_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        status: KiloPassScheduledChangeStatus.Active,
+      })
+      .returning({ id: kilo_pass_scheduled_changes.id });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const result = await caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+      emails: ['bulk-schedule@example.com'],
+      reason: 'schedule release',
+      refundLatestPayment: false,
+    });
+
+    expect(result.results[0]?.status).toBe('cancelled');
+    expect(stripeMock.subscriptionSchedules.release).toHaveBeenCalledWith(scheduleId);
+    const [row] = await db
+      .select()
+      .from(kilo_pass_scheduled_changes)
+      .where(eq(kilo_pass_scheduled_changes.id, scheduledChange!.id));
+    expect(row).toEqual(
+      expect.objectContaining({
+        status: KiloPassScheduledChangeStatus.Released,
+        deleted_at: expect.any(String),
+      })
+    );
   });
 
   it('rejects a reason longer than the bounded length', async () => {

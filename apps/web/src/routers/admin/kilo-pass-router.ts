@@ -1,16 +1,22 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
-import { sql } from 'drizzle-orm';
+import { kilo_pass_scheduled_changes, kilocode_users } from '@kilocode/db/schema';
+import { and, inArray, isNull, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   cancelAndRefundKiloPassForUser,
+  getKiloPassCancelSkipReason,
   type CancelAndRefundKiloPassBlockOutcome,
   type CancelAndRefundKiloPassStripeClient,
 } from '@/lib/kilo-pass/cancel-and-refund';
+import {
+  getKiloPassStatesForUsers,
+  type KiloPassSubscriptionState,
+} from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
   type AdminActionEntry,
@@ -26,6 +32,8 @@ const BulkCancelSchema = z.object({
   reason: z.string().trim().min(1).max(500),
   refundLatestPayment: z.boolean().default(true),
 });
+
+export const BULK_CANCEL_CONCURRENCY = 5;
 
 type BulkResultStatus =
   | 'cancelled'
@@ -88,40 +96,70 @@ export async function runBulkCancelAndRefundKiloPass({
   };
 }> {
   const uniqueEmails = dedupeEmails(emails);
-  const results: BulkResultRow[] = [];
+  const resultsByIndex: (BulkResultRow | undefined)[] = new Array(uniqueEmails.length);
 
-  async function record(row: BulkResultRow): Promise<void> {
-    results.push(row);
+  async function record(index: number, row: BulkResultRow): Promise<void> {
+    resultsByIndex[index] = row;
     await onResult?.(row);
   }
 
-  for (const email of uniqueEmails) {
-    // `google_user_email` stores the provider email as-is (no case normalization)
-    // and is case-sensitively unique. Look up case-insensitively so pasted
-    // `user@example.com` matches a stored `User@example.com`. If two rows
-    // differ only in case, bail out for that email rather than picking one.
-    const matchingUsers = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(sql`lower(${kilocode_users.google_user_email}) = ${email}`)
-      .limit(2);
+  function skippedRow(
+    email: string,
+    userId: string | null,
+    status: BulkResultStatus
+  ): BulkResultRow {
+    return {
+      email,
+      userId,
+      status,
+      refundedAmountCents: null,
+      balanceResetAmountUsd: null,
+      alreadyBlocked: false,
+      blockOutcome: null,
+      error: null,
+    };
+  }
 
-    if (matchingUsers.length === 0) {
-      await record({
-        email,
-        userId: null,
-        status: 'skipped_no_user',
-        refundedAmountCents: null,
-        balanceResetAmountUsd: null,
-        alreadyBlocked: false,
-        blockOutcome: null,
-        error: null,
-      });
+  // `google_user_email` preserves provider casing and is case-sensitively
+  // unique. Normalize both sides with lower() in one batched query so a
+  // differently-cased paste still matches. If multiple rows share the
+  // normalized value, report an error instead of selecting one arbitrarily.
+  const normalizedEmail = sql<string>`lower(${kilocode_users.google_user_email})`;
+  const matchingUsers =
+    uniqueEmails.length === 0
+      ? []
+      : await db
+          .select({ id: kilocode_users.id, email: normalizedEmail })
+          .from(kilocode_users)
+          .where(inArray(normalizedEmail, uniqueEmails));
+
+  const userIdsByEmail = new Map<string, string[]>();
+  for (const user of matchingUsers) {
+    const existing = userIdsByEmail.get(user.email);
+    if (existing) {
+      existing.push(user.id);
+    } else {
+      userIdsByEmail.set(user.email, [user.id]);
+    }
+  }
+
+  type ActionableCancel = {
+    index: number;
+    email: string;
+    userId: string;
+    stripeSubscriptionId: string;
+    subscription: KiloPassSubscriptionState;
+  };
+  const matchedUsers: { index: number; email: string; userId: string }[] = [];
+  for (const [index, email] of uniqueEmails.entries()) {
+    const matchingIds = userIdsByEmail.get(email) ?? [];
+    if (matchingIds.length === 0) {
+      await record(index, skippedRow(email, null, 'skipped_no_user'));
       continue;
     }
 
-    if (matchingUsers.length > 1) {
-      await record({
+    if (matchingIds.length > 1) {
+      await record(index, {
         email,
         userId: null,
         status: 'error',
@@ -134,68 +172,137 @@ export async function runBulkCancelAndRefundKiloPass({
       continue;
     }
 
-    const user = matchingUsers[0];
-
-    try {
-      const result = await cancelAndRefundKiloPassForUser({
-        db,
-        stripe,
-        userId: user.id,
-        reason,
-        adminKiloUserId,
-        refundLatestPayment,
-        noteSuffix: '[bulk]',
-      });
-
-      if (result.status === 'skipped') {
-        const reasonKind = result.reason.kind;
-        const status: BulkResultStatus =
-          reasonKind === 'no_subscription'
-            ? 'skipped_no_subscription'
-            : reasonKind === 'already_canceled'
-              ? 'skipped_already_canceled'
-              : 'skipped_store_managed';
-        await record({
-          email,
-          userId: user.id,
-          status,
-          refundedAmountCents: null,
-          balanceResetAmountUsd: null,
-          alreadyBlocked: false,
-          blockOutcome: null,
-          error: null,
-        });
-        continue;
-      }
-
-      await record({
-        email,
-        userId: user.id,
-        status: result.status,
-        refundedAmountCents: result.refundedAmountCents,
-        balanceResetAmountUsd: result.balanceResetAmountUsd,
-        alreadyBlocked: result.alreadyBlocked,
-        blockOutcome: result.blockOutcome,
-        error: null,
-      });
-    } catch (err) {
-      captureException(err, {
-        tags: { source: 'admin.kiloPass.cancelAndRefundKiloPassBulk' },
-        extra: { email, userId: user.id },
-      });
-      await record({
-        email,
-        userId: user.id,
-        status: 'error',
-        refundedAmountCents: null,
-        balanceResetAmountUsd: null,
-        alreadyBlocked: false,
-        blockOutcome: null,
-        error: err instanceof Error ? err.message : String(err),
-        errorCode: adminAuditErrorCode(err),
-      });
+    const userId = matchingIds[0];
+    if (!userId) {
+      await record(index, skippedRow(email, null, 'skipped_no_user'));
+      continue;
     }
+    matchedUsers.push({ index, email, userId });
   }
+
+  const states = await getKiloPassStatesForUsers(
+    db,
+    matchedUsers.map(user => user.userId)
+  );
+
+  const actionable: ActionableCancel[] = [];
+  for (const candidate of matchedUsers) {
+    const subscription = states.get(candidate.userId) ?? null;
+    const skipReason = getKiloPassCancelSkipReason(subscription);
+    if (skipReason || !subscription) {
+      const status: BulkResultStatus =
+        skipReason?.kind === 'already_canceled'
+          ? 'skipped_already_canceled'
+          : skipReason?.kind === 'store_managed_subscription'
+            ? 'skipped_store_managed'
+            : 'skipped_no_subscription';
+      await record(candidate.index, skippedRow(candidate.email, candidate.userId, status));
+      continue;
+    }
+    const stripeSubscriptionId = subscription.stripeSubscriptionId;
+    if (!stripeSubscriptionId) {
+      await record(
+        candidate.index,
+        skippedRow(candidate.email, candidate.userId, 'skipped_no_subscription')
+      );
+      continue;
+    }
+    actionable.push({
+      index: candidate.index,
+      email: candidate.email,
+      userId: candidate.userId,
+      stripeSubscriptionId,
+      subscription,
+    });
+  }
+
+  const scheduledChanges =
+    actionable.length === 0
+      ? []
+      : await db
+          .select({
+            stripeSubscriptionId: kilo_pass_scheduled_changes.stripe_subscription_id,
+            stripeScheduleId: kilo_pass_scheduled_changes.stripe_schedule_id,
+          })
+          .from(kilo_pass_scheduled_changes)
+          .where(
+            and(
+              inArray(
+                kilo_pass_scheduled_changes.stripe_subscription_id,
+                actionable.map(item => item.stripeSubscriptionId)
+              ),
+              isNull(kilo_pass_scheduled_changes.deleted_at)
+            )
+          );
+  const scheduledChangeBySubscription = new Map<string, string>(
+    scheduledChanges.map(row => [row.stripeSubscriptionId, row.stripeScheduleId] as const)
+  );
+
+  const limit = pLimit(BULK_CANCEL_CONCURRENCY);
+  await Promise.all(
+    actionable.map(item =>
+      limit(async () => {
+        const stripeScheduleId = scheduledChangeBySubscription.get(item.stripeSubscriptionId);
+        try {
+          const result = await cancelAndRefundKiloPassForUser({
+            db,
+            stripe,
+            userId: item.userId,
+            reason,
+            adminKiloUserId,
+            refundLatestPayment,
+            noteSuffix: '[bulk]',
+            prefetched: {
+              user: { id: item.userId },
+              subscription: item.subscription,
+              scheduledChange: stripeScheduleId ? { stripe_schedule_id: stripeScheduleId } : null,
+            },
+          });
+
+          if (result.status === 'skipped') {
+            const reasonKind = result.reason.kind;
+            const status: BulkResultStatus =
+              reasonKind === 'no_subscription'
+                ? 'skipped_no_subscription'
+                : reasonKind === 'already_canceled'
+                  ? 'skipped_already_canceled'
+                  : 'skipped_store_managed';
+            await record(item.index, skippedRow(item.email, item.userId, status));
+            return;
+          }
+
+          await record(item.index, {
+            email: item.email,
+            userId: item.userId,
+            status: result.status,
+            refundedAmountCents: result.refundedAmountCents,
+            balanceResetAmountUsd: result.balanceResetAmountUsd,
+            alreadyBlocked: result.alreadyBlocked,
+            blockOutcome: result.blockOutcome,
+            error: null,
+          });
+        } catch (err) {
+          captureException(err, {
+            tags: { source: 'admin.kiloPass.cancelAndRefundKiloPassBulk' },
+            extra: { email: item.email, userId: item.userId },
+          });
+          await record(item.index, {
+            email: item.email,
+            userId: item.userId,
+            status: 'error',
+            refundedAmountCents: null,
+            balanceResetAmountUsd: null,
+            alreadyBlocked: false,
+            blockOutcome: null,
+            error: err instanceof Error ? err.message : String(err),
+            errorCode: adminAuditErrorCode(err),
+          });
+        }
+      })
+    )
+  );
+
+  const results = resultsByIndex.filter((row): row is BulkResultRow => row !== undefined);
 
   const summary = results.reduce(
     (acc, row) => {

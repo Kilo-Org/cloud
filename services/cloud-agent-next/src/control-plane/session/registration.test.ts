@@ -151,6 +151,20 @@ describe('workspace tail snapshot authority', () => {
         .success
     ).toBe(false);
   });
+
+  it('rejects caller-supplied canonical wakeup state at both registration boundaries', () => {
+    const registration = buildControlPlaneSessionRegistration(metadata(), selection);
+    const spec = {
+      ...registration.spec,
+      cloudWakeupState: { id: 'wku_1', state: 'pending' },
+    };
+    expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
+    expect(controlPlaneRegistrationRouteSpecSchema.safeParse(spec).success).toBe(false);
+    expect(
+      controlPlanePrepareInputSchema.safeParse({ spec, credentials: registration.credentials })
+        .success
+    ).toBe(false);
+  });
 });
 
 describe('egress policy registration', () => {

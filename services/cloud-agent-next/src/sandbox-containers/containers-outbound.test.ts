@@ -15,7 +15,12 @@ vi.mock('../sandbox-outbound.js', () => ({
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../shared/cloud-wakeup.js';
 import {
   FRESH_ALLOCATION_HEADER,
   FRESH_ALLOCATION_VERSION,
@@ -282,6 +287,7 @@ describe('isolated repository egress boundary', () => {
       [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
       [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION,
       [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+      [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY,
       [RUNTIME_HARNESS_HEADER]: 'kilo2',
       [KILO_CLI_VERSION_HEADER]: '1.0.0',
       [WRAPPER_VERSION_HEADER]: '2.0.0',

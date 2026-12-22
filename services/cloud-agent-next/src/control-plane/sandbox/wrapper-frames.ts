@@ -967,6 +967,7 @@ export async function finishWrapperHello(
       ...(attachment?.reviewExpectedHead ? { reviewExpectedHead: true } : {}),
       ...(attachment?.reviewBaseBranch ? { reviewBaseBranch: true } : {}),
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
+      ...(attachment?.cloudWakeupState ? { cloudWakeupState: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     },
     localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts',

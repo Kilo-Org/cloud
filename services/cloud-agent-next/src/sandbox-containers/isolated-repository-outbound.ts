@@ -5,7 +5,7 @@ import { isUtsRuntimeHandle } from '../runtime-credential-proxy.js';
 import { isolatedRepositoryWorkerOrigin } from '../sandbox-control/egress-policy.js';
 import { runtimeArtifactHttpPathPattern } from '../sandbox-control/runtime-release.js';
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
-import { CLOUD_WAKEUP_HEADER } from '../shared/cloud-wakeup.js';
+import { CLOUD_WAKEUP_HEADER, CLOUD_WAKEUP_STATE_HEADER } from '../shared/cloud-wakeup.js';
 import {
   FRESH_ALLOCATION_HEADER,
   KILO_CLI_VERSION_HEADER,
@@ -267,6 +267,7 @@ export async function isolatedRepositoryOutbound(input: {
             REVIEW_EXPECTED_HEAD_HEADER,
             REVIEW_BASE_BRANCH_HEADER,
             CLOUD_WAKEUP_HEADER,
+            CLOUD_WAKEUP_STATE_HEADER,
             RUNTIME_HARNESS_HEADER,
             KILO_CLI_VERSION_HEADER,
             WRAPPER_VERSION_HEADER,

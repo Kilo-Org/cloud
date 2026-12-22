@@ -31,7 +31,12 @@ import type {
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import { redactSecrets } from '../redact-output.js';
-import { CLOUD_WAKEUP_HEADER, CLOUD_WAKEUP_CAPABILITY } from '../../../src/shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+} from '../../../src/shared/cloud-wakeup.js';
 
 /** Spec §7 Connection: the bounded outbound buffer holds at most this many frames. */
 export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
@@ -681,7 +686,10 @@ export function createControlPlaneConnection(
           [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION,
           [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
           ...(options.runtimeHarness === 'kilo2'
-            ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
+            ? {
+                [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+                [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY,
+              }
             : {}),
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion

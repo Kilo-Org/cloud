@@ -13,7 +13,11 @@ import {
   type HostedLeaseDecision,
   type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
-import type { CloudWakeupCommand, CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import type {
+  CloudWakeup,
+  CloudWakeupCommand,
+  CloudWakeupReply,
+} from '../../shared/cloud-wakeup.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   codeReviewPublicationResultSchema,
@@ -67,6 +71,8 @@ export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number
 
 /** The Sandbox DO -> Session DO notification surface (spec §10); tests inject a fake peer. */
 export type ControlPlaneSessionPeer = HistoryPageSession & {
+  /** The canonical latest wakeup, or null when this chat has none. */
+  getWakeup?(): Promise<CloudWakeup | null>;
   changeWakeup?(
     command: CloudWakeupCommand,
     scope: {

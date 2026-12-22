@@ -13,7 +13,11 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
-import { cloudWakeupCommandSchema, cloudWakeupReplySchema } from './cloud-wakeup.js';
+import {
+  cloudWakeupCommandSchema,
+  cloudWakeupReplySchema,
+  cloudWakeupStateSchema,
+} from './cloud-wakeup.js';
 import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
@@ -661,6 +665,13 @@ const routeSpecObjectSchema = z
     worktreeRecovery: worktreeRecoverySchema.optional(),
     freshAllocation: z.literal(true).optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
+    /**
+     * Best-effort snapshot of the canonical Session DO wakeup state for the
+     * wrapper to reconcile its local pending ID. `null` means canonical state
+     * has no wakeup; omitted means the wrapper cannot receive or read it.
+     * Frame-only, never stored in a route spec.
+     */
+    cloudWakeupState: cloudWakeupStateSchema.nullable().optional(),
     workspaceSnapshot: z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
@@ -783,6 +794,13 @@ export const controlPlaneRegistrationRouteSpecSchema = controlPlaneRouteSpecSche
         code: 'custom',
         path: ['secretEnvKeys'],
         message: 'registration spec must not carry secret env key names',
+      });
+    }
+    if (spec.cloudWakeupState !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['cloudWakeupState'],
+        message: 'canonical wakeup state is frame-only',
       });
     }
   }
@@ -956,6 +974,13 @@ export const controlPlanePrepareInputSchema = z
         code: 'custom',
         path: ['spec', 'secretEnvKeys'],
         message: 'prepare spec must not carry secret env key names',
+      });
+    }
+    if (value.spec.cloudWakeupState !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['spec', 'cloudWakeupState'],
+        message: 'canonical wakeup state is frame-only',
       });
     }
   });

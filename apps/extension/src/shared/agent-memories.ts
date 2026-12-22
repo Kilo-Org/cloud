@@ -13,14 +13,37 @@ const MEMORY_SNIPPET_LENGTH = 200;
 
 const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\s+/g, ' ');
 
-/** Strips control/format characters, collapses whitespace, and caps untrusted tab titles. */
-export const sanitizeMemoryPageTitle = (value: string): string => {
-  const collapsed = collapseWhitespace(value.replaceAll(/[\p{Cc}\p{Cf}]/gu, ' '));
-  if (collapsed.length <= MAX_MEMORY_PAGE_TITLE_LENGTH) {
-    return collapsed;
+const URL_PREFIX_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
+
+const stripUrlDetailsFromTitle = (value: string): string => {
+  if (!URL_PREFIX_PATTERN.test(value)) {
+    return value;
   }
 
-  return collapseWhitespace(collapsed.slice(0, MAX_MEMORY_PAGE_TITLE_LENGTH));
+  try {
+    const parsedUrl = new URL(value);
+    parsedUrl.username = '';
+    parsedUrl.password = '';
+    parsedUrl.search = '';
+    parsedUrl.hash = '';
+    return parsedUrl.toString();
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * Strips control/format characters, collapses whitespace, strips URL details from
+ * URL-valued titles, and caps untrusted tab titles.
+ */
+export const sanitizeMemoryPageTitle = (value: string): string => {
+  const collapsed = collapseWhitespace(value.replaceAll(/[\p{Cc}\p{Cf}]/gu, ' '));
+  const normalized = stripUrlDetailsFromTitle(collapsed);
+  if (normalized.length <= MAX_MEMORY_PAGE_TITLE_LENGTH) {
+    return normalized;
+  }
+
+  return collapseWhitespace(normalized.slice(0, MAX_MEMORY_PAGE_TITLE_LENGTH));
 };
 
 export interface AgentMemory {

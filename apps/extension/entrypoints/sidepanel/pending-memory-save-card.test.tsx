@@ -87,7 +87,7 @@ describe('memory save card selection preview', () => {
   });
 
   it('shows the full sanitized page title before approval and hides empty titles', () => {
-    const rawTitle = `  Evil\u202e\u0007\nPage Title  ${'x'.repeat(250)}`;
+    const rawTitle = `  Evil\u202E\u0007\nPage Title  ${'x'.repeat(250)}`;
     const expectedTitle = `Evil Page Title ${'x'.repeat(200 - 'Evil Page Title '.length)}`;
     setDraft(memoryDraft({ pageTitle: rawTitle }));
 
@@ -98,9 +98,9 @@ describe('memory save card selection preview', () => {
 
     expect(getByText('Page title')).toBeDefined();
     expect(container.textContent).toContain(expectedTitle);
-    expect(container.textContent).not.toContain('\u202e');
+    expect(container.textContent).not.toContain('\u202E');
 
-    setDraft(memoryDraft({ pageTitle: '  \u202e  ' }));
+    setDraft(memoryDraft({ pageTitle: '  \u202E  ' }));
     rerender(createElement(PendingMemorySaveCard));
     expect(queryByText('Page title')).toBeNull();
   });

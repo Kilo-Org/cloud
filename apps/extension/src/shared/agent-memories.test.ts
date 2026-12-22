@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- page title and search contract coverage share the memory fixtures. */
 import { describe, expect, it } from 'vitest';
 import {
   MEMORY_INDEX_ENTRY_COUNT,
@@ -103,7 +104,7 @@ describe('pending memory draft builder', () => {
   });
 
   it('sanitizes and bounds untrusted page titles', () => {
-    const rawTitle = `  Evil\u202e\u0007\nTitle  ${'z'.repeat(300)}  `;
+    const rawTitle = `  Evil\u202E\u0007\nTitle  ${'z'.repeat(300)}  `;
     const draft = buildPendingMemoryDraft({
       now: 10,
       pageTitle: rawTitle,
@@ -116,11 +117,23 @@ describe('pending memory draft builder', () => {
     expect(draft?.pageTitle).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     expect(draft?.pageTitle.startsWith('Evil Title z')).toBe(true);
   });
+
+  it('strips URL details when an untitled tab falls back to its URL as the title', () => {
+    const draft = buildPendingMemoryDraft({
+      now: 11,
+      pageTitle: 'https://example.com/article?token=secret#section',
+      pageUrl: 'https://example.com/article?token=secret#section',
+      selectionText: 'selection',
+    });
+
+    expect(draft?.pageTitle).toBe('https://example.com/article');
+    expect(draft?.pageUrl).toBe('https://example.com/article');
+  });
 });
 
 describe('memory page title sanitization', () => {
   it('strips control and invisible format characters and collapses whitespace', () => {
-    expect(sanitizeMemoryPageTitle('\u0000  Hello\u200b\u202e\n\tWorld  ')).toBe('Hello World');
+    expect(sanitizeMemoryPageTitle('\u0000  Hello\u200B\u202E\n\tWorld  ')).toBe('Hello World');
   });
 
   it('caps length and is idempotent', () => {
@@ -131,6 +144,24 @@ describe('memory page title sanitization', () => {
     const trailingSpaceAtCap = sanitizeMemoryPageTitle(`${'a'.repeat(199)} b`);
     expect(trailingSpaceAtCap).toHaveLength(199);
     expect(sanitizeMemoryPageTitle(trailingSpaceAtCap)).toBe(trailingSpaceAtCap);
+  });
+
+  it('keeps ordinary punctuation and markup characters intact', () => {
+    expect(sanitizeMemoryPageTitle('  AT&T <Title> &amp; "quoted"  ')).toBe(
+      'AT&T <Title> &amp; "quoted"'
+    );
+  });
+
+  it('strips URL query, hash, and credential details from URL-valued titles', () => {
+    expect(sanitizeMemoryPageTitle('https://example.com/path?token=secret#fragment')).toBe(
+      'https://example.com/path'
+    );
+    expect(sanitizeMemoryPageTitle('https://user:pass@example.com/?token=secret#fragment')).toBe(
+      'https://example.com/'
+    );
+    expect(sanitizeMemoryPageTitle('file:///tmp/report.html?token=secret#fragment')).toBe(
+      'file:///tmp/report.html'
+    );
   });
 });
 

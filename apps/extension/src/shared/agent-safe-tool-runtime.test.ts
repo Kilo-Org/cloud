@@ -146,11 +146,11 @@ describe('safe tool runtime memory tools', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('sanitizes and escapes pageTitle in search_memories and get_memory results', async () => {
+  it('sanitizes pageTitle without escaping markup in search_memories and get_memory results', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
     const memory = sampleMemory({
-      pageTitle: '  Evil\u202e\u0007 <script> & "stuff"  ',
+      pageTitle: '  Evil\u202E\u0007 <script> & "stuff"  ',
       text: 'Memory text with lookup token.',
     });
     mocks.loadAgentMemories.mockResolvedValue([memory]);
@@ -166,7 +166,7 @@ describe('safe tool runtime memory tools', () => {
     ).resolves.toMatchObject({
       ok: true,
       value: {
-        results: [{ pageTitle: 'Evil &lt;script&gt; &amp; "stuff"' }],
+        results: [{ pageTitle: 'Evil <script> & "stuff"' }],
       },
     });
 
@@ -180,7 +180,7 @@ describe('safe tool runtime memory tools', () => {
       )
     ).resolves.toMatchObject({
       ok: true,
-      value: { pageTitle: 'Evil &lt;script&gt; &amp; "stuff"' },
+      value: { pageTitle: 'Evil <script> & "stuff"' },
     });
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });

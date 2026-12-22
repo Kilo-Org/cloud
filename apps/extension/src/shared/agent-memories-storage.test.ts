@@ -67,7 +67,7 @@ describe('agent memories storage', () => {
 
   it('normalizes legacy stored page titles without dropping the memory', async () => {
     const storage = createStorage();
-    const legacyTitle = `\u202e  Legacy\u0007\nTitle  ${'t'.repeat(250)}`;
+    const legacyTitle = `\u202E  Legacy\u0007\nTitle  ${'t'.repeat(250)}`;
     storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [
       { ...baseInput, id: 'legacy', pageTitle: legacyTitle },
     ]);
@@ -83,7 +83,7 @@ describe('agent memories storage', () => {
 
   it('sanitizes page titles when adding a memory and saving a pending draft', async () => {
     const storage = createStorage();
-    const rawTitle = `\u202eDraft\u0007  Title ${'x'.repeat(250)}`;
+    const rawTitle = `\u202EDraft\u0007  Title ${'x'.repeat(250)}`;
     const saved = await addAgentMemory(storage, { ...baseInput, pageTitle: rawTitle });
     expect(saved.pageTitle).toBe(sanitizeMemoryPageTitle(rawTitle));
     expect(saved.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);

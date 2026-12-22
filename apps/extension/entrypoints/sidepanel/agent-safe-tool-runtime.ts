@@ -7,7 +7,6 @@ import {
 } from '@/src/shared/agent-memories';
 import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
-import { sanitizeTabContextText } from '@/src/shared/tab-context-sanitize';
 
 type SafeToolCall = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
 
@@ -30,7 +29,7 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
       createdAt: memory.createdAt,
       id: memory.id,
       ...(memory.note === undefined ? {} : { note: memory.note }),
-      pageTitle: sanitizeTabContextText(sanitizeMemoryPageTitle(memory.pageTitle)),
+      pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
       pageUrl: memory.pageUrl,
       snippet: toAgentMemorySnippet(memory),
       ...(memory.truncated === undefined ? {} : { truncated: memory.truncated }),
@@ -57,7 +56,7 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
           ok: true,
           value: {
             ...memory,
-            pageTitle: sanitizeTabContextText(sanitizeMemoryPageTitle(memory.pageTitle)),
+            pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
           },
         };
   }

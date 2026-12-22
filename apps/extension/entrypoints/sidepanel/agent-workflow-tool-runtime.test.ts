@@ -1271,7 +1271,7 @@ describe('save_memory', () => {
 
   it('sanitizes the tab title and URL in the approval draft', async () => {
     const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
-    const rawTitle = `  Evil\u202e\u0007\nTitle ${'x'.repeat(250)}`;
+    const rawTitle = `  Evil\u202E\u0007\nTitle ${'x'.repeat(250)}`;
     const ctx = createBaseCtx({
       requestApproval,
       selectedTabTitle: rawTitle,
@@ -1288,6 +1288,26 @@ describe('save_memory', () => {
       })
     );
     expect(sanitizeMemoryPageTitle(rawTitle)).toHaveLength(200);
+  });
+
+  it('strips URL details from an untitled tab fallback title in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const fallbackUrl = 'https://example.com/page?secret=1#hash';
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: fallbackUrl,
+      selectedTabUrl: fallbackUrl,
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: 'https://example.com/page',
+        pageUrl: 'https://example.com/page',
+      })
+    );
   });
 
   it('passes note to the draft', async () => {

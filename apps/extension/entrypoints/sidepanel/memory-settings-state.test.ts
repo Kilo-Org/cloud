@@ -136,7 +136,7 @@ describe('memories settings view selection', () => {
   it('exposes a sanitized page title on each list item and excludes it from filtering', () => {
     const injected = memory({
       id: 'injected',
-      pageTitle: '  Poison\u202e\u0007\nKeyword  ',
+      pageTitle: '  Poison\u202E\u0007\nKeyword  ',
       text: 'Ordinary stored text',
     });
 

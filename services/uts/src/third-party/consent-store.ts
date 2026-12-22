@@ -210,7 +210,7 @@ export async function grantConsent(
         account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
       ) VALUES (
         ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-        ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()
+        ${sql.param(checks)}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now()
       ) RETURNING id
     )
     INSERT INTO ${thirdPartyConsents} (

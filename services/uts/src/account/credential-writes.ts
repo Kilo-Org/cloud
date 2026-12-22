@@ -10,7 +10,7 @@ import {
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import { byteaParameter } from '../bff/session-queries';
+import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
 import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
@@ -114,7 +114,7 @@ async function insertPass(
     insert into ${gatePasses} (account_id, browser_session_id, device_session_id, tier, action,
       satisfied_by, expires_at, status, consumed_at)
     values (${accountId}, ${holder.browserSessionId}, ${holder.deviceSessionId}, 'b', ${action},
-      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now())
+      ${`{${checks.join(',')}}`}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now())
     returning id
   `);
   return z.object({ id: z.uuid() }).parse(rows[0]).id;

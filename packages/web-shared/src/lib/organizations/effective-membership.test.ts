@@ -11,13 +11,17 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const branchWheres: unknown[] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        where: jest.fn((condition: unknown) => {
+          branchWheres.push(condition);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +32,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, branchWheres };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -37,6 +41,17 @@ function sourceOrderOf(selection: CapturedSelection): string {
 }
 
 describe('loadEffectiveMembershipRowsForUser', () => {
+  it('excludes suspended and soft-deleted service accounts from direct membership', async () => {
+    const { reader, branchWheres } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsForUser('user-1', reader as never);
+
+    expect(branchWheres).toHaveLength(2);
+    expect(new PgDialect().sqlToQuery(branchWheres[0] as SQL).sql).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL))'
+    );
+  });
+
   it('projects only role and organizationId on both UNION ALL branches', async () => {
     const { reader, selections, orderByCalls } = fakeMembershipReader([
       { role: 'owner', organizationId: 'org-1', sourceOrder: 0 },

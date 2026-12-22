@@ -575,7 +575,7 @@ describe('handleGatewayProfileRequest', () => {
     const joinQueries = capture.joins.map(join => renderSql(join.condition));
     expect(joinQueries).toHaveLength(9);
     expect(joinQueries[0]).toEqual({
-      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1)',
+      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1 and NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL)))',
       params: [USER_ID],
     });
     expect(joinQueries[1]).toEqual({
@@ -607,7 +607,7 @@ describe('handleGatewayProfileRequest', () => {
       params: [],
     });
     expect(joinQueries[8]).toEqual({
-      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4)) and "parent_organizations"."id" is not null)',
+      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4) and NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL))) and "parent_organizations"."id" is not null)',
       params: [USER_ID, 'owner', 'admin', 'billing_manager'],
     });
     expect(renderSql(capture.where)).toEqual({

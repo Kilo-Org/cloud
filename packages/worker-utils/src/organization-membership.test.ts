@@ -1,9 +1,14 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
 } from './organization-membership.js';
+
+function renderSql(fragment: unknown): string {
+  return new PgDialect().sqlToQuery(fragment as never).sql;
+}
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
 
@@ -16,7 +21,7 @@ function createMembershipDb(fixture: MembershipFixture) {
         [];
 
   const limit = vi.fn(async () => rows);
-  const where = vi.fn(() => ({ limit }));
+  const where = vi.fn((_condition: unknown) => ({ limit }));
   const innerJoin = vi.fn(() => ({ where }));
   const from = vi.fn(() => ({ innerJoin }));
   const select = vi.fn(() => ({ from }));
@@ -44,6 +49,32 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
   });
+
+  it('applies the active service account predicate to direct and inherited joins', async () => {
+    const conditions: unknown[] = [];
+    const leftJoin = vi.fn((_table: unknown, condition: unknown) => {
+      conditions.push(condition);
+      return { leftJoin, where, limit };
+    });
+    const limit = vi.fn(async () => [{ directRole: null, inheritedRole: null }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ leftJoin }));
+    const select = vi.fn(() => ({ from }));
+    const db = { select, from, leftJoin, where, limit };
+
+    await findEffectiveOrganizationMemberRole(db as never, {
+      kiloUserId: 'usr_1',
+      organizationId: 'org_1',
+    });
+
+    expect(conditions).toHaveLength(3);
+    expect(renderSql(conditions[0])).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL))'
+    );
+    expect(renderSql(conditions[2])).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL))'
+    );
+  });
 });
 
 describe('hasOrganizationAccess', () => {
@@ -59,6 +90,9 @@ describe('hasOrganizationAccess', () => {
     expect(db.innerJoin).toHaveBeenCalledOnce();
     expect(db.where).toHaveBeenCalledOnce();
     expect(db.limit).toHaveBeenCalledWith(1);
+    expect(renderSql(db.where.mock.calls[0]?.[0])).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" AND ("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL))'
+    );
   });
 
   it('returns false when the user has no membership row', async () => {

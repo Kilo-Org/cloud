@@ -370,8 +370,10 @@ holds no `fixture:*` scope. `scripts/pat-e2e.ts` (`UTS_E2E_BASE_URL`,
 the local hash lookup before and after revocation, creates, lists and revokes an org bot key, shows
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
-member with the `org` claim and refuses its refresh once the member is an admin again (neither
-refusal writes an audit row; the development hand-off binds the `org` the request names), checks
+member with the `org` claim and refuses its refresh once the member is an admin again (the
+`/authorize` refusal writes no audit row, while the refresh refusal schedules an asynchronous
+`ai.kilo.uts.token.denied` audit row; the development hand-off binds the `org` the request
+names), checks
 each token's lifetime in the audit rows, and checks that no credential value or hash reached an
 audit row. It mints only scopes the registry allows `kilo-cli`.
 

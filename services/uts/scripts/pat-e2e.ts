@@ -5,7 +5,8 @@
  * refused by the tier B gate once the sign-in is 11 minutes old; an org bot key created, listed
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
- * refused at refresh once the member is an admin again, neither refusal writing an audit row;
+ * refused at refresh once the member is an admin again: the `/authorize` refusal writes no audit
+ * row, while the refresh refusal schedules an asynchronous `ai.kilo.uts.token.denied` audit row;
  * the membership and role come from the development organization fixture
  * (`POST /__dev/authority/organizations`); then the audit rows from the database, checked for
  * credential values and hashes and for each token's lifetime. It mints only scopes the registry
@@ -284,8 +285,8 @@ async function main() {
   log('authorize a web-app-only scope as the CLI', { error: webOnly.authorizeError });
   expectThat(webOnly.authorizeError === 'invalid_scope', 'CLI refused a web-app-only scope');
 
-  // Organization roles at mint: the attribution scope is for owners and members only. A refused
-  // role writes nothing, not even an audit row.
+  // Organization roles at mint: the attribution scope is for owners and members only. At
+  // `/authorize`, a refused role writes nothing, not even an audit row.
   const attribution = 'ai-attribution:identity.read';
   const beforeAdmin = await lastAuditId();
   const asAdmin = await cliGrant(attribution, ORG);

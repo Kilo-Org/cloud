@@ -10,6 +10,22 @@ export const KILO_MCP_MARKETPLACE_URL =
 
 const PLACEHOLDER_PATTERN = /\{\{[^}]*\}\}/g;
 const PLACEHOLDER_TOKEN = '__PLACEHOLDER__';
+const CACHE_TTL_MS = 60 * 60 * 1000;
+
+type MarketplaceCacheEntry = {
+  items: McpCatalogItem[];
+  expiresAt: number;
+};
+
+let cacheEntry: MarketplaceCacheEntry | null = null;
+let inFlight: Promise<McpCatalogItem[]> | null = null;
+let cacheGeneration = 0;
+
+export function invalidateKiloMarketplaceCache(): void {
+  cacheGeneration += 1;
+  cacheEntry = null;
+  inFlight = null;
+}
 
 const MarketplaceItemSchema = z.object({
   id: z.string().min(1),
@@ -120,13 +136,43 @@ export function adaptKiloMarketplaceYaml(yamlText: string): McpCatalogItem[] {
   return items;
 }
 
-export async function fetchKiloMarketplaceMcps(): Promise<McpCatalogItem[]> {
+async function fetchMarketplaceResponse(): Promise<Response> {
   const response = await fetch(KILO_MCP_MARKETPLACE_URL, {
     next: { revalidate: 3600 },
     signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) {
-    throw new Error(`The Kilo marketplace responded with ${response.status}.`);
+  return response;
+}
+
+export function fetchKiloMarketplaceMcps(): Promise<McpCatalogItem[]> {
+  if (cacheEntry !== null && Date.now() < cacheEntry.expiresAt) {
+    return Promise.resolve(cacheEntry.items);
   }
-  return adaptKiloMarketplaceYaml(await response.text());
+  if (inFlight !== null) return inFlight;
+
+  cacheEntry = null;
+  const requestGeneration = cacheGeneration;
+  const responsePromise = fetchMarketplaceResponse();
+  const request = (async () => {
+    try {
+      const response = await responsePromise;
+      if (!response.ok) {
+        throw new Error(`The Kilo marketplace responded with ${response.status}.`);
+      }
+      const items = adaptKiloMarketplaceYaml(await response.text());
+      if (requestGeneration === cacheGeneration) {
+        cacheEntry = { items, expiresAt: Date.now() + CACHE_TTL_MS };
+      }
+      return items;
+    } catch (error) {
+      if (requestGeneration === cacheGeneration) {
+        cacheEntry = null;
+      }
+      throw error;
+    } finally {
+      if (requestGeneration === cacheGeneration) inFlight = null;
+    }
+  })();
+  inFlight = request;
+  return request;
 }

@@ -2189,6 +2189,12 @@ export const createBrowserRuntime = ({
   const chains = new Map<number, Promise<void>>();
   // The abort hook of the call currently running in the tab, keyed by tab.
   const inFlight = new Map<number, () => void>();
+  // Every agent call aiming at a tab, including queued and pre-dispatch calls, so a group change can stop them all.
+  interface AgentTabCall {
+    readonly hook: () => void;
+    readonly session: string;
+  }
+  const agentCallsByTab = new Map<number, Set<AgentTabCall>>();
   // The hook that owns each active call's tab and the session it belongs to, so closing a session keeps its tab's
   // Interceptor until that call ends.
   const activeCallSessions = new Map<
@@ -3900,30 +3906,103 @@ export const createBrowserRuntime = ({
     await disposeBrowserToolSession(sessions, tabId);
   };
 
-  const noteTabGroupChanged = async (tabId: number, groupId: number): Promise<void> => {
-    const liveSession = groups.sessionForTab(tabId);
-    groups.noteTabGroupChanged(tabId, groupId);
+  const cancelAgentCallsOnTab = (tabId: number, revokedSessions: ReadonlySet<string>): void => {
+    const calls = agentCallsByTab.get(tabId);
 
-    if (liveSession === undefined || groups.isTabAllowed(liveSession, tabId)) {
+    if (calls === undefined) {
       return;
     }
 
-    inFlight.get(tabId)?.();
+    for (const call of calls) {
+      if (revokedSessions.has(call.session)) {
+        call.hook();
+      }
+    }
+  };
+
+  /**
+   * Whether another caller still owns the tab: a panel or workflow that took it over keeps
+   * its lease, attachment and refs when only an agent session's group access ends.
+   */
+  const tabHasOtherOwner = (tabId: number, revokedSessions: ReadonlySet<string>): boolean => {
+    if (
+      groups
+        .listSessions()
+        .some(
+          session =>
+            !session.ended &&
+            !revokedSessions.has(session.sessionHandle) &&
+            session.tabs.includes(tabId)
+        )
+    ) {
+      return true;
+    }
+
+    const holder = leases.holder(tabId);
+
+    if (
+      holder !== undefined &&
+      !(holder.caller.kind === 'agent' && revokedSessions.has(holder.caller.sessionHandle))
+    ) {
+      return true;
+    }
+
+    const active = activeCallSessions.get(tabId);
+
+    if (
+      active !== undefined &&
+      (active.session === undefined || !revokedSessions.has(active.session))
+    ) {
+      return true;
+    }
+
+    return false;
+  };
+
+  const withdrawTabAccess = async (
+    tabId: number,
+    revokedSessions: ReadonlySet<string>
+  ): Promise<void> => {
+    if (revokedSessions.size === 0) {
+      return;
+    }
+
+    cancelAgentCallsOnTab(tabId, revokedSessions);
+
+    if (tabHasOtherOwner(tabId, revokedSessions)) {
+      return;
+    }
+
     await disposeTab(tabId);
   };
 
-  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
-    const liveTabs = groups
+  const liveSessionsForTab = (tabId: number): string[] =>
+    groups
       .listSessions()
-      .filter(session => !session.ended && session.groupId === groupId)
-      .flatMap(session => session.tabs);
+      .filter(session => !session.ended && session.tabs.includes(tabId))
+      .map(session => session.sessionHandle);
+
+  const noteTabGroupChanged = async (tabId: number, groupId: number): Promise<void> => {
+    const before = liveSessionsForTab(tabId);
+    const pending = groups.noteTabGroupChanged(tabId, groupId);
+
+    if (pending !== undefined) {
+      await pending;
+    }
+
+    const revoked = new Set(before.filter(session => !groups.isTabAllowed(session, tabId)));
+
+    await withdrawTabAccess(tabId, revoked);
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const affected = groups
+      .listSessions()
+      .filter(session => !session.ended && session.groupId === groupId);
+    const revokedSessions = new Set(affected.map(session => session.sessionHandle));
+    const liveTabs = [...new Set(affected.flatMap(session => session.tabs))];
     groups.noteGroupRemoved(groupId);
-    await Promise.all(
-      [...new Set(liveTabs)].map(async tabId => {
-        inFlight.get(tabId)?.();
-        await disposeTab(tabId);
-      })
-    );
+    await Promise.all(liveTabs.map(tabId => withdrawTabAccess(tabId, revokedSessions)));
   };
 
   const runExclusive = async <Result>(
@@ -4485,6 +4564,63 @@ export const createBrowserRuntime = ({
       kind: 'result',
       result: { error: TAB_TAKEN_ERROR, ok: false },
     });
+    const outsideGroupOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+    const trackedCall: AgentTabCall | undefined =
+      callerSession === undefined ? undefined : { hook: callerHook, session: callerSession };
+    const trackedTabs = new Set<number>();
+    const trackCallOnTab = (tab: number): void => {
+      if (trackedCall === undefined) {
+        return;
+      }
+
+      const calls = agentCallsByTab.get(tab) ?? new Set<AgentTabCall>();
+
+      calls.add(trackedCall);
+      agentCallsByTab.set(tab, calls);
+      trackedTabs.add(tab);
+    };
+    const untrackCallOnTab = (tab: number): void => {
+      if (trackedCall === undefined) {
+        return;
+      }
+
+      const calls = agentCallsByTab.get(tab);
+
+      calls?.delete(trackedCall);
+
+      if (calls !== undefined && calls.size === 0) {
+        agentCallsByTab.delete(tab);
+      }
+
+      trackedTabs.delete(tab);
+    };
+    const untrackCall = (): void => {
+      for (const tab of trackedTabs) {
+        untrackCallOnTab(tab);
+      }
+    };
+    const accessWithdrawn = (tab = tabId): boolean =>
+      caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tab);
+    const stopForWithdrawnAccess = (): BrowserToolRunOutcome | undefined => {
+      const withdrawn = accessWithdrawn();
+
+      if (withdrawn && caller.kind === 'agent') {
+        leases.release(tabId, caller);
+      }
+
+      if (sessionClosed()) {
+        return closedOutcome();
+      }
+
+      if (taken) {
+        return closedOutcome();
+      }
+
+      return withdrawn ? outsideGroupOutcome() : undefined;
+    };
     // Closing the session aborts this call just like a panel taking its tab. Registered before any await so a close
     // During hydration, preflight or the tab probe still stops this call even if the handle later reopens.
     const unregisterSessionAbort =
@@ -4496,9 +4632,12 @@ export const createBrowserRuntime = ({
           });
     const finishEarly = (outcome: BrowserToolRunOutcome): BrowserToolRunOutcome => {
       unregisterSessionAbort?.();
+      untrackCall();
 
       return outcome;
     };
+
+    trackCallOnTab(tabId);
 
     // A safe-mode caller has only the read-only tools, so its modal state says the dialog is the user's to answer.
     const dialogReading = (
@@ -4514,17 +4653,12 @@ export const createBrowserRuntime = ({
         await interceptHydration.promise;
       }
 
-      if (sessionClosed()) {
-        return finishEarly(closedOutcome());
-      }
-
       // An agent reaches only its own session's tabs; the group is the boundary (D9).
       // A session with nothing shared yet is refused too: no group means no reach.
-      if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
-        return finishEarly({
-          kind: 'result',
-          result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
-        });
+      const stoppedBeforeLease = stopForWithdrawnAccess();
+
+      if (stoppedBeforeLease !== undefined) {
+        return finishEarly(stoppedBeforeLease);
       }
 
       // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
@@ -4540,8 +4674,10 @@ export const createBrowserRuntime = ({
         ...(title === undefined ? {} : { title }),
       });
 
-      if (sessionClosed()) {
-        return finishEarly(closedOutcome());
+      const stoppedAfterLease = stopForWithdrawnAccess();
+
+      if (stoppedAfterLease !== undefined) {
+        return finishEarly(stoppedAfterLease);
       }
 
       if (lease.kind === 'needs_take_over') {
@@ -4562,13 +4698,16 @@ export const createBrowserRuntime = ({
       }
     } catch (error) {
       unregisterSessionAbort?.();
+      untrackCall();
 
       throw error;
     }
 
     return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
-      if (sessionClosed()) {
-        return finishEarly(closedOutcome());
+      const stoppedAtEntry = stopForWithdrawnAccess();
+
+      if (stoppedAtEntry !== undefined) {
+        return finishEarly(stoppedAtEntry);
       }
 
       // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
@@ -4581,8 +4720,10 @@ export const createBrowserRuntime = ({
         await disarmAllTabInterceptors();
       }
 
-      if (sessionClosed()) {
-        return finishEarly(closedOutcome());
+      const stoppedAfterDisarm = stopForWithdrawnAccess();
+
+      if (stoppedAfterDisarm !== undefined) {
+        return finishEarly(stoppedAfterDisarm);
       }
 
       // A download an earlier call left for this session — stopped, kept, or only announced — has no result of its
@@ -4597,9 +4738,10 @@ export const createBrowserRuntime = ({
         }
 
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
+        const stoppedAfterReports = stopForWithdrawnAccess();
 
-        if (sessionClosed()) {
-          return finishEarly(closedOutcome());
+        if (stoppedAfterReports !== undefined) {
+          return finishEarly(stoppedAfterReports);
         }
 
         if (owed !== undefined) {
@@ -4609,12 +4751,18 @@ export const createBrowserRuntime = ({
 
       const unreachable = await reachable(tabId);
 
-      if (sessionClosed()) {
-        return finishEarly(closedOutcome());
+      // A tab the reachability check disposes leaves its session, so report its own refusal instead of
+      // Mistaking that cleanup for a group revocation.
+      if (unreachable !== undefined) {
+        return finishEarly(
+          taken || sessionClosed() ? closedOutcome() : { kind: 'result', result: unreachable }
+        );
       }
 
-      if (unreachable !== undefined) {
-        return finishEarly({ kind: 'result', result: unreachable });
+      const stoppedAfterReach = stopForWithdrawnAccess();
+
+      if (stoppedAfterReach !== undefined) {
+        return finishEarly(stoppedAfterReach);
       }
 
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
@@ -5095,6 +5243,9 @@ export const createBrowserRuntime = ({
           if (activeCallSessions.get(tabId)?.hook === callerHook) {
             activeCallSessions.delete(tabId);
           }
+
+          untrackCallOnTab(tabId);
+          trackCallOnTab(runTabId);
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
@@ -5566,6 +5717,18 @@ export const createBrowserRuntime = ({
             }
 
             return closedOutcome();
+          }
+
+          if (accessWithdrawn(runTabId)) {
+            if (caller.kind === 'agent') {
+              leases.release(runTabId, caller);
+            }
+
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            return finishEarly(outsideGroupOutcome());
           }
 
           dispatched = true;
@@ -6174,6 +6337,7 @@ export const createBrowserRuntime = ({
       }
     }).finally(() => {
       unregisterSessionAbort?.();
+      untrackCall();
 
       if (callerSession !== undefined) {
         pruneSessionIncarnations();
@@ -6366,7 +6530,7 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    let tab: BrowserTabInfo | undefined;
+    let tab: BrowserTabInfo | undefined = undefined;
 
     try {
       tab = await get(tabId);
@@ -6402,8 +6566,35 @@ export const createBrowserRuntime = ({
         }
 
         const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
+        const dropped = new Map<number, Set<string>>();
 
-        await Promise.all([...stored].map(reconcileRestoredTab));
+        for (const droppedTab of groups.takeDroppedRestoredTabs()) {
+          const revoked = dropped.get(droppedTab.tabId) ?? new Set<string>();
+
+          for (const sessionHandle of droppedTab.sessionHandles) {
+            if (!groups.isTabAllowed(sessionHandle, droppedTab.tabId)) {
+              revoked.add(sessionHandle);
+            }
+          }
+
+          if (revoked.size > 0) {
+            dropped.set(droppedTab.tabId, revoked);
+          }
+        }
+
+        await Promise.all(
+          [...new Set([...stored, ...dropped.keys()])].map(async tabId => {
+            if (stored.has(tabId)) {
+              await reconcileRestoredTab(tabId);
+            }
+
+            const revoked = dropped.get(tabId);
+
+            if (revoked !== undefined) {
+              await withdrawTabAccess(tabId, revoked);
+            }
+          })
+        );
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }

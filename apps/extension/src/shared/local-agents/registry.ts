@@ -773,10 +773,9 @@ export const createLocalAgentControllerRegistry = ({
               tabs: [...entry.tabs],
               title: session.title,
             };
-            const groupId = entry.groupId ?? session.groupId;
 
-            if (groupId !== undefined) {
-              ended.groupId = groupId;
+            if (entry.groupId !== undefined) {
+              ended.groupId = entry.groupId;
             }
 
             return ended;

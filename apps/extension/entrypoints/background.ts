@@ -216,6 +216,11 @@ export const getBrowserRuntime = ({
                 return tab?.groupId;
               },
               tabQuery: query => tabsApi.query(query),
+              ...(tabGroupsApi.get === undefined
+                ? {}
+                : {
+                    get: groupId => tabGroupsApi.get?.(groupId),
+                  }),
               ...(tabGroupsApi.update === undefined
                 ? {}
                 : {

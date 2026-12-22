@@ -889,6 +889,54 @@ describe('canonical tab-group session storage', () => {
     ]);
   });
 
+  it('keeps a dissolved ended group cleared across a restart', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const controller = createBrowserTabGroupController({
+      api: { group: () => Promise.resolve(7), update: () => Promise.resolve() },
+      persistence,
+    });
+    await controller.restore();
+    await controller.openSession({
+      controllerId: CONTROLLER_ID,
+      sessionHandle: opened.sessionHandle,
+      title: SESSION.title,
+    });
+    await controller.shareActiveTab({ sessionHandle: opened.sessionHandle, tabId: 7 });
+    await registry.closeSession(CONTROLLER_ID, opened.sessionHandle);
+    await controller.closeSession({ sessionHandle: opened.sessionHandle });
+    controller.noteGroupRemoved(7);
+
+    await vi.waitFor(() => {
+      const stored = localAgentControllersSchema.parse(
+        storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+      );
+
+      expect(stored.endedSessions).toStrictEqual([
+        {
+          endedAt: 1000,
+          sessionHandle: opened.sessionHandle,
+          tabs: [],
+          title: SESSION.title,
+        },
+      ]);
+    });
+
+    const restarted = createRegistry(storage).registry;
+    await expect(restarted.readTabGroupSessions()).resolves.toStrictEqual([
+      {
+        ended: true,
+        endedAt: 1000,
+        sessionHandle: opened.sessionHandle,
+        tabs: [],
+        title: SESSION.title,
+      },
+    ]);
+  });
+
   it('retires an adopted handle that is still live in a controller', async () => {
     const { registry, storage } = createRegistry();
     const persistence = createRegistryTabGroupPersistence(registry);

@@ -2,7 +2,11 @@ import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
 import {
+  GRAFANA_PROXY_SECRET_ENV,
   GRAFANA_PROXY_SECRET_HEADER,
+  GRAFANA_PROXY_SECRET_HEADER_ENV,
+  GRAFANA_PROXY_SECRET_NGINX_VAR,
+  GRAFANA_PROXY_SECRET_NGINX_VAR_ENV,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
   withGrafanaProxySecret,
@@ -94,6 +98,9 @@ export class GrafanaContainer extends Container<WorkerEnv> {
         CF_CLICKHOUSE_URL: `http://${AE_PROXY_HOST}/client/v4/accounts/${this.env.CF_ACCOUNT_ID}/analytics_engine/sql`,
         CF_ACCOUNT_ID: this.env.CF_ACCOUNT_ID,
         GF_SECURITY_SECRET_KEY: gfSecretKey.value,
+        [GRAFANA_PROXY_SECRET_ENV]: proxySecret,
+        [GRAFANA_PROXY_SECRET_HEADER_ENV]: GRAFANA_PROXY_SECRET_HEADER,
+        [GRAFANA_PROXY_SECRET_NGINX_VAR_ENV]: GRAFANA_PROXY_SECRET_NGINX_VAR,
       };
       if (!startSecretMatches) await this.storeFingerprint(fingerprint);
     }

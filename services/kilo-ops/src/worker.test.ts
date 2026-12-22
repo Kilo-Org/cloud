@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Container, type State } from '@cloudflare/containers';
 import {
+  GRAFANA_PROXY_SECRET_ENV,
   GRAFANA_PROXY_SECRET_HEADER,
+  GRAFANA_PROXY_SECRET_HEADER_ENV,
+  GRAFANA_PROXY_SECRET_NGINX_VAR,
+  GRAFANA_PROXY_SECRET_NGINX_VAR_ENV,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
 } from './proxy-secret';
@@ -110,6 +114,11 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(
       (container as unknown as { envVars?: Record<string, string> }).envVars?.GF_SECURITY_SECRET_KEY
     ).toBe('current-key');
+    expect((container as unknown as { envVars?: Record<string, string> }).envVars).toMatchObject({
+      [GRAFANA_PROXY_SECRET_ENV]: await deriveGrafanaProxySecret('current-key'),
+      [GRAFANA_PROXY_SECRET_HEADER_ENV]: GRAFANA_PROXY_SECRET_HEADER,
+      [GRAFANA_PROXY_SECRET_NGINX_VAR_ENV]: GRAFANA_PROXY_SECRET_NGINX_VAR,
+    });
     expect(forwarded).toHaveLength(1);
     expect(forwarded[0]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBe(
       await deriveGrafanaProxySecret('current-key')
@@ -152,6 +161,12 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
       await fingerprintGrafanaProxySecret('new-key')
     );
+    expect((container as unknown as { envVars?: Record<string, string> }).envVars).toMatchObject({
+      GF_SECURITY_SECRET_KEY: 'new-key',
+      [GRAFANA_PROXY_SECRET_ENV]: await deriveGrafanaProxySecret('new-key'),
+      [GRAFANA_PROXY_SECRET_HEADER_ENV]: GRAFANA_PROXY_SECRET_HEADER,
+      [GRAFANA_PROXY_SECRET_NGINX_VAR_ENV]: GRAFANA_PROXY_SECRET_NGINX_VAR,
+    });
   });
 
   it('updates the start key for a container that exited with a code without stopping it', async () => {

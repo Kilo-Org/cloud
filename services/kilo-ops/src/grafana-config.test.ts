@@ -2,6 +2,13 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  GRAFANA_PROXY_SECRET_ENV,
+  GRAFANA_PROXY_SECRET_HEADER,
+  GRAFANA_PROXY_SECRET_HEADER_ENV,
+  GRAFANA_PROXY_SECRET_NGINX_VAR,
+  GRAFANA_PROXY_SECRET_NGINX_VAR_ENV,
+} from './proxy-secret';
 
 const containerDir = resolve(dirname(fileURLToPath(import.meta.url)), '../container');
 
@@ -53,26 +60,35 @@ describe('grafana.ini', () => {
 });
 
 describe('container reverse proxy', () => {
-  it('requires the shared header before forwarding to Grafana', () => {
+  it('requires the injected shared header before forwarding to Grafana', () => {
     expect(nginxTemplate).toMatch(/listen\s+3000;/);
     expect(nginxTemplate).toMatch(/proxy_pass\s+http:\/\/127\.0\.0\.1:3001;/);
     expect(nginxTemplate).toMatch(/proxy_bind\s+127\.0\.0\.2;/);
-    expect(nginxTemplate).toMatch(
-      /if \(\$http_x_kilo_ops_proxy_secret != "__PROXY_SECRET__"\) \{\s*return 403;/
+    expect(nginxTemplate).toContain(
+      'if (__PROXY_NGINX_VAR__ != "__PROXY_SECRET__") {\n        return 403;'
     );
-    expect(nginxTemplate).toMatch(/proxy_set_header X-Kilo-Ops-Proxy-Secret "";/);
+    expect(nginxTemplate).toContain('proxy_set_header __PROXY_HEADER__ "";');
 
     const guardIndex = nginxTemplate.indexOf('!= "__PROXY_SECRET__"');
     expect(guardIndex).toBeGreaterThan(-1);
     expect(guardIndex).toBeLessThan(nginxTemplate.indexOf('proxy_pass'));
   });
 
-  it('derives the header from the Grafana secret when the container starts', () => {
+  it('validates and substitutes the Worker-injected proxy contract on container start', () => {
     expect(entrypoint).toContain('if [ -z "${GF_SECURITY_SECRET_KEY:-}" ]; then');
-    expect(entrypoint).toContain(
-      `printf '%s' "kilo-ops-grafana-proxy:\${GF_SECURITY_SECRET_KEY}" | sha512sum`
-    );
-    expect(entrypoint).toContain('sed "s/__PROXY_SECRET__/${proxy_secret}/g"');
+    expect(entrypoint).toContain(`\${${GRAFANA_PROXY_SECRET_ENV}:-}`);
+    expect(entrypoint).toContain(`\${${GRAFANA_PROXY_SECRET_HEADER_ENV}:-}`);
+    expect(entrypoint).toContain(`\${${GRAFANA_PROXY_SECRET_NGINX_VAR_ENV}:-}`);
+    expect(entrypoint).not.toContain('sha512sum');
+    expect(entrypoint).toContain('s/__PROXY_SECRET__/${proxy_secret}/g');
+    expect(entrypoint).toContain('s/__PROXY_HEADER__/${proxy_header}/g');
+    expect(entrypoint).toContain('s/__PROXY_NGINX_VAR__/${proxy_nginx_var}/g');
+    expect(entrypoint).toContain('nginx -t -c /tmp/nginx.conf');
     expect(entrypoint).toContain('exec /run.sh');
+  });
+
+  it('uses the canonical header contract from proxy-secret.ts', () => {
+    expect(GRAFANA_PROXY_SECRET_HEADER).toBe('X-Kilo-Ops-Proxy-Secret');
+    expect(GRAFANA_PROXY_SECRET_NGINX_VAR).toBe('$http_x_kilo_ops_proxy_secret');
   });
 });

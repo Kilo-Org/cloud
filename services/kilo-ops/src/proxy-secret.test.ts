@@ -2,19 +2,28 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   GRAFANA_PROXY_SECRET_HEADER,
+  GRAFANA_PROXY_SECRET_NGINX_VAR,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
   withGrafanaProxySecret,
 } from './proxy-secret';
 
 describe('deriveGrafanaProxySecret', () => {
-  it('matches the SHA-512 derivation performed by the container entrypoint', async () => {
+  it('derives the domain-separated SHA-512 hex digest', async () => {
     const expected = createHash('sha512')
       .update('kilo-ops-grafana-proxy:synthetic-key')
       .digest('hex');
 
     expect(await deriveGrafanaProxySecret('synthetic-key')).toBe(expected);
+    expect(await deriveGrafanaProxySecret('synthetic-key')).toMatch(/^[0-9a-f]{128}$/);
     expect(await deriveGrafanaProxySecret('synthetic-key')).not.toBe('synthetic-key');
+  });
+});
+
+describe('proxy header contract', () => {
+  it('derives the nginx header variable from the canonical header name', () => {
+    expect(GRAFANA_PROXY_SECRET_HEADER).toBe('X-Kilo-Ops-Proxy-Secret');
+    expect(GRAFANA_PROXY_SECRET_NGINX_VAR).toBe('$http_x_kilo_ops_proxy_secret');
   });
 });
 

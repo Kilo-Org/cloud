@@ -91,10 +91,15 @@ import {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_LEDGER_SETTLE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE,
+  SECURITY_OPERATION_AMBIGUOUS_MESSAGE,
   SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   SECURITY_SYNC_PRECONDITION_CODES,
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/session-ingest-contracts';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   db,
@@ -623,7 +628,7 @@ function replaySettledSecurityRow(row: OperationLedgerRow): Record<string, unkno
   // non-retryable typed rejection so the client starts a fresh intent.
   throw new TRPCError({
     code: 'BAD_REQUEST',
-    message: 'This action did not complete. Please try again.',
+    message: OPERATION_REPLAY_FAILED_MESSAGE,
   });
 }
 
@@ -675,7 +680,7 @@ async function executeSecurityCommandSubmit(args: {
       // An ambiguous outcome promises same-key reconciliation, so it is
       // surfaced only once `reconcile_pending` is durable.
       await requireLedgerWrite(
-        'We could not record this action. Please try again later.',
+        OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE,
         async () =>
           (
             await markReconcilePending(db, {
@@ -686,7 +691,7 @@ async function executeSecurityCommandSubmit(args: {
       );
       throw new TRPCError({
         code: 'CONFLICT',
-        message: "Couldn't confirm — check the security review before retrying.",
+        message: SECURITY_OPERATION_AMBIGUOUS_MESSAGE,
       });
     }
     // Best effort: the caller already receives the typed rejection, so a
@@ -712,7 +717,7 @@ async function executeSecurityCommandSubmit(args: {
   // re-submit. `provider_ref` holds the `commandId`, which is what the terminal
   // command state is later joined back to this row by.
   await requireLedgerWrite(
-    'The action completed, but we could not record the result. Please try again.',
+    OPERATION_LEDGER_SETTLE_FAILED_MESSAGE,
     async () =>
       (await recordOperationAcceptance(db, {
         rowId: args.row.id,
@@ -764,11 +769,11 @@ async function runSecurityLedgerSubmit(args: {
   // A row stored in another organization scope belongs to a different
   // operation, so it is refused before any outcome is honored.
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 
   if (admission.row.intent !== args.intent || admission.row.resource_key !== args.resourceKey) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 
   switch (admission.admission) {

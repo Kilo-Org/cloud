@@ -5,16 +5,19 @@
 // `@/lib/operation-key` and `@/lib/operation-markers`, which every ledgered
 // surface shares.
 
+import {
+  PR_OPERATION_AMBIGUOUS_MESSAGE,
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE as PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+  PR_SETTLED_MERGE_CONFLICT_MESSAGE,
+} from '@kilocode/app-shared/pr-review';
 import { i18n } from '@/i18n';
 import { isOperationInProgress } from '@/lib/operation-markers';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
-export const PR_OPERATION_AMBIGUOUS_MESSAGE = "Couldn't confirm — check the PR before retrying.";
-// The ambiguous outcome could not be recorded as `reconcile_pending`, so the
-// same key must never be retried: this marker is terminal and rotates the key.
-export const PR_OPERATION_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
+// Canonical PR ledger sentences live in `@kilocode/app-shared/pr-review`;
+// re-export the existing names so existing imports keep resolving.
+export { PR_OPERATION_AMBIGUOUS_MESSAGE, PR_OPERATION_PERSISTENCE_FAILED_MESSAGE };
 
 /** The PR mutation surfaces; each has its own existing retryable copy. */
 export type PrMutationSurface =
@@ -70,20 +73,14 @@ export function isPrOperationPersistenceFailed(error: unknown): boolean {
 }
 
 /**
- * The GitHub router's one message for a merge row it has already settled.
- *
- * `reconcileMergePrRow` reads authoritative PR state, settles `head_moved` /
- * `already_closed` with `confirmed_absent` and throws this message, the only
- * place it is thrown (`apps/web/src/routers/github-pr-review-router.ts:829`,
- * `:1481-1488`). The row is over, so the retained key must not survive it. The
- * provider arm settles the same way and throws its own copy instead.
- */
-const SETTLED_MERGE_CONFLICT_MESSAGE = 'GitHub reported a conflict for this PR';
-
-/**
  * A head that moved, or a PR that closed, since the surface loaded it: the
  * router settled that ledger row, so the intent is over even though the tRPC
  * code is a `CONFLICT`, and its key must be retired rather than retried.
+ *
+ * `reconcileMergePrRow` reads authoritative PR state, settles `head_moved` /
+ * `already_closed` with `confirmed_absent` and throws the canonical
+ * `PR_SETTLED_MERGE_CONFLICT_MESSAGE`. The provider arm settles the same way
+ * and throws its own copy instead.
  *
  * Neither router puts the settled outcome on the wire — both throw
  * `TRPCError({ code: 'CONFLICT', message })` and keep the ledger's `outcomeCode`
@@ -102,7 +99,7 @@ export function staleHeadRejectionMessage(error: unknown): string | null {
     return null;
   }
   const message = error instanceof Error ? error.message : '';
-  if (message === SETTLED_MERGE_CONFLICT_MESSAGE) {
+  if (message === PR_SETTLED_MERGE_CONFLICT_MESSAGE) {
     return message;
   }
   return /changed since it was loaded|closed without merging/.test(message) ? message : null;

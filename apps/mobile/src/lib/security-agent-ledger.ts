@@ -14,8 +14,12 @@
 
 import { i18n } from '@/i18n';
 import {
+  SECURITY_OPERATION_AMBIGUOUS_MESSAGE as SECURITY_AMBIGUOUS_MESSAGE,
   SECURITY_ANALYSIS_REJECTED_MESSAGE,
   SECURITY_CONFIG_CONFLICT_CODE,
+  OPERATION_LEDGER_PERSISTENCE_FAILED_MESSAGE as SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_LEDGER_SETTLE_FAILED_MESSAGE as SECURITY_LEDGER_SETTLE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE as SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
   SECURITY_REMEDIATION_REJECTED_MESSAGE,
   SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
@@ -32,20 +36,20 @@ import { isTrialExpiredRefusal, knownServerErrorCopyKey } from '@/lib/server-err
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
-/** A settled `failed` row replayed under the same key: no recovery, fresh key. */
-export const SECURITY_OPERATION_REPLAY_FAILED_MESSAGE =
-  'This action did not complete. Please try again.';
+// A settled `failed` row replayed under the same key: no recovery, fresh key.
 // Ambiguous transport outcome: the Worker may have accepted the command, so the
 // server reconciles a same-key retry instead of re-submitting blind.
-export const SECURITY_AMBIGUOUS_MESSAGE =
-  "Couldn't confirm — check the security review before retrying.";
 // Confirmed outcome whose settle failed: a same-key retry re-records it.
-export const SECURITY_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
 // The ambiguous outcome could not be recorded as reconcile-pending, so the
 // same-key retry guarantee does not hold; the next submit needs a fresh key.
-export const SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
+// Canonical sentences live in `@kilocode/app-shared/security-agent`; re-exported
+// under the existing names so existing imports keep resolving.
+export {
+  SECURITY_AMBIGUOUS_MESSAGE,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  SECURITY_LEDGER_SETTLE_FAILED_MESSAGE,
+  SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+};
 // The manual-sync Worker URL or internal secret is unset server-side, so no
 // resubmit can succeed until the deployment is reconfigured. The sentence is
 // shared with the server (stable-error-messages); re-exported so existing

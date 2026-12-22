@@ -487,6 +487,8 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned while an operation with the same key is still in flight. */
+export const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
 /** Stable conflict returned when a session creation with the same key is still in flight. */
 export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
 /** Stable conflict returned when an operation key is reused for different intent. */

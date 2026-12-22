@@ -9,6 +9,7 @@ import {
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
 import { MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH } from '@kilocode/app-shared/code-review';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/session-ingest-contracts';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
@@ -255,7 +256,7 @@ export async function createManualCodeReviewJob(params: {
       if (!replayedReviewMatchesDraft(replay, platform, input.url)) {
         // The key already produced another change's review. Reusing it is a
         // client bug, so refuse it instead of handing back the wrong review.
-        throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+        throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
       }
       logExceptInTest('[manual-code-review-job] Replayed an accepted manual start', {
         reviewId: replay.id,

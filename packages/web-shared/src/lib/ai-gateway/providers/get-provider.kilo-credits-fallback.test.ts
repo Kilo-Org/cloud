@@ -286,6 +286,55 @@ describe('a catalog key that cannot serve', () => {
     expect(routed.decision.result).toEqual({ kind: 'byok-key-unreadable' });
   });
 
+  test('logs the credential-failure event when an unreadable key is refused with falling back off', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const routed = await run({
+        fallback: false,
+        keys: [{ providerId: 'anthropic', priority: 1, unreadable: true }],
+      });
+
+      expect(routed.result).toEqual({ kind: 'byok-key-unreadable' });
+      const events = warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('gateway_byok_credential_failed')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(events).toEqual([
+        {
+          event: 'gateway_byok_credential_failed',
+          route: 'byok-key',
+          reason: 'unreadable-credential',
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('logs no credential-failure event when falling back is on or an auto model picked the model', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      for (const overrides of [{ fallback: true }, { fallback: false, autoModel: true }]) {
+        const routed = await run({
+          ...overrides,
+          keys: [{ providerId: 'anthropic', priority: 1, unreadable: true }],
+        });
+        await expectKiloOnly(routed);
+      }
+      expect(
+        warn.mock.calls.filter(
+          ([line]) =>
+            typeof line === 'string' && line.includes('gateway_byok_credential_failed')
+        )
+      ).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test('a disabled key next to an unreadable one takes Kilo’s route, recorded before the Kilo step, when falling back is on', async () => {
     const routed = await run({
       fallback: true,

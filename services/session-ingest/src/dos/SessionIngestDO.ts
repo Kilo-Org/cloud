@@ -84,6 +84,7 @@ import {
   COST_DIVERGENCE_TOLERANCE_USD,
   COST_PERSIST_THROTTLE_MS,
   decideLivePersist,
+  missingActivityReason,
   INACTIVITY_TIMEOUT_MS,
   POST_CLOSE_DRAIN_MS,
   RUNNING_ASSISTANT_COST_META_KEY,
@@ -1667,6 +1668,10 @@ export class SessionIngestDO extends DurableObject<Env> {
         : null;
 
     const lastActivityValueMs = ingestedAt ?? nowMs;
+    const lastActivityPersistedValueMs = readIngestMetaNumber(
+      this.db,
+      'lastActivityPersistedValueMs'
+    );
     const decision = decideLivePersist({
       nowMs,
       wroteActivityItem,
@@ -1674,11 +1679,26 @@ export class SessionIngestDO extends DurableObject<Env> {
       idleTransition,
       lastActivityValueMs,
       lastActivityPersistedAtMs: readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs'),
-      lastActivityPersistedValueMs: readIngestMetaNumber(this.db, 'lastActivityPersistedValueMs'),
+      lastActivityPersistedValueMs,
       currentCostMicrodollars,
       lastCostPersistedAtMs,
       lastCostPersistedMicrodollars: readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars'),
     });
+    // A session that did work but never wrote an activity time drops out of
+    // the live list with no error anywhere: name it where persistence is
+    // decided, once per offending batch, until activity lands.
+    const missingActivity = missingActivityReason({
+      decision,
+      currentCostMicrodollars,
+      lastActivityPersistedValueMs,
+      idleTransition,
+      hadPriorStatus,
+    });
+    if (missingActivity !== null) {
+      console.warn(
+        JSON.stringify({ event: 'session_ingest_activity_missing', reason: missingActivity })
+      );
+    }
 
     const briefingResponseChanged = storedItems.some(
       item =>

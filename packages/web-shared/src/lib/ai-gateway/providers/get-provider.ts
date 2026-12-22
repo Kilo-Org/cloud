@@ -17,6 +17,7 @@ import {
   type ByokSourceDb,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { logByokCredentialFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   createRoutingDecisionRecorder,
   type ByokCandidateSkipReason,
@@ -247,6 +248,7 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
     /** Records that the setting refused the fallback, and returns the result that explains it. */
     refuse<T extends GetProviderResult>(result: T): T {
       record('refused');
+      logByokCredentialFailure(reasons);
       return result;
     },
     /**

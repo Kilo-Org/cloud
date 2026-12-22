@@ -431,3 +431,33 @@ export function decideLivePersist(args: DecideLivePersistArgs): {
 
   return { persistActivity, persistCost };
 }
+
+/**
+ * Why a session that demonstrably did work still has no persisted activity
+ * time, or null when nothing is wrong. Work is a cost persist (the session
+ * recorded paid messages) or a completed turn (an idle transition after a
+ * prior status). Activity counts as written when this batch writes it or an
+ * earlier one did: a first message batch always writes it, so reaching a
+ * later cost persist or turn end with none ever written means the client
+ * reported status and cost without the message and part items activity
+ * rides on.
+ */
+export function missingActivityReason(args: {
+  decision: { persistActivity: boolean; persistCost: boolean };
+  /** The cost this batch persists, when the cost window computed one. */
+  currentCostMicrodollars: number | null;
+  lastActivityPersistedValueMs: number | null;
+  idleTransition: boolean;
+  hadPriorStatus: boolean;
+}): 'cost_without_activity' | 'turn_without_activity' | null {
+  if (args.decision.persistActivity || args.lastActivityPersistedValueMs !== null) return null;
+  if (
+    args.decision.persistCost &&
+    args.currentCostMicrodollars !== null &&
+    args.currentCostMicrodollars > 0
+  ) {
+    return 'cost_without_activity';
+  }
+  if (args.idleTransition && args.hadPriorStatus) return 'turn_without_activity';
+  return null;
+}

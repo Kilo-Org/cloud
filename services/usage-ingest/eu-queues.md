@@ -97,9 +97,12 @@ which does not know the
 pair and leaves it untouched. The pair is accepted beside either the EU or the global shared
 pair, so the routing rollback below keeps it and its consumer.
 
-The config check compares the declared producer bindings and source/DLQ consumer pairs with the
-exact set the declared topology requires, in any order. A missing, extra, duplicated, malformed
-or mismatched entry, or a hedge with a global shared pair, fails before API access.
+The helper reads the canonical worker name, binding names, and EU/global/tagged queue and DLQ
+identities from `packages/worker-utils/src/usage-queue-topology.json`; the same file feeds o11y's
+selected backlog and watched DLQ names. The config check compares the declared producer bindings
+and source/DLQ consumer pairs with the exact set the declared topology requires, in any order. A
+missing, extra, duplicated, malformed or mismatched entry, or a hedge with a global shared pair,
+fails before API access.
 
 Without the hedge, preparation verifies the selected source's consumer ownership before detaching
 only the obsolete source attachment owned by the selected Worker. All supplied
@@ -149,10 +152,12 @@ a consumer does not prove drain. Keep publishing paused until deployment and
 verification finish, including on prep or upload failures. Verify a single selected
 source attachment before resuming. Old queues stay inactive and intact.
 
-To return to global, **retain the helper and deployment workflow** and restore
-only the four source/DLQ references for that environment:
+To return to global, **retain the helper and deployment workflow**, restore
+only the four source/DLQ references for that environment, and update the canonical
+production selection in `packages/worker-utils/src/usage-queue-topology.json`:
 
-- Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
+- Production: set `selection` to `global` and restore `usage-ingest-processing` /
+  `usage-ingest-processing-dlq` at top-level in `wrangler.jsonc`.
 
 Redeploy with that environment paused/drained. Preparation requires the original
 global pair to exist, detaches the EU consumer, then Wrangler reconnects global. Keep the
@@ -167,8 +172,10 @@ mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
 Update log queue-field filters and GraphQL/queue backlog/DLQ IDs for the selected
-pair, including o11y's `DEAD_LETTER_QUEUE_NAME` (see the
-[dead-letter alert](README.md#dead-letter-alert)); distinguish global/EU during
-transition and restore global targets on rollback.
+pair; o11y derives its selected backlog and default DLQ names from the canonical
+`selection` updated alongside `wrangler.jsonc` (see the
+[dead-letter alert](README.md#dead-letter-alert)), so change no scattered alert
+constants. Distinguish global/EU during transition and restore global targets on
+rollback.
 EU jurisdiction restricts queue data location, not Worker placement or measured
 latency. See [Cloudflare's jurisdiction contract](https://developers.cloudflare.com/queues/configuration/data-location/).

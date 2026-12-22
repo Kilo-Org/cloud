@@ -391,3 +391,21 @@ export {
   extractLastAssistantText,
 } from '@kilocode/session-ingest-contracts';
 export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';
+
+export {
+  USAGE_QUEUE_TOPOLOGY,
+  USAGE_INGEST_QUEUE_BINDINGS,
+  USAGE_INGEST_SELECTED_QUEUE,
+  USAGE_INGEST_QUEUE_NAME,
+  USAGE_INGEST_DLQ_NAME,
+  USAGE_INGEST_HEDGE_QUEUE_NAME,
+  USAGE_INGEST_HEDGE_DLQ_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_NAME,
+  USAGE_INGEST_TAGGED_DLQ_NAME,
+  USAGE_INGEST_WATCHED_DLQ_NAMES,
+} from './usage-queue-topology.js';
+export type {
+  UsageQueuePair,
+  UsageQueueSelection,
+  UsageQueueTopology,
+} from './usage-queue-topology.js';

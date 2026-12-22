@@ -1,5 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  USAGE_INGEST_DLQ_NAME,
+  USAGE_INGEST_QUEUE_BINDINGS,
+  USAGE_INGEST_QUEUE_NAME,
+  USAGE_INGEST_TAGGED_DLQ_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_NAME,
+} from '@kilocode/worker-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 import worker from './index';
@@ -210,35 +216,25 @@ describe('dead-letter alert wiring', () => {
     for (const consumer of consumers) expect(consumer.max_retries).toBe(QUEUE_MAX_RETRIES);
   });
 
-  it('is watched by the o11y dead-letter alert under the production DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /\bDEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = (production.queues.producers ?? []).find(
-      ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_QUEUE'
+  const bindings = USAGE_INGEST_QUEUE_BINDINGS;
+  const bindingQueue = (binding: string) =>
+    (production.queues.producers ?? []).find(
+      ({ binding: candidate }: { binding: string }) => candidate === binding
     )?.queue;
-    const consumer = (production.queues.consumers ?? []).find(
-      ({ queue }: { queue: string }) => queue === source
-    );
-    expect(source).toBe('usage-ingest-processing-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+  const consumerFor = (queue: string | undefined) =>
+    (production.queues.consumers ?? []).find(consumer => consumer.queue === queue);
+
+  it('is watched by the o11y dead-letter alert under the selected production DLQ name', () => {
+    const source = bindingQueue(bindings.mainQueue);
+    const consumer = consumerFor(source);
+    expect(source).toBe(USAGE_INGEST_QUEUE_NAME);
+    expect(consumer?.dead_letter_queue).toBe(USAGE_INGEST_DLQ_NAME);
   });
 
   it('is watched by the o11y dead-letter alert under the production Enkrypt DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /ENKRYPT_DEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = (production.queues.producers ?? []).find(
-      ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_ENKRYPT_QUEUE'
-    )?.queue;
-    const consumer = (production.queues.consumers ?? []).find(
-      ({ queue }: { queue: string }) => queue === source
-    );
-    expect(source).toBe('usage-ingest-enkrypt-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+    const source = bindingQueue(bindings.taggedQueue);
+    const consumer = consumerFor(source);
+    expect(source).toBe(USAGE_INGEST_TAGGED_QUEUE_NAME);
+    expect(consumer?.dead_letter_queue).toBe(USAGE_INGEST_TAGGED_DLQ_NAME);
   });
 });

@@ -1,0 +1,25 @@
+{
+  "worker": "usage-ingest",
+  "selection": "eu",
+  "bindings": {
+    "mainQueue": "USAGE_INGEST_QUEUE",
+    "mainDlq": "USAGE_INGEST_DLQ",
+    "hedgeQueue": "USAGE_INGEST_HEDGE_QUEUE",
+    "taggedQueue": "USAGE_INGEST_ENKRYPT_QUEUE",
+    "taggedDlq": "USAGE_INGEST_ENKRYPT_DLQ"
+  },
+  "queues": {
+    "eu": {
+      "source": "usage-ingest-processing-eu",
+      "deadLetterQueue": "usage-ingest-processing-dlq-eu"
+    },
+    "global": {
+      "source": "usage-ingest-processing",
+      "deadLetterQueue": "usage-ingest-processing-dlq"
+    },
+    "tagged": {
+      "source": "usage-ingest-enkrypt-eu",
+      "deadLetterQueue": "usage-ingest-enkrypt-dlq-eu"
+    }
+  }
+}

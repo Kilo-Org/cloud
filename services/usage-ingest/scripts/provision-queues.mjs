@@ -1,6 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
+
+const topology = JSON.parse(
+  readFileSync(
+    new URL('./usage-queue-topology.json', import.meta.resolve('@kilocode/worker-utils')),
+    'utf8'
+  )
+);
 
 export const supportedEnvironments = ['production'];
 
@@ -25,15 +33,15 @@ export async function prepareQueues(
     config: configPath,
   });
   const selected = config;
-  const suffix = '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const euSource = `${globalSource}-eu`;
-  const euDlq = `${globalDlq}-eu`;
+  const { worker: canonicalWorker, bindings, queues } = topology;
+  const globalSource = queues.global.source;
+  const globalDlq = queues.global.deadLetterQueue;
+  const euSource = queues.eu.source;
+  const euDlq = queues.eu.deadLetterQueue;
   // The dedicated tagged pair carries Enkrypt usage and Exa fallback usage; its names and
   // bindings predate Exa joining it.
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
+  const enkryptSource = queues.tagged.source;
+  const enkryptDlq = queues.tagged.deadLetterQueue;
   const worker = selected?.name;
   const producers = selected?.queues?.producers;
   const consumers = selected?.queues?.consumers;
@@ -43,18 +51,18 @@ export async function prepareQueues(
 
   // The declared topology selects which pairs are expected; exact membership then rejects
   // missing, extra, duplicate, malformed or mismatched entries in either list.
-  const source = producers.find(p => p?.binding === 'USAGE_INGEST_QUEUE')?.queue;
+  const source = producers.find(p => p?.binding === bindings.mainQueue)?.queue;
   const eu = source === euSource;
   const hedged =
-    producers.some(p => p?.binding === 'USAGE_INGEST_HEDGE_QUEUE') ||
+    producers.some(p => p?.binding === bindings.hedgeQueue) ||
     (eu && consumers.some(c => c?.queue === globalSource));
   const dlq = eu ? euDlq : globalDlq;
   const expectedProducers = [
-    { binding: 'USAGE_INGEST_QUEUE', queue: eu ? euSource : globalSource },
-    { binding: 'USAGE_INGEST_DLQ', queue: dlq },
-    ...(hedged ? [{ binding: 'USAGE_INGEST_HEDGE_QUEUE', queue: globalSource }] : []),
-    { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
-    { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
+    { binding: bindings.mainQueue, queue: eu ? euSource : globalSource },
+    { binding: bindings.mainDlq, queue: dlq },
+    ...(hedged ? [{ binding: bindings.hedgeQueue, queue: globalSource }] : []),
+    { binding: bindings.taggedQueue, queue: enkryptSource },
+    { binding: bindings.taggedDlq, queue: enkryptDlq },
   ];
   // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
   // consumer must keep draining, so every supported topology, including a global routing
@@ -79,7 +87,7 @@ export async function prepareQueues(
     !sameMembers(consumers, expectedConsumers, c =>
       JSON.stringify([c?.queue, c?.dead_letter_queue])
     ) ||
-    worker !== `usage-ingest${suffix}` ||
+    worker !== canonicalWorker ||
     !/^[a-f0-9]{32}$/.test(config.account_id)
   )
     throw configError();
@@ -262,7 +270,7 @@ export async function prepareQueues(
   };
   // Validate each selected slot before changing the old attachment.
   for (const group of queueGroups) await verifyConsumer(group.existing[1]);
-  const obsolete = hedged ? undefined : await find(eu ? globalSource : `${globalSource}-eu`);
+  const obsolete = hedged ? undefined : await find(eu ? globalSource : euSource);
   const consumer = await verifyConsumer(obsolete);
   // The API does not document whether PATCH keeps omitted settings, so resend them all.
   const retainDlqMessages = async (queue, name) => {

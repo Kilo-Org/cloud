@@ -653,10 +653,12 @@ retry delay/budget and per-message dispositions.
 ## Main queue backlog alert
 
 The o11y Worker's existing every-minute scheduled evaluator independently reads
-native backlog metrics for the exact production queue `usage-ingest-processing-eu`,
-without relying on consumer logs. It resolves the current queue ID by exact name
-on every run with a bounded paginated lookup. Lookup or metrics failures fail the
-run rather than reporting an empty queue; other infrastructure checks still run.
+native backlog metrics for the selected production queue (`queues[selection].source`
+in `packages/worker-utils/src/usage-queue-topology.json`; currently
+`usage-ingest-processing-eu`), without relying on consumer logs. It resolves the
+current queue ID by exact name on every run with a bounded paginated lookup. Lookup
+or metrics failures fail the run rather than reporting an empty queue; other
+infrastructure checks still run.
 
 The main usage queue raises a ticket at 25,000 pending messages and one page
 on the first observation at or above 50,000. The page threshold is always 50,000,
@@ -710,11 +712,17 @@ o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
 `services/o11y/src/alerting/dead-letter-queue.ts`), then calls the Queues metrics
 API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DLQ
 has its own alert state and cooldown, and a failed lookup of one does not skip the
-other. Tests in this service and usage-ingest fail if any watched name drifts
-from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
-production DLQ is added without being watched. On an EU/global routing rollback, change the
-shared DLQ in both places; the tagged pair stays in EU, so
-`ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
+other. The usage-ingest worker, bindings, and EU/global/tagged queue and DLQ names
+come from one canonical definition in
+`packages/worker-utils/src/usage-queue-topology.json`; o11y derives its watched
+DLQs and selected backlog source from it, and queue preparation validates
+`services/usage-ingest/wrangler.jsonc` against it before any API access. Tests in
+this service and usage-ingest fail if any watched name drifts from
+`dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed production
+DLQ is added without being watched. On an EU/global routing rollback, update the
+canonical `selection` together with the selected pair in
+`services/usage-ingest/wrangler.jsonc` instead of editing scattered alert
+constants; the tagged pair stays in EU, so its names stay unchanged.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
 alert: the first dead letter, more dead letters, or new ones after a replay or

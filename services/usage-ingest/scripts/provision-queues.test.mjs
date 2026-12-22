@@ -26,18 +26,35 @@ const defaultSettings = {
   message_retention_period: 345_600,
 };
 const configPath = new URL('../wrangler.jsonc', import.meta.url).pathname;
+const topology = JSON.parse(
+  readFileSync(
+    new URL('./usage-queue-topology.json', import.meta.resolve('@kilocode/worker-utils')),
+    'utf8'
+  )
+);
+const { bindings } = topology;
+const selected = topology.queues[topology.selection];
+const source = topology.queues.eu.source;
+const dlq = topology.queues.eu.deadLetterQueue;
+const globalSource = topology.queues.global.source;
+const globalDlq = topology.queues.global.deadLetterQueue;
+const enkryptSource = topology.queues.tagged.source;
+const enkryptDlq = topology.queues.tagged.deadLetterQueue;
+const worker = topology.worker;
 
 // Queue names outside the tagged pair, which shared-pair scenarios start with already prepared.
 function sharedNames(f) {
-  return [...f.queues.keys()].filter(name => !name.startsWith('usage-ingest-enkrypt'));
+  return [...f.queues.keys()].filter(name => name !== enkryptSource && name !== enkryptDlq);
 }
 
 // The shape before the dedicated Enkrypt pair, which earlier revisions deploy.
 function withoutEnkrypt(queues) {
   return {
     ...queues,
-    producers: queues.producers.filter(p => !p.binding.startsWith('USAGE_INGEST_ENKRYPT_')),
-    consumers: queues.consumers.filter(c => !c.queue.startsWith('usage-ingest-enkrypt')),
+    producers: queues.producers.filter(
+      p => p.binding !== bindings.taggedQueue && p.binding !== bindings.taggedDlq
+    ),
+    consumers: queues.consumers.filter(c => c.queue !== enkryptSource),
   };
 }
 
@@ -66,14 +83,6 @@ async function createFixture(
   environment,
   { hedged = false, enkrypt = true, seedTagged = true } = {}
 ) {
-  const suffix = '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const source = `${globalSource}-eu`;
-  const dlq = `${globalDlq}-eu`;
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
-  const worker = `usage-ingest${suffix}`;
   const owned = { type: 'worker', script: worker, consumer_id: 'c'.repeat(32) };
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'eu-queues-')));
   mkdirSync(join(directory, 'scripts'));
@@ -317,14 +326,31 @@ async function createFixture(
 
 for (const environment of ['production'])
   describe(environment, { concurrency: true }, () => {
-    const suffix = '';
-    const globalSource = `usage-ingest-processing${suffix}`;
-    const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-    const source = `${globalSource}-eu`;
-    const dlq = `${globalDlq}-eu`;
-    const worker = `usage-ingest${suffix}`;
     const owned = { type: 'worker', script: worker, consumer_id: 'c'.repeat(32) };
     const fixture = (t, existing) => createFixture(t, existing, environment);
+
+    test('the committed wrangler config matches the canonical queue topology', () => {
+      const raw = experimental_readRawConfig({ config: configPath }).rawConfig;
+      assert.equal(raw.name, worker);
+      assert.deepEqual(
+        raw.queues.producers.map(p => [p.binding, p.queue]),
+        [
+          [bindings.mainQueue, selected.source],
+          [bindings.mainDlq, selected.deadLetterQueue],
+          [bindings.hedgeQueue, globalSource],
+          [bindings.taggedQueue, enkryptSource],
+          [bindings.taggedDlq, enkryptDlq],
+        ]
+      );
+      assert.deepEqual(
+        raw.queues.consumers.map(c => [c.queue, c.dead_letter_queue]),
+        [
+          [selected.source, selected.deadLetterQueue],
+          [globalSource, globalDlq],
+          [enkryptSource, enkryptDlq],
+        ]
+      );
+    });
 
     for (const existing of [[], [dlq], [source], [dlq, source]])
       test(`CLI creates only missing EU queues (${existing.length} existing); rerun reuses them`, async t => {
@@ -1055,8 +1081,6 @@ for (const environment of ['production'])
     });
 
     describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: true }, () => {
-      const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-      const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
       const committed = (t, existing) =>
         createFixture(t, existing, environment, { hedged: true, seedTagged: false });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
@@ -1066,10 +1090,12 @@ for (const environment of ['production'])
         const raw = experimental_readRawConfig({ config: configPath }).rawConfig;
         const selected = raw;
         assert.deepEqual(
-          selected.queues.producers.filter(p => p.binding.startsWith('USAGE_INGEST_ENKRYPT_')),
+          selected.queues.producers.filter(
+            p => p.binding === bindings.taggedQueue || p.binding === bindings.taggedDlq
+          ),
           [
-            { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
-            { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
+            { binding: bindings.taggedQueue, queue: enkryptSource },
+            { binding: bindings.taggedDlq, queue: enkryptDlq },
           ]
         );
         assert.deepEqual(
@@ -1466,8 +1492,9 @@ for (const environment of ['production'])
         [
           'Enkrypt queue without the EU suffix',
           s => {
-            enkryptProducer(s).queue = `usage-ingest-enkrypt${suffix}`;
-            enkryptConsumerOf(s).queue = `usage-ingest-enkrypt${suffix}`;
+            const nameWithoutSuffix = enkryptSource.replace(/-eu$/, '');
+            enkryptProducer(s).queue = nameWithoutSuffix;
+            enkryptConsumerOf(s).queue = nameWithoutSuffix;
           },
         ],
         [

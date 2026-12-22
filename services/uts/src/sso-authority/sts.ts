@@ -1,9 +1,11 @@
 import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
+  UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER,
   UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsIdempotencyKeySchema,
   UtsOrgServiceAccountCreateResponseSchema,
   UTS_ORGS_PURPOSE_HEADER,
   UTS_ORGS_PURPOSE_SIGNIN,
@@ -71,7 +73,13 @@ async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
+  call: {
+    scope: string;
+    path: string;
+    body: unknown;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+  },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
   brokerProof: WebBrokerProof
 ): Promise<{ body: unknown; headers: Headers } | null> {
@@ -211,9 +219,12 @@ export function stsServiceAccountCreator(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: WebBrokerProof
+  brokerProof: WebBrokerProof,
+  options: { timeoutMs?: number } = {}
 ): ServiceAccountCreator {
   return async input => {
+    const idempotencyKey = UtsIdempotencyKeySchema.safeParse(input.idempotencyKey);
+    if (!idempotencyKey.success) return { outcome: 'forbidden' };
     const answer = await readWebAnswer(
       binding,
       config,
@@ -221,7 +232,13 @@ export function stsServiceAccountCreator(
       {
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
-        body: input,
+        body: {
+          appUserId: input.appUserId,
+          organizationId: input.organizationId,
+          name: input.name,
+        },
+        headers: { [UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER]: idempotencyKey.data },
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       },
       'uts.orgs_directory.failed',
       brokerProof

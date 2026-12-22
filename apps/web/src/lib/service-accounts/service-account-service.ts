@@ -21,6 +21,8 @@ import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
+  UtsIdempotencyKeySchema,
+  deriveOrganizationServiceAccountId,
   isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
@@ -67,6 +69,13 @@ export class ServiceAccountNotFoundError extends Error {
   constructor() {
     super('Service account not found');
     this.name = 'ServiceAccountNotFoundError';
+  }
+}
+
+export class ServiceAccountIdempotencyConflictError extends Error {
+  constructor() {
+    super('Service account idempotency key conflicts with an existing account');
+    this.name = 'ServiceAccountIdempotencyConflictError';
   }
 }
 
@@ -162,12 +171,23 @@ export async function createOrganizationServiceAccount(input: {
   dailyLimitUsd?: number | null;
   monthlyLimitUsd?: number | null;
   maxAccountsPerOrg?: number;
+  idempotencyKey?: string;
 }): Promise<OrganizationServiceAccount> {
   const maxAccounts = input.maxAccountsPerOrg ?? DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG;
   const trimmedName = input.name.trim();
   const trimmedDescription = input.description?.trim() || null;
 
   const canonicalOrgId = input.organizationId.toLowerCase();
+  let idempotencyKey: string | undefined;
+  if (input.idempotencyKey !== undefined) {
+    const parsedKey = UtsIdempotencyKeySchema.safeParse(input.idempotencyKey);
+    if (!parsedKey.success) throw new ServiceAccountIdempotencyConflictError();
+    idempotencyKey = parsedKey.data;
+  }
+  const deterministicId =
+    idempotencyKey === undefined
+      ? null
+      : deriveOrganizationServiceAccountId(canonicalOrgId, idempotencyKey);
 
   return db.transaction(async tx => {
     await tx.execute(
@@ -184,6 +204,25 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountNotFoundError();
     }
 
+    if (deterministicId !== null) {
+      const [existing] = await tx
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, deterministicId))
+        .limit(1);
+      if (existing) {
+        const matches =
+          existing.organization_id.toLowerCase() === canonicalOrgId &&
+          existing.deleted_at === null &&
+          existing.status === 'active' &&
+          existing.created_by_user_id === input.createdByUserId &&
+          existing.name === trimmedName &&
+          (existing.description ?? null) === trimmedDescription;
+        if (!matches) throw new ServiceAccountIdempotencyConflictError();
+        return existing;
+      }
+    }
+
     const [active] = await tx
       .select({ total: count() })
       .from(organization_service_accounts)
@@ -197,7 +236,7 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountLimitReachedError(maxAccounts);
     }
 
-    const id = randomUUID();
+    const id = deterministicId ?? randomUUID();
     const kiloUserId = serviceAccountUserId(id);
     const email = serviceAccountEmail(id);
 

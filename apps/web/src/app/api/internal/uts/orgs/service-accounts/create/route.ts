@@ -3,6 +3,8 @@ import { kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_ORGS_LIST_SCOPE,
+  UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER,
+  UtsIdempotencyKeySchema,
   UtsOrgServiceAccountCreateRequestSchema,
   type UtsOrgServiceAccountCreateResponse,
 } from '@kilocode/uts-contracts';
@@ -12,6 +14,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
+  ServiceAccountIdempotencyConflictError,
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
 } from '@/lib/service-accounts/service-account-service';
@@ -36,11 +39,22 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
+  const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
+    Response.json(body, { status, headers });
+
+  // The header is optional so a Web-before-Workers rollout keeps the legacy random-id path; a
+  // present but malformed key fails closed before any account can be written.
+  const rawIdempotencyKey = request.headers.get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER);
+  let idempotencyKey: string | undefined;
+  if (rawIdempotencyKey !== null) {
+    const parsedKey = UtsIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+    if (!parsedKey.success) return reply({ outcome: 'forbidden' }, 200);
+    idempotencyKey = parsedKey.data;
+  }
+
   const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(
     await request.json().catch(() => null)
   );
-  const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
-    Response.json(body, { status, headers });
 
   // Return HTTP 200 for structured domain outcomes (matching /api/internal/uts/orgs/list) so UTS's
   // readWebAnswer parses created/forbidden/limit_reached/invalid_name cleanly; reserve 503 for retry.
@@ -96,6 +110,7 @@ export async function POST(request: Request): Promise<Response> {
       organizationId,
       name,
       createdByUserId: appUserId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
     return reply(
       {
@@ -108,7 +123,10 @@ export async function POST(request: Request): Promise<Response> {
     if (error instanceof ServiceAccountLimitReachedError) {
       return reply({ outcome: 'limit_reached' }, 200);
     }
-    if (error instanceof ServiceAccountNotFoundError) {
+    if (
+      error instanceof ServiceAccountNotFoundError ||
+      error instanceof ServiceAccountIdempotencyConflictError
+    ) {
       return reply({ outcome: 'forbidden' }, 200);
     }
     return reply({ outcome: 'retry' }, 503);

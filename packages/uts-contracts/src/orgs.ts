@@ -19,6 +19,129 @@ export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 export const UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH = '/api/internal/uts/orgs/service-accounts/create';
 
 /**
+ * Header UTS sends with an inline Service Account creation so Web can reconcile a retry to the
+ * account the first attempt committed. Older Web ignores it; older UTS omits it.
+ */
+export const UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
+
+/** A bounded ASCII token: opaque to Web, stable for one consent attempt across its retries. */
+export const UtsIdempotencyKeySchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[A-Za-z0-9._~:-]+$/);
+export type UtsIdempotencyKey = z.output<typeof UtsIdempotencyKeySchema>;
+
+/** Domain label whose digest is the RFC 4122 namespace for deterministic Service Account ids. */
+const SERVICE_ACCOUNT_ID_NAMESPACE_LABEL = 'kilo:organization-service-account:namespace:v1';
+const SERVICE_ACCOUNT_ID_LABEL = 'kilo:organization-service-account:v1:';
+
+function sha1Bytes(bytes: Uint8Array): Uint8Array {
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+  const paddedLength = (((bytes.length + 8) >> 6) + 1) * 64;
+  const padded = new Uint8Array(paddedLength);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  const bitLength = bytes.length * 8;
+  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
+  view.setUint32(paddedLength - 4, bitLength >>> 0, false);
+  const words = new Uint32Array(80);
+  for (let offset = 0; offset < paddedLength; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      words[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 80; i++) {
+      const value = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
+      words[i] = (value << 1) | (value >>> 31);
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    for (let i = 0; i < 80; i++) {
+      let f: number;
+      let k: number;
+      if (i < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5a827999;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ed9eba1;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8f1bbcdc;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xca62c1d6;
+      }
+      const temp = (((a << 5) | (a >>> 27)) + f + e + k + words[i]) >>> 0;
+      e = d;
+      d = c;
+      c = ((b << 30) | (b >>> 2)) >>> 0;
+      b = a;
+      a = temp;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+  const out = new Uint8Array(20);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  return out;
+}
+
+function serviceAccountIdNamespace(): Uint8Array {
+  const digest = sha1Bytes(new TextEncoder().encode(SERVICE_ACCOUNT_ID_NAMESPACE_LABEL));
+  return digest.slice(0, 16);
+}
+
+function uuidV5(namespace: Uint8Array, name: string): string {
+  const nameBytes = new TextEncoder().encode(name);
+  const input = new Uint8Array(namespace.length + nameBytes.length);
+  input.set(namespace);
+  input.set(nameBytes, namespace.length);
+  const digest = sha1Bytes(input);
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
+}
+
+/**
+ * The deterministic organization Service Account id for one `(organizationId, idempotencyKey)`.
+ * The key is scoped to the canonical organization id, so retries within one organization find
+ * the committed row under the same primary key instead of allocating a second account.
+ */
+export function deriveOrganizationServiceAccountId(
+  organizationId: string,
+  idempotencyKey: string
+): string {
+  return uuidV5(
+    serviceAccountIdNamespace(),
+    `${SERVICE_ACCOUNT_ID_LABEL}${organizationId.toLowerCase()}:${idempotencyKey}`
+  );
+}
+
+/**
  * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
  * and SSO-resolve reads: a caller that understands `authority_version` (orgs list) and
  * `organization_authority_version` (SSO resolve) sends this header with value `1`, and only then

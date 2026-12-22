@@ -23,7 +23,7 @@ export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListRe
 
 /** Creates an organization Service Account inline during OAuth 2.1 consent approval. */
 export type ServiceAccountCreator = (
-  input: UtsOrgServiceAccountCreateRequest
+  input: UtsOrgServiceAccountCreateRequest & { idempotencyKey: string }
 ) => Promise<UtsOrgServiceAccountCreateResponse>;
 
 /**

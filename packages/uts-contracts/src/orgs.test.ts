@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,9 +15,12 @@ import {
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER,
+  UtsIdempotencyKeySchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
   UtsOrgsListResponseSchema,
+  deriveOrganizationServiceAccountId,
 } from './orgs';
 
 const item = {
@@ -182,5 +186,64 @@ describe('the organization role contract', () => {
 
   it('re-exports the same role list from the scope registry entrypoint', () => {
     expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
+  });
+});
+
+const SERVICE_ACCOUNT_ORG = 'seed-organization-a';
+const SERVICE_ACCOUNT_KEY = 'seed-service-account-1';
+
+function expectedUuidV5(organizationId: string, idempotencyKey: string): string {
+  const namespace = createHash('sha1')
+    .update('kilo:organization-service-account:namespace:v1')
+    .digest()
+    .subarray(0, 16);
+  const name = Buffer.from(
+    `kilo:organization-service-account:v1:${organizationId.toLowerCase()}:${idempotencyKey}`
+  );
+  const digest = createHash('sha1').update(namespace).update(name).digest();
+  digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x50;
+  digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
+  const hex = digest.toString('hex');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
+}
+
+describe('organization service account idempotency contract', () => {
+  it('names the idempotency header and validates opaque bounded ASCII keys', () => {
+    expect(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_KEY_HEADER).toBe('idempotency-key');
+    expect(UtsIdempotencyKeySchema.parse(SERVICE_ACCOUNT_KEY)).toBe(SERVICE_ACCOUNT_KEY);
+    expect(UtsIdempotencyKeySchema.parse('A-Z_0-9.~:')).toBe('A-Z_0-9.~:');
+    for (const invalid of ['', 'bad key', 'bad\nkey', 'a'.repeat(256)]) {
+      expect(UtsIdempotencyKeySchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('derives the standard RFC 4122 v5 UUID for the canonical organization and key', () => {
+    const derived = deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY);
+    expect(derived).toBe(expectedUuidV5(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY));
+    expect(derived).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+  });
+
+  it('is canonical over organization casing and distinct across keys and organizations', () => {
+    const upper = deriveOrganizationServiceAccountId(
+      SERVICE_ACCOUNT_ORG.toUpperCase(),
+      SERVICE_ACCOUNT_KEY
+    );
+    expect(upper).toBe(
+      deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY)
+    );
+    expect(
+      deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, 'seed-service-account-2')
+    ).not.toBe(deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY));
+    expect(deriveOrganizationServiceAccountId('seed-organization-b', SERVICE_ACCOUNT_KEY)).not.toBe(
+      deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY)
+    );
   });
 });

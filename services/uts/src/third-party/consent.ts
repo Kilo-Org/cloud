@@ -45,7 +45,7 @@ import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { switchAccountFor } from '../signin/switch-account';
-import { sha256 } from '../token/credentials';
+import { base64url, sha256 } from '../token/credentials';
 import type {
   AccountConsents,
   ConsentCursor,
@@ -84,6 +84,58 @@ const TIER_B_RECENT_SIGN_IN_MS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
 
 /** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
 const RETRY_ORG_PARAM = 'retry_org';
+
+const PROMPT_PARAM = 'prompt';
+const SERVICE_ACCOUNT_IDEMPOTENCY_LABEL = 'kilo-uts:organization-service-account-create:v1:';
+
+/** The authorize URL without UTS retry-only parameters, with its query canonicalized. */
+function canonicalAuthorizeRequest(request: Request): string {
+  const url = new URL(request.url);
+  for (const param of [PROMPT_PARAM, RETRY_ORG_PARAM, UTS_SIGNIN_CHOICE_PARAM]) {
+    url.searchParams.delete(param);
+  }
+  const compare = (left: string, right: string): number => {
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return 0;
+  };
+  const entries = [...url.searchParams.entries()].sort(
+    ([leftKey, leftValue], [rightKey, rightValue]) =>
+      compare(leftKey, rightKey) || compare(leftValue, rightValue)
+  );
+  const search = new URLSearchParams();
+  for (const [key, value] of entries) search.append(key, value);
+  const query = search.toString();
+  return `${url.origin}${url.pathname}${query === '' ? '' : `?${query}`}`;
+}
+
+/**
+ * One deterministic idempotency key for an inline Service Account creation attempt: the
+ * authorization request minus UTS's retry-only query parameters, the signed-in browser session,
+ * the account, and the selected organization. Retries that re-render the same consent (direct
+ * resubmits, concurrent double-submits, and `prompt=consent` retry links) reuse it; distinct
+ * requests derive distinct keys.
+ */
+async function serviceAccountCreateIdempotencyKey(
+  request: Request,
+  pending: PendingAuthorization,
+  session: BrowserSession,
+  orgId: string
+): Promise<string> {
+  const digest = await sha256(
+    `${SERVICE_ACCOUNT_IDEMPOTENCY_LABEL}${JSON.stringify({
+      sessionId: session.sessionId,
+      accountId: session.accountId,
+      clientId: pending.client.clientId,
+      redirectUri: pending.redirectUri,
+      scopes: pending.scopes,
+      resources: pending.resources ?? [],
+      organizationId: orgId.toLowerCase(),
+      request: canonicalAuthorizeRequest(request),
+    })}`
+  );
+  return base64url(digest);
+}
 
 /**
  * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
@@ -622,10 +674,17 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               );
             }
           }
+          const idempotencyKey = await serviceAccountCreateIdempotencyKey(
+            request,
+            pending,
+            session,
+            orgId
+          );
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
             name: rawNewSaName,
+            idempotencyKey,
           });
           if (created.outcome === 'retry') {
             return failed(

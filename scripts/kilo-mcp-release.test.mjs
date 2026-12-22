@@ -411,6 +411,7 @@ test('the release gate includes each MCP workspace dependency and its build conf
       'packages/uts-contracts/src/exchange.ts',
       'packages/verify/src/verifier.ts',
       'packages/session-ingest-contracts/src/message-id.ts',
+      'packages/session-ingest-contracts/src/session-message-state.ts',
       'packages/worker-utils/src/cloud-agent-authority.ts',
       'services/kilo-mcp/wrangler.jsonc',
       '.github/workflows/kilo-mcp-release.yml',

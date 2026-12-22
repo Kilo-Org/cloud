@@ -20,6 +20,7 @@ export * from './tool-detail-marker';
 export * from './tool-part-detail';
 export * from './session-live-summary';
 export * from './session-live-protocol';
+export * from './session-message-state';
 export * from './cloud-agent-session-scope';
 export * from './cloud-agent-worktree-scope';
 export * from './public-worktree-projection';

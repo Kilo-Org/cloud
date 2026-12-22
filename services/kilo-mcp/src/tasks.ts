@@ -11,7 +11,7 @@ import { isCloudAgentAuthorityBound } from './auth';
 import {
   ExecutionLifecycleStatusSchema,
   SessionMessageStatusSchema,
-} from '../../../services/cloud-agent-next/src/shared/session-message-state';
+} from '../../../packages/session-ingest-contracts/src/session-message-state';
 
 /**
  * Dual-era MCP Tasks (`io.modelcontextprotocol/tasks`) backed directly by

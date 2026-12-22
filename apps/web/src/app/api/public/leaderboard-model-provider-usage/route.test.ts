@@ -213,6 +213,21 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ).toEqual(['openrouter/auto', 'claude-sonnet-4.5']);
   });
 
+  test('merges a free snapshot across OpenRouter, latest alias and direct requests', async () => {
+    const model = 'recursive/flint-v1.1-20261202:free';
+    await insertLeaderboardUsage([
+      { requested_model: 'openrouter/free', model },
+      { requested_model: '~recursive/flint-latest:free', model },
+      { requested_model: 'recursive/flint-v1.1:free', model },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ model: 'flint-v1.1:free', sumTokens: 36_000_000 }),
+    ]);
+  });
+
   test('skips rows whose resolved model normalizes to an empty string', async () => {
     await insertLeaderboardUsage([
       { requested_model: ':nitro', input_tokens: 4_000_000, output_tokens: 1_000_000 },

@@ -256,22 +256,40 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.status).toBe(502);
   });
 
-  test('attributes OpenRouter router ids to the served model', async () => {
+  test('normalizes served OpenRouter snapshots and falls back to the router for unusable IDs', async () => {
     await insertLeaderboardUsage([
       {
         requested_model: 'openrouter/auto',
-        model: 'anthropic/claude-sonnet-4.5',
+        model: 'openai/gpt-6.2-sol-20261117',
         input_tokens: 1_500_000,
         output_tokens: 0,
       },
+      { requested_model: 'openrouter/auto', model: ':nitro', input_tokens: 500_000, output_tokens: 0 },
       { requested_model: null, model: 'upstream/model', input_tokens: 1_000_000, output_tokens: 0 },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      { usageDate: yesterday, model: 'claude-sonnet-4.5', mode: 'code', tokens: 1_500_000 },
+      { usageDate: yesterday, model: 'gpt-6.2-sol', mode: 'code', tokens: 1_500_000 },
       { usageDate: yesterday, model: 'model', mode: 'code', tokens: 1_000_000 },
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 500_000 },
+    ]);
+  });
+
+  test('attributes named OpenRouter routers to the served model only on OpenRouter', async () => {
+    const model = 'deepseek/deepseek-v4.1-flash-1017';
+    await insertLeaderboardUsage([
+      { requested_model: 'typesafe/jev-router', model },
+      { requested_model: 'nvidia/switchyard', model },
+      { requested_model: 'typesafe/jev-router', provider: 'direct-byok', model: 'internal-only' },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'deepseek-v4.1-flash-1017', mode: 'code', tokens: 24_000_000 },
+      { usageDate: yesterday, model: 'jev-router', mode: 'code', tokens: 12_000_000 },
     ]);
   });
 

@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
@@ -38,7 +39,6 @@ import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
   developmentUserGate,
-  SESSION_INGEST_DIFF_SCOPE,
   userBearerEnv,
   userGate,
   type SessionIngestUserRoute,

@@ -49,7 +49,7 @@ jest.mock('@/lib/organizations/organization-billing', () => {
 });
 jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
-  return { ...actual, warnExceptInTest: jest.fn() };
+  return { ...actual, logExceptInTest: jest.fn(), warnExceptInTest: jest.fn() };
 });
 jest.mock(
   'tldts',
@@ -101,7 +101,7 @@ import {
   invalidatePaymentMethodInfoCache,
   retrievePaymentMethodInfo,
 } from '@/lib/stripePaymentMethodInfo';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { chargeDecide, deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import * as kiloPassOrgStripe from '@/lib/kilo-pass-org/stripe-adapter';
 import {
@@ -599,6 +599,35 @@ describe('ensurePaymentMethodStored', () => {
     testUser = await insertTestUser();
     mockStripePaymentMethod = sampleStripePaymentMethod();
     mockStripePaymentMethod.customer = testUser.stripe_customer_id;
+  });
+
+  test('should not log canary user identifier or card fingerprint when storing a payment method', async () => {
+    const canaryUserId = 'canary-user-identifier-4f2a9c';
+    const canaryFingerprint = 'canary-card-fingerprint-9c7e1b';
+    const canaryUser = await insertTestUser({ id: canaryUserId });
+    const canaryPaymentMethod = sampleStripePaymentMethod();
+    canaryPaymentMethod.customer = canaryUser.stripe_customer_id;
+    canaryPaymentMethod.card = {
+      ...canaryPaymentMethod.card!,
+      fingerprint: canaryFingerprint,
+    };
+    const logMock = jest.mocked(logExceptInTest);
+    logMock.mockClear();
+
+    const result = await ensurePaymentMethodStored(canaryUserId, canaryPaymentMethod);
+
+    expect(result?.stripe_fingerprint).toBe(canaryFingerprint);
+    const stored = await db.query.payment_methods.findFirst({
+      where: and(
+        eq(payment_methods.user_id, canaryUserId),
+        eq(payment_methods.stripe_id, canaryPaymentMethod.id)
+      ),
+    });
+    expect(stored?.stripe_fingerprint).toBe(canaryFingerprint);
+    expect(logMock).toHaveBeenCalled();
+    const loggedText = logMock.mock.calls.map(call => JSON.stringify(call)).join('\n');
+    expect(loggedText).not.toContain(canaryFingerprint);
+    expect(loggedText).not.toContain(canaryUserId);
   });
 
   test('should create a new payment method when it does not exist', async () => {

@@ -637,9 +637,9 @@ export function signInPage(choices: SignInChoices): Response {
   // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
   // must not come back after the sign-in completes. `returnTo` is already the request without
   // those hints; the script accepts only a same-origin relative path.
-  if (parts.length > 0) parts.push('<div class="divider" data-passkey><span>or</span></div>');
+  const passkeyDivider = parts.length > 0 ? '<div class="divider"><span>or</span></div>\n' : '';
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+${passkeyDivider}<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;

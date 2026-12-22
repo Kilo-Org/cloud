@@ -25,7 +25,7 @@ import {
   type ChatGptSharedServicesCardViewProps,
 } from './ChatGptSharedServicesCard';
 
-const CARD_TITLE = 'OpenAI (ChatGPT) for shared services';
+const CARD_TITLE = 'ChatGPT for shared services';
 const CONNECT_LABEL = 'Connect an OpenAI account';
 const USAGE_LINK_SUMMARY = 'View and manage your ChatGPT usage';
 const CONNECTED_AT = '2026-09-16T00:00:00.000Z';
@@ -58,7 +58,8 @@ describe('ChatGptSharedServicesCardView', () => {
 
     expect(html).toContain(CARD_TITLE);
     expect(html).toContain(CONNECT_LABEL);
-    expect(html).toContain('Kilo shared services use it');
+    expect(html).toContain('a separate ChatGPT account for code review and other shared services');
+    expect(html).not.toContain('bg-primary');
     expect(html).not.toContain(USAGE_LINK_SUMMARY);
   });
 

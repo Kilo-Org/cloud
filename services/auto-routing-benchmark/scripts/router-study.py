@@ -9,9 +9,12 @@ import importlib.util
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -52,7 +55,6 @@ PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
 RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
 MODES = CAMPAIGN.MODES
 GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
-ROUTING_TABLE_KEYS = {"efficient": "routing_table_v1", "frontier": "routing_table_frontier_v1"}
 
 
 def campaign_path(out):
@@ -143,59 +145,67 @@ def sources(directory):
     return result
 
 
-def variant_label(fields):
-    variant = fields.get("variant")
-    if variant is not None:
-        if not isinstance(variant, str) or not variant:
-            raise ValueError("Invalid router variant")
-        return "variant=" + variant
-    effort = fields.get("reasoningEffort")
-    if effort is not None and (not isinstance(effort, str) or not effort):
-        raise ValueError("Invalid legacy reasoning effort")
-    return "effort=" + (effort or "")
+def _tsx_esm_api():
+    directory = Path(__file__).resolve().parent
+    while True:
+        package = directory / "node_modules" / "tsx" / "package.json"
+        if package.is_file():
+            metadata = json.loads(package.read_text())
+            relative = metadata.get("exports", {}).get("./esm/api", {}).get("import", {}).get("default")
+            if not isinstance(relative, str) or not relative.startswith("./") or ".." in Path(relative).parts:
+                raise ValueError("Unapproved tsx ESM registration API export")
+            return (package.parent / relative).resolve(strict=True)
+        if directory.parent == directory:
+            raise ValueError("Missing installed dependency tsx")
+        directory = directory.parent
 
 
+def _node_binary():
+    node = shutil.which("node")
+    if node is None:
+        raise ValueError("Node is not installed for router snapshot validation")
+    return str(Path(node).resolve(strict=True))
 
 
-def table_pairs(table):
-    pairs = set()
-    for rows in (table.get("routes") or {}).values():
-        for row in rows:
-            model = row.get("model")
-            if not isinstance(model, str) or ":" in model or "/" not in model:
-                raise ValueError("Routing table candidate is not an exact concrete model")
-            pairs.add((model, variant_label(row)))
-    if not pairs:
-        raise ValueError("Frozen routing table has no concrete candidates")
-    return pairs
+def resolve_snapshot(snapshot):
+    """Validate a frozen snapshot through the serving contract resolver."""
+    node = _node_binary()
+    bridge = Path(__file__).with_name("router-snapshot.ts")
+    program = (
+        "process.env.TSX_DISABLE_CACHE='1';"
+        f"const {{register}} = await import({json.dumps(_tsx_esm_api().as_uri())});"
+        "register({tsconfig:false});"
+        f"await import({json.dumps(bridge.as_uri())});"
+    )
+    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if key in os.environ}
+    completed = subprocess.run(
+        [node, "--input-type=module", "--eval", program],
+        input=json.dumps(snapshot),
+        text=True,
+        capture_output=True,
+        env=environment,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"bridge exited {completed.returncode}"
+        raise ValueError(f"Router snapshot validation failed: {detail}")
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("Router snapshot bridge returned invalid JSON") from error
 
 
 def mode_pairs(snapshot, mode):
-    key = ROUTING_TABLE_KEYS[mode]
-    pairs = set()
-    for version in ("baseline", "candidate"):
-        kv = snapshot[version]["kv"]
-        if key not in kv:
-            raise ValueError(f"Snapshot lacks the exact {mode} routing table")
-        pairs.update(table_pairs(json.loads(kv[key])))
-    return pairs
-
-
-DEFAULT_CLASSIFIER_MODEL = "typesafe/jev-1.13"
+    resolved = resolve_snapshot(snapshot)
+    return {
+        tuple(pair)
+        for version in ("baseline", "candidate")
+        for pair in resolved[version]["routers"][mode]["pairs"]
+    }
 
 
 def classifier_model(snapshot):
-    """Classifier model named by the frozen baseline KV, or the contract default."""
-    baseline = snapshot.get("baseline") if isinstance(snapshot, dict) else None
-    kv = baseline.get("kv") if isinstance(baseline, dict) else None
-    if not isinstance(kv, dict):
-        raise ValueError("Snapshot lacks baseline KV for the classifier model")
-    if isinstance(kv.get("classifier_model"), str) and kv["classifier_model"]:
-        return kv["classifier_model"]
-    winner = json.loads(kv.get("classifier_system_one_winner", "null"))
-    if isinstance(winner, dict) and isinstance(winner.get("model"), str) and winner["model"]:
-        return winner["model"]
-    return DEFAULT_CLASSIFIER_MODEL
+    """Classifier model named by the frozen baseline KV, resolved by the serving contract."""
+    return resolve_snapshot(snapshot)["baseline"]["classifierModel"]
 
 
 def router_fingerprint(mode):
@@ -209,22 +219,7 @@ def snapshot_contract(snapshot):
     The snapshot defines the unchanged pool only. Paid router dispatch goes
     to the live gateway model; no classifier is selected or priced here.
     """
-    if not isinstance(snapshot, dict) or not {"baseline", "candidate"} <= set(snapshot):
-        raise ValueError("Snapshot must contain baseline and candidate KV")
-    pairs = set()
-    for version in ("baseline", "candidate"):
-        entry = snapshot[version]
-        if not isinstance(entry, dict) or set(entry) != {"kv"} or not isinstance(entry["kv"], dict):
-            raise ValueError("Each snapshot version must contain only its KV dictionary")
-        kv = entry["kv"]
-        if not all(isinstance(key, str) and isinstance(value, str) for key, value in kv.items()):
-            raise ValueError("KV values must be exact strings")
-        tables = [json.loads(value) for key, value in kv.items() if key.startswith("routing_table")]
-        if not tables or "model_capabilities_v2" not in kv:
-            raise ValueError("Snapshot lacks routing tables or capability data")
-        for table in tables:
-            pairs |= table_pairs(table)
-    return sorted(pairs)
+    return sorted({tuple(pair) for pair in resolve_snapshot(snapshot)["pairs"]})
 
 
 def arm_slug(model):
@@ -421,15 +416,21 @@ def freeze_inputs(panel_out, kind, directory, spec, modules):
     bindings, tasks = panel_inputs(panel_out, kind, modules, spec)
     raw = {item["id"]: Path(item["snapshot"]).read_bytes() for item in spec["configurations"]}
     snapshots = {key: json.loads(value) for key, value in raw.items()}
+    resolved = {key: resolve_snapshot(value) for key, value in snapshots.items()}
     baseline = next(iter(snapshots.values()))["baseline"]
     pairs = set()
     pools = {}
     for item in spec["configurations"]:
         snapshot = snapshots[item["id"]]
-        pairs.update(snapshot_contract(snapshot))
+        resolution = resolved[item["id"]]
+        pairs.update(tuple(pair) for pair in resolution["pairs"])
         if snapshot["baseline"] != baseline:
             raise ValueError("Every candidate snapshot must carry exactly the same real baseline")
-        pools[item["router"]] = sorted(mode_pairs(snapshot, item["router"]))
+        pools[item["router"]] = sorted({
+            tuple(pair)
+            for version in ("baseline", "candidate")
+            for pair in resolution[version]["routers"][item["router"]]["pairs"]
+        })
     for mode in MODES:
         pool_models = {model for model, _ in pools[mode]}
         fixed_models = {entry["model"] for entry in spec["fixed_models"][mode]}
@@ -446,7 +447,7 @@ def freeze_inputs(panel_out, kind, directory, spec, modules):
     with CAMPAIGN.readonly(spec["campaign_ledger"]) as db:
         campaign = CAMPAIGN.metadata(db)
         authorization = CAMPAIGN.effective_authorization(db, spec["prospective_grant_id"])
-    approval = {"authorized": True, "action": "freeze-router-study-v6", "prospective_grant_id": spec["prospective_grant_id"], "prospective_grant_approval_sha256": authorization["approval_sha256"], "effective_authorization": CAMPAIGN.authorization_summary(authorization), "spec_sha256": digest(spec), "source_sha256": sources(directory), "snapshot_file_sha256": {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}, "router_fingerprints": fingerprints, "variant_catalog_sha256": file_hash(spec["variant_catalog"]), "gateway_models": GATEWAY_MODELS, "classifier_model": classifier_model(next(iter(snapshots.values()))), "model_variants": [list(pair) for pair in sorted(pairs)], "mode_pools": {mode: [list(pair) for pair in pools[mode]] for mode in MODES}, "arms": plan["arms"], "execution_plan_sha256": digest(plan), "execution_identity": execution, "campaign_metadata": campaign, **bindings}
+    approval = {"authorized": True, "action": "freeze-router-study-v6", "prospective_grant_id": spec["prospective_grant_id"], "prospective_grant_approval_sha256": authorization["approval_sha256"], "effective_authorization": CAMPAIGN.authorization_summary(authorization), "spec_sha256": digest(spec), "source_sha256": sources(directory), "snapshot_file_sha256": {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}, "router_fingerprints": fingerprints, "variant_catalog_sha256": file_hash(spec["variant_catalog"]), "gateway_models": GATEWAY_MODELS, "classifier_model": resolved[next(iter(resolved))]["baseline"]["classifierModel"], "model_variants": [list(pair) for pair in sorted(pairs)], "mode_pools": {mode: [list(pair) for pair in pools[mode]] for mode in MODES}, "arms": plan["arms"], "execution_plan_sha256": digest(plan), "execution_identity": execution, "campaign_metadata": campaign, **bindings}
     return approval, plan
 
 

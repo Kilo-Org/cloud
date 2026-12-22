@@ -40,6 +40,27 @@ def task_expectations(instance="task"):
     return {"instance_id": instance, "FAIL_TO_PASS": ["test_fix"], "PASS_TO_PASS": ["test_retained"]}
 
 
+def routing_table_fixture(version, rows):
+    return {"version": version, "generatedAt": "2026-01-01T00:00:00.000Z", "minAccuracy": 0.7, "switchCostFactor": 3, "source": "benchmark", "routes": {"implementation/code_generation": rows}}
+
+
+def snapshot_fixture(baseline_rows=None, candidate_rows=None):
+    capabilities = {"x/y": {"inputModalities": ["text"], "contextLength": 1000}, "z/w": {"inputModalities": ["text"], "contextLength": 1000, "absent": True}, "fallback/model": {"inputModalities": ["text"], "contextLength": None}}
+    def row(model, **fields):
+        return {"model": model, "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True, **fields}
+    baseline_rows = baseline_rows or [row("x/y", variant="low"), row("z/w", reasoningEffort="high"), row("fallback/model")]
+    candidate_rows = candidate_rows or [row("x/y", variant="low"), row("z/w", reasoningEffort="high"), row("fallback/model")]
+    winner = {"engine": "system-one", "model": "winner/model", "runId": "run-1", "accuracy": 0.9, "p95LatencyMs": None, "generatedAt": "2026-01-01T00:00:00.000Z"}
+    def kv(version, rows):
+        return {
+            "model_capabilities_v2": json.dumps(capabilities),
+            "routing_table_v1": json.dumps(routing_table_fixture("eff-" + version, rows)),
+            "routing_table_frontier_v1": json.dumps(routing_table_fixture("front-" + version, [row("x/y", variant="low")])),
+            "classifier_system_one_winner": json.dumps(winner),
+        }
+    return {"baseline": {"kv": kv("v1", baseline_rows)}, "candidate": {"kv": kv("v2", candidate_rows)}}
+
+
 def complete_grade(resolved):
     return {"resolved": resolved, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": ["test_fix"] if resolved else [], "failure": [] if resolved else ["test_fix"]}, "PASS_TO_PASS": {"success": ["test_retained"], "failure": []}}}
 
@@ -77,16 +98,25 @@ class CampaignPolicySource(unittest.TestCase):
 class VariantResolution(unittest.TestCase):
     def test_variant_uses_frozen_catalog_and_legacy_effort_matches_gateway(self):
         catalog = {"anthropic/claude-haiku-5.5": {"max": {"reasoning": {"effort": "max"}, "verbosity": "max"}}}
-        self.assertEqual(router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", router_study.variant_label({"variant": "max"})), {"reasoning": {"effort": "max"}, "verbosity": "max"})
-        self.assertEqual(router_study.resolve_variant(catalog, "x/y", router_study.variant_label({"variant": None, "reasoningEffort": "low"})), {"reasoning": {"enabled": True, "effort": "low"}})
-        self.assertEqual(router_study.resolve_variant(catalog, "x/y", router_study.variant_label({"variant": None})), {})
+        self.assertEqual(router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", "variant=max"), {"reasoning": {"effort": "max"}, "verbosity": "max"})
+        self.assertEqual(router_study.resolve_variant(catalog, "x/y", "effort=low"), {"reasoning": {"enabled": True, "effort": "low"}})
+        self.assertEqual(router_study.resolve_variant(catalog, "x/y", "effort="), {})
         with self.assertRaises(ValueError):
             router_study.resolve_variant(catalog, "anthropic/claude-haiku-5.5", "variant=instant")
 
-    def test_table_pairs_cover_every_ranked_fallback_variant_and_model(self):
-        rows = [{"model": "x/y", "variant": "low"}, {"model": "x/y", "variant": "max"}, {"model": "x/y", "variant": "high"}, {"model": "z/w", "variant": "low"}, {"model": "fallback/model", "reasoningEffort": "low"}]
-        table = {"routes": {"a": rows, "b": [{"model": "z/w", "reasoningEffort": "high"}]}, "effortByComplexity": {"a": {"x/y": {"low": "max", "high": "absent"}, "z/w": {"low": "low"}}}, "productionTokenProfile": {"model": "ignored"}}
-        self.assertEqual(router_study.table_pairs(table), {("x/y", "variant=low"), ("x/y", "variant=max"), ("x/y", "variant=high"), ("z/w", "variant=low"), ("fallback/model", "effort=low"), ("z/w", "effort=high")})
+    def test_snapshot_contract_resolves_pairs_and_mode_pools_through_serving_contract(self):
+        snapshot = snapshot_fixture(
+            candidate_rows=[
+                {"model": "x/y", "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True, "variant": "max"},
+                {"model": "fallback/model", "accuracy": 0.9, "avgCostUsd": 0, "meetsThreshold": True},
+            ]
+        )
+        self.assertEqual(
+            router_study.snapshot_contract(snapshot),
+            [("fallback/model", "effort="), ("x/y", "variant=low"), ("x/y", "variant=max"), ("z/w", "effort=high")],
+        )
+        self.assertEqual(router_study.mode_pairs(snapshot, "efficient"), {("fallback/model", "effort="), ("x/y", "variant=low"), ("x/y", "variant=max"), ("z/w", "effort=high")})
+        self.assertEqual(router_study.mode_pairs(snapshot, "frontier"), {("x/y", "variant=low")})
 
 
 class SolverAvailability(unittest.TestCase):
@@ -182,11 +212,28 @@ class SolverAvailability(unittest.TestCase):
                 self.assertEqual(router_study.read_quote(out, "batch", manifest, modules)["models"], [])
 
     def test_classifier_model_reads_frozen_baseline_kv(self):
-        override = {"baseline": {"kv": {"classifier_model": "custom/classifier-x"}}, "candidate": {"kv": {}}}
+        override = snapshot_fixture()
+        override["baseline"]["kv"]["classifier_model"] = "  custom/classifier-x  "
         self.assertEqual(router_study.classifier_model(override), "custom/classifier-x")
-        winner = {"baseline": {"kv": {"classifier_system_one_winner": json.dumps({"model": "winner/model"})}}, "candidate": {"kv": {}}}
-        self.assertEqual(router_study.classifier_model(winner), "winner/model")
-        self.assertEqual(router_study.classifier_model({"baseline": {"kv": {}}}), router_study.DEFAULT_CLASSIFIER_MODEL)
+        whitespace = snapshot_fixture()
+        whitespace["baseline"]["kv"]["classifier_model"] = "   "
+        self.assertEqual(router_study.classifier_model(whitespace), "winner/model")
+        missing = snapshot_fixture()
+        missing["baseline"]["kv"].pop("classifier_system_one_winner")
+        with self.assertRaisesRegex(ValueError, "classifier_system_one_winner missing"):
+            router_study.classifier_model(missing)
+        malformed = snapshot_fixture()
+        malformed_winner = json.loads(malformed["baseline"]["kv"]["classifier_system_one_winner"])
+        malformed_winner.pop("engine")
+        malformed["baseline"]["kv"]["classifier_system_one_winner"] = json.dumps(malformed_winner)
+        with self.assertRaisesRegex(ValueError, "ClassifierWinnerSchema"):
+            router_study.classifier_model(malformed)
+        blank_model = snapshot_fixture()
+        blank_winner = json.loads(blank_model["baseline"]["kv"]["classifier_system_one_winner"])
+        blank_winner["model"] = "   "
+        blank_model["baseline"]["kv"]["classifier_system_one_winner"] = json.dumps(blank_winner)
+        with self.assertRaisesRegex(ValueError, "ClassifierWinnerSchema"):
+            router_study.classifier_model(blank_model)
         with self.assertRaises(ValueError):
             router_study.classifier_model({"baseline": {}})
 

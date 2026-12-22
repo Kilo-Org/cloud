@@ -130,6 +130,9 @@ export function classifyProtectedIdentity(params: {
   if (!params.allowSelf && isSelfDeletionTarget(params)) {
     return DeletionRefusalCode.ProtectedSelf;
   }
+  if (params.user?.is_super_admin) {
+    return DeletionRefusalCode.ProtectedAdmin;
+  }
   if (params.user?.is_bot) {
     return DeletionRefusalCode.ProtectedBot;
   }

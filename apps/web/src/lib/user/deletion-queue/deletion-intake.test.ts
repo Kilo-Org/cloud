@@ -117,6 +117,39 @@ describe('deletion intake', () => {
     ).toBeNull();
   });
 
+  it('refuses superadmin targets including when allowSelf is true', () => {
+    const superadmin = {
+      id: 'super-1',
+      is_admin: true,
+      is_super_admin: true,
+      is_bot: false,
+      hosted_domain: '@@personal@@',
+      google_user_email: 'super@example.com',
+    };
+    expect(
+      classifyProtectedIdentity({
+        email: 'super@example.com',
+        user: superadmin,
+        actor: { id: 'admin-1', email: 'admin@kilocode.ai' },
+      })
+    ).toBe(DeletionRefusalCode.ProtectedAdmin);
+    expect(
+      classifyProtectedIdentity({
+        email: 'super@example.com',
+        user: superadmin,
+        actor: { id: 'admin-1', email: 'admin@kilocode.ai' },
+        allowSelf: true,
+      })
+    ).toBe(DeletionRefusalCode.ProtectedAdmin);
+    expect(
+      classifyProtectedIdentity({
+        email: 'super@example.com',
+        user: superadmin,
+        actor: { id: 'super-1', email: 'super@example.com' },
+      })
+    ).toBe(DeletionRefusalCode.ProtectedSelf);
+  });
+
   it('accepts a ticket-only entry for later Pylon resolution', () => {
     const result = previewDeletionTargets([{ pylonTicket: '#9999' }]);
     expect(result.accepted).toEqual([{ ok: true, email: '', pylonTicket: '#9999' }]);

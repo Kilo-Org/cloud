@@ -57,7 +57,7 @@ export const usageMetadataReturning = sql`id, machine_id, session_id, parent_ses
 
 /** Append to a WITH list containing microdollar_usage_ins and metadata_ins (legacy RETURNING
  * rows). Never re-read those tables in the same statement: its snapshot predates both inserts. */
-export const microdollarUsageV2CTEs = sql`
+const usageV2Projection = sql`
   ${lookup(
     'usage_model',
     'usage_model_id',
@@ -132,9 +132,14 @@ export const microdollarUsageV2CTEs = sql`
     LEFT JOIN usage_project_resolved project ON project.value = ${dimension(sql`u.project_id`)}
     LEFT JOIN usage_session_resolved session ON session.value = ${headerKey(sql`m.session_id`)}
     LEFT JOIN usage_session_resolved parent ON parent.value = ${headerKey(sql`m.parent_session_id`)}
-    LEFT JOIN usage_machine_resolved machine ON machine.value = ${headerKey(sql`m.machine_id`)}
-    RETURNING id
-  )`;
+    LEFT JOIN usage_machine_resolved machine ON machine.value = ${headerKey(sql`m.machine_id`)}`;
+
+export const microdollarUsageV2CTEs = sql`${usageV2Projection} RETURNING id)`;
+
+// Only the historical copy can legitimately encounter already mirrored rows. Never replace
+// their account attribution with the result of looking up the account again today.
+export const backfillUsageV2CTEs = sql`${usageV2Projection}
+  ORDER BY u.created_at, u.id ON CONFLICT (id, created_at) DO NOTHING RETURNING id)`;
 
 export const microdollarUsageV2Insert = sql`${microdollarUsageV2CTEs} SELECT count(*) FROM usage_v2_ins`;
 
@@ -148,19 +153,30 @@ export async function mirrorInsertedUsage(tx: Executor, ids: string[]) {
   `);
 }
 
-// Scope resets by the authoritative rows. Matching by account on v2 would miss anonymized
-// rows; matching by id alone would also scan unrelated months of the same request id.
-export async function deleteUsageRows(tx: Executor, where: SQL) {
-  const result = await tx.execute<{ deleted: number }>(sql`
-    WITH removed AS (
-      DELETE FROM microdollar_usage WHERE ${where} RETURNING id, created_at
-    ), removed_metadata AS (
-      DELETE FROM microdollar_usage_metadata USING removed WHERE microdollar_usage_metadata.id = removed.id
-    ), removed_v2 AS (
-      DELETE FROM microdollar_usage_v2 v USING removed
-      WHERE v.id = removed.id AND v.created_at = removed.created_at
-    )
-    SELECT count(*)::integer AS deleted FROM removed
-  `);
-  return result.rows[0];
+// A reset's DELETE must take its snapshot after any in-flight copy commits, and vice versa.
+// Locking billions of source tuples instead would dirty the entire legacy ledger. Resets can
+// run concurrently with each other; only the backfill takes the exclusive (try) lock.
+const resetKey = sql`hashtextextended('microdollar_usage_v2_backfill', 0)`;
+export const tryUsageBackfillLock = sql`pg_try_advisory_xact_lock(${resetKey})`;
+
+export async function deleteUsageRows(
+  db: { transaction<T>(run: (tx: Executor) => Promise<T>): Promise<T> },
+  where: SQL
+) {
+  return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(${resetKey})`);
+    // Scope resets by the authoritative rows, including anonymized usage.
+    const result = await tx.execute<{ deleted: number }>(sql`
+      WITH removed AS (
+        DELETE FROM microdollar_usage WHERE ${where} RETURNING id, created_at
+      ), removed_metadata AS (
+        DELETE FROM microdollar_usage_metadata USING removed WHERE microdollar_usage_metadata.id = removed.id
+      ), removed_v2 AS (
+        DELETE FROM microdollar_usage_v2 v USING removed
+        WHERE v.id = removed.id AND v.created_at = removed.created_at
+      )
+      SELECT count(*)::integer AS deleted FROM removed
+    `);
+    return result.rows[0];
+  });
 }

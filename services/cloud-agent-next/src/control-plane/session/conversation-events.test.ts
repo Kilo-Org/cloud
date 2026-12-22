@@ -1157,6 +1157,144 @@ it('ignores malformed kilocode payloads across assistant answer reads', async ()
   expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_zzz_malformed')).toBeNull();
 });
 
+it('reads legacy partial v1 answers by message id without string session IDs', async () => {
+  const { queries } = await fixture();
+  const variants = [
+    { suffix: 'omitted', info: {} },
+    { suffix: 'null', info: { sessionID: null } },
+    { suffix: 'number', info: { sessionID: 42 } },
+  ];
+
+  for (const [index, variant] of variants.entries()) {
+    const messageID = `msg_legacy_${variant.suffix}`;
+    const baseTimestamp = 100 + index * 10;
+    queries.upsert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      entityId: `message/${messageID}`,
+      timestamp: baseTimestamp,
+      payload: JSON.stringify({
+        type: 'message.updated',
+        event: 'message.updated',
+        properties: {
+          info: {
+            id: messageID,
+            role: 'assistant',
+            parentID: userMessageId,
+            time: { created: 1 },
+            ...variant.info,
+          },
+        },
+      }),
+    });
+    queries.upsert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      entityId: `part/${messageID}/prt_a`,
+      timestamp: baseTimestamp + 1,
+      payload: JSON.stringify({
+        event: 'message.part.updated',
+        properties: {
+          part: { id: 'prt_a', messageID, type: 'text', text: `answer-${variant.suffix}` },
+        },
+      }),
+    });
+    queries.upsert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      entityId: `part/${messageID}/prt_b`,
+      timestamp: baseTimestamp + 2,
+      payload: JSON.stringify({
+        event: 'message.part.updated',
+        properties: {
+          part: { id: 'prt_b', messageID, type: 'text', text: '-removed' },
+        },
+      }),
+    });
+    queries.insert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      timestamp: baseTimestamp + 3,
+      payload: JSON.stringify({
+        event: 'message.part.removed',
+        properties: { messageID, partID: 'prt_b' },
+      }),
+    });
+
+    expect(queries.getAssistantAnswerByMessageId(sessionId, messageID)).toEqual({
+      text: `answer-${variant.suffix}`,
+      tools: [],
+    });
+  }
+});
+
+it('reads legacy partial v1 turn answers when info.sessionID is omitted or non-string', async () => {
+  const { queries } = await fixture();
+  const messages = [
+    { messageID: 'msg_legacy_a', info: {}, text: 'first' },
+    { messageID: 'msg_legacy_b', info: { sessionID: null }, text: 'second' },
+    { messageID: 'msg_legacy_c', info: { sessionID: 42 }, text: 'third' },
+  ];
+
+  for (const [index, message] of messages.entries()) {
+    const baseTimestamp = 200 + index * 10;
+    const info: Record<string, unknown> = {
+      id: message.messageID,
+      role: 'assistant',
+      parentID: userMessageId,
+      time: { created: 1 },
+      ...message.info,
+    };
+    queries.upsert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      entityId: `message/${message.messageID}`,
+      timestamp: baseTimestamp,
+      payload: JSON.stringify({
+        type: 'message.updated',
+        event: 'message.updated',
+        properties: { sessionID: kiloSessionId, info },
+      }),
+    });
+    queries.upsert({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      entityId: `part/${message.messageID}/prt_${index}`,
+      timestamp: baseTimestamp + 1,
+      payload: JSON.stringify({
+        event: 'message.part.updated',
+        properties: {
+          part: {
+            id: `prt_${index}`,
+            messageID: message.messageID,
+            type: 'text',
+            text: message.text,
+          },
+        },
+      }),
+    });
+  }
+
+  const first = { text: 'first', tools: [] };
+  const second = { text: 'second', tools: [] };
+  const third = { text: 'third', tools: [] };
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    third
+  );
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([first, second, third]);
+  expect(
+    queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual({ finalAnswer: third, recentAnswers: [first, second, third] });
+});
+
 it('does not inherit a callback parent from another Kilo session', async () => {
   const { queries, publish } = await fixture();
   const entityId = 'message/msg_assistant_2';

@@ -35,6 +35,7 @@ export type {
 };
 export {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
   MANUAL_ANALYSIS_START_SCHEMA_VERSION,
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,

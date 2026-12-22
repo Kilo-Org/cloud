@@ -139,6 +139,34 @@ describe('decideCheckoutCharge', () => {
     });
   });
 
+  it('uses a preloaded payer family without querying the organization again', async () => {
+    const person = await insertTestUser();
+    const familyRoot = await createTestOrganization('Payer Root Org', person.id, 0);
+    const organization = await createTestOrganization('Preloaded Org', person.id, 0);
+
+    await decideCheckoutCharge({
+      userId: person.id,
+      organizationId: organization.id,
+      flow: 'topup',
+      requestId: 'checkout:r',
+      payerFamily: {
+        payerRootOrganizationId: familyRoot.id,
+        payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+        payerRootFreeTrialEndAt: null,
+        payerRootSsoDomain: null,
+        payerMicrodollarsUsed: 0,
+        payerTotalMicrodollarsAcquired: 0,
+        payerTrustedOrganization: true,
+      },
+    });
+
+    expect(lastRequestBody()).toMatchObject({
+      requestId: 'checkout:r',
+      accountId: `org:${familyRoot.id}`,
+      trustedOrganization: true,
+    });
+  });
+
   it('asks about the person and omits trust for a personal checkout', async () => {
     const person = await insertTestUser();
 

@@ -60,7 +60,10 @@ import {
   reportChargeAttempted,
   type ChargeAttemptContext,
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import type { UnifiedInvoice } from '@/types/billing';
 import type { StripeConfig } from '@kilocode/web-shared/lib/credits';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
@@ -2369,11 +2372,13 @@ export async function getStripeTopUpCheckoutUrl(
   /** Optional internal path to redirect to when the user cancels checkout. */
   cancelPath?: string | null,
   /** Bouncer context; omit it to create the session without a `charge.attempted` report. */
-  attempt?: ChargeAttemptContext
+  attempt?: ChargeAttemptContext,
+  /** The payer family when the caller already resolved it; `null` means none was found. */
+  payerFamily?: OrganizationPayerFamily | null | undefined
 ): Promise<string | null> {
   const client = await getStripeClient();
   const trustMetadata = organizationId
-    ? await getOrganizationPaymentTrustMetadata(organizationId)
+    ? await getOrganizationPaymentTrustMetadata(organizationId, payerFamily)
     : {};
   const feeDeps = createStripeTopUpFeeDeps(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
@@ -2444,6 +2449,7 @@ export async function getStripeTopUpCheckoutUrl(
       cardFingerprint: attempt.cardFingerprint,
       cardCountry: attempt.cardCountry,
       ja4: attempt.ja4,
+      payerFamily: attempt.payerFamily ?? payerFamily,
     });
   }
 

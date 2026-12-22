@@ -22,6 +22,10 @@ export const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
 export const MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
 export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
 const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
+const SSE_CR = 0x0d;
+const SSE_LF = 0x0a;
+const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
+const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
 
 export class UpstreamResponseTooLargeError extends Error {
   constructor(message: string) {
@@ -696,20 +700,99 @@ export async function drainSseStream(
   const decoder = new TextDecoder();
   let wasAborted = false;
   let reachedEof = false;
+  let pendingCR = false;
+  let lineEmpty = true;
+
+  // Count the bytes of each event rather than each incoming slice, and feed only
+  // up to event boundaries so bytes after one boundary count toward the next event.
+  const feedEventBytes = (bytes: Uint8Array, byteLength: number) => {
+    checkEventBytes(byteLength);
+    sseStreamParser.feed(decoder.decode(bytes, { stream: true }));
+  };
+
+  const processSlice = (value: Uint8Array, start: number, end: number): number => {
+    let index = start;
+    if (pendingCR) {
+      if (index >= end) return index;
+      if (value[index] === SSE_LF) {
+        feedEventBytes(SSE_CRLF_BYTES, 2);
+        index += 1;
+      } else {
+        feedEventBytes(SSE_CR_BYTES, 1);
+      }
+      pendingCR = false;
+      lineEmpty = true;
+      if (index >= end) return index;
+    }
+
+    let segmentStart = index;
+    while (index < end) {
+      const byte = value[index];
+      if (byte === SSE_CR) {
+        if (index + 1 >= end) {
+          if (index > segmentStart) {
+            const segment = value.subarray(segmentStart, index);
+            feedEventBytes(segment, segment.byteLength);
+          }
+          pendingCR = true;
+          return end;
+        }
+        const terminatorLength = value[index + 1] === SSE_LF ? 2 : 1;
+        const terminatorEnd = index + terminatorLength;
+        if (lineEmpty) {
+          const segment = value.subarray(segmentStart, terminatorEnd);
+          feedEventBytes(segment, segment.byteLength);
+          lineEmpty = true;
+          index = terminatorEnd;
+          segmentStart = terminatorEnd;
+          continue;
+        }
+        lineEmpty = true;
+        index = terminatorEnd;
+        continue;
+      }
+      if (byte === SSE_LF) {
+        if (lineEmpty) {
+          const segmentEnd = index + 1;
+          const segment = value.subarray(segmentStart, segmentEnd);
+          feedEventBytes(segment, segment.byteLength);
+          lineEmpty = true;
+          index = segmentEnd;
+          segmentStart = segmentEnd;
+          continue;
+        }
+        lineEmpty = true;
+        index += 1;
+        continue;
+      }
+      lineEmpty = false;
+      index += 1;
+    }
+    if (index > segmentStart) {
+      const segment = value.subarray(segmentStart, index);
+      feedEventBytes(segment, segment.byteLength);
+    }
+    return index;
+  };
+
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
+        if (pendingCR) {
+          feedEventBytes(SSE_CR_BYTES, 1);
+          pendingCR = false;
+          lineEmpty = true;
+          // Resolve the parser's deferred trailing CR without counting a fake byte.
+          sseStreamParser.feed('\n');
+        }
+        sseStreamParser.reset({ consume: true });
         reachedEof = true;
         break;
       }
       for (let offset = 0; offset < value.byteLength; offset += SSE_PARSE_CHUNK_BYTES) {
-        const slice = value.subarray(
-          offset,
-          Math.min(offset + SSE_PARSE_CHUNK_BYTES, value.byteLength)
-        );
-        checkEventBytes(slice.byteLength);
-        sseStreamParser.feed(decoder.decode(slice, { stream: true }));
+        const sliceEnd = Math.min(offset + SSE_PARSE_CHUNK_BYTES, value.byteLength);
+        processSlice(value, offset, sliceEnd);
       }
     }
   } catch (error) {

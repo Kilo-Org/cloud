@@ -301,15 +301,99 @@ describe('drainSseStream', () => {
       },
     });
 
+    const endSpan: Span['end'] = jest.fn();
     const result = await drainSseStream(
       stream,
       () => true,
-      { end: jest.fn() } as Span,
+      { end: endSpan } as Span,
       0,
       'test.time_to_first_token_ms'
     );
 
     expect(result.wasAborted).toBe(true);
+    expect(stream.locked).toBe(false);
+  }, 20_000);
+
+  test('counts valid events independently when one chunk spans an event boundary', async () => {
+    const encoder = new TextEncoder();
+    const firstPrefix = encoder.encode('data: ');
+    const firstSuffix = encoder.encode('\n\n');
+    const firstFillLength = MAX_SSE_EVENT_BYTES - 1024;
+    const second = encoder.encode(`data: ${'b'.repeat(2048)}\n\n`);
+    const chunk = new Uint8Array(
+      firstPrefix.byteLength + firstFillLength + firstSuffix.byteLength + second.byteLength
+    );
+    chunk.set(firstPrefix);
+    chunk.fill(0x61, firstPrefix.byteLength, firstPrefix.byteLength + firstFillLength);
+    const firstSuffixStart = firstPrefix.byteLength + firstFillLength;
+    chunk.set(firstSuffix, firstSuffixStart);
+    chunk.set(second, firstSuffixStart + firstSuffix.byteLength);
+    expect(chunk.byteLength).toBeGreaterThan(MAX_SSE_EVENT_BYTES);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const received: string[] = [];
+    const endSpan: Span['end'] = jest.fn();
+
+    const result = await drainSseStream(
+      stream,
+      event => {
+        received.push(event.data);
+        return true;
+      },
+      { end: endSpan } as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(false);
+    expect(received).toHaveLength(2);
+    expect(received[0]).toHaveLength(firstFillLength);
+    expect(received[1]).toBe('b'.repeat(2048));
+  }, 20_000);
+
+  test('aborts an event that crosses the limit after a boundary in an earlier chunk', async () => {
+    const encoder = new TextEncoder();
+    const first = encoder.encode('data: {"first":1}\n\n');
+    const eventPrefix = encoder.encode('data: "');
+    const eventSuffix = encoder.encode('"\n\n');
+    const totalSecondLength = MAX_SSE_EVENT_BYTES + 128;
+    const second = new Uint8Array(totalSecondLength);
+    second.set(eventPrefix);
+    second.fill(0x62, eventPrefix.byteLength, totalSecondLength - eventSuffix.byteLength);
+    second.set(eventSuffix, totalSecondLength - eventSuffix.byteLength);
+    const secondPrefixLength = 128;
+    const firstChunk = new Uint8Array(first.byteLength + secondPrefixLength);
+    firstChunk.set(first);
+    firstChunk.set(second.subarray(0, secondPrefixLength), first.byteLength);
+    const secondChunk = second.subarray(secondPrefixLength);
+    expect(secondChunk.byteLength).toBe(MAX_SSE_EVENT_BYTES);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(firstChunk);
+        controller.enqueue(secondChunk);
+        controller.close();
+      },
+    });
+    const received: string[] = [];
+    const endSpan: Span['end'] = jest.fn();
+
+    const result = await drainSseStream(
+      stream,
+      event => {
+        received.push(event.data);
+        return true;
+      },
+      { end: endSpan } as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(true);
+    expect(received).toEqual(['{"first":1}']);
     expect(stream.locked).toBe(false);
   }, 20_000);
 

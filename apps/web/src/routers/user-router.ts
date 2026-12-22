@@ -69,6 +69,7 @@ import {
   consumeSignInCode,
   createSignInCode,
   deleteSignInCode,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
@@ -2559,11 +2560,18 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
+      // ponytail: remove legacy 'sign_in_code' fallback in the contract PR once
+      // this expand deploy is at 100% and in-flight 10-minute codes have drained.
+      const deletionCodePurpose =
+        (await findEmailCodeChallengePurpose(userEmail, input.challengeId, [
+          'account_deletion',
+          'sign_in_code',
+        ])) ?? 'account_deletion';
       const reserveResult = await reserveSignInCode(
         userEmail,
         input.code,
         input.challengeId,
-        'account_deletion'
+        deletionCodePurpose
       );
       if (reserveResult === 'invalid') {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid confirmation code' });
@@ -2594,7 +2602,7 @@ export const userRouter = createTRPCRouter({
           },
         });
       } catch (error) {
-        await releaseSignInCode(userEmail, input.code, input.challengeId, 'account_deletion');
+        await releaseSignInCode(userEmail, input.code, input.challengeId, deletionCodePurpose);
         // A precondition race inside performGdprRemoval (re-asserted there) maps
         // to the same PRECONDITION_FAILED surface.
         if (error instanceof SoftDeletePreconditionError) {
@@ -2603,7 +2611,7 @@ export const userRouter = createTRPCRouter({
         throw error;
       }
 
-      await consumeSignInCode(userEmail, input.code, input.challengeId, 'account_deletion');
+      await consumeSignInCode(userEmail, input.code, input.challengeId, deletionCodePurpose);
 
       return { status: 'deleted' as const };
     }),

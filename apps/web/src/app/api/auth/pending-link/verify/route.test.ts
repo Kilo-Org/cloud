@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   commitSignInCode: jest.fn(),
   consumeSignInCode: jest.fn(),
   createMagicLinkToken: jest.fn(),
+  findEmailCodeChallengePurpose: jest.fn(),
   releaseSignInCode: jest.fn(),
   reserveSignInCode: jest.fn(),
   SIGN_IN_CODE_MAX_ATTEMPTS: 5,
@@ -29,6 +30,7 @@ import {
   commitSignInCode,
   consumeSignInCode,
   createMagicLinkToken,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
@@ -50,6 +52,7 @@ const mockReserve = jest.mocked(reserveSignInCode);
 const mockCommit = jest.mocked(commitSignInCode);
 const mockConsume = jest.mocked(consumeSignInCode);
 const mockMagic = jest.mocked(createMagicLinkToken);
+const mockFindPurpose = jest.mocked(findEmailCodeChallengePurpose);
 const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
@@ -88,6 +91,7 @@ describe('POST /api/auth/pending-link/verify', () => {
       blocked_reason: null,
     } as never);
     mockEligibility.mockResolvedValue({ ok: true, existingUser: true } as never);
+    mockFindPurpose.mockResolvedValue('account_link');
   });
 
   it('refuses verification once live quarantine withdraws the verified primary address', async () => {
@@ -235,6 +239,7 @@ describe('POST /api/auth/pending-link/verify audit', () => {
       blocked_reason: null,
     } as never);
     mockEligibility.mockResolvedValue({ ok: true, existingUser: true } as never);
+    mockFindPurpose.mockResolvedValue('account_link');
   });
 
   afterEach(async () => {

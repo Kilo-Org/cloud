@@ -8,6 +8,7 @@ import {
   commitSignInCode,
   consumeSignInCode,
   createMagicLinkToken,
+  findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
   SIGN_IN_CODE_MAX_ATTEMPTS,
@@ -101,11 +102,18 @@ async function verifyPendingLinkCode(
     return NextResponse.json({ error: 'CODE_NOT_REQUESTED' }, { status: 409 });
   }
   const challengeId = row.email_code_challenge_id;
+  // ponytail: remove legacy 'sign_in_code' fallback in the contract PR once
+  // this expand deploy is at 100% and in-flight 10-minute codes have drained.
+  const linkCodePurpose =
+    (await findEmailCodeChallengePurpose(user.google_user_email, challengeId, [
+      'account_link',
+      'sign_in_code',
+    ])) ?? 'account_link';
   const reserve = await reserveSignInCode(
     user.google_user_email,
     parsed.data.code,
     challengeId,
-    'account_link'
+    linkCodePurpose
   );
   if (reserve === 'invalid') {
     return NextResponse.json(
@@ -130,7 +138,7 @@ async function verifyPendingLinkCode(
       user.google_user_email,
       parsed.data.code,
       challengeId,
-      'account_link'
+      linkCodePurpose
     );
     settled =
       committed ||
@@ -138,19 +146,19 @@ async function verifyPendingLinkCode(
         user.google_user_email,
         parsed.data.code,
         challengeId,
-        'account_link'
+        linkCodePurpose
       ));
   } catch (error) {
     await releaseSignInCode(
       user.google_user_email,
       parsed.data.code,
       challengeId,
-      'account_link'
+      linkCodePurpose
     ).catch(() => {});
     throw error;
   }
   if (!settled) {
-    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId, 'account_link');
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId, linkCodePurpose);
     return NextResponse.json(
       { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
       { status: 401 }

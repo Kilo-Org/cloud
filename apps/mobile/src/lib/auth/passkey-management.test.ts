@@ -164,6 +164,12 @@ describe('management proof refusals', () => {
       failure: 'session-ended',
     });
 
+    postAuthMock.mockResolvedValueOnce(refusal('invalid_token', 401));
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'session-ended',
+    });
+
     postAuthMock.mockResolvedValueOnce(refusal('PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED', 403));
     await expect(requestManagementCode('person@example.com')).resolves.toEqual({
       status: 'error',

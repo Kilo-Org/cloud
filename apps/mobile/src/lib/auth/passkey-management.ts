@@ -130,7 +130,8 @@ function proofFailure(
       return httpStatus === 403 && ssoOrganizationId !== undefined ? 'sso-required' : 'retryable';
     }
     case 'UNAUTHORIZED':
-    case 'Unauthorized': {
+    case 'Unauthorized':
+    case 'invalid_token': {
       return 'session-ended';
     }
     default: {
@@ -314,7 +315,8 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
       return 'device-unsupported';
     }
     case 'UNAUTHORIZED':
-    case 'Unauthorized': {
+    case 'Unauthorized':
+    case 'invalid_token': {
       return 'session-ended';
     }
     case 'ADMISSION_REQUIRED': {

@@ -499,7 +499,8 @@ export const unifiedSessionsRouter = createTRPCRouter({
         )
         SELECT total_count.total, paged.*
         FROM total_count
-        LEFT JOIN paged ON true`);
+        LEFT JOIN paged ON true
+        ORDER BY paged.updated_at DESC`);
 
     const total = rows.length > 0 ? Number(rows[0].total) : 0;
     const results: UnifiedSession[] = [];

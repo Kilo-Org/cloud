@@ -71,6 +71,7 @@ describe('unifiedSessions query shape', () => {
     expect(text.match(/FROM "cli_sessions"/g)).toHaveLength(1);
     expect(text.match(/FROM "cli_sessions_v2"/g)).toHaveLength(1);
     expect(text).toMatch(/ORDER BY updated_at DESC\s+LIMIT \$\d+\s+OFFSET \$\d+/);
+    expect(text).toMatch(/LEFT JOIN paged ON true\s+ORDER BY paged\.updated_at DESC/);
 
     expect(result.total).toBe(3);
     expect(result.results.map(row => row.session_id)).toEqual(['s1', 's2']);

@@ -21,8 +21,13 @@ export const DISCORD_MEMBER_NAME_CACHE_TTL_MS = 5 * 60 * 1000;
 
 type CachedMemberName = { name: string; expiresAt: number };
 
+type InFlightMemberNameRequest = {
+  promise: Promise<string | undefined>;
+  token: symbol;
+};
+
 const memberNameCache = new Map<string, CachedMemberName>();
-const pendingMemberNameRequests = new Map<string, Promise<string | undefined>>();
+const pendingMemberNameRequests = new Map<string, InFlightMemberNameRequest>();
 
 function memberCacheKey(guildId: string, userId: string): string {
   return `${guildId}:${userId}`;
@@ -36,9 +41,11 @@ export function invalidateDiscordMemberNameCache(guildId?: string, userId?: stri
   if (guildId && userId) {
     const key = memberCacheKey(guildId, userId);
     memberNameCache.delete(key);
+    pendingMemberNameRequests.delete(key);
     return;
   }
   memberNameCache.clear();
+  pendingMemberNameRequests.clear();
 }
 
 function readCachedMemberName(key: string): string | undefined {
@@ -132,13 +139,23 @@ export async function replaceDiscordUserMentionsWithNames(
 
       let pending = pendingMemberNameRequests.get(cacheKey);
       if (!pending) {
-        pending = fetchDiscordMemberName(validatedGuildId, userId, authorization).finally(() => {
-          pendingMemberNameRequests.delete(cacheKey);
-        });
+        const token = Symbol();
+        const promise = fetchDiscordMemberName(validatedGuildId, userId, authorization).then(
+          name => {
+            if (pendingMemberNameRequests.get(cacheKey)?.token === token) {
+              pendingMemberNameRequests.delete(cacheKey);
+              if (name !== undefined) {
+                writeCachedMemberName(cacheKey, name);
+              }
+            }
+            return name;
+          }
+        );
+        pending = { promise, token };
         pendingMemberNameRequests.set(cacheKey, pending);
       }
 
-      const name = await pending;
+      const name = await pending.promise;
       if (name !== undefined) {
         nameMap.set(userId, name);
       }
@@ -167,9 +184,7 @@ async function fetchDiscordMemberName(
     if (!response.ok) return undefined;
     const member = DiscordMemberSchema.safeParse(await response.json());
     if (!member.success) return undefined;
-    const name = member.data.nick || member.data.user?.username || userId;
-    writeCachedMemberName(memberCacheKey(validatedGuildId, userId), name);
-    return name;
+    return member.data.nick || member.data.user?.username || userId;
   } catch {
     // Silently skip failures -- the mention ID stays in the text
     return undefined;

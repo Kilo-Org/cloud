@@ -14,6 +14,14 @@ function okMemberResponse(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200 });
 }
 
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(resolver => {
+    resolve = resolver;
+  });
+  return { promise, resolve };
+}
+
 describe('discord-utils', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'bot-token' });
@@ -149,6 +157,42 @@ describe('discord-utils', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('drops in-flight lookups on invalidation without repopulating the cache', async () => {
+    const stale = deferredResponse();
+    const fresh = deferredResponse();
+    const pending = [stale, fresh];
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      const next = pending.shift();
+      if (!next) throw new Error('unexpected Discord member fetch');
+      return next.promise;
+    });
+    const userId = '123456789012345678';
+    const mention = `<@${userId}>`;
+
+    const staleLookup = replaceDiscordUserMentionsWithNames(mention, GUILD_ID);
+    for (let i = 0; i < 5 && fetchSpy.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    invalidateDiscordMemberNameCache(GUILD_ID, userId);
+
+    const freshLookup = replaceDiscordUserMentionsWithNames(mention, GUILD_ID);
+    for (let i = 0; i < 5 && fetchSpy.mock.calls.length < 2; i++) {
+      await Promise.resolve();
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    fresh.resolve(okMemberResponse({ nick: 'Fresh' }));
+    await expect(freshLookup).resolves.toBe('@Fresh');
+
+    stale.resolve(okMemberResponse({ nick: 'Stale' }));
+    await expect(staleLookup).resolves.toBe('@Stale');
+
+    await expect(replaceDiscordUserMentionsWithNames(mention, GUILD_ID)).resolves.toBe('@Fresh');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('bounds the cache with LRU eviction', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async url => {
       const userId = String(url).split('/').pop();
@@ -156,7 +200,7 @@ describe('discord-utils', () => {
     });
 
     for (let i = 0; i < MAX_CACHED_DISCORD_MEMBER_NAMES + 1; i++) {
-      const userId = String(100000000000000000n + BigInt(i));
+      const userId = String(BigInt('100000000000000000') + BigInt(i));
       await replaceDiscordUserMentionsWithNames(`<@${userId}>`, GUILD_ID);
     }
     expect(fetchSpy).toHaveBeenCalledTimes(MAX_CACHED_DISCORD_MEMBER_NAMES + 1);
@@ -166,12 +210,12 @@ describe('discord-utils', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(MAX_CACHED_DISCORD_MEMBER_NAMES + 2);
 
     // The newest entry is still cached.
-    const newestId = String(100000000000000000n + BigInt(MAX_CACHED_DISCORD_MEMBER_NAMES));
+    const newestId = String(BigInt('100000000000000000') + BigInt(MAX_CACHED_DISCORD_MEMBER_NAMES));
     await replaceDiscordUserMentionsWithNames(`<@${newestId}>`, GUILD_ID);
     expect(fetchSpy).toHaveBeenCalledTimes(MAX_CACHED_DISCORD_MEMBER_NAMES + 2);
   });
 
-  it.each([
+  it.each<[string, Response]>([
     ['non-OK status', new Response('nope', { status: 500 })],
     ['malformed JSON', new Response('synthetic-mention-marker')],
   ])('does not cache %s responses', async (_name, response) => {

@@ -14,8 +14,7 @@ import {
   clientProfiles,
   type ClientProfileStatus,
 } from './db-schema';
-import { isProbeCase } from './datasets/probe-cases';
-import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revision';
+import { CLIENT_EVAL_REVISION, clientEvalCaseCountForRouter } from './measurement-revision';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { SummaryGroup } from './summary-stats';
@@ -642,11 +641,7 @@ function summarizeRollupGroup(
 }
 
 function plannedClientResults(profile: Pick<ClientProfileRow, 'router' | 'repetitions'>): number {
-  return (
-    deciderCasesForRouter(profile.router, CLIENT_EVAL_REVISION).filter(
-      benchCase => !isProbeCase(benchCase)
-    ).length * profile.repetitions
-  );
+  return clientEvalCaseCountForRouter(profile.router, CLIENT_EVAL_REVISION) * profile.repetitions;
 }
 
 function rollupUpdateStatement(

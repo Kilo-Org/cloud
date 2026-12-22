@@ -9,6 +9,7 @@ import {
   readContextAuth,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   isBrowserSessionCredential,
@@ -100,7 +101,16 @@ export async function POST(request: NextRequest) {
     ) {
       return auth.authFailedResponse;
     }
-    const refusal = contextAuthRefusal(auth, request.headers);
+    const refusal = contextAuthRefusal(
+      {
+        ...auth,
+        discoveryChallenge:
+          uts === undefined
+            ? null
+            : (auth.authFailedResponse?.headers.get('www-authenticate') ?? null),
+      },
+      request.headers
+    );
     if (refusal !== null || auth.authFailedResponse) {
       throw refusal ?? contextAuthRefusal({ user: null }, null);
     }
@@ -152,9 +162,15 @@ export async function POST(request: NextRequest) {
         return error.cause.response;
       }
       logTRPCError(error, { extra: { url: request.url, method: request.method } });
+      const challenge = error.cause instanceof AuthContextError ? error.cause.challenge : undefined;
       return NextResponse.json(
         { error: error.message, message: error.message },
-        { status: getHTTPStatusCodeFromError(error) }
+        {
+          status: getHTTPStatusCodeFromError(error),
+          ...(challenge !== undefined && {
+            headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' },
+          }),
+        }
       );
     }
     captureException(error, { extra: { url: request.url, method: request.method } });

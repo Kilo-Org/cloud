@@ -296,6 +296,13 @@ export const agentBriefingRouter = createTRPCRouter({
             .returning();
           if (updated) preferenceRow = updated;
         }
+        if (preferenceRow === undefined) {
+          const [existing] = await tx
+            .select()
+            .from(agent_briefing_preferences)
+            .where(eq(agent_briefing_preferences.kilo_user_id, ctx.user.id));
+          preferenceRow = existing;
+        }
         const values = {
           kilo_user_id: ctx.user.id,
           context_key: current.context.id,
@@ -339,7 +346,7 @@ export const agentBriefingRouter = createTRPCRouter({
         settingsByContext.set(mutation.contextPreference.context_key, mutation.contextPreference);
       return formatBriefingPreferences(
         {
-          preferences: mutation.preferenceRow ?? state.preferences,
+          preferences: mutation.preferenceRow,
           contexts: state.contexts,
           settings: [...settingsByContext.values()],
         },

@@ -96,6 +96,8 @@ export async function briefingContexts(
   if (tenant?.kind === 'personal') {
     return [{ id: 'personal', organizationId: null, name: 'Personal' }];
   }
+  const organizationId =
+    tenant?.kind === 'organization' ? tenant.organizationId.toLowerCase() : undefined;
   const rows = await db
     .select({ id: organizations.id, name: organizations.name })
     .from(organizations)
@@ -104,16 +106,14 @@ export async function briefingContexts(
       and(
         eq(organization_memberships.organization_id, organizations.id),
         eq(organization_memberships.kilo_user_id, userId),
-        tenant?.kind === 'organization'
-          ? eq(organization_memberships.organization_id, tenant.organizationId)
-          : undefined
+        organizationId ? eq(organization_memberships.organization_id, organizationId) : undefined
       )
     )
     .where(
       and(
         isNull(organizations.deleted_at),
         sql`${organization_memberships.role} <> 'billing_manager'`,
-        tenant?.kind === 'organization' ? eq(organizations.id, tenant.organizationId) : undefined
+        organizationId ? eq(organizations.id, organizationId) : undefined
       )
     );
   return [
@@ -127,7 +127,9 @@ export async function requireBriefingContext(
   options?: { contexts?: readonly BriefingContext[] }
 ): Promise<BriefingContext> {
   const contexts = options?.contexts ?? (await briefingContexts(userId));
-  const context = contexts.find(value => value.organizationId === (organizationId ?? null));
+  const context = contexts.find(
+    value => value.organizationId === normalizeOrganizationId(organizationId)
+  );
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   return context;
@@ -149,8 +151,14 @@ export type BriefingContextSetting = {
   maxSpendMicrodollars: number;
 };
 
+function normalizeOrganizationId(organizationId: string | null | undefined): string | null {
+  return organizationId === undefined || organizationId === null
+    ? null
+    : organizationId.toLowerCase();
+}
+
 function tenantContextKey(tenant: BriefingTenantScope): string {
-  return tenant.kind === 'personal' ? 'personal' : tenant.organizationId;
+  return tenant.kind === 'personal' ? 'personal' : tenant.organizationId.toLowerCase();
 }
 
 export async function loadBriefingPreferencesState(
@@ -181,7 +189,7 @@ export async function loadBriefingPreferencesState(
       : accessibleContexts.filter(context =>
           tenant.kind === 'personal'
             ? context.organizationId === null
-            : context.organizationId === tenant.organizationId
+            : context.organizationId === tenant.organizationId.toLowerCase()
         );
   return { preferences: row, contexts, settings };
 }
@@ -190,7 +198,9 @@ export function briefingContextSettingFromState(
   state: BriefingPreferencesState,
   organizationId?: string | null
 ): BriefingContextSetting {
-  const context = state.contexts.find(value => value.organizationId === (organizationId ?? null));
+  const context = state.contexts.find(
+    value => value.organizationId === normalizeOrganizationId(organizationId)
+  );
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   const setting = state.settings.find(value => value.context_key === context.id);
@@ -321,8 +331,9 @@ export async function briefingContextSettings(
   organizationId?: string | null,
   options?: { contexts?: readonly BriefingContext[] }
 ): Promise<BriefingContextSetting> {
-  const tenant: BriefingTenantScope = organizationId
-    ? { kind: 'organization', organizationId }
+  const canonicalOrganizationId = normalizeOrganizationId(organizationId);
+  const tenant: BriefingTenantScope = canonicalOrganizationId
+    ? { kind: 'organization', organizationId: canonicalOrganizationId }
     : { kind: 'personal' };
   const [contexts, settings] = await Promise.all([
     options?.contexts ?? briefingContexts(userId, tenant),
@@ -332,11 +343,11 @@ export async function briefingContextSettings(
       .where(
         and(
           eq(agent_briefing_context_preferences.kilo_user_id, userId),
-          eq(agent_briefing_context_preferences.context_key, organizationId ?? 'personal')
+          eq(agent_briefing_context_preferences.context_key, tenantContextKey(tenant))
         )
       ),
   ]);
-  const context = contexts.find(value => value.organizationId === (organizationId ?? null));
+  const context = contexts.find(value => value.organizationId === canonicalOrganizationId);
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   const setting = settings[0];
@@ -577,7 +588,8 @@ export async function listBriefings(
   const contexts = new Map(
     (options?.contexts ?? (await briefingContexts(userId))).map(context => [context.id, context])
   );
-  if (input.organizationId && !contexts.has(input.organizationId))
+  const organizationId = input.organizationId?.toLowerCase();
+  if (organizationId && !contexts.has(organizationId))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   const now = new Date().toISOString();
   const limit = Math.max(1, Math.min(30, Math.trunc(input.limit ?? 20)));
@@ -590,8 +602,8 @@ export async function listBriefings(
         inArray(agent_briefing_snapshots.context_key, [...contexts.keys()]),
         input.scope === 'personal'
           ? isNull(agent_briefing_snapshots.organization_id)
-          : input.organizationId
-            ? eq(agent_briefing_snapshots.organization_id, input.organizationId)
+          : organizationId
+            ? eq(agent_briefing_snapshots.organization_id, organizationId)
             : undefined,
         isNotNull(agent_briefing_snapshots.published_at),
         gt(agent_briefing_snapshots.expires_at, now),

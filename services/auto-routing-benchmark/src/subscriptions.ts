@@ -4,7 +4,6 @@ import {
   BenchmarkPairSchema,
   benchmarkPairKey,
   resolveBenchmarkIdentity,
-  resolveEffectivePolicy,
   type AutoRouter,
   type BenchmarkConfig,
   type BenchmarkPair,
@@ -17,7 +16,7 @@ import { listReadyCurrentProfilesForEntries } from './db';
 import { hasMeasuringRun } from './profile-readiness';
 import { platformCoverageStatements } from './paid-case-store';
 import { variantToStorage } from './reasoning-effort';
-import { computeEngineIdentity } from './run';
+import { currentProfileContextFromConfig } from './profiles';
 
 const SnapshotSchema = z.array(
   z.object({
@@ -358,8 +357,7 @@ async function admitSubscriptionPairs(
   assertPlatformSubscriptionOwner(owner);
   const now = new Date().toISOString();
   if (!pairs.length) return;
-  const engineIdentity = computeEngineIdentity('decider', config.router);
-  const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
+  const { engineIdentity, repetitions } = currentProfileContextFromConfig(config);
   const claims = pairs.map(pair =>
     db
       .prepare(
@@ -682,11 +680,7 @@ export async function servingSubscriptionSnapshot(
   const candidates = snapshotPairs(snapshot);
   const ready = await listReadyCurrentProfilesForEntries(
     db,
-    {
-      router: config.router,
-      engineIdentity: computeEngineIdentity('decider', config.router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    },
+    currentProfileContextFromConfig(config),
     candidates
   );
   const readyKeys = new Set(

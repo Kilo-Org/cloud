@@ -83,9 +83,18 @@ export type BrowserShareTabResult =
   /** The tab is in another live session's reach (D9). */
   | { readonly kind: 'held'; readonly tabId: number }
   | { readonly kind: 'no_session' };
-/** `adoptEnded`'s outcome: `kept` is a session that already owns tabs, `none` means nothing had ended. */
+/**
+ * `adoptEnded`'s outcome: `kept` is a session that already owns tabs, `none` means nothing had ended.
+ * When an adopted group could not be verified and its tabs were cleared, the retired ended handle and
+ * dropped tab ids travel with the result so the runtime releases their tab state.
+ */
 export type BrowserTabGroupAdoptResult =
-  | { readonly groupId?: number | undefined; readonly kind: 'adopted' }
+  | {
+      readonly droppedTabs?: readonly number[] | undefined;
+      readonly groupId?: number | undefined;
+      readonly kind: 'adopted';
+      readonly retiredSessionHandle?: string | undefined;
+    }
   | { readonly kind: 'kept' }
   | { readonly kind: 'none' };
 
@@ -902,10 +911,14 @@ export const createBrowserTabGroupController = ({
         return { groupId: adoptedGroupId, kind: 'adopted' };
       }
 
+      const droppedTabs = adopted.tabs;
+
       delete adopted.groupId;
       adopted.tabs = [];
       await persist();
-      return { kind: 'adopted' };
+      return droppedTabs.length === 0
+        ? { kind: 'adopted' }
+        : { droppedTabs, kind: 'adopted', retiredSessionHandle: adoptedHandle };
     }
 
     return { groupId: adoptedGroupId, kind: 'adopted' };

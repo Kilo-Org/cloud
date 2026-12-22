@@ -635,6 +635,11 @@ export interface BrowserToolSession {
    * release, so it still owns what the tab keeps for it.
    */
   readonly hasCallerState: (keep?: (callerKey: string) => boolean) => boolean;
+  /**
+   * Drops the refs and focus state of every caller view `shouldDispose`
+   * selects, leaving other callers and the shared attachment untouched.
+   */
+  readonly disposeCallers: (shouldDispose: (callerKey: string) => boolean) => void;
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   /**
    * One CDP command on the tab's session. `sessionId` addresses a flattened
@@ -1711,6 +1716,24 @@ export const createBrowserToolSession = ({
     }
 
     return defaultRefs.size > 0 && (keep === undefined || keep(UNBOUND_CALLER_KEY));
+  };
+
+  const disposeCallerState = (callerKey: string): void => {
+    refsByCaller.get(callerKey)?.clear();
+    refsByCaller.delete(callerKey);
+    focusedFrames.delete(callerKey);
+  };
+
+  const disposeCallers = (shouldDispose: (callerKey: string) => boolean): void => {
+    if (shouldDispose(UNBOUND_CALLER_KEY)) {
+      defaultRefs.clear();
+    }
+
+    for (const callerKey of new Set([...refsByCaller.keys(), ...focusedFrames.keys()])) {
+      if (shouldDispose(callerKey)) {
+        disposeCallerState(callerKey);
+      }
+    }
   };
 
   const clearRefs = (): void => {
@@ -4272,11 +4295,8 @@ export const createBrowserToolSession = ({
         focusedFrames.delete(callerKey);
         return Promise.resolve();
       },
-      disposeCaller: key => {
-        refsByCaller.get(key)?.clear();
-        refsByCaller.delete(key);
-        focusedFrames.delete(key);
-      },
+      disposeCaller: disposeCallerState,
+      disposeCallers,
       downloads: () => [...downloadBuffer],
       evaluateInTab: trackedEvaluateInTab,
       getToolUnavailableError,
@@ -4335,11 +4355,8 @@ export const createBrowserToolSession = ({
     consoleMessages: () => [...consoleBuffer],
     discoverWebMcpTools,
     dispose,
-    disposeCaller: callerKey => {
-      refsByCaller.get(callerKey)?.clear();
-      refsByCaller.delete(callerKey);
-      focusedFrames.delete(callerKey);
-    },
+    disposeCaller: disposeCallerState,
+    disposeCallers,
     downloads: () => [...downloadBuffer],
     evaluateInTab: trackedEvaluateInTab,
     getToolUnavailableError,

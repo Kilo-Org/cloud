@@ -551,7 +551,9 @@ describe('browser tab groups', () => {
     });
 
     await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      droppedTabs: [31],
       kind: 'adopted',
+      retiredSessionHandle: 'a',
     });
     expect(controller.tabsForSession('b')).toStrictEqual([]);
     expect(controller.isTabAllowed('b', 31)).toBe(false);

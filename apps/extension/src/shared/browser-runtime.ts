@@ -2259,7 +2259,7 @@ export const createBrowserRuntime = ({
   );
   // The linger a finished call left armed on a tab: the next download-capable call on that tab ends it before it
   // Can act on what that call starts. A read leaves it on duty, and the records below survive it either way.
-  const lingers = new Map<number, () => void>();
+  const lingers = new Map<number, { readonly end: () => void; readonly session: string }>();
   /**
    * The window a guard left open, per tab: the item it never saw is searched for by the next call of its own
    * session, so a download that lands after its call answered is stopped and reported even when the browser named
@@ -2937,10 +2937,10 @@ export const createBrowserRuntime = ({
 
   /** Ends whatever linger an earlier call left on this tab: a download-capable call owns the downloads from now on. */
   const endLinger = (tabId: number): void => {
-    const end = lingers.get(tabId);
+    const linger = lingers.get(tabId);
 
     lingers.delete(tabId);
-    end?.();
+    linger?.end();
   };
 
   /**
@@ -3977,6 +3977,87 @@ export const createBrowserRuntime = ({
     return false;
   };
 
+  const clearRevokedTabState = async (
+    tabId: number,
+    revokedSessions: ReadonlySet<string>
+  ): Promise<void> => {
+    const revoked = [...revokedSessions];
+    const holder = leases.holder(tabId);
+
+    if (
+      holder !== undefined &&
+      holder.caller.kind === 'agent' &&
+      revokedSessions.has(holder.caller.sessionHandle)
+    ) {
+      leases.release(tabId, holder.caller);
+    }
+
+    const watch = tabDownloadWatches.get(tabId);
+
+    if (watch !== undefined && revokedSessions.has(watch.session)) {
+      watch.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const step = tabDownloadSteps.get(tabId);
+
+    if (step !== undefined && revokedSessions.has(step.session)) {
+      tabDownloadSteps.delete(tabId);
+    }
+
+    const registration = tabDownloadRegistrations.get(tabId);
+
+    if (registration !== undefined && revokedSessions.has(registration.session)) {
+      forgetDownloadTab(tabId);
+      downloadHold?.tab({ detach: tabId });
+    }
+
+    const openWatch = openWatches.get(tabId);
+
+    if (openWatch !== undefined && revokedSessions.has(openWatch.session)) {
+      openWatches.delete(tabId);
+    }
+
+    const linger = lingers.get(tabId);
+
+    if (linger !== undefined && revokedSessions.has(linger.session)) {
+      endLinger(tabId);
+    }
+
+    sessions.get(tabId)?.disposeCallers(key => {
+      const sessionHandle = agentSessionOfCallerKey(key);
+
+      return sessionHandle !== undefined && revokedSessions.has(sessionHandle);
+    });
+
+    for (const [key, entry] of stepTabs) {
+      if (entry.tabId === tabId && revoked.some(session => key.startsWith(`${session}|`))) {
+        stepTabs.delete(key);
+      }
+    }
+
+    for (const [key, entry] of approvedStepBindings) {
+      if (entry.binding.tabId === tabId && revoked.some(session => key.startsWith(`${session}|`))) {
+        approvedStepBindings.delete(key);
+      }
+    }
+
+    for (const [session, need] of approvedNeeds) {
+      if (need.tabId === tabId && revokedSessions.has(session)) {
+        approvedNeeds.delete(session);
+      }
+    }
+
+    await Promise.all(
+      revoked.map(session =>
+        disarmTabInterceptor(tabId, false, {
+          incarnation: sessionIncarnation(session),
+          session,
+        })
+      )
+    );
+  };
+
   const withdrawTabAccess = async (
     tabId: number,
     revokedSessions: ReadonlySet<string>
@@ -3988,6 +4069,7 @@ export const createBrowserRuntime = ({
     cancelAgentCallsOnTab(tabId, revokedSessions);
 
     if (tabHasOtherOwner(tabId, revokedSessions)) {
+      await clearRevokedTabState(tabId, revokedSessions);
       return;
     }
 
@@ -4243,7 +4325,10 @@ export const createBrowserRuntime = ({
         armed: ({ end, since }) => {
           // One linger per tab: the previous one was ended when this call began. The watch is what a later call of
           // This same session searches with, so a file that lands after the window is still stopped and reported.
-          lingers.set(attribution.tab.tabId, end);
+          lingers.set(attribution.tab.tabId, {
+            end,
+            session: attribution.step?.session ?? '',
+          });
           openWatches.set(attribution.tab.tabId, {
             attempt,
             session: attribution.step?.session ?? '',
@@ -5410,6 +5495,30 @@ export const createBrowserRuntime = ({
           return closedOutcome();
         }
 
+        if (
+          agentContext !== undefined &&
+          downloadsPermission === undefined &&
+          dormantInterceptors.has(runTabId)
+        ) {
+          const dormantOwner = dormantInterceptors.get(runTabId)?.ownerSession;
+
+          if (dormantOwner === undefined || dormantOwner === sessionKey) {
+            // An idle disarm left the tab guarded but unarmed: wake it before this call touches the page.
+            await armTabInterceptor(runTabId, dormantOwner ?? sessionKey, {
+              active: false,
+              incarnation: callerIncarnation,
+            });
+          }
+        }
+
+        if (taken) {
+          if (openedForStep !== undefined) {
+            await closeOpenedTab(openedForStep.tabId);
+          }
+
+          return closedOutcome();
+        }
+
         // The tabs this call owns: its own plus any it opens (`browser_tabs new`, a link with a target).
         // The session's other tabs belong to the user or to another call, so a download there is not this call's.
         const callTabs = new Set<number>([runTabId]);
@@ -5579,22 +5688,6 @@ export const createBrowserRuntime = ({
         const interceptBefore = new Set(
           interceptGuards ? runSession.networkRequests().map(request => request.requestId) : []
         );
-        if (
-          agentContext !== undefined &&
-          downloadsPermission === undefined &&
-          dormantInterceptors.has(runTabId)
-        ) {
-          const dormantOwner = dormantInterceptors.get(runTabId)?.ownerSession;
-
-          if (dormantOwner === undefined || dormantOwner === sessionKey) {
-            // An idle disarm left the tab guarded but unarmed: wake it before this call touches the page.
-            await armTabInterceptor(runTabId, dormantOwner ?? sessionKey, {
-              active: false,
-              incarnation: callerIncarnation,
-            });
-          }
-        }
-
         if (agentContext === undefined) {
           // A non-agent caller owns the tab's downloads now: release a stale interceptor before its call runs.
           await disarmTabInterceptor(runTabId);
@@ -6621,7 +6714,26 @@ export const createBrowserRuntime = ({
   };
 
   return {
-    adoptEnded: input => groups.adoptEnded(input),
+    adoptEnded: async input => {
+      const result = await groups.adoptEnded(input);
+
+      if (
+        result.kind !== 'adopted' ||
+        result.droppedTabs === undefined ||
+        result.retiredSessionHandle === undefined
+      ) {
+        return result;
+      }
+
+      const revoked = new Set([result.retiredSessionHandle]);
+
+      await Promise.all(result.droppedTabs.map(tabId => withdrawTabAccess(tabId, revoked)));
+
+      return {
+        kind: 'adopted',
+        ...(result.groupId === undefined ? {} : { groupId: result.groupId }),
+      };
+    },
     claimTab,
     closeSession: async input => {
       beginSessionCleanup(input.sessionHandle);

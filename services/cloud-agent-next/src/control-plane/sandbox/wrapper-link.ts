@@ -21,7 +21,12 @@ import {
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../shared/control-plane-runtime-contract.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../../shared/cloud-wakeup.js';
 import { sandboxCredentialMatchesHash } from '../../sandbox-control/credential.js';
 import {
   rejectSandboxWrapperUpgrade,
@@ -52,6 +57,7 @@ const wrapperSocketAttachmentSchema = z.object({
   heartbeatAck: z.literal(true).optional(),
   workspaceSnapshots: z.literal(true).optional(),
   cloudWakeups: z.literal(true).optional(),
+  cloudWakeupState: z.literal(true).optional(),
   redactsNamedSecrets: z.literal(true).optional(),
   installsSkillsSh: z.literal(true).optional(),
   worktreeGit: z.literal(true).optional(),
@@ -377,6 +383,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }
+      : {}),
+    ...(request.headers.get(CLOUD_WAKEUP_STATE_HEADER) === CLOUD_WAKEUP_STATE_CAPABILITY
+      ? { cloudWakeupState: true as const }
       : {}),
     ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
     ...(observedRuntime.kiloCliVersion === null

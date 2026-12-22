@@ -17,7 +17,12 @@ import {
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../../src/shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../../../src/shared/cloud-wakeup.js';
 import {
   KILO_CLI_VERSION_HEADER,
   WRAPPER_VERSION_HEADER,
@@ -44,6 +49,7 @@ export type FakeWrapperConnectInput = {
   reviewExpectedHead?: boolean;
   reviewBaseBranch?: boolean;
   cloudWakeups?: boolean;
+  cloudWakeupState?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -155,6 +161,9 @@ export class FakeWrapper {
           ? { [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION }
           : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
+        ...(input.cloudWakeupState
+          ? { [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY }
+          : {}),
         ...(input.runtimeHarness === undefined
           ? {}
           : { [RUNTIME_HARNESS_HEADER]: input.runtimeHarness }),

@@ -371,6 +371,108 @@ it('revokes a runtime key credential after a preparation that never commits', as
   }
 });
 
+it('restores a pending wakeup ID from canonical metadata after restart', async () => {
+  const cleared: string[] = [];
+  const wakeups = createWrapperWakeups({
+    clear: spec => {
+      cleared.push(spec.sessionId);
+      return undefined;
+    },
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_canonical', state: 'pending' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    expect(cleared).toEqual([]);
+    await wakeups.end(spec.sessionId, 'wku_canonical');
+    expect(cleared).toEqual([spec.sessionId]);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('reconciles canonical ended and null state without clobbering newer local state', async () => {
+  const cleared: string[] = [];
+  const wakeups = createWrapperWakeups({
+    clear: spec => {
+      cleared.push(spec.sessionId);
+      return undefined;
+    },
+    report: () => undefined,
+    send: ({ requestId }) => {
+      wakeups.result({
+        type: 'wakeup.result',
+        requestId,
+        result: {
+          ok: true,
+          wakeup: {
+            id: 'wku_local',
+            state: 'pending',
+            mode: 'stay-awake',
+            dueAt: 1000,
+            prompt: schedule.prompt,
+            failure: null,
+          },
+        },
+      });
+      return true;
+    },
+  });
+  try {
+    const request = await register(wakeups);
+    expect(await (await request(schedule)).json()).toMatchObject({ ok: true });
+
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_older', state: 'cancelled' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    expect(cleared).toEqual([]);
+    await wakeups.end(spec.sessionId, 'wku_older');
+    expect(cleared).toEqual([]);
+
+    wakeups.register({ ...spec, cloudWakeupState: null } as ControlPlaneRouteSpec, 'workspace');
+    await wakeups.end(spec.sessionId, 'wku_local');
+    expect(cleared).toEqual([spec.sessionId]);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('clears a stale instruction for a canonically ended wakeup and keeps cleanup idempotent', async () => {
+  const cleared: string[] = [];
+  const wakeups = createWrapperWakeups({
+    clear: spec => {
+      cleared.push(spec.sessionId);
+      return undefined;
+    },
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_ended', state: 'fired' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    expect(cleared).toEqual([spec.sessionId]);
+    await wakeups.end(spec.sessionId, 'wku_ended');
+    expect(cleared).toEqual([spec.sessionId, spec.sessionId]);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
 it('reports a failed instruction cleanup without the error contents', async () => {
   const lines: string[] = [];
   const wakeups = createWrapperWakeups({

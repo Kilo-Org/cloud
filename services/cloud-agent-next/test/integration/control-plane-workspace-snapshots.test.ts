@@ -177,6 +177,7 @@ async function setup(
     reconcileLaunch?: ProviderAdapter['reconcileLaunch'];
     retainedWorkspace?: ProviderAdapter['retainedWorkspace'];
     cloudWakeups?: boolean;
+    cloudWakeupState?: boolean;
     wakeupRollout?: { orgIds?: string; personal?: boolean };
   } = {}
 ) {
@@ -305,6 +306,7 @@ async function setup(
       sandboxId,
       credential: launch.SANDBOX_CONTROL_CREDENTIAL,
       ...(options.cloudWakeups ? { cloudWakeups: true, runtimeHarness: 'kilo2' } : {}),
+      ...(options.cloudWakeupState ? { cloudWakeupState: true } : {}),
     });
     wrappers.push(wrapper);
     expect(
@@ -1367,6 +1369,107 @@ describe('idle workspace disk checkpoint', () => {
       }
     } finally {
       test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
+  it('projects canonical wakeup state only to wrappers that advertised the capability', async () => {
+    const test = await setup({ cloudWakeups: true, cloudWakeupState: true });
+    try {
+      await authorizeWakeups(test);
+      const scheduled = await test.session.changeWakeup(
+        {
+          action: 'schedule',
+          callId: 'canonical-pending',
+          delay: '20s',
+          prompt: 'private wakeup prompt',
+        },
+        {
+          sandboxId: test.sandboxId,
+          kiloSessionId: KILO,
+          directory: test.registration.spec.directory,
+          capability: 'snapshot',
+        }
+      );
+      if (!scheduled.ok) throw new Error(scheduled.error);
+      await test.session.send(prompt('m1'));
+      const { wrapper, frame } = await test.connect();
+      if (!frame || !('spec' in frame)) throw new Error('Missing route spec');
+      expect(frame.spec.cloudWakeupState).toEqual({
+        id: scheduled.wakeup.id,
+        state: 'pending',
+      });
+      expect(JSON.stringify(frame.spec.cloudWakeupState)).not.toContain('private wakeup prompt');
+      wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
+      await test.messageState('m1', 'accepted');
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
+  it('projects canonical ended wakeup state but omits it for legacy wrappers', async () => {
+    const capable = await setup({ cloudWakeups: true, cloudWakeupState: true });
+    try {
+      await authorizeWakeups(capable);
+      const scheduled = await capable.session.changeWakeup(
+        {
+          action: 'schedule',
+          callId: 'canonical-ended',
+          delay: '20s',
+          prompt: 'wake up',
+        },
+        {
+          sandboxId: capable.sandboxId,
+          kiloSessionId: KILO,
+          directory: capable.registration.spec.directory,
+          capability: 'snapshot',
+        }
+      );
+      if (!scheduled.ok) throw new Error(scheduled.error);
+      await runInDurableObject(capable.session, instance => {
+        expect(instance['wakeups'].cancel(scheduled.wakeup.id)).toMatchObject({
+          ok: true,
+          wakeup: { state: 'cancelled' },
+        });
+      });
+      await capable.session.send(prompt('m1'));
+      const { wrapper, frame } = await capable.connect();
+      if (!frame || !('spec' in frame)) throw new Error('Missing route spec');
+      expect(frame.spec.cloudWakeupState).toEqual({
+        id: scheduled.wakeup.id,
+        state: 'cancelled',
+      });
+      wrapper.send({ type: 'session.ready', sessionId: capable.sessionId });
+      await capable.messageState('m1', 'accepted');
+
+      const legacy = await setup({ cloudWakeups: true });
+      try {
+        await authorizeWakeups(legacy);
+        const legacyWakeup = await legacy.session.changeWakeup(
+          {
+            action: 'schedule',
+            callId: 'legacy-pending',
+            delay: '20s',
+            prompt: 'wake up',
+          },
+          {
+            sandboxId: legacy.sandboxId,
+            kiloSessionId: KILO,
+            directory: legacy.registration.spec.directory,
+            capability: 'snapshot',
+          }
+        );
+        if (!legacyWakeup.ok) throw new Error(legacyWakeup.error);
+        await legacy.session.send(prompt('m1'));
+        const connected = await legacy.connect();
+        if (!connected.frame || !('spec' in connected.frame)) throw new Error('Missing route spec');
+        expect(connected.frame.spec.cloudWakeupState).toBeUndefined();
+        connected.wrapper.send({ type: 'session.ready', sessionId: legacy.sessionId });
+        await legacy.messageState('m1', 'accepted');
+      } finally {
+        legacy.wrappers.forEach(candidate => candidate.close());
+      }
+    } finally {
+      capable.wrappers.forEach(candidate => candidate.close());
     }
   });
 

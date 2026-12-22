@@ -131,6 +131,35 @@ export function createWrapperWakeups(options: {
     credentials.delete(key);
   }
 
+  async function clearInstruction(spec: ControlPlaneRouteSpec) {
+    try {
+      await options.clear(spec);
+    } catch {
+      options.report('control.wakeup', { phase: 'wakeup_cleanup_failed' });
+    }
+  }
+
+  /**
+   * Reconciles the process-local pending ID with the canonical Session DO
+   * snapshot carried by route metadata. Metadata never clobbers a different
+   * locally confirmed ID, and an explicit canonical null leaves local state
+   * alone. A canonical ended state for the known (or unknown) ID clears a stale
+   * instruction while keeping the ID so a later wakeup.end remains idempotent.
+   */
+  function reconcilePendingId(
+    localId: string | undefined,
+    metadata: ControlPlaneRouteSpec['cloudWakeupState']
+  ): { pendingId?: string; clear: boolean } {
+    if (metadata === undefined || metadata === null) return { pendingId: localId, clear: false };
+    if (metadata.state === 'pending') {
+      return { pendingId: localId ?? metadata.id, clear: false };
+    }
+    if (localId !== undefined && localId !== metadata.id) {
+      return { pendingId: localId, clear: false };
+    }
+    return { pendingId: metadata.id, clear: true };
+  }
+
   return {
     async environment(spec: ControlPlaneRouteSpec, key: string, env: Record<string, string>) {
       const trustedEnv = { ...env };
@@ -157,8 +186,18 @@ export function createWrapperWakeups(options: {
       };
     },
     register(spec: ControlPlaneRouteSpec, key: string) {
-      if (!spec.cloudWakeup) release(spec.sessionId);
-      else if (!routes.has(spec.kiloSessionId)) routes.set(spec.kiloSessionId, { spec, key });
+      if (!spec.cloudWakeup) {
+        release(spec.sessionId);
+        return;
+      }
+      const existing = routes.get(spec.kiloSessionId);
+      const reconciled = reconcilePendingId(existing?.pendingId, spec.cloudWakeupState);
+      routes.set(spec.kiloSessionId, {
+        spec,
+        key,
+        ...(reconciled.pendingId === undefined ? {} : { pendingId: reconciled.pendingId }),
+      });
+      if (reconciled.clear) void clearInstruction(spec);
     },
     release,
     releaseKey,
@@ -169,11 +208,7 @@ export function createWrapperWakeups(options: {
       for (const entry of routes.values()) {
         if (entry.spec.sessionId !== sessionId || entry.pendingId !== id) continue;
         delete entry.pendingId;
-        try {
-          await options.clear(entry.spec);
-        } catch {
-          options.report('control.wakeup', { phase: 'wakeup_cleanup_failed' });
-        }
+        await clearInstruction(entry.spec);
       }
     },
     disconnected,

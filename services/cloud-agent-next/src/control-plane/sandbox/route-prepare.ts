@@ -1278,6 +1278,29 @@ function wrapperAcceptsWorkspaceConfiguration(owners: RouteOwners, socket: WebSo
 }
 
 /**
+ * Reads the canonical wakeup identity and lifecycle state from the chat's
+ * Session DO for a wrapper that advertised the capability. Missing peers, older
+ * Session DOs and failed reads omit the field without failing preparation.
+ */
+async function canonicalWakeupState(
+  owners: RouteOwners,
+  route: RouteRecord,
+  socket: WebSocket
+): Promise<ControlPlaneRouteSpec['cloudWakeupState']> {
+  if (owners.wrapper.attachment(socket)?.cloudWakeupState !== true) return undefined;
+  try {
+    const ownerId = await owners.sessions.owner();
+    if (ownerId === null) return undefined;
+    const peer = owners.sessions.peer(ownerId, route.sessionId);
+    if (!peer?.getWakeup) return undefined;
+    const wakeup = await peer.getWakeup();
+    return wakeup === null ? null : { id: wakeup.id, state: wakeup.state };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * A failure throws rather than sending a frame the wrapper would drop while the
  * route waits out its preparation deadline.
  */
@@ -1322,6 +1345,9 @@ async function materializePrepareFrame(
     delete wireSpec.cloudWakeup;
     wireSpec.permission = { ...wireSpec.permission, ...NATIVE_WAKEUP_DENIALS };
   }
+  const wakeupState = await canonicalWakeupState(owners, route, socket);
+  if (wakeupState === undefined) delete wireSpec.cloudWakeupState;
+  else wireSpec.cloudWakeupState = wakeupState;
   // Pre-deploy wrappers reject unknown fields in both prepare and attach frames.
   if (attachment?.runtimeInstructions !== true) delete wireSpec.runtimeInstructions;
   if (attachment?.runtimeWebSearch !== true) {

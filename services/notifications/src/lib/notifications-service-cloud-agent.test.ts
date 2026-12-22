@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  NEEDS_INPUT_ATTENTION_KINDS,
   pushDataSchema,
   sendCloudAgentSessionNotificationInputSchema,
   sendSessionReadyNotificationInputSchema,
@@ -11,6 +12,7 @@ import {
 import {
   dispatchCloudAgentSessionPush,
   dispatchSessionReadyPush,
+  raiseIdForWaitingRow,
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
@@ -995,6 +997,25 @@ describe('attention raise detail on push data', () => {
       cliSessionId: 'ses_1',
       category: 'status',
     });
+  });
+});
+
+describe('raiseIdForWaitingRow canonical waiting-status vocabulary', () => {
+  it('derives a raise id for every canonical needs-input attention kind', () => {
+    for (const kind of NEEDS_INPUT_ATTENTION_KINDS) {
+      expect(
+        raiseIdForWaitingRow({
+          status: kind,
+          statusUpdatedAt: '2026-09-18 21:00:00+00',
+        })
+      ).toBe('2026-09-18T21:00:00.000Z');
+    }
+  });
+
+  it('returns null for statuses outside the canonical attention kinds', () => {
+    expect(raiseIdForWaitingRow({ status: 'idle', statusUpdatedAt: new Date() })).toBeNull();
+    expect(raiseIdForWaitingRow({ status: 'busy', statusUpdatedAt: new Date() })).toBeNull();
+    expect(raiseIdForWaitingRow({ status: null, statusUpdatedAt: new Date() })).toBeNull();
   });
 });
 

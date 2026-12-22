@@ -4,6 +4,7 @@ import {
   SESSION_READY_I18N_KEY,
   classifyCloudAgentSessionPush,
   cloudAgentSessionCategorySchema,
+  needsInputAttentionKindForStatus,
   sendCloudAgentSessionNotificationInputSchema,
   sendSessionReadyNotificationInputSchema,
   type CloudAgentSessionCategory,
@@ -35,9 +36,6 @@ type CloudAgentNotificationSession = {
   statusUpdatedAt?: string | Date | null;
 };
 
-/** The statuses that mean the agent waits for the user's answer. */
-const WAITING_STATUS: Record<string, true> = { question: true, permission: true };
-
 /**
  * The raise a waiting session row presents, in the payload's ISO form, or null
  * when the row is not waiting or carries no status time.
@@ -52,7 +50,7 @@ export function raiseIdForWaitingRow(row: {
   statusUpdatedAt?: string | Date | null;
 }): string | null {
   const status = row.status ?? null;
-  if (status === null || WAITING_STATUS[status] !== true) {
+  if (needsInputAttentionKindForStatus(status) === null) {
     return null;
   }
   const at = row.statusUpdatedAt ?? null;

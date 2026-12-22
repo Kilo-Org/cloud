@@ -253,7 +253,7 @@ const profileNameSchema = z.string().min(1).max(100);
 const profileDescriptionSchema = z.string().max(500);
 
 const profileVarInputSchema = z.strictObject({
-  key: z.string().min(1).max(256),
+  key: z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH),
   value: z.string().max(10000),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),

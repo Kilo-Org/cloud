@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
-import { configWire } from '../src/config-types.js';
+import { configInput, configWire } from '../src/config-types.js';
 import { environmentBuildAcceptedSchema } from '../src/environment-build-status.js';
 import {
   chat,
@@ -218,6 +218,15 @@ void test('profile agent config matches the canonical agent contract', () => {
       .success,
     true
   );
+});
+
+void test('profile variable keys mirror the canonical environment key limit', () => {
+  const profile = (key: string) => ({
+    name: 'Default',
+    vars: [{ key, value: 'x', isSecret: false }],
+  });
+  assert.equal(configInput.profile.safeParse(profile('K'.repeat(128))).success, true);
+  assert.equal(configInput.profile.safeParse(profile('K'.repeat(129))).success, false);
 });
 
 void test('an expired chat cursor returns a typed error with the replacement cursor before yielding items', async () => {

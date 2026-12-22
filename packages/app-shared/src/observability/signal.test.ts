@@ -48,6 +48,45 @@ describe('computeSignalFingerprint', () => {
       base
     );
   });
+
+  it('matches pinned sig_v1 golden vectors for the cross-runtime FNV-1a contract', () => {
+    // These values are the wire contract shared across runtimes. Any change to
+    // the FNV-1a offset basis/prime, 64-bit mask, \u001f separator, normalization,
+    // hex padding, or sig_v1_ prefix would break existing episodes and must fail.
+    expect(
+      computeSignalFingerprint({
+        surface: 'api',
+        mechanism: 'zero_success:POST /github/link',
+        failure: 'all_actors_fail',
+      })
+    ).toBe('sig_v1_1dcf365f4c0b168d');
+
+    // Cosmetic case/whitespace drift canonicalizes before hashing.
+    expect(
+      computeSignalFingerprint({
+        surface: 'api',
+        mechanism: ' Zero Success ',
+        failure: 'ALL  fail',
+      })
+    ).toBe('sig_v1_b5d62e1723f31fc7');
+    expect(
+      computeSignalFingerprint({ surface: 'api', mechanism: 'zero success', failure: 'all fail' })
+    ).toBe('sig_v1_b5d62e1723f31fc7');
+
+    // Hash with a leading zero nibble pins 16-char zero-padding.
+    expect(computeSignalFingerprint({ surface: 'api', mechanism: 'm', failure: 'f3100' })).toBe(
+      'sig_v1_09e780209e769ff6'
+    );
+  });
+
+  it('keeps field boundaries distinct (surface/mechanism/failure are separated)', () => {
+    expect(computeSignalFingerprint({ surface: 'api', mechanism: 'a b', failure: 'c' })).toBe(
+      'sig_v1_2bf97cdd879e9633'
+    );
+    expect(computeSignalFingerprint({ surface: 'api', mechanism: 'a', failure: 'b c' })).toBe(
+      'sig_v1_a1011c321c716777'
+    );
+  });
 });
 
 describe('EpisodeStateSchema', () => {

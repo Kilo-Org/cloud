@@ -156,12 +156,20 @@ describe('ConnectionTicketDO', () => {
     const { instance, storage, store, getAlarm, waitUntil } = makeDO();
     const put = storage.put;
     const setAlarm = storage.setAlarm;
-    vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
-      await new Promise(resolve => setTimeout(resolve, 2_500));
-      await put(key, value);
-    });
+    const putEntered = Promise.withResolvers<void>();
+    const alarmEntered = Promise.withResolvers<void>();
+    vi.spyOn(storage, 'put').mockImplementation((async (...args: Parameters<typeof put>) => {
+      putEntered.resolve();
+      const delay = Promise.withResolvers<void>();
+      setTimeout(() => delay.resolve(), 2_500);
+      await delay.promise;
+      await put(...args);
+    }) as typeof storage.put);
     vi.spyOn(storage, 'setAlarm').mockImplementation(async at => {
-      await new Promise(resolve => setTimeout(resolve, 600));
+      alarmEntered.resolve();
+      const delay = Promise.withResolvers<void>();
+      setTimeout(() => delay.resolve(), 600);
+      await delay.promise;
       await setAlarm(at);
     });
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
@@ -176,11 +184,7 @@ describe('ConnectionTicketDO', () => {
       const pending = instance.mint(ticket, correlation);
       expect(info.mock.calls).toEqual([[{ ...checkpoint, phase: 'entered', atMs: start }]]);
 
-      for (let i = 0; i < 50 && vi.mocked(storage.put).mock.calls.length === 0; i++) {
-        const tick = Promise.withResolvers<void>();
-        setImmediate(() => tick.resolve());
-        await tick.promise;
-      }
+      await putEntered.promise;
       await vi.advanceTimersByTimeAsync(2_500);
       expect([...store.values()]).toContainEqual(ticket);
       expect(getAlarm()).toBeNull();
@@ -191,6 +195,7 @@ describe('ConnectionTicketDO', () => {
         atMs: start + 2_500,
       });
 
+      await alarmEntered.promise;
       await vi.advanceTimersByTimeAsync(600);
       await pending;
       await waitUntil.mock.calls[0][0];
@@ -794,6 +799,33 @@ describe('ConnectionTicketDO', () => {
     expect(store.get(await interruptKey(interrupt.secret))).toBeUndefined();
     expect(store.get('interrupt')).toBeUndefined();
     expect(store.get(await ticketKey(SECRET))).toEqual(ticket);
+  });
+
+  it('writes only the keyed slot when minting on a marker-only reloaded shard', async () => {
+    const { instance, store } = makeDO();
+    store.set('_shard', true);
+    const ticket = {
+      tenant: 'account' as const,
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    };
+
+    await instance.mint(ticket);
+
+    expect(store.get(await ticketKey(SECRET))).toEqual(ticket);
+    expect(store.get('ticket')).toBeUndefined();
+  });
+
+  it('writes only the keyed slot when minting an interrupt on a marker-only reloaded shard', async () => {
+    const { instance, store } = makeDO();
+    store.set('_shard', true);
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+
+    await instance.mintInterrupt(interrupt);
+
+    expect(store.get(await interruptKey(interrupt.secret))).toEqual(interrupt);
+    expect(store.get('interrupt')).toBeUndefined();
   });
 
   it('writes no legacy slots on a named shard', async () => {

@@ -53,11 +53,18 @@ export type ConnectionTicketConsumeResponse = {
 export class ConnectionTicketDO extends DurableObject<Env> {
   private shardMarkerWritten = false;
 
-  private async ensureShardMarker(): Promise<void> {
-    if (this.ctx.id?.name !== undefined && !this.shardMarkerWritten) {
+  private async resolveIsShard(): Promise<boolean> {
+    if (this.shardMarkerWritten) return true;
+    if (this.ctx.id?.name !== undefined) {
       await this.ctx.storage.put(SHARD_MARKER_KEY, true);
       this.shardMarkerWritten = true;
+      return true;
     }
+    if ((await this.ctx.storage.get(SHARD_MARKER_KEY)) !== undefined) {
+      this.shardMarkerWritten = true;
+      return true;
+    }
+    return false;
   }
 
   private async armAlarmFor(expiresAt: number): Promise<void> {
@@ -75,9 +82,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
   async mintInterrupt(ticket: InterruptTicket): Promise<void> {
     const key = await interruptStorageKey(ticket.secret);
-    const isNamedShard = this.ctx.id?.name !== undefined;
-    if (isNamedShard) {
-      await this.ensureShardMarker();
+    if (await this.resolveIsShard()) {
       await this.ctx.storage.put(key, ticket);
     } else {
       // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).
@@ -153,9 +158,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
     logPhase('entered');
     const key = await ticketStorageKey(input.secret);
-    const isNamedShard = this.ctx.id?.name !== undefined;
-    if (isNamedShard) {
-      await this.ensureShardMarker();
+    if (await this.resolveIsShard()) {
       await this.ctx.storage.put<TicketState>(key, input);
     } else {
       // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).

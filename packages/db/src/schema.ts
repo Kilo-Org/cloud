@@ -7669,6 +7669,11 @@ export const cloud_agent_code_reviews = pgTable(
       .where(
         sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
       ),
+    // Latest completed review per organization for the OSS sponsorship status list.
+    index('idx_cloud_agent_code_reviews_org_completed_at')
+      .on(table.owned_by_organization_id, table.completed_at.desc())
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} = 'completed'`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

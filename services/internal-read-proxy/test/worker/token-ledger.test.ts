@@ -574,6 +574,87 @@ describe('TokenLedgerDO', () => {
     ).toEqual({ status: 'unauthorized' });
   });
 
+  it('admits 8 Axiom executions per subject and keeps DB executions at 2', async () => {
+    const axiomStub = ledgerStub('test-ledger-axiom-limit');
+    const dbStub = ledgerStub('test-ledger-db-limit');
+    const now = Date.UTC(2026, 11, 10, 15, 0, 0);
+    const subject = 'user-inflight-limit';
+
+    const axiomMint = await axiomStub.mint({
+      subject,
+      service: 'axiom',
+      name: 'Axiom limit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (axiomMint.status !== 'minted') throw new Error('expected minted');
+    const admitAxiom = (atMs: number) =>
+      axiomStub.admitExecution({
+        tokenId: axiomMint.summary.tokenId,
+        subject,
+        service: 'axiom',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: atMs,
+        nowMs: atMs,
+      });
+    const leases: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const admission = await admitAxiom(now + 1_000 + i);
+      expect(admission.status).toBe('acquired');
+      if (admission.status === 'acquired') leases.push(admission.leaseId);
+    }
+    expect(await admitAxiom(now + 2_000)).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 2,
+    });
+    // A released slot frees up immediately.
+    await axiomStub.releaseConcurrencyLease({
+      subject,
+      leaseId: leases[0] as string,
+      service: 'axiom',
+    });
+    expect((await admitAxiom(now + 2_100)).status).toBe('acquired');
+
+    // Workload executions on the Axiom ledger get the same limit.
+    const admitWorkload = (atMs: number) =>
+      axiomStub.admitWorkloadExecution({
+        workload: 'limit-test-workload',
+        service: 'axiom',
+        nowMs: atMs,
+      });
+    for (let i = 0; i < 8; i += 1) {
+      expect((await admitWorkload(now + 3_000 + i)).status).toBe('acquired');
+    }
+    expect(await admitWorkload(now + 4_000)).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 2,
+    });
+
+    // The DB ledger keeps its limit of 2 for the same subject.
+    const dbMint = await dbStub.mint({
+      subject,
+      service: 'db',
+      name: 'DB limit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (dbMint.status !== 'minted') throw new Error('expected minted');
+    const admitDb = (atMs: number) =>
+      dbStub.admitExecution({
+        tokenId: dbMint.summary.tokenId,
+        subject,
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: atMs,
+        nowMs: atMs,
+      });
+    expect((await admitDb(now + 1_000)).status).toBe('acquired');
+    expect((await admitDb(now + 1_100)).status).toBe('acquired');
+    expect(await admitDb(now + 1_200)).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+  });
+
   it('admitExecution commits the admitted event atomically and rolls back an invalid event', async () => {
     const stub = ledgerStub('test-ledger-admission-audit');
     const now = Date.UTC(2026, 11, 10, 14, 0, 0);

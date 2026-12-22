@@ -24,6 +24,14 @@ function addExtraKey(target: object, key: string, value: unknown) {
   (target as Record<string, unknown>)[key] = value;
 }
 
+function expectIssuePaths(value: unknown, expectedPaths: readonly string[]) {
+  const result = parse(value);
+  expect(result.success).toBe(false);
+  if (result.success) return;
+  const paths = new Set(result.error.issues.map(issue => issue.path.map(String).join('.')));
+  expect(paths).toEqual(new Set(expectedPaths));
+}
+
 describe('Factory workflow definitions', () => {
   it('validates and freezes the fixed legacy default', () => {
     expect(parse(DEFAULT_FACTORY_WORKFLOW_DEFINITION).success).toBe(true);
@@ -81,21 +89,50 @@ describe('Factory workflow definitions', () => {
     for (const name of invalidNames) {
       const machineName = cloneWorkflow(quickFixWorkflow);
       machineName.taskMachine.name = name;
-      expect(parse(machineName).success).toBe(false);
+      expectIssuePaths(machineName, ['taskMachine.name']);
 
       const stateName = cloneWorkflow(quickFixWorkflow);
       stateName.unitMachine.states[0] = name;
       stateName.unitMachine.initial = name;
-      expect(parse(stateName).success).toBe(false);
+      for (const transition of stateName.unitMachine.transitions) {
+        if (transition.from === 'todo') transition.from = name;
+      }
+      expectIssuePaths(stateName, [
+        'unitMachine.states.0',
+        'unitMachine.initial',
+        'unitMachine.transitions.0.from',
+      ]);
 
       const conditionId = cloneWorkflow(maximumSafeParallelWorkflow);
       conditionId.unitMachine.conditions[0].id = name;
       conditionId.unitMachine.transitions[0].conditions[0] = name;
-      expect(parse(conditionId).success).toBe(false);
+      expectIssuePaths(conditionId, [
+        'unitMachine.conditions.0.id',
+        'unitMachine.transitions.0.conditions.0',
+      ]);
 
       const roleName = cloneWorkflow(prdDrivenWorkflow);
       roleName.documentRoles[0] = name;
-      expect(parse(roleName).success).toBe(false);
+      for (const selector of roleName.contextSelectors) {
+        if (selector.selector === 'document_role' && selector.role === 'prd') selector.role = name;
+      }
+      for (const machine of [roleName.taskMachine, roleName.unitMachine]) {
+        for (const condition of machine.conditions) {
+          if (
+            (condition.implementation === 'builtin:document_role' ||
+              condition.implementation === 'builtin:artifact_accepted') &&
+            condition.bindings.role === 'prd'
+          ) {
+            condition.bindings.role = name;
+          }
+        }
+      }
+      expectIssuePaths(roleName, [
+        'documentRoles.0',
+        'contextSelectors.0.role',
+        'taskMachine.conditions.0.bindings.role',
+        'unitMachine.conditions.0.bindings.role',
+      ]);
     }
   });
 
@@ -114,7 +151,8 @@ describe('Factory workflow definitions', () => {
 
     const duplicateConditionIds = cloneWorkflow(prdDrivenWorkflow);
     duplicateConditionIds.unitMachine.conditions[1].id = 'prd-present';
-    expect(parse(duplicateConditionIds).success).toBe(false);
+    duplicateConditionIds.unitMachine.transitions[1].conditions = ['prd-present', 'handoff-ready'];
+    expectIssuePaths(duplicateConditionIds, ['unitMachine.conditions.1.id']);
 
     const ambiguousConditionBinding = cloneWorkflow(prdDrivenWorkflow);
     ambiguousConditionBinding.unitMachine.conditions[1] = {
@@ -122,7 +160,11 @@ describe('Factory workflow definitions', () => {
       implementation: 'builtin:document_role',
       bindings: { role: 'prd' },
     };
-    expect(parse(ambiguousConditionBinding).success).toBe(false);
+    ambiguousConditionBinding.unitMachine.transitions[1].conditions = [
+      'prd-present-again',
+      'handoff-ready',
+    ];
+    expectIssuePaths(ambiguousConditionBinding, ['unitMachine.conditions.1']);
 
     const undeclaredConditionRole = cloneWorkflow(prdDrivenWorkflow);
     undeclaredConditionRole.unitMachine.conditions[0] = {
@@ -155,16 +197,23 @@ describe('Factory workflow definitions', () => {
     expect(parse(undeclaredInitial).success).toBe(false);
 
     const undeclaredTerminal = cloneWorkflow(prdDrivenWorkflow);
-    undeclaredTerminal.taskMachine.terminal = ['missing'];
-    expect(parse(undeclaredTerminal).success).toBe(false);
+    undeclaredTerminal.taskMachine.terminal = ['done', 'missing'];
+    expectIssuePaths(undeclaredTerminal, ['taskMachine.terminal.1']);
 
     const emptyTerminal = cloneWorkflow(prdDrivenWorkflow);
     emptyTerminal.taskMachine.terminal = [];
     expect(parse(emptyTerminal).success).toBe(false);
 
     const unknownTransitionState = cloneWorkflow(prdDrivenWorkflow);
+    unknownTransitionState.taskMachine.transitions.push({
+      id: 'plan-alternate',
+      from: 'open',
+      to: 'planned',
+      conditions: ['units-done'],
+      priority: 2,
+    });
     unknownTransitionState.taskMachine.transitions[0].to = 'missing';
-    expect(parse(unknownTransitionState).success).toBe(false);
+    expectIssuePaths(unknownTransitionState, ['taskMachine.transitions.0.to']);
 
     const unknownTransitionCondition = cloneWorkflow(prdDrivenWorkflow);
     unknownTransitionCondition.taskMachine.transitions[0].conditions = ['missing'];
@@ -182,9 +231,16 @@ describe('Factory workflow definitions', () => {
     expect(parse(duplicateTransitionId).success).toBe(false);
 
     const duplicatePriority = cloneWorkflow(prdDrivenWorkflow);
+    duplicatePriority.taskMachine.transitions.push({
+      id: 'complete-alternate',
+      from: 'planned',
+      to: 'done',
+      conditions: ['prd-present'],
+      priority: 2,
+    });
     duplicatePriority.taskMachine.transitions[1].from = 'open';
     duplicatePriority.taskMachine.transitions[1].priority = 1;
-    expect(parse(duplicatePriority).success).toBe(false);
+    expectIssuePaths(duplicatePriority, ['taskMachine.transitions.1.priority']);
 
     const validSharedPriority = cloneWorkflow(prdDrivenWorkflow);
     validSharedPriority.unitMachine.transitions[1].priority = 1;
@@ -312,18 +368,36 @@ describe('Factory workflow definitions', () => {
 
   it('enforces count and byte limits', () => {
     const tooManyRoles = cloneWorkflow(prdDrivenWorkflow);
-    tooManyRoles.documentRoles = Array.from({ length: 33 }, (_, index) => `role-${index}`);
-    expect(parse(tooManyRoles).success).toBe(false);
+    tooManyRoles.documentRoles = [
+      'prd',
+      'contract',
+      'validation-note',
+      ...Array.from({ length: 30 }, (_, index) => `role-${index}`),
+    ];
+    expectIssuePaths(tooManyRoles, ['documentRoles']);
 
     const tooManySelectors = cloneWorkflow(quickFixWorkflow);
-    tooManySelectors.contextSelectors = Array.from({ length: 33 }, () => ({
-      selector: 'unread_messages' as const,
-    }));
-    expect(parse(tooManySelectors).success).toBe(false);
+    tooManySelectors.documentRoles = Array.from({ length: 27 }, (_, index) => `role-${index}`);
+    tooManySelectors.contextSelectors = [
+      ...tooManySelectors.documentRoles.map(role => ({
+        selector: 'document_role' as const,
+        role,
+      })),
+      { selector: 'handoff_kind', kind: 'intermediate' },
+      { selector: 'handoff_kind', kind: 'attempt' },
+      { selector: 'handoff_kind', kind: 'final' },
+      { selector: 'prerequisite_handoff_summary' },
+      { selector: 'previous_attempt_summary' },
+      { selector: 'unread_messages' },
+    ];
+    expectIssuePaths(tooManySelectors, ['contextSelectors']);
 
     const tooManyStates = cloneWorkflow(quickFixWorkflow);
-    tooManyStates.unitMachine.states = Array.from({ length: 65 }, (_, index) => `state-${index}`);
-    expect(parse(tooManyStates).success).toBe(false);
+    const extraStates = Array.from({ length: 63 }, (_, index) => `state-${index}`);
+    tooManyStates.unitMachine.states = ['todo', 'done', ...extraStates];
+    tooManyStates.unitMachine.initial = 'todo';
+    tooManyStates.unitMachine.terminal = ['done', ...extraStates];
+    expectIssuePaths(tooManyStates, ['unitMachine.states']);
 
     const tooManyConditions = cloneWorkflow(quickFixWorkflow);
     tooManyConditions.taskMachine.conditions = Array.from({ length: 65 }, (_, index) => ({
@@ -331,17 +405,25 @@ describe('Factory workflow definitions', () => {
       implementation: 'manual:assertion' as const,
       bindings: {},
     }));
-    expect(parse(tooManyConditions).success).toBe(false);
+    expectIssuePaths(tooManyConditions, ['taskMachine.conditions']);
 
     const tooManyTransitions = cloneWorkflow(quickFixWorkflow);
+    const transitionConditions = Array.from({ length: 8 }, (_, index) => ({
+      id: `assertion-${index}`,
+      implementation: 'manual:assertion' as const,
+      bindings: {},
+    }));
+    tooManyTransitions.taskMachine.conditions = transitionConditions;
     tooManyTransitions.taskMachine.transitions = Array.from({ length: 129 }, (_, index) => ({
       id: `transition-${index}`,
       from: 'open',
       to: 'done',
-      conditions: [],
+      conditions: transitionConditions
+        .filter((_, conditionIndex) => (index & (1 << conditionIndex)) !== 0)
+        .map(condition => condition.id),
       priority: index + 1,
     }));
-    expect(parse(tooManyTransitions).success).toBe(false);
+    expectIssuePaths(tooManyTransitions, ['taskMachine.transitions']);
 
     const oversized = cloneWorkflow(quickFixWorkflow);
     const conditionCount = 64;
@@ -366,6 +448,6 @@ describe('Factory workflow definitions', () => {
       priority: Math.floor(index / 2) + 1,
     }));
     expect(JSON.stringify(oversized).length).toBeGreaterThan(MAX_FACTORY_WORKFLOW_BYTES);
-    expect(parse(oversized).success).toBe(false);
+    expectIssuePaths(oversized, ['']);
   });
 });

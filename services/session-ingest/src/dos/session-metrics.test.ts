@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as ZodModule from 'zod';
 import {
+  SessionMetricsParamsSchema,
+  type SessionMetricsParams,
+  type TerminationReasons,
+} from '@kilocode/worker-utils';
+import {
   adjustRunningAssistantCostUsd,
   assistantMessageCostUsd,
   clampAssistantCostUsd,
@@ -12,6 +17,8 @@ import {
   storedMessageCostUsd,
   terminationReasonForClose,
   type DecideLivePersistArgs,
+  type SessionMetrics,
+  type TerminationReason,
 } from '../dos/session-metrics';
 
 const zodSafeParseCalls = vi.hoisted(() => ({ count: 0 }));
@@ -935,5 +942,42 @@ describe('terminationReasonForClose', () => {
 
   it('counts a superseded handoff as a completed turn', () => {
     expect(terminationReasonForClose('superseded')).toBe('completed');
+  });
+});
+
+type AssertEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : never;
+
+describe('session metrics schema contract', () => {
+  it('derives TerminationReason from the shared schema enum', () => {
+    const canonical: AssertEqual<TerminationReason, (typeof TerminationReasons)[number]> = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('types every emitted field from SessionMetricsParams', () => {
+    const canonical: AssertEqual<
+      SessionMetrics,
+      Omit<
+        SessionMetricsParams,
+        'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
+      > & { organizationId: string | undefined }
+    > = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('emits payloads accepted by SessionMetricsParamsSchema', () => {
+    const parsed = SessionMetricsParamsSchema.safeParse({
+      kiloUserId: 'user_123',
+      sessionId: 'session_123',
+      model: 'test-model',
+      ingestVersion: 0,
+      ...computeSessionMetrics([], 'completed'),
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.organizationId).toBe('');
+      expect(parsed.data.metricsBounded).toBe(false);
+      expect(parsed.data.terminationReason).toBe('completed');
+    }
   });
 });

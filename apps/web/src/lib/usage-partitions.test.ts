@@ -1,6 +1,8 @@
 import {
   buildExaUsageLogPartitionIndexDefinitions,
   buildExaUsageLogPartitionIndexDropStatement,
+  buildMicrodollarUsageOrganizationIndexDefinition,
+  MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX,
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
@@ -306,7 +308,7 @@ describe('microdollar usage partitions', () => {
     return { execute, transaction, tx };
   }
 
-  test('attaches new UTC months with the bootstrap vacuum settings and parent indexes', async () => {
+  test('attaches new UTC months with the bootstrap vacuum settings, inherited indexes, and standalone organization index', async () => {
     const rollback = new Error('rollback future partitions');
     await expect(
       db.transaction(async tx => {
@@ -322,7 +324,14 @@ describe('microdollar usage partitions', () => {
         const { rows } = await tx.execute(sql`
         SELECT child.relname, child.reloptions = bootstrap.reloptions AS tuned,
           (SELECT count(*)::int FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indexrelid
-           WHERE i.indrelid = child.oid AND i.indisvalid) AS attached_indexes
+           WHERE i.indrelid = child.oid AND i.indisvalid) AS attached_indexes,
+          (SELECT count(*)::int FROM pg_index i WHERE i.indrelid = child.oid) AS total_indexes,
+          (SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           WHERE i.indrelid = child.oid AND i.indisvalid AND i.indisready AND i.indislive
+             AND NOT c.relispartition
+             AND c.relname = child.relname::text || ${MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX})
+           AS organization_index
         FROM pg_inherits p JOIN pg_class child ON child.oid = p.inhrelid
         CROSS JOIN pg_class bootstrap
         WHERE p.inhparent = 'public.microdollar_usage_v2'::regclass
@@ -330,9 +339,18 @@ describe('microdollar usage partitions', () => {
           AND child.relname = ANY(${sql.param(expected)}::text[])
         ORDER BY child.relname
       `);
-        expect(rows).toEqual(
-          expected.map(relname => ({ relname, tuned: true, attached_indexes: 5 }))
-        );
+        expect(rows).toHaveLength(expected.length);
+        for (const [position, relname] of expected.entries()) {
+          const index = buildMicrodollarUsageOrganizationIndexDefinition(relname, false);
+          const row = rows[position];
+          expect(row).toMatchObject({
+            relname,
+            tuned: true,
+            attached_indexes: 4,
+            total_indexes: 5,
+          });
+          expect(index.catalogDefinitions).toContain(row.organization_index);
+        }
         const probe = await tx.execute(sql`
         INSERT INTO microdollar_usage_v2 (id, created_at, cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
         VALUES (gen_random_uuid(), '2099-01-01 00:00:00+00', 0, 0, 0, 0, 0)

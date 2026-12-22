@@ -73,6 +73,25 @@ describe('model validation', () => {
     expect(headers.get('X-KiloCode-Feature')).toBe('cloud-agent-web');
   });
 
+  it.each<[string, string | undefined]>([
+    ['no platform', undefined],
+    ['an unrecognized platform', 'custom-client/9.1'],
+  ])('falls back to cloud-agent feature attribution for %s', async (_case, createdOnPlatform) => {
+    fetchMock.mockResolvedValue(Response.json({ valid: true }));
+
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      createdOnPlatform,
+      procedure: 'start',
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Headers;
+    expect(headers.get('X-KiloCode-Feature')).toBe('cloud-agent');
+  });
+
   it('rejects an unavailable selected model as a bad request', async () => {
     fetchMock.mockResolvedValue(Response.json({ valid: false, reason: 'unavailable' }));
 

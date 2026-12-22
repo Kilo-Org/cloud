@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
@@ -18,7 +19,6 @@ const BITBUCKET_WORKSPACE_DISCOVERY_PAGE_LENGTH = 2;
 const BITBUCKET_REPOSITORY_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_REPOSITORY_PAGES = 100;
 const BITBUCKET_MAX_RESPONSE_BYTES = 1_000_000;
-const BITBUCKET_MAX_ACCESS_TOKEN_LENGTH = 8_192;
 const BITBUCKET_MAX_SCOPE_HEADER_LENGTH = 4_096;
 
 const ProviderStringSchema = z
@@ -200,7 +200,7 @@ function normalizeBitbucketUuid(value: string): string | null {
 function requireAccessTokenFormat(accessToken: string): void {
   if (
     !hasBitbucketAccessTokenFamilyPrefix(accessToken) ||
-    accessToken.length > BITBUCKET_MAX_ACCESS_TOKEN_LENGTH ||
+    accessToken.length > BITBUCKET_TOKEN_MAX_LENGTH ||
     hasNonVisibleAscii(accessToken)
   ) {
     throw new BitbucketWorkspaceAccessTokenError('invalid_token_format');

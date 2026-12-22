@@ -66,6 +66,27 @@ export const BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS = {
   invalid_request: bitbucketRepositoryStatusResultSchema('invalid_request'),
 } as const;
 
+/** The longest Bitbucket workspace access token server and mobile validation accept. */
+export const BITBUCKET_TOKEN_MAX_LENGTH = 8_192;
+
+/** The server's denial sentences for a caller who may not manage organization billing. */
+export const BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE =
+  'You do not have the required organizational role to access this feature';
+export const BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE =
+  'You do not have access to this organization';
+export const BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE =
+  'The current user cannot manage this organization integration';
+
+/**
+ * Sentences that classify a refused Bitbucket call as a lost role rather than a
+ * refused token. Shared so server emitters and the mobile classifier cannot drift.
+ */
+export const BITBUCKET_ROLE_REFUSAL_MESSAGES: readonly string[] = [
+  BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE,
+  BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+  BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE,
+];
+
 /**
  * The message the server puts on a Slack disconnect it could not confirm
  * (`apps/web/src/lib/integrations/slack-service.ts` `uninstallApp`).

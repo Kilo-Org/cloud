@@ -163,7 +163,7 @@ describe('admin.claudeBilling', () => {
   it('unlinks a shared payer at Anthropic, retires all grants, deletes the local row, and audits', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const caller = await createSessionCallerForUser(admin.id);
-    const { payer } = await seedSharedPayer({
+    const { user, org, payer } = await seedSharedPayer({
       userProfileId: 'uprof_unlink_1',
       connectionId: 'ocon_unlink_1',
     });
@@ -192,6 +192,7 @@ describe('admin.claudeBilling', () => {
       .select({
         target: admin_action_audit_logs.target_id,
         outcome: admin_action_audit_logs.outcome,
+        metadata: admin_action_audit_logs.metadata,
       })
       .from(admin_action_audit_logs)
       .where(
@@ -200,7 +201,23 @@ describe('admin.claudeBilling', () => {
           eq(admin_action_audit_logs.action, 'claude_billing.connection.unlink')
         )
       );
-    expect(audit).toEqual([{ target: 'uprof_unlink_1', outcome: 'success' }]);
+    expect(audit).toEqual([
+      {
+        target: 'uprof_unlink_1',
+        outcome: 'success',
+        metadata: expect.objectContaining({
+          unlinkResult: 'unlinked',
+          revokedConnectionIds: ['ocon_unlink_1'],
+          localConnectionRemoved: true,
+          retiredGrantCount: 2,
+          affectedUserIds: [user.id],
+          affectedOrganizationIds: [org.id],
+          remoteProfileDeleted: true,
+        }),
+      },
+    ]);
+    expect(JSON.stringify(audit[0]?.metadata)).not.toContain(user.google_user_email);
+    expect(JSON.stringify(audit[0]?.metadata)).not.toContain(org.name);
   });
 
   it('unlinks an orphaned uprof_ at Anthropic without deleting the remote profile', async () => {
@@ -308,6 +325,41 @@ describe('admin.claudeBilling', () => {
       .from(claude_billing_connections)
       .where(eq(claude_billing_connections.id, payer.id));
     expect(remaining).toHaveLength(0);
+  });
+
+  it('re-unlinks before deleting when a reconnect lands during the remote unlink', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const { payer } = await seedSharedPayer({
+      userProfileId: 'uprof_race_1',
+      connectionId: 'ocon_race_old',
+    });
+
+    mockUnlink
+      .mockImplementationOnce(async () => {
+        // Simulate an in-flight OAuth callback completing a reconnect while /unlink ran.
+        await db
+          .update(claude_billing_connections)
+          .set({
+            connection_id: 'ocon_race_new',
+            updated_at: '2026-12-22T12:00:00.000Z',
+          })
+          .where(eq(claude_billing_connections.id, payer.id));
+        return { kind: 'unlinked', revokedConnectionIds: ['ocon_race_old'] };
+      })
+      .mockResolvedValueOnce({ kind: 'unlinked', revokedConnectionIds: ['ocon_race_new'] });
+
+    const res = await caller.admin.claudeBilling.unlink({ userProfileId: 'uprof_race_1' });
+    expect(res).toEqual({
+      userProfileId: 'uprof_race_1',
+      unlinkResult: 'unlinked',
+      revokedConnectionIds: ['ocon_race_old', 'ocon_race_new'],
+      localConnectionRemoved: true,
+      retiredGrantCount: 2,
+      remoteProfileDeleted: true,
+    });
+    expect(mockUnlink).toHaveBeenCalledTimes(2);
+    expect(mockRetireRemote).toHaveBeenCalledTimes(1);
   });
 
   it('requires a single-use step-up proof bound to the userProfileId being unlinked', async () => {

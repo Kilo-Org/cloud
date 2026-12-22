@@ -25,12 +25,55 @@ import { formatDate } from '@/lib/admin-utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { AdminClaudeBillingScope } from '@/lib/claude-billing/admin';
 
-function ScopeSummary({ scope }: { scope: AdminClaudeBillingScope }) {
+export function adminUserPath(userId: string): string {
+  return `/admin/users/${encodeURIComponent(userId)}`;
+}
+
+export type UnlinkErrorFeedback =
+  | { kind: 'none' }
+  | { kind: 'retryable_unchanged'; message: string }
+  | { kind: 'retryable_unknown'; message: string }
+  | { kind: 'non_retryable'; message: string };
+
+export function classifyUnlinkError(
+  error: { message?: string; data?: { code?: string } | null } | null | undefined
+): UnlinkErrorFeedback {
+  if (!error) return { kind: 'none' };
+  const baseMessage = error.message || 'Unlink failed.';
+  const code = error.data?.code;
+  if (code === 'SERVICE_UNAVAILABLE') {
+    return {
+      kind: 'retryable_unchanged',
+      message: `${baseMessage} Local data was not changed; you can retry.`,
+    };
+  }
+  if (code === undefined || code === 'TIMEOUT' || code === 'INTERNAL_SERVER_ERROR') {
+    return {
+      kind: 'retryable_unknown',
+      message: `${baseMessage} The outcome is unknown; you can safely retry or look up the profile again.`,
+    };
+  }
+  return { kind: 'non_retryable', message: baseMessage };
+}
+
+export function unlinkActionLabel(
+  isPending: boolean,
+  feedback: UnlinkErrorFeedback,
+  idleLabel: string
+): string {
+  if (isPending) return 'Unlinking…';
+  if (feedback.kind === 'retryable_unchanged' || feedback.kind === 'retryable_unknown') {
+    return 'Retry unlink';
+  }
+  return idleLabel;
+}
+
+export function ScopeSummary({ scope }: { scope: AdminClaudeBillingScope }) {
   if (scope.kind === 'personal') {
     return (
       <span>
         Personal:{' '}
-        <Link className="underline underline-offset-4" href={`/admin/users/${scope.kiloUserId}`}>
+        <Link className="underline underline-offset-4" href={adminUserPath(scope.kiloUserId)}>
           {scope.email ?? scope.kiloUserId}
         </Link>{' '}
         <span className="text-muted-foreground font-mono text-xs">({scope.kiloUserId})</span>
@@ -43,7 +86,7 @@ function ScopeSummary({ scope }: { scope: AdminClaudeBillingScope }) {
         Organization:{' '}
         <Link
           className="underline underline-offset-4"
-          href={`/admin/organizations/${scope.organizationId}`}
+          href={`/admin/organizations/${encodeURIComponent(scope.organizationId)}`}
         >
           {scope.organizationName ?? scope.organizationId}
         </Link>{' '}
@@ -54,13 +97,13 @@ function ScopeSummary({ scope }: { scope: AdminClaudeBillingScope }) {
   return (
     <span>
       Legacy member:{' '}
-      <Link className="underline underline-offset-4" href={`/admin/users/${scope.kiloUserId}`}>
+      <Link className="underline underline-offset-4" href={adminUserPath(scope.kiloUserId)}>
         {scope.email ?? scope.kiloUserId}
       </Link>{' '}
       in{' '}
       <Link
         className="underline underline-offset-4"
-        href={`/admin/organizations/${scope.organizationId}`}
+        href={`/admin/organizations/${encodeURIComponent(scope.organizationId)}`}
       >
         {scope.organizationName ?? scope.organizationId}
       </Link>
@@ -102,11 +145,7 @@ export function ClaudeBillingContent() {
   );
 
   const result = lookup.data;
-  const unlinkErrorCode = unlink.error?.data?.code;
-  const unlinkRetryable =
-    unlinkErrorCode === 'SERVICE_UNAVAILABLE' ||
-    unlinkErrorCode === 'TIMEOUT' ||
-    unlinkErrorCode === undefined;
+  const unlinkFeedback = classifyUnlinkError(unlink.isError ? unlink.error : null);
 
   return (
     <div className="flex w-full min-w-0 max-w-3xl flex-col gap-6">
@@ -250,10 +289,9 @@ export function ClaudeBillingContent() {
                           user profile.
                         </AlertDialogDescription>
                       </AlertDialogHeader>
-                      {unlink.isError && (
+                      {unlinkFeedback.kind !== 'none' && (
                         <p role="alert" className="text-destructive text-sm">
-                          {unlink.error.message}
-                          {unlinkRetryable ? ' You can safely retry.' : ''}
+                          {unlinkFeedback.message}
                         </p>
                       )}
                       <AlertDialogFooter>
@@ -266,11 +304,11 @@ export function ClaudeBillingContent() {
                             unlink.mutate({ userProfileId: result.userProfileId });
                           }}
                         >
-                          {unlink.isPending
-                            ? 'Unlinking…'
-                            : unlinkRetryable
-                              ? 'Retry unlink'
-                              : 'Unlink at Anthropic'}
+                          {unlinkActionLabel(
+                            unlink.isPending,
+                            unlinkFeedback,
+                            'Unlink at Anthropic'
+                          )}
                         </AlertDialogAction>
                       </AlertDialogFooter>
                     </AlertDialogContent>
@@ -306,7 +344,7 @@ export function ClaudeBillingContent() {
                     <dd>
                       <Link
                         className="underline underline-offset-4"
-                        href={`/admin/users/${result.connection.createdByUserId}`}
+                        href={adminUserPath(result.connection.createdByUserId)}
                       >
                         {result.connection.createdByEmail ?? result.connection.createdByUserId}
                       </Link>{' '}
@@ -383,10 +421,9 @@ export function ClaudeBillingContent() {
                           Anthropic blocks their Claude organization.
                         </AlertDialogDescription>
                       </AlertDialogHeader>
-                      {unlink.isError && (
+                      {unlinkFeedback.kind !== 'none' && (
                         <p role="alert" className="text-destructive text-sm">
-                          {unlink.error.message}
-                          {unlinkRetryable ? ' Local data was not changed; you can retry.' : ''}
+                          {unlinkFeedback.message}
                         </p>
                       )}
                       <AlertDialogFooter>
@@ -399,11 +436,11 @@ export function ClaudeBillingContent() {
                             unlink.mutate({ userProfileId: result.connection.userProfileId });
                           }}
                         >
-                          {unlink.isPending
-                            ? 'Unlinking…'
-                            : unlinkRetryable
-                              ? 'Retry unlink'
-                              : 'Unlink from Anthropic & Kilo'}
+                          {unlinkActionLabel(
+                            unlink.isPending,
+                            unlinkFeedback,
+                            'Unlink from Anthropic & Kilo'
+                          )}
                         </AlertDialogAction>
                       </AlertDialogFooter>
                     </AlertDialogContent>

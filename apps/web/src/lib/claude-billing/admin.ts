@@ -8,12 +8,16 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import type { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
+import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   isClaudeOperatorConfigured,
   unlinkClaudeUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
-import { retireClaudeBillingPayerForAdmin } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  getClaudeBillingPayerSnapshotForAdmin,
+  retireClaudeBillingPayerForAdmin,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { retireUnreferencedClaudeBillingPayer } from '@/lib/claude-billing/delete';
 
 export type AdminClaudeBillingScope =
@@ -205,6 +209,8 @@ export async function lookupClaudeBillingConnectionForAdmin(
  * remote profile DELETE) so an admin cannot delete an unrelated passthrough
  * Anthropic user profile.
  */
+const MAX_ADMIN_UNLINK_ATTEMPTS = 3;
+
 export async function adminUnlinkClaudeBillingProfile(
   userProfileId: string,
   timeoutMs = 15_000
@@ -216,41 +222,77 @@ export async function adminUnlinkClaudeBillingProfile(
     });
   }
 
-  const unlink = await unlinkClaudeUserProfile(userProfileId, timeoutMs);
-  if (unlink.kind === 'retry') {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Anthropic did not confirm the unlink. Try again.',
-    });
-  }
-  if (unlink.kind === 'needs_console') {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message:
-        'Anthropic refused the unlink request. Ask Anthropic or the customer to unlink in Claude Console.',
-    });
-  }
+  let expected = await getClaudeBillingPayerSnapshotForAdmin(userProfileId);
+  const revokedConnectionIds: string[] = [];
 
-  const retired = await retireClaudeBillingPayerForAdmin(userProfileId);
-  let remoteProfileDeleted: boolean | null = null;
-  if (retired) {
-    try {
-      await retireUnreferencedClaudeBillingPayer(retired.payer, { unlink: false, timeoutMs });
-      remoteProfileDeleted = true;
-    } catch (error) {
-      remoteProfileDeleted = false;
-      console.error('[claude-billing] admin remote profile retirement deferred', {
-        error: error instanceof Error ? error.name : 'unknown',
+  for (let attempt = 1; attempt <= MAX_ADMIN_UNLINK_ATTEMPTS; attempt += 1) {
+    const unlink = await unlinkClaudeUserProfile(userProfileId, timeoutMs);
+    if (unlink.kind === 'retry') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Anthropic did not confirm the unlink. Try again.',
       });
     }
+    if (unlink.kind === 'needs_console') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Anthropic refused the unlink request. Ask Anthropic or the customer to unlink in Claude Console.',
+      });
+    }
+    if (unlink.kind === 'unlinked') {
+      for (const id of unlink.revokedConnectionIds) {
+        if (!revokedConnectionIds.includes(id)) revokedConnectionIds.push(id);
+      }
+    }
+    addAdminAuditMetadata({
+      unlinkResult: unlink.kind,
+      revokedConnectionIds: [...revokedConnectionIds],
+    });
+
+    const retired = await retireClaudeBillingPayerForAdmin(userProfileId, expected);
+    if (retired.kind === 'changed') {
+      expected = retired.snapshot;
+      continue;
+    }
+
+    let remoteProfileDeleted: boolean | null = null;
+    if (retired.kind === 'retired') {
+      try {
+        await retireUnreferencedClaudeBillingPayer(retired.payer, { unlink: false, timeoutMs });
+        remoteProfileDeleted = true;
+      } catch (error) {
+        remoteProfileDeleted = false;
+        console.error('[claude-billing] admin remote profile retirement deferred', {
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    }
+
+    const localConnectionRemoved = retired.kind === 'retired';
+    const retiredGrantCount = retired.kind === 'retired' ? retired.retiredGrantCount : 0;
+    addAdminAuditMetadata({
+      unlinkResult: unlink.kind,
+      revokedConnectionIds: [...revokedConnectionIds],
+      localConnectionRemoved,
+      retiredGrantCount,
+      affectedUserIds: retired.kind === 'retired' ? retired.affectedUserIds : [],
+      affectedOrganizationIds: retired.kind === 'retired' ? retired.affectedOrganizationIds : [],
+      remoteProfileDeleted,
+    });
+
+    return {
+      userProfileId,
+      unlinkResult: unlink.kind,
+      revokedConnectionIds,
+      localConnectionRemoved,
+      retiredGrantCount,
+      remoteProfileDeleted,
+    };
   }
 
-  return {
-    userProfileId,
-    unlinkResult: unlink.kind,
-    revokedConnectionIds: unlink.kind === 'unlinked' ? unlink.revokedConnectionIds : [],
-    localConnectionRemoved: retired !== null,
-    retiredGrantCount: retired?.retiredGrantCount ?? 0,
-    remoteProfileDeleted,
-  };
+  throw new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'The connection changed while unlinking. Try again.',
+  });
 }

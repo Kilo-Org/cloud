@@ -380,6 +380,60 @@ describe('Desktop custom GitHub subjects', () => {
     }
   );
 
+  it.each(['Preview', 'PREVIEW'])(
+    'applies the preview requirement when identity.environment is %s',
+    environment => {
+      const { policy, identity } = desktopPolicy('ci-kilo-desktop-sentry-preview');
+      const name = policy.secrets[0]!;
+      const mixed = { ...policy, identity: { ...identity, environment } };
+      expect(policyFileProblems(mixed)).toEqual([]);
+      expect(policyFileProblems({ ...mixed, localOnlySecrets: undefined }).join('\n')).toContain(
+        `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+      );
+      expect(
+        policyFileProblems({ ...mixed, aliases: { [name]: 'OTHER_SECRET' } }).join('\n')
+      ).toContain('a preview github-oidc policy cannot declare aliases into /shared');
+    }
+  );
+
+  it('checks preview rules on each served environment with its environment grants merged', () => {
+    const { policy } = desktopPolicy('ci-kilo-desktop-sentry-preview');
+    const name = policy.secrets[0]!;
+    const productionLocalOnly = {
+      ...policy,
+      localOnlySecrets: undefined,
+      environmentGrants: {
+        production: {
+          audiences: policy.audiences,
+          scopes: policy.scopes,
+          secrets: [],
+          localOnlySecrets: [...policy.secrets],
+          dynamic: policy.dynamic,
+        },
+      },
+    };
+    expect(policyFileProblems(productionLocalOnly)).toEqual([]);
+    expect(
+      policyFileProblems({
+        ...productionLocalOnly,
+        environments: ['development', 'production'],
+      }).join('\n')
+    ).toContain(
+      `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+    );
+    expect(
+      policyFileProblems({
+        ...productionLocalOnly,
+        environmentGrants: {
+          production: {
+            ...productionLocalOnly.environmentGrants.production,
+            aliases: { [name]: 'OTHER_SECRET' },
+          },
+        },
+      }).join('\n')
+    ).toContain('a preview github-oidc policy cannot declare aliases into /shared');
+  });
+
   it.each(CASES.filter(entry => entry.environment === 'production'))(
     'keeps $workload resolving production secrets from /shared without local-only overrides',
     entry => {

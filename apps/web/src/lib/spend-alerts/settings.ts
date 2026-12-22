@@ -146,6 +146,12 @@ async function inTransaction<T>(
   return isDatabase(database) ? database.transaction(work) : work(database);
 }
 
+function canonicalSpendAlertScope(scope: SpendAlertScope): SpendAlertScope {
+  return scope.type === 'organization'
+    ? { ...scope, organizationId: canonicalOrganizationId(scope.organizationId) }
+    : scope;
+}
+
 /**
  * Reads everything the settings surfaces need for one scope in a single
  * transaction: the settings row, both rules and their state, and the rolling
@@ -156,7 +162,8 @@ export async function readSpendAlertSettings(
   database: DbOrTx,
   scope: SpendAlertScope
 ): Promise<SpendAlertSettings> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const canonicalScope = canonicalSpendAlertScope(scope);
+  const scopeKey = spendAlertScopeKey(canonicalScope);
 
   return inTransaction(database, async tx => {
     // Bound the on-demand history read without changing a caller-owned transaction.
@@ -246,15 +253,17 @@ export async function writeSpendAlertSettings(
   scope: SpendAlertScope,
   input: SaveSpendAlertSettingsInput
 ): Promise<void> {
-  const scopeKey = spendAlertScopeKey(scope);
+  const canonicalScope = canonicalSpendAlertScope(scope);
+  const scopeKey = spendAlertScopeKey(canonicalScope);
 
   await inTransaction(database, async tx => {
     const [settingsRow] = await tx
       .insert(spend_alert_settings)
       .values({
         scope_key: scopeKey,
-        kilo_user_id: scope.type === 'personal' ? scope.userId : null,
-        organization_id: scope.type === 'organization' ? scope.organizationId : null,
+        kilo_user_id: canonicalScope.type === 'personal' ? canonicalScope.userId : null,
+        organization_id:
+          canonicalScope.type === 'organization' ? canonicalScope.organizationId : null,
         enabled: input.enabled,
       })
       .onConflictDoUpdate({

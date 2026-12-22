@@ -84,7 +84,7 @@ BEGIN;
 -- Pin name resolution to the system catalog: this script runs as `postgres` on a database
 -- whose `public` schema migration leases can write, so no call may resolve through it. App
 -- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
-SET LOCAL search_path = pg_catalog;
+SET LOCAL search_path = pg_catalog, pg_temp;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -663,7 +663,7 @@ $$;
 
 -- 4. Internal validation and session termination helpers (not callable directly by issuer).
 CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
-LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF username IS NULL OR username !~ '^kilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$' THEN
     RAISE EXCEPTION 'invalid lease role name: %', coalesce(username, '<null>');
@@ -672,7 +672,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   ended int := 0;
   pid int;
@@ -725,7 +725,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.provision_lease_role(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   cfg record;
@@ -787,7 +787,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.finalize_lease_role(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   tracked record;
@@ -829,6 +829,20 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
   END IF;
 
+  -- 1b. Refuse to grant the migration role while the unfinalized role still owns any object.
+  --     `kilo_lease_issuer` can SET ROLE into the unfinalized role and create a `pg_temp`
+  --     SECURITY DEFINER function; a later `drop_lease` would `REASSIGN OWNED` it to the
+  --     migration owner and make it persistent. Fail closed before granting the owner role.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_shdepend sd
+    WHERE sd.refclassid = 'pg_catalog.pg_authid'::regclass
+      AND sd.refobjid = tracked.role
+      AND sd.deptype = 'o'
+  ) THEN
+    RAISE EXCEPTION 'migration lease role % owns objects and cannot be finalized', username;
+  END IF;
+
   -- 2. The migration login is granted the owner role with SET only; its session role was set by
   --    `create_lease`.
   IF pg_ver >= 160000 THEN
@@ -847,7 +861,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   mig_role text;
 BEGIN
@@ -874,7 +888,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_operator_lease(
   access_mode text,
   statement_timeout_ms integer
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   cfg record;
@@ -1001,7 +1015,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   tracked record;
 BEGIN
@@ -1032,7 +1046,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   tracked record;
@@ -1067,6 +1081,31 @@ BEGIN
   END IF;
   IF tracked.rolcanlogin THEN
     RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
+  END IF;
+
+  -- Fail closed before `REASSIGN OWNED`: a role that owns a temporary schema or any object in a
+  -- temporary schema could otherwise transfer an attacker-created SECURITY DEFINER function to
+  -- the migration owner.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_namespace n
+    WHERE n.nspowner = tracked.role
+      AND (n.nspname LIKE 'pg_temp%' OR n.nspname LIKE 'pg_toast_temp%')
+  ) OR EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_shdepend sd
+    JOIN pg_catalog.pg_depend d
+      ON d.classid = sd.classid
+     AND d.objid = sd.objid
+     AND d.objsubid = sd.objsubid
+     AND d.refclassid = 'pg_catalog.pg_namespace'::regclass
+    JOIN pg_catalog.pg_namespace n ON n.oid = d.refobjid
+    WHERE sd.refclassid = 'pg_catalog.pg_authid'::regclass
+      AND sd.refobjid = tracked.role
+      AND sd.deptype = 'o'
+      AND (n.nspname LIKE 'pg_temp%' OR n.nspname LIKE 'pg_toast_temp%')
+  ) THEN
+    RAISE EXCEPTION 'lease role % owns temporary objects and cannot be dropped', username;
   END IF;
 
   -- An operator login owns any temporary table or large object it created, and `DROP OWNED BY`

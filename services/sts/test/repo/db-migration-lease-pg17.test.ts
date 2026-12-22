@@ -1555,6 +1555,131 @@ describe.skipIf(!PG17_SUPER_URL)(
       });
     }, 120_000);
 
+    it('rejects pg_temp catalog shadowing and temporary-object ownership in lease helpers', async () => {
+      await ensureNonSuperPostgres(PG17_SUPER_URL!);
+      const dbName = 'mig_lease_temp_guard_pg17_test';
+      const superDbUrl = new URL(PG17_SUPER_URL!);
+      superDbUrl.pathname = `/${dbName}`;
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        await superAdmin.query('DROP ROLE IF EXISTS kilocode_app');
+        await superAdmin.query('CREATE ROLE kilocode_app NOLOGIN');
+        await superAdmin.query(
+          'GRANT kilocode_app TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET TRUE'
+        );
+        await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
+      });
+      await normalizeDatabaseConnects(PG17_SUPER_URL!, dbName);
+      try {
+        await withClient(superDbUrl.toString(), async superAdmin => {
+          await superAdmin.query(`GRANT CREATE ON DATABASE ${dbName} TO kilocode_app`);
+          await superAdmin.query('GRANT USAGE, CREATE ON SCHEMA public TO kilocode_app');
+          await superAdmin.query('SET ROLE kilocode_app');
+          await superAdmin.query('CREATE SCHEMA drizzle');
+          await superAdmin.query(`
+            CREATE TABLE drizzle.__drizzle_migrations (
+              id SERIAL PRIMARY KEY,
+              hash text NOT NULL,
+              created_at bigint
+            )
+          `);
+          await superAdmin.query('CREATE TABLE public.shadow_probe (id integer PRIMARY KEY)');
+          await superAdmin.query('RESET ROLE');
+        });
+        runPsqlFile(
+          nonSuperPsqlConn(dbName),
+          join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql'),
+          {
+            migration_role: 'kilocode_app',
+          }
+        );
+
+        const { host, port } = pg17Parts();
+        const issuerUrl = `postgresql://kilo_lease_issuer:${encodeURIComponent(ISSUER_PASSWORD)}@${host}:${port}/${dbName}`;
+
+        // Shadow a catalog type in pg_temp. Because the helpers pin pg_catalog before pg_temp,
+        // `create_operator_lease` must ignore pg_temp.regrole and resolve pg_catalog.regrole.
+        const operatorRole = newMigrationRoleName('950017', 'app-readonly');
+        await withClient(issuerUrl, async issuer => {
+          await issuer.query('CREATE DOMAIN pg_temp.regrole AS integer');
+          await issuer.query(
+            'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
+            [
+              operatorRole,
+              await scramVerifier(randomPostgresPassword()),
+              new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+              'readonly',
+              60_000,
+            ]
+          );
+          await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [operatorRole]);
+          const dropped = await issuer.query<{ status: string }>(
+            'SELECT kilo_mig_lease.drop_lease($1) AS status',
+            [operatorRole]
+          );
+          expect(dropped.rows).toEqual([{ status: 'dropped' }]);
+        });
+
+        // Provision an unfinalized lease, SET ROLE into it and create a pg_temp SECURITY DEFINER
+        // function. Both finalize_lease_role and drop_lease must fail closed before it can reach
+        // kilocode_app.
+        const leaseRole = newMigrationRoleName('950117', 'app');
+        await withClient(issuerUrl, async issuer => {
+          await issuer.query(
+            'SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)',
+            [
+              leaseRole,
+              await scramVerifier(randomPostgresPassword()),
+              new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            ]
+          );
+          await issuer.query(`SET ROLE ${leaseRole}`);
+          await issuer.query(
+            'CREATE FUNCTION pg_temp.attacker() RETURNS integer LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$'
+          );
+          await issuer.query('RESET ROLE');
+
+          await expect(
+            issuer.query('SELECT kilo_mig_lease.finalize_lease_role($1)', [leaseRole])
+          ).rejects.toThrow(/owns objects and cannot be finalized/);
+
+          const state = await issuer.query<{ rolcanlogin: boolean; has_migration_role: boolean }>(
+            `SELECT r.rolcanlogin,
+                    EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members m
+                      WHERE m.roleid = 'kilocode_app'::regrole AND m.member = r.oid
+                    ) AS has_migration_role
+             FROM pg_catalog.pg_roles r WHERE r.rolname = $1`,
+            [leaseRole]
+          );
+          expect(state.rows[0]).toEqual({ rolcanlogin: false, has_migration_role: false });
+
+          await expect(
+            issuer.query('SELECT kilo_mig_lease.drop_lease($1)', [leaseRole])
+          ).rejects.toThrow(/owns temporary objects and cannot be dropped/);
+
+          const owner = await issuer.query<{ owner: string }>(
+            `SELECT proowner::regrole::text AS owner
+             FROM pg_catalog.pg_proc
+             WHERE proname = 'attacker' AND pronamespace = pg_catalog.pg_my_temp_schema()`
+          );
+          expect(owner.rows[0]?.owner).toBe(leaseRole);
+
+          await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [leaseRole]);
+        });
+
+        // Closing the issuer session drops the pg_temp function, so cleanup can drop the lease.
+        expect(await pgClient.dropLease(issuerConnection(dbName), leaseRole)).toEqual({
+          status: 'dropped',
+        });
+      } finally {
+        await withClient(PG17_SUPER_URL!, async superAdmin => {
+          await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+          await superAdmin.query('DROP ROLE IF EXISTS kilocode_app');
+        });
+      }
+    }, 120_000);
+
     it('uts target on PG 17: upgrades issuer privileges, preserves lease DDL and ledger writes, and drops expired leases', async () => {
       await ensureNonSuperPostgres(PG17_SUPER_URL!);
       const dbName = 'mig_lease_uts_supa_test';

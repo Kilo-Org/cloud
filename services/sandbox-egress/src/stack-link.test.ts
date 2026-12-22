@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
+  AWS_STACK_PROXY_HEARTBEAT_MS,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   type AwsStackProxyGrant,
@@ -1626,6 +1628,111 @@ describe('stack proxy link', () => {
 describe('stack proxy link fault injection', () => {
   // Seeded, isolated, and local: every fault is injected through an in-process LinkSocket stub.
   const FAULT_SEED = 0x5eed_2026;
+
+  for (const delayed of seededOrder(['snapshot', 'renew'] as const, FAULT_SEED)) {
+    it(`anchors delayed ${delayed} freshness to its send time`, async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      const f = link();
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      let sendAt: number;
+      if (delayed === 'snapshot') {
+        socket.receive({ type: 'challenge', nonce });
+        await flushMicrotasks();
+        expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+        sendAt = Date.now();
+      } else {
+        await handshake(socket);
+        await vi.advanceTimersByTimeAsync(AWS_STACK_PROXY_HEARTBEAT_MS);
+        expect(socket.sent.at(-1)).toEqual({ type: 'heartbeat' });
+        sendAt = Date.now();
+      }
+      const delayMs = 6_000;
+      await vi.advanceTimersByTimeAsync(delayMs);
+      if (delayed === 'snapshot')
+        socket.receive({
+          type: 'snapshot',
+          grants: [grant],
+          freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
+        });
+      else socket.receive({ type: 'renew', freshForMs: AWS_STACK_PROXY_FRESHNESS_MS });
+      const close = vi.fn();
+      await f.stack.grants.acquire(
+        grant.address,
+        'github.com',
+        close,
+        new AbortController().signal
+      );
+      const deadline = sendAt + AWS_STACK_PROXY_FRESHNESS_MS;
+      await vi.advanceTimersByTimeAsync(deadline - Date.now() + 1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+      expect(socket.closed).toBeUndefined();
+      await f.stop();
+    });
+  }
+
+  it('closes with 4408 when a delayed snapshot arrives after its anchored deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    // Keep the handshake open past the anchored freshness deadline so the stale snapshot
+    // reaches grant replacement instead of the earlier handshake timeout.
+    const f = link({
+      log: line => lines.push(line),
+      onReady,
+      handshakeTimeoutMs: AWS_STACK_PROXY_FRESHNESS_MS + 10_000,
+    });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    socket.receive({ type: 'challenge', nonce });
+    await flushMicrotasks();
+    expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }));
+    await vi.advanceTimersByTimeAsync(AWS_STACK_PROXY_FRESHNESS_MS + 1);
+    socket.receive({
+      type: 'snapshot',
+      grants: [grant],
+      freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(socket.closed).toBe(4408);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link', suppressed: 0 });
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    await f.stop();
+  });
+
+  it('closes with 4408 when a delayed renew arrives after grants expired', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const lines: string[] = [];
+    const f = link({ log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(AWS_STACK_PROXY_HEARTBEAT_MS);
+    await vi.advanceTimersByTimeAsync(
+      AWS_STACK_PROXY_FRESHNESS_MS - AWS_STACK_PROXY_HEARTBEAT_MS + 1
+    );
+    socket.receive({ type: 'renew', freshForMs: AWS_STACK_PROXY_FRESHNESS_MS });
+    expect(socket.closed).toBe(4408);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'stale_link', suppressed: 0 });
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    await f.stop();
+  });
+
+  it('rejects an unsolicited renew as a protocol error', async () => {
+    const lines: string[] = [];
+    const f = link({ log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    socket.receive({ type: 'renew', freshForMs: AWS_STACK_PROXY_FRESHNESS_MS });
+    expect(socket.closed).toBe(4400);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'protocol_error', suppressed: 0 });
+    await f.stop();
+  });
 
   for (const phase of seededOrder(
     ['connecting', 'challenge', 'proving', 'snapshot'] as const,

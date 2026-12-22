@@ -139,4 +139,56 @@ describe('stack proxy grants by source address', () => {
     (await grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).release();
     grants.close();
   });
+
+  it('anchors freshness to the request send time and clamps future skew', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { grants } = registry();
+    const close = vi.fn();
+    expect(grants.replace([grant()], 30_000, 994_000)).toBe(true);
+    const lease = await grants.acquire('10.0.1.20', 'example.com', close, signal());
+    await vi.advanceTimersByTimeAsync(23_999);
+    expect(grants.lookup('10.0.1.20')).toBeDefined();
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    await expect(lease.audit(row, signal())).rejects.toThrow();
+    grants.close();
+
+    vi.setSystemTime(2_000_000);
+    const skewed = registry().grants;
+    expect(skewed.replace([grant()], 30_000, 2_010_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(skewed.lookup('10.0.1.20')).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(skewed.lookup('10.0.1.20')).toBeUndefined();
+    skewed.close();
+  });
+
+  it('fails closed when a snapshot or renew arrives after its anchored deadline or grants expired', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { grants } = registry();
+    const staleClose = vi.fn();
+    grants.replace([grant()], 30_000);
+    await grants.acquire('10.0.1.20', 'example.com', staleClose, signal());
+    expect(grants.replace([grant(next)], 30_000, 960_000)).toBe(false);
+    expect(staleClose).toHaveBeenCalledOnce();
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+
+    expect(grants.replace([grant()], 30_000, 1_000_000)).toBe(true);
+    const expiredClose = vi.fn();
+    await grants.acquire('10.0.1.20', 'example.com', expiredClose, signal());
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(expiredClose).toHaveBeenCalledOnce();
+    // The frame was sent while grants were live, but it arrives after expiry and was dropped.
+    expect(grants.renew(30_000, 1_015_000)).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+
+    expect(grants.replace([grant()], 30_000, Date.now())).toBe(true);
+    expect(grants.renew(30_000, Date.now() - 30_000)).toBe(false);
+    expect(grants.lookup('10.0.1.20')).toBeUndefined();
+    grants.close();
+  });
 });

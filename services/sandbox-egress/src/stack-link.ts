@@ -427,6 +427,8 @@ export function createStackLink(input: {
     let phase: 'connecting' | 'challenge' | 'proving' | 'snapshot' | 'ready' =
       socket.readyState === SOCKET_OPEN ? 'challenge' : 'connecting';
     let renewedAt = now();
+    let proofSentAt = now();
+    const heartbeatSentAt: number[] = [];
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let terminalFailure = false;
     let finished = false;
@@ -455,6 +457,7 @@ export function createStackLink(input: {
           .then(proof => {
             if (finished || proving.signal.aborted) return;
             phase = 'snapshot';
+            proofSentAt = now();
             send(socket, {
               type: 'proof',
               protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
@@ -472,8 +475,12 @@ export function createStackLink(input: {
       }
       if (message.type === 'snapshot') {
         if (state !== 'proving') return fail('unexpected_message');
+        if (!grants.replace(message.grants, message.freshForMs, proofSentAt)) {
+          reportFailure('stale_link');
+          socket.close(4408, 'stale link');
+          return;
+        }
         clearTimeout(handshakeTimeout);
-        grants.replace(message.grants, message.freshForMs);
         renewedAt = now();
         state = 'ready';
         phase = 'ready';
@@ -486,7 +493,10 @@ export function createStackLink(input: {
           if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) {
             reportFailure('stale_link');
             socket.close(4408, 'stale link');
-          } else send(socket, { type: 'heartbeat' });
+          } else {
+            heartbeatSentAt.push(now());
+            send(socket, { type: 'heartbeat' });
+          }
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
       }
@@ -503,10 +513,17 @@ export function createStackLink(input: {
             allocationId: message.allocationId,
           });
           return;
-        case 'renew':
-          grants.renew(message.freshForMs);
+        case 'renew': {
+          const sentAt = heartbeatSentAt.shift();
+          if (sentAt === undefined) return fail('unsolicited_renew');
+          if (!grants.renew(message.freshForMs, sentAt)) {
+            reportFailure('stale_link');
+            socket.close(4408, 'stale link');
+            return;
+          }
           renewedAt = now();
           return;
+        }
         case 'audit_result':
         case 'scm_result':
         case 'secret_result':

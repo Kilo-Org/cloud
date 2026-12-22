@@ -19,6 +19,7 @@ import { describe, test, expect, beforeAll, beforeEach, afterEach } from '@jest/
 import type * as creditsModule from '@kilocode/web-shared/lib/credits';
 import type * as organizationBillingModule from '@/lib/organizations/organization-billing';
 import type * as bouncerClientModule from '@kilocode/web-shared/lib/bouncer/client';
+import type * as serviceFeeCheckoutModule from '@kilocode/web-shared/lib/service-fees/checkout';
 
 // Allow spying on processTopUp / processTopupForOrganization inside stripe.ts.
 // The mock delegates to the real implementation by default so existing tests are unaffected.
@@ -4806,6 +4807,47 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       );
     } finally {
       jest.dontMock('@/lib/service-fees/invoice-created');
+      jest.resetModules();
+    }
+  });
+
+  test('invoice.paid delegates auto-top-up invoice detection to the shared checkout predicate', async () => {
+    const isKiloOwnedAutoTopUpInvoice = jest.fn<boolean, [Stripe.Invoice]>(() => false);
+    const invoice = {
+      id: 'in_shared_auto_top_up_predicate',
+      object: 'invoice',
+      amount_paid: 0,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      currency: 'usd',
+      metadata: {},
+      lines: { data: [], has_more: false },
+    } as unknown as Stripe.Invoice;
+    const event: Stripe.Event = {
+      ...baseStripeEvent(),
+      type: 'invoice.paid',
+      data: { object: invoice, previous_attributes: {} },
+    };
+
+    try {
+      jest.doMock('@kilocode/web-shared/lib/service-fees/checkout', () => {
+        const actual = jest.requireActual<typeof serviceFeeCheckoutModule>(
+          '@kilocode/web-shared/lib/service-fees/checkout'
+        );
+        return {
+          __esModule: true,
+          ...actual,
+          isKiloOwnedAutoTopUpInvoice,
+        };
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        const { processStripePaymentEventHook: dispatch } = await import('@/lib/stripe');
+        await dispatch(event);
+      });
+
+      expect(isKiloOwnedAutoTopUpInvoice).toHaveBeenCalledWith(invoice);
+    } finally {
+      jest.dontMock('@kilocode/web-shared/lib/service-fees/checkout');
       jest.resetModules();
     }
   });

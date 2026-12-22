@@ -1,8 +1,11 @@
-import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
+import {
+  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
+} from '@kilocode/app-shared/organizations/model-access';
 import type { KiloGatewayModelOption } from './kilo-api-client';
 
 const autoModelPrefix = KILO_AUTO_MODEL_NAMESPACE_PREFIX;
-const autoFrontierModelId = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}frontier`;
+const autoFrontierModelId = KILO_AUTO_MODEL_TIERS.frontier.id;
 
 export const getDefaultGatewayModelId = (
   models: readonly KiloGatewayModelOption[]

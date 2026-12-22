@@ -35,11 +35,14 @@ export {
 
 export {
   AUTO_ROUTERS,
+  AUTO_ROUTER_MODEL_IDS,
+  AutoRouterModelIdSchema,
   AutoRouterSchema,
   AutoRoutingModeSchema,
   DEFAULT_AUTO_ROUTER,
   DEFAULT_AUTO_ROUTING_MODE,
   type AutoRouter,
+  type AutoRouterModelId,
   type AutoRoutingMode,
 } from './router';
 

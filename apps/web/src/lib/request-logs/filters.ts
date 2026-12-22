@@ -1,4 +1,5 @@
 import {
+  AutoRouterModelIdSchema,
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
 } from '@kilocode/auto-routing-contracts';
@@ -11,7 +12,7 @@ export const REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH = 200;
 export const REQUEST_LOGS_PROJECT_ID_MAX_LENGTH = 256;
 export const ENKRYPT_USAGE_WINDOW_HOURS = 24;
 
-export const RequestLogAutoModelSchema = z.enum(['kilo-auto/efficient', 'kilo-auto/frontier']);
+export const RequestLogAutoModelSchema = AutoRouterModelIdSchema;
 export type RequestLogAutoModel = z.infer<typeof RequestLogAutoModelSchema>;
 
 /** `flagged` is an allowed call on which a log-only detector fired. */

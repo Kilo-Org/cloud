@@ -76,7 +76,6 @@ import {
   type ControlPlaneWorkspaceFailureSubtype,
   type WorkspaceConfig,
 } from '../../shared/control-plane-protocol.js';
-import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
 import { type ControlPlaneSandboxSelection } from '../session/sandbox-selection.js';
 import { type AllocationEvent, type AllocationState } from './allocation.js';
 import {
@@ -871,14 +870,13 @@ export async function runDeliver(
   const workspace = readWorkspaceSpec(db);
   const factory = workspace?.spec.factoryGrantId !== undefined;
   if (isSandboxV1Workspace(workspace)) {
-    const check = workspaceComputeAdmission(platform, db, owners, state.allocationId);
-    const admission = factory
-      ? await withTimeout(
-          check,
-          FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
-          'Factory delivery admission timed out'
-        ).catch(() => null)
-      : await check;
+    let admission: Awaited<ReturnType<typeof workspaceComputeAdmission>> | null;
+    try {
+      admission = await workspaceComputeAdmission(platform, db, owners, state.allocationId);
+    } catch (error) {
+      if (!factory) throw error;
+      admission = null;
+    }
     if (admission === null) {
       logControlDiagnostic(
         'sandbox_v1_compute_refused',

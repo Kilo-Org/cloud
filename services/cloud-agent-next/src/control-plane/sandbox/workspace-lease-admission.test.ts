@@ -1,6 +1,27 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
+
+async function settleWithin<T>(operation: Promise<T>, advanceMs: number): Promise<T> {
+  let settled = false;
+  const observed = operation.then(
+    value => {
+      settled = true;
+      return { ok: true as const, value };
+    },
+    error => {
+      settled = true;
+      return { ok: false as const, error };
+    }
+  );
+  for (let index = 0; index < 8; index++) await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(advanceMs);
+  await Promise.resolve();
+  expect(settled).toBe(true);
+  const result = await observed;
+  if (!result.ok) throw result.error;
+  return result.value;
+}
 
 const spec = vi.hoisted(() => ({
   contract: 'sandbox_v1',
@@ -244,5 +265,153 @@ describe('workspaceComputeAdmission recorded admission', () => {
       expect.not.objectContaining({ recordedAdmission: expect.anything() })
     );
     expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled admission and returns retryable unavailable', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness();
+    h.lease.admit.mockImplementation(() => new Promise(() => {}));
+
+    const admission = workspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1'
+    );
+    await expect(settleWithin(admission, 5_000)).resolves.toEqual({
+      ok: false,
+      reason: 'entitlement_check_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('caps a stalled admission by the create deadline', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness();
+    h.lease.admit.mockImplementation(() => new Promise(() => {}));
+
+    const admission = workspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1',
+      { deadlineAt: Date.now() + 500 }
+    );
+    await expect(settleWithin(admission, 600)).resolves.toEqual({
+      ok: false,
+      reason: 'entitlement_check_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('bounds a stalled billing projection during renewal and returns retryable unavailable', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness({
+      recorded: {
+        allocationId: 'alloc-1',
+        admitted: true,
+        policy: 'charged',
+        billingGeneration: 'gen-1',
+      },
+    });
+    h.getBillingProjection.mockImplementation(() => new Promise(() => {}));
+
+    const admission = workspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1'
+    );
+    await expect(settleWithin(admission, 5_000)).resolves.toEqual({
+      ok: false,
+      reason: 'billing_generation_unavailable',
+      retryable: true,
+    });
+    expect(h.lease.admit).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled billing projection while recording fresh admission', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness();
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+    h.getBillingProjection.mockImplementation(() => new Promise(() => {}));
+
+    const admission = workspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1'
+    );
+    await expect(settleWithin(admission, 5_000)).resolves.toEqual({
+      ok: false,
+      reason: 'billing_generation_unavailable',
+      retryable: true,
+    });
+    expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled preview admission and returns retryable unavailable', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness();
+    h.lease.admit.mockImplementation(() => new Promise(() => {}));
+
+    const admission = previewWorkspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1'
+    );
+    await expect(settleWithin(admission, 5_000)).resolves.toEqual({
+      ok: false,
+      reason: 'entitlement_check_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('bounds a stalled preview billing projection and returns retryable unavailable', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const h = harness({
+      recorded: {
+        allocationId: 'alloc-1',
+        admitted: true,
+        policy: 'charged',
+        billingGeneration: 'gen-1',
+      },
+    });
+    h.getBillingProjection.mockImplementation(() => new Promise(() => {}));
+
+    const admission = previewWorkspaceComputeAdmission(
+      h.platform as never,
+      {} as never,
+      h.owners as never,
+      'alloc-1'
+    );
+    await expect(settleWithin(admission, 5_000)).resolves.toEqual({
+      ok: false,
+      reason: 'billing_generation_unavailable',
+      retryable: true,
+    });
+    expect(h.lease.admit).not.toHaveBeenCalled();
   });
 });

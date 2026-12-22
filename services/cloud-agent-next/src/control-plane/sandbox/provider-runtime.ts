@@ -29,6 +29,7 @@ import {
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
+const BILLING_PROJECTION_TIMEOUT_MS = 3_000;
 
 type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
 
@@ -190,7 +191,15 @@ export function createProviderRuntime(
       if (current === null) return null;
       let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
       try {
-        projection = await served().getBillingProjection?.();
+        const adapter = served();
+        projection =
+          adapter.getBillingProjection === undefined
+            ? undefined
+            : await withTimeout(
+                adapter.getBillingProjection(),
+                BILLING_PROJECTION_TIMEOUT_MS,
+                'Billing projection timed out'
+              );
       } catch {
         projection = undefined;
       }

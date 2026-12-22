@@ -132,6 +132,8 @@ import {
 } from './workspace-teardown.js';
 import type { WrapperLink } from './wrapper-link.js';
 
+const BILLING_PROJECTION_TIMEOUT_MS = 3_000;
+
 /**
  * A start the caller can act on, such as a workspace that is still stopping or a preparation that
  * needs a fresh credential. Wake and the v1 prepare answer it as their `error`, so it reaches the
@@ -332,11 +334,18 @@ async function assertV1ComputeAdmission(
   db: LaunchDatabase,
   owners: LaunchOwners,
   allocationId: string | null,
-  onQueue = false
+  onQueue = false,
+  deadlineAt?: number
 ): Promise<FreshBillingAdmission | undefined> {
   if (owners.stop.factoryGrantDenied())
     throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
-  const admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
+  const admission = await workspaceComputeAdmission(
+    platform,
+    db,
+    owners,
+    allocationId,
+    deadlineAt === undefined ? undefined : { deadlineAt }
+  );
   if (admission.ok) return admission.freshAdmission;
   if (admission.reason === 'workflow_not_authorized') {
     const fence = async () => {
@@ -436,7 +445,14 @@ export async function runCreate(
       const startupCommand = await startupCommandFor(createDeadline);
       const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
       if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
-      createFreshAdmission = await assertV1ComputeAdmission(platform, db, owners, allocationId);
+      createFreshAdmission = await assertV1ComputeAdmission(
+        platform,
+        db,
+        owners,
+        allocationId,
+        false,
+        createDeadline
+      );
       const retainedWorkspace = adapter.retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
@@ -708,7 +724,12 @@ export async function runCreate(
         createFreshAdmission !== undefined
       ) {
         try {
-          const projection = await owners.provider.adapter().getBillingProjection?.();
+          const adapter = owners.provider.adapter();
+          const projection = await withTimeout(
+            Promise.resolve(adapter.getBillingProjection?.()),
+            Math.min(BILLING_PROJECTION_TIMEOUT_MS, remainingMs(createDeadline)),
+            'Billing projection timed out'
+          );
           const generation = projection?.admittedGeneration;
           if (generation !== undefined && generation.length > 0) {
             const current = await owners.allocation.read();

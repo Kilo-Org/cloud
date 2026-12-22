@@ -187,6 +187,49 @@ describe('provider runtime state', () => {
     expect(Object.keys(projection?.onBehalfOf ?? {})).toEqual(['type', 'id']);
   });
 
+  it('bounds a stalled billing projection and falls back to the pin projection', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const f = await fixture();
+    const built = {
+      ...adapter('containers'),
+      getBillingProjection: () => new Promise<never>(() => {}),
+    } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    const billingPin = {
+      ...pin(),
+      billing: {
+        sandboxId: SANDBOX_ID,
+        subject: { type: 'user', id: 'user-1' },
+        actor: { type: 'user', id: 'user-1' },
+        workspaceId: 'wrk-1',
+        metadata: { origin: 'sandbox-v1' },
+      },
+    } as unknown as StoredProviderPin;
+    provider.use(billingPin, built);
+
+    let settled = false;
+    const pending = provider.billingProjection().then(value => {
+      settled = true;
+      return value;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.resolve();
+    expect(settled).toBe(true);
+    await expect(pending).resolves.toEqual({
+      payer: { type: 'user', id: 'user-1' },
+      actor: { type: 'user', id: 'user-1' },
+      onBehalfOf: null,
+      sku: null,
+      blocked: null,
+      enforcementRequested: true,
+      intervalStartedAt: null,
+      meterInstanceId: SANDBOX_ID,
+    });
+  });
+
   it('fences cleanup and deletion through the restored isolated repository adapter', async () => {
     const f = await fixture();
     const isolatedPin = { ...pin(), isolatedReadOnlyRepository: 'acme/widgets' };

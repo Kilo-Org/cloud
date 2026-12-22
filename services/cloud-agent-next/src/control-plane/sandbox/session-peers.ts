@@ -648,7 +648,11 @@ export function createSessionPeers(
       const peer = reads.peerFor(ownerId, sessionId);
       if (peer === null) return false;
       try {
-        return await peer.recordWorkspaceReset({ attemptId, detail });
+        return await withTimeout(
+          peer.recordWorkspaceReset({ attemptId, detail }),
+          Math.max(1, reads.timers().sessionNotifyDeadlineMs),
+          'Workspace reset notice timed out'
+        );
       } catch {
         // Keep the marker for the next send; the notice detail stays out of logs.
         logger

@@ -16,7 +16,7 @@ import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -139,6 +139,41 @@ export async function inheritedOrganizationMembershipRemovals(
     }
   }
   return removals;
+}
+
+/**
+ * Users who inherit access to the given organizations through a permitted role
+ * in their parent organization. Retiring an organization must revoke these
+ * users even though they hold no membership row in it.
+ */
+export async function inheritedParentAccessUserIds(
+  connection: DrizzleConnection | DrizzleTransaction,
+  organizationIds: readonly Organization['id'][]
+): Promise<Map<Organization['id'], User['id'][]>> {
+  const byOrganization = new Map<Organization['id'], User['id'][]>();
+  if (organizationIds.length === 0) return byOrganization;
+  const rows = await connection
+    .select({
+      organizationId: organizations.id,
+      userId: organization_memberships.kilo_user_id,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.parent_organization_id)
+    )
+    .where(
+      and(
+        inArray(organizations.id, [...organizationIds]),
+        inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
+      )
+    );
+  for (const row of rows) {
+    const userIds = byOrganization.get(row.organizationId);
+    if (userIds) userIds.push(row.userId);
+    else byOrganization.set(row.organizationId, [row.userId]);
+  }
+  return byOrganization;
 }
 
 /**
@@ -438,6 +473,50 @@ export async function softDeleteOrganizationKiloClawInstances(
     });
 }
 
+export const ORGANIZATION_INSTANCE_DESTROY_CONCURRENCY = 8;
+export const ORGANIZATION_INSTANCE_DESTROY_BUDGET_MS = 20_000;
+
+type OrganizationInstanceDestroyTarget = { memberId: string; instanceId: string };
+
+/**
+ * Destroys instances in bounded waves under one shared deadline, passing each
+ * request a signal bounded by the remaining budget.
+ */
+async function destroyOrganizationInstances(
+  client: KiloClawInternalClient,
+  targets: readonly OrganizationInstanceDestroyTarget[]
+): Promise<{ instanceId: string; error: unknown }[]> {
+  const deadline = Date.now() + ORGANIZATION_INSTANCE_DESTROY_BUDGET_MS;
+  const failures: { instanceId: string; error: unknown }[] = [];
+  let skipped = 0;
+  for (let index = 0; index < targets.length; index += ORGANIZATION_INSTANCE_DESTROY_CONCURRENCY) {
+    if (Date.now() >= deadline) {
+      skipped = targets.length - index;
+      break;
+    }
+    const wave = targets.slice(index, index + ORGANIZATION_INSTANCE_DESTROY_CONCURRENCY);
+    const results = await Promise.allSettled(
+      wave.map(({ memberId, instanceId }) =>
+        client.destroy(memberId, instanceId, {
+          reason: 'org_member_cleanup',
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        })
+      )
+    );
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        failures.push({ instanceId: wave[i].instanceId, error: result.reason });
+      }
+    }
+  }
+  if (skipped > 0) {
+    console.warn(
+      `[kiloclaw-org] Skipped destroying ${skipped} instance(s) after the cleanup budget elapsed`
+    );
+  }
+  return failures;
+}
+
 /**
  * Best-effort worker teardown for organization instances already soft-deleted
  * in the organization deletion transaction.
@@ -451,18 +530,12 @@ export async function cleanupDestroyedOrganizationInstances(
   const organizationLabel = organizationIds.join(', ');
   try {
     const client = new KiloClawInternalClient();
-    const results = await Promise.allSettled(
-      destroyedInstances.map(({ memberId, instanceId }) =>
-        client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
-      )
-    );
-    for (const [i, result] of results.entries()) {
-      if (result.status === 'rejected') {
-        console.error(
-          `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for organization ${organizationLabel}:`,
-          result.reason
-        );
-      }
+    const failures = await destroyOrganizationInstances(client, destroyedInstances);
+    for (const { instanceId, error } of failures) {
+      console.error(
+        `[kiloclaw-org] Failed to destroy worker instance ${instanceId} for organization ${organizationLabel}:`,
+        error
+      );
     }
     console.log(
       `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for organization(s) ${organizationLabel}`
@@ -491,18 +564,15 @@ export async function cleanupRemovedMemberInstances(
   // perspective and reconciliation will clean up.
   try {
     const client = new KiloClawInternalClient();
-    const results = await Promise.allSettled(
-      destroyedInstances.map(({ instanceId }) =>
-        client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
-      )
+    const failures = await destroyOrganizationInstances(
+      client,
+      destroyedInstances.map(({ instanceId }) => ({ memberId, instanceId }))
     );
-    for (const [i, result] of results.entries()) {
-      if (result.status === 'rejected') {
-        console.error(
-          `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for removed member ${memberId}:`,
-          result.reason
-        );
-      }
+    for (const { instanceId, error } of failures) {
+      console.error(
+        `[kiloclaw-org] Failed to destroy worker instance ${instanceId} for removed member ${memberId}:`,
+        error
+      );
     }
     console.log(
       `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for removed member ${memberId} in org ${organizationId}`

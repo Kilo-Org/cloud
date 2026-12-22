@@ -23,6 +23,7 @@ import { NextRequest } from 'next/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
+import { readCachedOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 import {
@@ -42,6 +43,7 @@ import { createChildOrganization } from '@/lib/organizations/organization-hierar
 import { createOrUpdateUser } from '@/lib/user';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
 import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
 
@@ -56,6 +58,10 @@ jest.mock('@/lib/session-ingest-client', () => ({
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/lib/integrations/github/review-family-cleanup', () => ({
+  disconnectLeavingFamilyReviewLinks: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
@@ -206,6 +212,8 @@ beforeEach(() => {
   mockDestroy.mockResolvedValue({ ok: true });
   jest.mocked(invalidateOrganizationSessionAccess).mockClear();
   jest.mocked(closeCloudAgentOrgStreams).mockClear();
+  jest.mocked(disconnectLeavingFamilyReviewLinks).mockReset();
+  jest.mocked(disconnectLeavingFamilyReviewLinks).mockResolvedValue(undefined);
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
@@ -2745,12 +2753,22 @@ describe('directory membership', () => {
     expect(destroyedAt.get(personalInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(2);
-    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
-      reason: 'org_member_cleanup',
-    });
-    expect(mockDestroy).toHaveBeenCalledWith(userId, parentInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      parentInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 
   test('leaving one of several groups tears down only that group KiloClaw instances', async () => {
@@ -2796,9 +2814,14 @@ describe('directory membership', () => {
     expect(destroyedAt.get(siblingInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(1);
-    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 
   test('a customer-created sibling does not keep the parent membership alive', async () => {
@@ -3717,9 +3740,14 @@ describe('deleteDirectorySubOrganization', () => {
     expect(destroyedAt.get(personalInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(1);
-    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
     expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(1);
     expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, childId, {
       allSessions: true,
@@ -3736,6 +3764,85 @@ describe('deleteDirectorySubOrganization', () => {
     expect(mockDestroy).not.toHaveBeenCalled();
     expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
     expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
+  });
+
+  test('revokes sessions and closes streams for parent-role members inheriting the deleted group', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const parentAdmin = await insertTestUser({
+      google_user_email: `sub-inherited-admin-${suffix}@example.test`,
+    });
+    const plainParentMember = await insertTestUser({
+      google_user_email: `sub-inherited-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(parentAdmin.id, plainParentMember.id);
+    await addUserToOrganization(parentId, parentAdmin.id, 'admin');
+    await addUserToOrganization(parentId, plainParentMember.id, 'member');
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: childId,
+      deleted: true,
+    });
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(1);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(parentAdmin.id, childId, {
+      allSessions: true,
+    });
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledTimes(1);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(parentAdmin.id, childId);
+  });
+
+  test('evicts the organization entitlement cache entry after soft-deleting the group', async () => {
+    await seedOrganization();
+    const childId = await seedSubOrganization();
+    await expect(readCachedOrganizationEntitlement(childId)).resolves.not.toBeNull();
+
+    await deleteDirectorySubOrganization(directoryGroupId);
+
+    await expect(readCachedOrganizationEntitlement(childId)).resolves.toBeNull();
+  });
+
+  test('still revokes sessions and tears down instances when family unlink fails', async () => {
+    await seedOrganization();
+    const childId = await seedSubOrganization();
+    const { id: userId } = await insertTestUser({
+      google_user_email: `sub-unlink-fail-${suffix}@example.test`,
+    });
+    createdUserIds.push(userId);
+    await addUserToOrganization(childId, userId, 'member');
+    const [childInstance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: userId,
+        sandbox_id: `sub-unlink-${randomUUID()}`,
+        organization_id: childId,
+      })
+      .returning({ id: kiloclaw_instances.id });
+    jest
+      .mocked(disconnectLeavingFamilyReviewLinks)
+      .mockRejectedValueOnce(new Error('unlink failed'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+        id: childId,
+        deleted: true,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, childId, {
+      allSessions: true,
+    });
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(userId, childId);
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 
   test('releases a manually bound child instead of deleting it', async () => {
@@ -4045,9 +4152,14 @@ describe('deleteDirectoryOrganization', () => {
     expect(instanceDestroyedAt.get(manualInstance.id)).toBeNull();
     expect(instanceDestroyedAt.get(directoryInstance.id)).not.toBeNull();
     expect(mockDestroy).toHaveBeenCalledTimes(1);
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, directoryInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      directoryInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
     expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
     expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
 
@@ -4165,12 +4277,22 @@ describe('deleteDirectoryOrganization', () => {
     expect(destroyedAt.get(personalInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(2);
-    expect(mockDestroy).toHaveBeenCalledWith(userId, parentInstance.id, {
-      reason: 'org_member_cleanup',
-    });
-    expect(mockDestroy).toHaveBeenCalledWith(userId, groupInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      parentInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      groupInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
     expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
     expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, parentId, {
       allSessions: true,
@@ -4191,6 +4313,94 @@ describe('deleteDirectoryOrganization', () => {
     expect(mockDestroy).not.toHaveBeenCalled();
     expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
     expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
+  });
+
+  test('revokes inherited parent-role members for every deleted child group', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const parentAdmin = await insertTestUser({
+      google_user_email: `hierarchy-inherited-admin-${suffix}@example.test`,
+    });
+    const plainParentMember = await insertTestUser({
+      google_user_email: `hierarchy-inherited-member-${suffix}@example.test`,
+    });
+    const childMember = await insertTestUser({
+      google_user_email: `hierarchy-child-member-${suffix}@example.test`,
+    });
+    createdUserIds.push(parentAdmin.id, plainParentMember.id, childMember.id);
+    await addUserToOrganization(parentId, parentAdmin.id, 'admin');
+    await addUserToOrganization(parentId, plainParentMember.id, 'member');
+    await addUserToOrganization(childId, childMember.id, 'member');
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: parentId,
+      deleted: true,
+    });
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(4);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(parentAdmin.id, parentId, {
+      allSessions: true,
+    });
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+      plainParentMember.id,
+      parentId,
+      { allSessions: true }
+    );
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(childMember.id, childId, {
+      allSessions: true,
+    });
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(parentAdmin.id, childId, {
+      allSessions: true,
+    });
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+      plainParentMember.id,
+      childId,
+      expect.anything()
+    );
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledTimes(4);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(parentAdmin.id, childId);
+  });
+
+  test('still revokes sessions and tears down instances when family unlink fails', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const { id: userId } = await insertTestUser({
+      google_user_email: `hierarchy-unlink-fail-${suffix}@example.test`,
+    });
+    createdUserIds.push(userId);
+    await addUserToOrganization(childId, userId, 'member');
+    const [childInstance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: userId,
+        sandbox_id: `hierarchy-unlink-${randomUUID()}`,
+        organization_id: childId,
+      })
+      .returning({ id: kiloclaw_instances.id });
+    jest
+      .mocked(disconnectLeavingFamilyReviewLinks)
+      .mockRejectedValueOnce(new Error('unlink failed'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+        id: parentId,
+        deleted: true,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, childId, {
+      allSessions: true,
+    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      userId,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 });
 

@@ -49,7 +49,7 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
@@ -72,8 +72,10 @@ import {
   cleanupRemovedMemberInstances,
   closeMemberCloudAgentOrgStreams,
   inheritedOrganizationMembershipRemovals,
+  inheritedParentAccessUserIds,
   invalidateMemberSessionAccess,
   invalidateOrganizationSessionAccessForUsers,
+  MEMBER_SESSION_INVALIDATION_BUDGET_MS,
   organizationMembershipRemoval,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
@@ -2446,6 +2448,17 @@ async function retireDirectoryOrganization(
       retiredOrganizationUserIds.push({ organizationId: root.id, userIds });
     }
 
+    const inheritedUserIdsByOrganization = await inheritedParentAccessUserIds(
+      tx,
+      retiredOrganizationUserIds.map(organization => organization.organizationId)
+    );
+    for (const retired of retiredOrganizationUserIds) {
+      const inherited = inheritedUserIdsByOrganization.get(retired.organizationId);
+      if (inherited && inherited.length > 0) {
+        retired.userIds = [...new Set([...retired.userIds, ...inherited])];
+      }
+    }
+
     destroyedInstances = await softDeleteOrganizationKiloClawInstances(
       tx,
       retiredOrganizationUserIds.map(organization => organization.organizationId)
@@ -2464,22 +2477,38 @@ async function retireDirectoryOrganization(
     return { id: owner.id, deleted: true };
   });
   if (result?.deleted) {
-    for (const organizationId of retiringOrganizationIds) {
-      invalidateOrganizationEntitlementCache(organizationId);
-      await disconnectLeavingFamilyReviewLinks({
-        organizationId,
-        previousRootOrganizationId: result.id,
-      });
-    }
     const retiredOrganizationIds = retiredOrganizationUserIds.map(
       organization => organization.organizationId
     );
     await runAfterResponse(async () => {
-      for (const { organizationId, userIds } of retiredOrganizationUserIds) {
-        await invalidateOrganizationSessionAccessForUsers(organizationId, userIds);
-      }
-      await cleanupDestroyedOrganizationInstances(retiredOrganizationIds, destroyedInstances);
+      const invalidateSessions = (async () => {
+        const deadline = Date.now() + MEMBER_SESSION_INVALIDATION_BUDGET_MS;
+        for (const { organizationId, userIds } of retiredOrganizationUserIds) {
+          await invalidateOrganizationSessionAccessForUsers(organizationId, userIds, {
+            budgetMs: Math.max(0, deadline - Date.now()),
+          });
+        }
+      })();
+      await Promise.all([
+        invalidateSessions,
+        cleanupDestroyedOrganizationInstances(retiredOrganizationIds, destroyedInstances),
+      ]);
     });
+    for (const organizationId of retiringOrganizationIds) {
+      invalidateOrganizationEntitlementCache(organizationId);
+      try {
+        await disconnectLeavingFamilyReviewLinks({
+          organizationId,
+          previousRootOrganizationId: result.id,
+        });
+      } catch (error) {
+        errorExceptInTest('[scim] Failed to disconnect leaving family review links', {
+          organizationId,
+          directoryId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
   return result;
 }
@@ -2539,19 +2568,35 @@ export async function deleteDirectorySubOrganization(
     if (!locked) return false;
     parentOrganizationId = locked.parentId;
     affectedUserIds = await markOrganizationAsDeleted(target.id, tx);
+    const inheritedUserIds =
+      (await inheritedParentAccessUserIds(tx, [target.id])).get(target.id) ?? [];
+    if (inheritedUserIds.length > 0) {
+      affectedUserIds = [...new Set([...affectedUserIds, ...inheritedUserIds])];
+    }
     destroyedInstances = await softDeleteOrganizationKiloClawInstances(tx, [target.id]);
     return true;
   });
   if (!retired) {
     return { id: '', deleted: false };
   }
-  await disconnectLeavingFamilyReviewLinks({
-    organizationId: target.id,
-    previousRootOrganizationId: parentOrganizationId ?? target.id,
-  });
+  invalidateOrganizationEntitlementCache(target.id);
   await runAfterResponse(async () => {
-    await invalidateOrganizationSessionAccessForUsers(target.id, affectedUserIds);
-    await cleanupDestroyedOrganizationInstances([target.id], destroyedInstances);
+    await Promise.all([
+      invalidateOrganizationSessionAccessForUsers(target.id, affectedUserIds),
+      cleanupDestroyedOrganizationInstances([target.id], destroyedInstances),
+    ]);
   });
+  try {
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: target.id,
+      previousRootOrganizationId: parentOrganizationId ?? target.id,
+    });
+  } catch (error) {
+    errorExceptInTest('[scim] Failed to disconnect leaving family review links', {
+      organizationId: target.id,
+      directoryGroupId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   return { id: target.id, deleted: true };
 }

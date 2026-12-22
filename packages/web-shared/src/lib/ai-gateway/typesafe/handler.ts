@@ -40,6 +40,7 @@ import {
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
@@ -537,6 +538,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
 
   const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
+  const traceContext = parseTraceContext(request.headers);
   const upstream = await fetchUpstream({
     provider: isVercelRoute
       ? { ...route.provider, apiUrl: VERCEL_TYPESAFE_API_URL }
@@ -562,6 +564,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     // Only the duration bound stops the call, so a disconnect still reaches the
     // usage record below instead of discarding it.
     vercelRequestId,
+    ...(traceContext ? { traceContext } : {}),
     // The route's maxDuration matches chat's, and so does the usage work after the response.
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });

@@ -1,3 +1,4 @@
+import { runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACCESS_TOKEN_ALGORITHM,
@@ -13,6 +14,7 @@ import {
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX, UTS_TOKEN_KID_PREFIX } from '@kilocode/verify';
 import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { AuditLog } from '../../src/audit/log';
 import type { Env } from '../../src/env';
 import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
@@ -33,6 +35,22 @@ import { config, env } from './test-env';
 const NOW = Date.now();
 const POLICIES_INDEX = loadPolicies({});
 const POLICIES = POLICIES_INDEX.forEnvironment('production');
+const WRITE_POLICIES_INDEX = loadPolicies({
+  'write-race-app.yaml': `
+workload: write-race-app
+environments: [production]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: write-race-app
+  appId: '2222'
+secrets: [RACE_WRITE_KEY]
+`,
+});
+const WRITE_FOLDER = '/workloads/write-race-app';
+const WRITE_KEY = 'RACE_WRITE_KEY';
+type LedgerStub = ReturnType<typeof getSecretCrudStub>;
 
 let jtiCounter = 0;
 const staff = (sub: string, scope: string = STS_SECRET_CRUD.scope): StaffIdentity => ({
@@ -347,6 +365,228 @@ async function makeHttpContext() {
     });
 }
 
+async function submitRequest(
+  stub: LedgerStub,
+  params: {
+    id: string;
+    operation: 'update' | 'delete';
+    folder: string;
+    key: string;
+    requesterSub: string;
+    now?: number;
+  }
+): Promise<string> {
+  const now = params.now ?? Date.now();
+  const submitted = await stub.submit({
+    id: params.id,
+    operation: params.operation,
+    folder: params.folder,
+    key: params.key,
+    reasonCode: params.operation === 'delete' ? 'decommission' : 'key_rotation',
+    ticketRef: 'PR#9001',
+    requesterSub: params.requesterSub,
+    now,
+  });
+  if (!submitted.ok) throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+  return params.id;
+}
+
+async function approveRequest(stub: LedgerStub, requestId: string): Promise<void> {
+  const now = Date.now();
+  const nonceHash = `nonce-${requestId}`;
+  const challenged = await stub.issueChallenge({
+    requestId,
+    approverSub: 'admin-1',
+    decision: 'approve',
+    nonceHash,
+    now,
+  });
+  if (!challenged.ok) throw new Error(`challenge failed: ${JSON.stringify(challenged)}`);
+  const approved = await stub.approve({
+    requestId,
+    approverSub: 'admin-1',
+    nonceHash,
+    staffJti: `jti-${requestId}`,
+    now,
+  });
+  if (!approved.ok) throw new Error(`approve failed: ${JSON.stringify(approved)}`);
+}
+
+async function approvedDeleteRequest(stub: LedgerStub, key: string): Promise<string> {
+  const id = crypto.randomUUID();
+  await submitRequest(stub, {
+    id,
+    operation: 'delete',
+    folder: '/workloads/write-race-app',
+    key,
+    requesterSub: 'requester-delete',
+  });
+  await approveRequest(stub, id);
+  return id;
+}
+
+async function approvedWriteWithSlot(stub: LedgerStub, slotTokenHash: string): Promise<string> {
+  const id = crypto.randomUUID();
+  await submitRequest(stub, {
+    id,
+    operation: 'update',
+    folder: WRITE_FOLDER,
+    key: WRITE_KEY,
+    requesterSub: 'requester-serve',
+  });
+  await approveRequest(stub, id);
+  const opened = await stub.openSlot({
+    requestId: id,
+    requesterSub: 'requester-serve',
+    slotTokenHash,
+    now: Date.now(),
+  });
+  if (!opened.ok) throw new Error(`openSlot failed: ${JSON.stringify(opened)}`);
+  return id;
+}
+
+async function raceLedgerCalls<T>(
+  stub: LedgerStub,
+  first: (instance: SecretCrudDO) => Promise<T>,
+  second: (instance: SecretCrudDO) => Promise<T>
+): Promise<{ first: T; second: T }> {
+  const firstEntered = Promise.withResolvers<void>();
+  const secondEntered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = AuditLog.prototype.prepareAppend;
+  let calls = 0;
+  const spy = vi.spyOn(AuditLog.prototype, 'prepareAppend').mockImplementation(async function (
+    this: AuditLog,
+    ...args
+  ) {
+    calls += 1;
+    if (calls === 1) {
+      firstEntered.resolve();
+      await release.promise;
+    } else if (calls === 2) {
+      secondEntered.resolve();
+    }
+    return await original.apply(this, args);
+  });
+  try {
+    return await runInDurableObject(stub, async instance => {
+      const firstPromise = first(instance);
+      await firstEntered.promise;
+      const secondPromise = second(instance);
+      // Under the serialized ledger the second call cannot reach audit preparation while
+      // the first is paused; without it the race lands well inside this window.
+      const timeout = Promise.withResolvers<void>();
+      const timer = setTimeout(timeout.resolve, 200);
+      try {
+        await Promise.race([secondEntered.promise, timeout.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+      release.resolve();
+      const firstResult = await firstPromise;
+      const secondResult = await secondPromise;
+      return { first: firstResult, second: secondResult };
+    });
+  } finally {
+    release.resolve();
+    spy.mockRestore();
+  }
+}
+
+async function storedStatus(stub: LedgerStub, requestId: string): Promise<string | undefined> {
+  const rows = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql
+      .exec<{ status: string }>('SELECT status FROM secret_change_requests WHERE id = ?', requestId)
+      .toArray()
+  );
+  return rows[0]?.status;
+}
+
+async function auditTypes(stub: LedgerStub, requestId: string): Promise<string[]> {
+  const rows = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+  );
+  return rows
+    .map(
+      row =>
+        JSON.parse(row.event) as {
+          type: string;
+          data: { attributes: { requestId?: string } };
+        }
+    )
+    .filter(row => row.data.attributes.requestId === requestId)
+    .map(row => row.type);
+}
+
+async function activeRequestCount(stub: LedgerStub, requesterSub: string): Promise<number> {
+  const rows = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql
+      .exec<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM secret_change_requests
+         WHERE requester_sub = ? AND status IN ('pending_approvals', 'approved_awaiting_write', 'executing')`,
+        requesterSub
+      )
+      .toArray()
+  );
+  return rows[0]?.count ?? 0;
+}
+
+async function setSlotExpiry(
+  stub: LedgerStub,
+  requestId: string,
+  expiresAt: number
+): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(
+      'UPDATE secret_change_requests SET slot_expires_at = ? WHERE id = ?',
+      expiresAt,
+      requestId
+    );
+  });
+}
+
+async function runQueuedAfterClockAdvances<T>(
+  stub: LedgerStub,
+  hold: (instance: SecretCrudDO) => Promise<unknown>,
+  queued: (instance: SecretCrudDO) => Promise<T>,
+  advanceClock: () => void
+): Promise<T> {
+  const firstEntered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = AuditLog.prototype.prepareAppend;
+  let calls = 0;
+  const spy = vi.spyOn(AuditLog.prototype, 'prepareAppend').mockImplementation(async function (
+    this: AuditLog,
+    ...args
+  ) {
+    calls += 1;
+    if (calls === 1) {
+      firstEntered.resolve();
+      await release.promise;
+    }
+    return await original.apply(this, args);
+  });
+  try {
+    return await runInDurableObject(stub, async instance => {
+      const holdPromise = hold(instance);
+      await firstEntered.promise;
+      const queuedPromise = queued(instance);
+      // Let the queued call pass its capability check and reach the ledger queue before
+      // the clock moves past the slot deadline.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      advanceClock();
+      release.resolve();
+      await holdPromise;
+      return await queuedPromise;
+    });
+  } finally {
+    release.resolve();
+    spy.mockRestore();
+  }
+}
+
 describe('secret-crud distributed resilience', () => {
   beforeEach(async () => {
     SecretCrudDO.policyIndexOverride = POLICIES_INDEX;
@@ -512,5 +752,343 @@ describe('secret-crud distributed resilience', () => {
       retryAfterSeconds: 30,
     });
     expect(audits).toBe(2);
+  });
+
+  it('serializes concurrent consumeSlot claims so a single-use slot is consumed once', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const slotTokenHash = 'race-slot-hash';
+    const requestId = await approvedWriteWithSlot(stub, slotTokenHash);
+    const consume = (instance: SecretCrudDO) =>
+      instance.consumeSlot({
+        requestId,
+        requesterSub: 'requester-serve',
+        slotTokenHash,
+        protocolVersion: 2,
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(stub, consume, consume);
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'already_executing' });
+    expect(
+      (await auditTypes(stub, requestId)).filter(
+        type => type === 'ai.kilo.sts.secret_crud.production_write_claimed'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('serializes concurrent claimDelete calls so a single-use delete approval is claimed once', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const requestId = await approvedDeleteRequest(stub, 'RACE_DELETE_KEY');
+    const claim = (attemptId: string) => (instance: SecretCrudDO) =>
+      instance.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        attemptId,
+        deadlineMs: Date.now() + 60_000,
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(
+      stub,
+      claim('race-attempt-a'),
+      claim('race-attempt-b')
+    );
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'already_executing' });
+    expect(await storedStatus(stub, requestId)).toBe('executing');
+    expect(
+      (await auditTypes(stub, requestId)).filter(
+        type => type === 'ai.kilo.sts.secret_crud.production_delete_claimed'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('serializes reject against consumeSlot so a committed rejection is never overwritten', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const slotTokenHash = 'race-reject-slot-hash';
+    const requestId = await approvedWriteWithSlot(stub, slotTokenHash);
+    const rejectNonce = `reject-nonce-${requestId}`;
+    const challenged = await stub.issueChallenge({
+      requestId,
+      approverSub: 'admin-2',
+      decision: 'reject',
+      nonceHash: rejectNonce,
+      now: Date.now(),
+    });
+    expect(challenged).toMatchObject({ ok: true });
+    const reject = (instance: SecretCrudDO) =>
+      instance.reject({
+        requestId,
+        approverSub: 'admin-2',
+        nonceHash: rejectNonce,
+        staffJti: `reject-jti-${requestId}`,
+        now: Date.now(),
+      });
+    const consume = (instance: SecretCrudDO) =>
+      instance.consumeSlot({
+        requestId,
+        requesterSub: 'requester-serve',
+        slotTokenHash,
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(stub, reject, consume);
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'request_not_awaiting_write' });
+    expect(await storedStatus(stub, requestId)).toBe('rejected');
+  });
+
+  it('serializes duplicate concurrent submit calls for the same key', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const key = 'RACE_DUPLICATE_KEY';
+    const submit = (id: string) => (instance: SecretCrudDO) =>
+      instance.submit({
+        id,
+        operation: 'update',
+        folder: WRITE_FOLDER,
+        key,
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#9001',
+        requesterSub: 'requester',
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(
+      stub,
+      submit(crypto.randomUUID()),
+      submit(crypto.randomUUID())
+    );
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'duplicate_pending_request' });
+    const rows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM secret_change_requests
+           WHERE folder = ? AND key = ?
+             AND status IN ('pending_approvals', 'approved_awaiting_write', 'executing')`,
+          WRITE_FOLDER,
+          key
+        )
+        .toArray()
+    );
+    expect(rows[0]?.count).toBe(1);
+  });
+
+  it('serializes concurrent submit calls at the per-requester active limit', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const requesterSub = 'requester-replay';
+    for (let index = 0; index < 4; index += 1) {
+      await submitRequest(stub, {
+        id: crypto.randomUUID(),
+        operation: 'update',
+        folder: WRITE_FOLDER,
+        key: `CAP_FILL_${index}`,
+        requesterSub,
+      });
+    }
+    const submit = (key: string) => (instance: SecretCrudDO) =>
+      instance.submit({
+        id: crypto.randomUUID(),
+        operation: 'update',
+        folder: WRITE_FOLDER,
+        key,
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#9001',
+        requesterSub,
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(
+      stub,
+      submit('CAP_RACE_A'),
+      submit('CAP_RACE_B')
+    );
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'requester_limit_reached' });
+    expect(await activeRequestCount(stub, requesterSub)).toBe(5);
+  });
+
+  it('serializes markExecuted against markFailed so a terminal execution is not overwritten', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const requestId = await approvedDeleteRequest(stub, 'RACE_SETTLE_KEY');
+    const claimed = await stub.claimDelete({
+      requestId,
+      requesterSub: 'requester-delete',
+      attemptId: 'race-settle-attempt',
+      deadlineMs: Date.now() + 60_000,
+      now: Date.now(),
+    });
+    expect(claimed).toMatchObject({ ok: true });
+    const markExecuted = (instance: SecretCrudDO) =>
+      instance.markExecuted({
+        requestId,
+        requesterSub: 'requester-delete',
+        infisicalVersion: 7,
+        now: Date.now(),
+      });
+    const markFailed = (instance: SecretCrudDO) =>
+      instance.markFailed({
+        requestId,
+        requesterSub: 'requester-delete',
+        failureCode: 'execution_error',
+        now: Date.now(),
+      });
+
+    const { first, second } = await raceLedgerCalls(stub, markExecuted, markFailed);
+
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual({ ok: false, reason: 'request_not_awaiting_write' });
+    expect(await storedStatus(stub, requestId)).toBe('executed');
+  });
+
+  it('refuses a queued consumeSlot once the object clock passes slot expiry while it waits', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const slotTokenHash = 'race-clock-consuming-slot';
+    const requestId = await approvedWriteWithSlot(stub, slotTokenHash);
+    const baseNow = Date.now();
+    const expiry = baseNow + 1_000;
+    await setSlotExpiry(stub, requestId, expiry);
+    let clock = baseNow;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const result = await runQueuedAfterClockAdvances(
+        stub,
+        instance =>
+          instance.submit({
+            id: crypto.randomUUID(),
+            operation: 'update',
+            folder: WRITE_FOLDER,
+            key: 'RACE_CLOCK_HOLD_KEY',
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#9001',
+            requesterSub: 'requester-serve',
+            now: clock,
+          }),
+        instance =>
+          instance.consumeSlot({
+            requestId,
+            requesterSub: 'requester-serve',
+            slotTokenHash,
+            protocolVersion: 2,
+            now: clock,
+          }),
+        () => {
+          clock = expiry + 1_000;
+        }
+      );
+
+      expect(result).toEqual({ ok: false, reason: 'slot_expired' });
+      expect(await storedStatus(stub, requestId)).toBe('expired');
+      expect(
+        (await auditTypes(stub, requestId)).filter(
+          type => type === 'ai.kilo.sts.secret_crud.production_write_claimed'
+        )
+      ).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('refuses a queued openSlot once the object clock passes slot expiry while it waits', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const requestId = crypto.randomUUID();
+    await submitRequest(stub, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+    });
+    await approveRequest(stub, requestId);
+    const baseNow = Date.now();
+    const expiry = baseNow + 1_000;
+    await setSlotExpiry(stub, requestId, expiry);
+    let clock = baseNow;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const result = await runQueuedAfterClockAdvances(
+        stub,
+        instance =>
+          instance.submit({
+            id: crypto.randomUUID(),
+            operation: 'update',
+            folder: WRITE_FOLDER,
+            key: 'RACE_CLOCK_OPEN_HOLD_KEY',
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#9001',
+            requesterSub: 'requester-serve',
+            now: clock,
+          }),
+        instance =>
+          instance.openSlot({
+            requestId,
+            requesterSub: 'requester-serve',
+            slotTokenHash: 'race-clock-open-slot',
+            now: clock,
+          }),
+        () => {
+          clock = expiry + 1_000;
+        }
+      );
+
+      expect(result).toEqual({ ok: false, reason: 'slot_expired' });
+      expect(await storedStatus(stub, requestId)).toBe('expired');
+      expect(
+        (await auditTypes(stub, requestId)).filter(
+          type => type === 'ai.kilo.sts.secret_crud.slot_opened'
+        )
+      ).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('releases the ledger queue when audit preparation fails before a commit', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const spy = vi
+      .spyOn(AuditLog.prototype, 'prepareAppend')
+      .mockRejectedValueOnce(new Error('audit prepare failed'));
+    const key = 'RACE_RECOVERY_KEY';
+    const secondId = crypto.randomUUID();
+    try {
+      await runInDurableObject(stub, async instance => {
+        await expect(
+          instance.submit({
+            id: crypto.randomUUID(),
+            operation: 'update',
+            folder: WRITE_FOLDER,
+            key,
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#9001',
+            requesterSub: 'requester',
+            now: Date.now(),
+          })
+        ).rejects.toThrow('audit prepare failed');
+        const recovered = await instance.submit({
+          id: secondId,
+          operation: 'update',
+          folder: WRITE_FOLDER,
+          key,
+          reasonCode: 'key_rotation',
+          ticketRef: 'PR#9001',
+          requesterSub: 'requester',
+          now: Date.now(),
+        });
+        expect(recovered).toMatchObject({ ok: true });
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await storedStatus(stub, secondId)).toBe('pending_approvals');
   });
 });

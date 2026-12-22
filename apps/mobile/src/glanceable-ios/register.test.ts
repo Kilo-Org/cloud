@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     startOrUpdate: vi.fn(),
   },
   sweepStrayActivities: vi.fn(),
+  recoverGlanceableActivityKit: vi.fn(() => Promise.resolve()),
   appStateListeners: new Set<(state: string) => void>(),
   addUserInteractionListener: vi.fn((_listener: (event: unknown) => void) => ({
     remove: vi.fn(),
@@ -72,6 +73,7 @@ vi.mock('@/lib/glanceable/live-activity-switch', () => ({
   subscribeNotificationPermissionGranted: vi.fn(),
 }));
 vi.mock('@/lib/glanceable/activity-kit-prompt', () => ({
+  recoverGlanceableActivityKit: mocks.recoverGlanceableActivityKit,
   replayGlanceableLiveActivity: vi.fn(),
 }));
 
@@ -165,6 +167,27 @@ describe('glanceable-ios register', () => {
     for (const listener of mocks.appStateListeners) {
       listener('active');
     }
-    expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('clears the denied latch on any foreground before sweeping', async () => {
+    mocks.platform.OS = 'ios';
+    vi.resetModules();
+    await import('./register');
+
+    const recovery = Promise.withResolvers<undefined>();
+    mocks.recoverGlanceableActivityKit.mockReturnValueOnce(recovery.promise);
+    for (const listener of mocks.appStateListeners) {
+      listener('active');
+    }
+    expect(mocks.recoverGlanceableActivityKit).toHaveBeenCalledTimes(1);
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
+
+    recovery.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
+    });
   });
 });

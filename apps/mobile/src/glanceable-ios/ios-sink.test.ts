@@ -123,6 +123,7 @@ const mockAppState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   PlatformColor: (name: string) => name,
   AppState: {
     get currentState() {
@@ -145,10 +146,16 @@ const mockState = vi.hoisted(() => ({
   timeline: [] as { date: Date; props: unknown }[],
   ended: [] as { policy: unknown; props?: unknown; contentDate?: unknown }[],
   updatePromise: null as Promise<void> | null,
+  systemAllows: true,
+}));
+
+vi.mock('./system-switch', () => ({
+  liveActivitiesAllowedBySystem: () => mockState.systemAllows,
 }));
 
 vi.mock('expo-widgets', () => ({
   after: (date: Date) => ({ after: date }),
+  areLiveActivitiesEnabled: () => mockState.systemAllows,
   widgetsDirectory: 'file:///app-group/ExpoWidgets/',
   createLiveActivity: () => ({
     start: (props: unknown, url?: string) => {
@@ -294,6 +301,7 @@ beforeEach(() => {
   mockState.timeline = [];
   mockState.ended = [];
   mockState.updatePromise = null;
+  mockState.systemAllows = true;
   setGlanceableDelivery(delivery);
   registerGlanceableSink(iosSink);
   vi.clearAllMocks();
@@ -688,6 +696,46 @@ describe('iosSink end', () => {
     );
   });
 
+  it('cancels a deferred start when the newer snapshot is only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    // Work resumed while the ended card waits out its dismissal, so the
+    // replacement start is deferred until the card is dismissed.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // Idle-only work is eligible but must not raise a card, so the newer
+    // snapshot drops the deferred start instead of opening a stale card.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
+  it('cancels a deferred start when publish carries only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // A follow change republishes an idle-only snapshot through `publish` with
+    // the publish context; it must drop the deferred start like `startOrUpdate`.
+    iosSink.publish(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
   it('keeps a new activity and its pending update when an older end finishes', async () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 4), CTX);
     const oldUpdate = Promise.withResolvers<undefined>();
@@ -937,6 +985,16 @@ describe('iosSink end', () => {
     adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
 
     expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('leaves a card alone while the system switch disallows Live Activities', () => {
+    mockState.systemAllows = false;
+    mockState.instances.push({ getPushToken: vi.fn().mockResolvedValue('token'), end: vi.fn() });
+
+    adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
+
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+    expect(getActivityKitDenied()).toBe(true);
   });
 
   it('supersedes a pending terminal intent without ending new-scope work', async () => {
@@ -1632,19 +1690,7 @@ describe('clearActivityKitDeniedIfAvailable', () => {
     expect(getActivityKitDenied()).toBe(false);
   });
 
-  it('clears the denied latch and returns true when ActivityKit is available again', () => {
-    mockState.startError = {
-      code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
-      message: 'Live Activities are not supported on this device',
-    };
-    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
-    expect(getActivityKitDenied()).toBe(true);
-
-    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
-    expect(getActivityKitDenied()).toBe(false);
-  });
-
-  it('keeps the denied latch when the probe still reports unavailability', () => {
+  it('clears the denied latch without probing native instances', () => {
     mockState.startError = {
       code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
       message: 'Live Activities are not supported on this device',
@@ -1655,10 +1701,27 @@ describe('clearActivityKitDeniedIfAvailable', () => {
     mockState.startError = null;
     mockState.instancesError = {
       code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
-      message: 'still unavailable',
+      message: 'a native instance probe must not decide recovery',
     };
+    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
+    expect(getActivityKitDenied()).toBe(false);
+  });
+
+  it('skips starts and keeps the latch while the system switch disallows Live Activities', () => {
+    mockState.systemAllows = false;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(0);
+    expect(getActivityKitDenied()).toBe(true);
     expect(clearActivityKitDeniedIfAvailable()).toBe(false);
     expect(getActivityKitDenied()).toBe(true);
+
+    mockState.systemAllows = true;
+    expect(clearActivityKitDeniedIfAvailable()).toBe(true);
+    expect(getActivityKitDenied()).toBe(false);
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+    expect(mockState.started).toHaveLength(1);
   });
 });
 
@@ -2207,6 +2270,18 @@ describe('iosSink stray sweep', () => {
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
     });
+  });
+
+  it('leaves every card alone on foreground while the system switch disallows Live Activities', () => {
+    const cards = [nativeStray(), nativeStray()];
+    _setLastGlanceableSnapshotForTests(null);
+    mockState.systemAllows = false;
+
+    sweepStrayActivities();
+
+    expect(endedCount(cards)).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+    expect(getActivityKitDenied()).toBe(true);
   });
 
   it('gives the surviving card the current counts instead of starting a second one', async () => {

@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { forecast } from './perf-budget.mjs';
+import { budgetLimits, forecast } from './perf-budget.mjs';
 
 const s = session({ runID: 'qualification' }, 99999);
 test('shared checkpoint cadence and workload defaults match the strict config schema', () => {
@@ -199,6 +199,58 @@ test('forecast caps retain legacy defaults and bound explicit allocations', () =
     false
   );
   assert.equal(forecast({ ...input, qualificationVMUSD: 6 }).passed, false);
+});
+
+test('forecast and admission share the canonical budget policy limits', () => {
+  assert.deepEqual(budgetLimits, {
+    hardLimitDefaultUSD: 50,
+    hardLimitMinUSD: 50,
+    hardLimitMaxUSD: 100,
+    minimumDelayedBillingReserveUSD: 10,
+    cloudflareHeadroomUSD: 5,
+    vmCapUSD: 5,
+  });
+  const result = forecast({
+    ...plan,
+    hardLimitUSD: 100,
+    stages: [{ ...empty, sqlRowsWritten: 50000000 }],
+  });
+  assert.equal(
+    result.targets.cloudflareUSD,
+    100 - budgetLimits.minimumDelayedBillingReserveUSD - budgetLimits.cloudflareHeadroomUSD
+  );
+  assert.equal(result.targets.vmUSD, budgetLimits.vmCapUSD);
+  const f = targetFixture();
+  try {
+    const budget = {
+      ...allowedBudget,
+      hardLimitUSD: 100,
+      pessimisticCFUSD:
+        100 - budgetLimits.minimumDelayedBillingReserveUSD - budgetLimits.cloudflareHeadroomUSD,
+      vmUSD: budgetLimits.vmCapUSD,
+      reserveUSD: budgetLimits.minimumDelayedBillingReserveUSD,
+      alreadySpentUSD: 0,
+      committedCeilingUSD: 100,
+    };
+    validateCloudAdmission(f.config, f.manifest, budget);
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, {
+        ...budget,
+        pessimisticCFUSD: budget.pessimisticCFUSD + 0.01,
+      })
+    );
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, { ...budget, vmUSD: budget.vmUSD + 0.01 })
+    );
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, {
+        ...budget,
+        reserveUSD: budget.reserveUSD - 0.01,
+      })
+    );
+  } finally {
+    f.dispose();
+  }
 });
 
 test('reserved and spent funds cannot be reused by the Cloudflare target', () => {

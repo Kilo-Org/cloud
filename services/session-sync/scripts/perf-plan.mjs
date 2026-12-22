@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { budgetLimits } from './perf-budget.mjs';
 import { profiles } from './perf-profiles.mjs';
 import {
   nativeSHA,
@@ -120,7 +121,9 @@ const approval = {
   profile,
   nodes: [],
   budgetHash: sha256(readFileSync(manifest.budgetFile)),
-  hardLimitUSD: JSON.parse(readFileSync(manifest.budgetFile, 'utf8')).hardLimitUSD ?? 50,
+  hardLimitUSD:
+    JSON.parse(readFileSync(manifest.budgetFile, 'utf8')).hardLimitUSD ??
+    budgetLimits.hardLimitDefaultUSD,
 };
 const nodes = [];
 for (let index = 0; index < generators.length; index++) {

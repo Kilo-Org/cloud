@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
+import { budgetLimits } from './perf-budget.mjs';
 import { assertManifestIdentity, checkWatchdog } from './perf-identity.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
@@ -143,7 +144,7 @@ export function readConfig(path) {
     const budget = JSON.parse(readFileSync(go.budgetFile, 'utf8'));
     assert.equal(
       go.hardLimitUSD,
-      budget.hardLimitUSD ?? 50,
+      budget.hardLimitUSD ?? budgetLimits.hardLimitDefaultUSD,
       'Parent GO cap must equal the hashed forecast cap'
     );
     const inspection = validateAttestation(config, manifest, go, path);
@@ -532,17 +533,22 @@ export function validateCloudAdmission(
   assert.equal(config.stopAt, manifest.teardownAt);
   assert(manifest.teardownAt > now);
   assert.equal(budget.passed, true);
-  const hardLimitUSD = budget.hardLimitUSD ?? 50;
+  const hardLimitUSD = budget.hardLimitUSD ?? budgetLimits.hardLimitDefaultUSD;
   const alreadySpentUSD = budget.alreadySpentUSD;
-  assert(Number.isFinite(hardLimitUSD) && hardLimitUSD >= 50 && hardLimitUSD <= 100);
+  assert(
+    Number.isFinite(hardLimitUSD) &&
+      hardLimitUSD >= budgetLimits.hardLimitMinUSD &&
+      hardLimitUSD <= budgetLimits.hardLimitMaxUSD
+  );
   assert(Number.isFinite(alreadySpentUSD) && alreadySpentUSD >= 0);
   assert(
     budget.pessimisticCFUSD >= 0 &&
-      budget.pessimisticCFUSD <= hardLimitUSD - alreadySpentUSD - budget.reserveUSD - 5 &&
+      budget.pessimisticCFUSD <=
+        hardLimitUSD - alreadySpentUSD - budget.reserveUSD - budgetLimits.cloudflareHeadroomUSD &&
       budget.vmUSD >= 0 &&
-      budget.vmUSD <= 5 &&
+      budget.vmUSD <= budgetLimits.vmCapUSD &&
       Number.isFinite(budget.reserveUSD) &&
-      budget.reserveUSD >= 10 &&
+      budget.reserveUSD >= budgetLimits.minimumDelayedBillingReserveUSD &&
       budget.committedCeilingUSD >=
         budget.pessimisticCFUSD + budget.vmUSD + budget.reserveUSD + alreadySpentUSD &&
       budget.committedCeilingUSD <= hardLimitUSD

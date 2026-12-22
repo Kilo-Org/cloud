@@ -12,7 +12,6 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   resolveEffectiveOrganizationSsoPolicy,
@@ -147,6 +146,47 @@ export async function authenticateUtsHomeWidget(
     workosOrganizationId: parsed.data.sso_org,
     tokenOrganizationId: organizationId ?? undefined,
   });
+  const domainProof = interactiveSsoProof({
+    amr: parsed.data.amr,
+    workosOrganizationId: parsed.data.sso_org,
+  });
+  async function enforceAccountDomainEligibility(
+    user: { google_user_email: string },
+    ssoAuthority?: SsoDomainAuthority
+  ) {
+    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: { google_user_email: user.google_user_email },
+      ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
+    });
+    if (eligibility.ok) return;
+    if (eligibility.status === 503) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+    }
+    let authority = ssoAuthority;
+    if (
+      eligibility.status === 403 &&
+      eligibility.errorCode === 'SSO_ERROR' &&
+      authority === undefined
+    ) {
+      // The folded read could not prove the domain authority; resolve it only on
+      // this refusal branch so a resolver failure cannot mask a blacklist refusal.
+      const domain = getLowerDomainFromEmail(user.google_user_email);
+      const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
+      if (normalizedDomain !== null && !isGmailDomain(normalizedDomain)) {
+        authority = await resolveSsoAuthorityForDomain(normalizedDomain);
+      }
+    }
+    const ssoProven =
+      eligibility.status === 403 &&
+      eligibility.errorCode === 'SSO_ERROR' &&
+      authority !== undefined &&
+      authority.status === 'required' &&
+      authority.workosOrganizationId !== null &&
+      eligibility.ssoOrganizationId === authority.workosOrganizationId &&
+      admitsSsoPolicy(authority, domainProof);
+    if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+
   if (organizationId !== null) {
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
@@ -165,7 +205,7 @@ export async function authenticateUtsHomeWidget(
     }
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
     if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    if (await isUserBlacklistedByDomain(user)) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    await enforceAccountDomainEligibility(user);
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and
@@ -176,39 +216,7 @@ export async function authenticateUtsHomeWidget(
     if (!loaded || isBlockedAccount(loaded.user)) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
-    const { user, ssoAuthority } = loaded;
-    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
-      knownExistingUser: { google_user_email: user.google_user_email },
-      ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
-    });
-    if (!eligibility.ok) {
-      if (eligibility.status === 503) {
-        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-      }
-      let authority = ssoAuthority;
-      if (
-        eligibility.status === 403 &&
-        eligibility.errorCode === 'SSO_ERROR' &&
-        authority === undefined
-      ) {
-        // The folded read could not prove the domain authority; resolve it only on
-        // this refusal branch so a resolver failure cannot mask a blacklist refusal.
-        const domain = getLowerDomainFromEmail(user.google_user_email);
-        const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
-        if (normalizedDomain !== null && !isGmailDomain(normalizedDomain)) {
-          authority = await resolveSsoAuthorityForDomain(normalizedDomain);
-        }
-      }
-      const ssoProven =
-        eligibility.status === 403 &&
-        eligibility.errorCode === 'SSO_ERROR' &&
-        authority !== undefined &&
-        authority.status === 'required' &&
-        authority.workosOrganizationId !== null &&
-        eligibility.ssoOrganizationId === authority.workosOrganizationId &&
-        admitsSsoPolicy(authority, proof);
-      if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    }
+    await enforceAccountDomainEligibility(loaded.user, loaded.ssoAuthority);
   }
 
   return {

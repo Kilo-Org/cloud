@@ -67,6 +67,13 @@ export async function bulkBlockUsers(
       foundIds: [],
     };
   }
+  if (reason === 'service-account-deleted') {
+    return {
+      success: false,
+      error: 'Block reason is reserved for service account deletion',
+      foundIds: [],
+    };
+  }
   const idsOrEmails = [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
 
   const existing = await db

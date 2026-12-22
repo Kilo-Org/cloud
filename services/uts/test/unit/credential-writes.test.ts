@@ -74,6 +74,8 @@ const state = {
   keyRows: [] as Row[],
   revokeRows: [] as Row[],
   keepRows: [] as Row[],
+  existingPolicyRows: [] as Row[],
+  feedRows: [] as Row[],
   calls: [] as string[],
   quotaQueries: [] as { sql: string; params: unknown[] }[],
   patInserts: [] as { sql: string; params: unknown[] }[],
@@ -143,10 +145,10 @@ function selectBuilder(fields: Record<string, unknown>) {
       }
       if (mode === 'feed') {
         state.calls.push('feed');
-        return Promise.resolve([]).then(onFulfilled, onRejected);
+        return Promise.resolve(state.feedRows).then(onFulfilled, onRejected);
       }
       state.calls.push('select-other');
-      return Promise.resolve([]).then(onFulfilled, onRejected);
+      return Promise.resolve(state.existingPolicyRows).then(onFulfilled, onRejected);
     },
   };
   return builder;
@@ -895,15 +897,47 @@ describe('revokeOidcPolicy', () => {
     expect(audit.events).toEqual([]);
   });
 
-  it('returns already_revoked with live feed entries when the policy is already revoked', async () => {
+  it('returns already_revoked with live feed entries when the policy is already revoked, and not_found when absent', async () => {
     state.holderRows = [ssoHolder()];
     state.revokeRows = [];
-    const result = await revokeOidcPolicy(
+    const now = Date.now();
+    state.existingPolicyRows = [{ id: revokeOidcPolicyInput.policyId }];
+    state.feedRows = [
+      {
+        kind: 'grant',
+        id: revokeOidcPolicyInput.policyId,
+        revoked_before: null,
+        revoked_at: now,
+        expires_at: now + 900_000,
+      },
+    ];
+    const alreadyRevoked = await revokeOidcPolicy(
       db,
       revokeOidcPolicyInput,
       orgAuthority(),
       orgAuthority()
     );
-    expect(result).toEqual({ outcome: 'not_found', feedEntries: [] });
+    expect(alreadyRevoked).toEqual({
+      outcome: 'already_revoked',
+      feedEntries: [
+        {
+          kind: 'grant',
+          id: revokeOidcPolicyInput.policyId,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 900_000,
+        },
+      ],
+    });
+
+    state.existingPolicyRows = [];
+    state.feedRows = [];
+    const missing = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+    expect(missing).toEqual({ outcome: 'not_found', feedEntries: [] });
   });
 });

@@ -294,8 +294,9 @@ describe('OIDC policy session validation', () => {
     let holderRows: Row[] = [];
     let policyRows: Row[] = [];
     let updateRows: Row[] = [];
+    let feedRows: Row[] = [];
 
-    function queryBuilder(kind: 'holder' | 'policy' | 'update') {
+    function queryBuilder(kind: 'holder' | 'policy' | 'update' | 'feed') {
       const builder = {
         from() {
           return builder;
@@ -326,7 +327,14 @@ describe('OIDC policy session validation', () => {
           return builder;
         },
         then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
-          const rows = kind === 'holder' ? holderRows : kind === 'policy' ? policyRows : updateRows;
+          const rows =
+            kind === 'holder'
+              ? holderRows
+              : kind === 'policy'
+                ? policyRows
+                : kind === 'feed'
+                  ? feedRows
+                  : updateRows;
           return Promise.resolve(rows).then(onFulfilled, onRejected);
         },
       };
@@ -336,7 +344,7 @@ describe('OIDC policy session validation', () => {
     const fakeDb = {
       select(fields?: Record<string, unknown>) {
         if (fields !== undefined && 'revoked_at' in fields) {
-          return queryBuilder('policy');
+          return queryBuilder('feed');
         }
         return queryBuilder(fields === undefined ? 'policy' : 'holder');
       },
@@ -383,6 +391,9 @@ describe('OIDC policy session validation', () => {
       },
       setUpdateRows(rows: Row[]) {
         updateRows = rows;
+      },
+      setFeedRows(rows: Row[]) {
+        feedRows = rows;
       },
     };
   }
@@ -582,18 +593,40 @@ describe('OIDC policy session validation', () => {
   });
 
   it('revokeOidcPolicy runs in one locked transaction and records its revocation feed entry', async () => {
+    const policyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const now = Date.now();
     const fake = recordingStore();
     fake.setHolderRows([HOLDER]);
-    fake.setUpdateRows([{ id: 'policy_1' }]);
+    fake.setUpdateRows([{ id: policyId }]);
+    fake.setFeedRows([
+      {
+        kind: 'grant',
+        id: policyId,
+        revoked_before: null,
+        revoked_at: now,
+        expires_at: now + 900_000,
+      },
+    ]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.revokeOidcPolicy({
       ...SESSION,
       environment: 'development',
-      policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      policyId,
     });
 
-    expect(result).toEqual({ outcome: 'revoked', feedEntries: [] });
+    expect(result).toEqual({
+      outcome: 'revoked',
+      feedEntries: [
+        {
+          kind: 'grant',
+          id: policyId,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 900_000,
+        },
+      ],
+    });
     expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
     expect(fake.calls.executes).toBe(7);

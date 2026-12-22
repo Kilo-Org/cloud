@@ -58,7 +58,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
-import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { authenticateUtsHomeWidget } from './home-widget-uts-receiver';
 
 const userId = 'oauth/widget-user';
@@ -189,10 +188,54 @@ describe('UTS Home widget receipt', () => {
   });
 
   it('denies organization receipt when the account domain is blacklisted', async () => {
-    jest.mocked(isUserBlacklistedByDomain).mockResolvedValueOnce(true);
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'EMAIL_DOMAIN_BLOCKED',
+    });
 
     await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('denies non-SSO organization receipt when the account email domain requires SSO', async () => {
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-required-by-domain',
+    });
+    mockDomainAuthority.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
+      workosOrganizationId: 'org-required-by-domain',
+    });
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('accepts organization receipt when SSO proof matches the account email domain authority', async () => {
+    verifyAs({ amr: ['sso'], sso_org: 'org-required-by-domain' }, organizationId);
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-required-by-domain',
+    });
+    mockDomainAuthority.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
+      workosOrganizationId: 'org-required-by-domain',
+    });
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId,
     });
   });
 

@@ -28,7 +28,8 @@ import type { NoteWithAdminUser, UserDetailProps } from '@/types/admin';
 export function UserAdminNotes(user: UserDetailProps) {
   const isBlockLocked =
     isGoneOrDeletingBlockedReason(user.blocked_reason) ||
-    isRetiredInternalBotBlockedReason(user.blocked_reason);
+    isRetiredInternalBotBlockedReason(user.blocked_reason) ||
+    user.blocked_reason === 'service-account-deleted';
   const [notes, setNotes] = useState<NoteWithAdminUser[]>(user.admin_notes || []);
   const [noteToDelete, setNoteToDelete] = useState<UserAdminNote | null>(null);
   const [noteContent, setNoteContent] = useState('');

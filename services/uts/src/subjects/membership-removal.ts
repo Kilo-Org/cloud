@@ -387,7 +387,7 @@ export async function syncMembershipRemoval(
         )
       )
       .returning({ id: consents.id });
-    counts.revokedConsents = revokedConsents.length;
+    counts.revokedConsents += revokedConsents.length;
 
     const policies = ciTrustPolicies;
     const revokedPolicies = await tx

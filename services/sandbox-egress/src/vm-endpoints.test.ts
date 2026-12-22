@@ -506,4 +506,21 @@ describe('stack proxy VM endpoints', () => {
       f.server.close();
     }
   });
+
+  it('does not let unprivileged /launch or /stopped bursts starve privileged rate limits', async () => {
+    let privileged = false;
+    const f = await serve(true, {
+      now: () => 0,
+      isPrivilegedPort: () => privileged,
+    });
+    try {
+      for (let i = 0; i < 25; i++) expect((await f.call('/launch')).status).toBe(403);
+      for (let i = 0; i < 10; i++) expect((await f.call('/stopped', 'POST')).status).toBe(403);
+      privileged = true;
+      expect((await f.call('/launch')).status).toBe(200);
+      expect((await f.call('/stopped', 'POST')).status).toBe(204);
+    } finally {
+      f.server.close();
+    }
+  });
 });

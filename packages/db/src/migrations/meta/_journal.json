@@ -3886,6 +3886,13 @@
       "when": 1797945831901,
       "tag": "0554_email_otp_purpose_scoping",
       "breakpoints": true
+    },
+    {
+      "idx": 555,
+      "version": "7",
+      "when": 1797947415322,
+      "tag": "0555_backfill_raced_yearly_upgrade_issuance_source",
+      "breakpoints": true
     }
   ]
 }

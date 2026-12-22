@@ -42,7 +42,11 @@ import {
 import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
 import { validateModeForRuntimeAgents } from '../agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
-import { SessionMessageCompletionSourceSchema } from '../shared/session-message-state.js';
+import {
+  ExecutionLifecycleStatusSchema,
+  SessionMessageCompletionSourceSchema,
+  SessionMessageStatusSchema,
+} from '../shared/session-message-state.js';
 import {
   SAFE_FAILURE_MESSAGE_MAX_LENGTH,
   SafeFailureProjectionSchema,
@@ -1270,9 +1274,9 @@ export const SessionHealthExecutionSchema = z
   .enum(['healthy', 'unknown', 'stale', 'none'])
   .describe('Health status for active execution-compatible work, or none when no work is active');
 
-export const ActiveExecutionStatusSchema = z
-  .enum(['pending', 'running', 'completed', 'failed', 'interrupted'])
-  .describe('Current status of active legacy execution or message-native work');
+export const ActiveExecutionStatusSchema = ExecutionLifecycleStatusSchema.describe(
+  'Current status of active legacy execution or message-native work'
+);
 
 export const GetSessionHealthInput = z.object({
   cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID to inspect'),
@@ -1307,9 +1311,7 @@ export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;
 export const ExecutionStatusSchema = z
   .object({
     id: z.string().describe('Compatibility identity for current message-native work'),
-    status: z
-      .enum(['pending', 'running', 'completed', 'failed', 'interrupted'])
-      .describe('Current message-native activity status'),
+    status: ExecutionLifecycleStatusSchema.describe('Current message-native activity status'),
     startedAt: z.number().describe('Compatibility activity timestamp'),
     lastHeartbeat: z
       .number()
@@ -1514,7 +1516,7 @@ export const GetMessageResultOutput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
     messageId: MessageIdSchema,
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    status: SessionMessageStatusSchema,
     createdAt: z.number(),
     queuedAt: z.number().optional(),
     acceptedAt: z.number().optional(),

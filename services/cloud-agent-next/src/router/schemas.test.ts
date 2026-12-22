@@ -4,6 +4,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  ActiveExecutionStatusSchema,
   AdoptWorktreeBaseInput,
   ExecutionResponse,
   GetMessageResultInput,
@@ -21,6 +22,10 @@ import {
   branchNameSchema,
 } from './schemas.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import {
+  ExecutionLifecycleStatusSchema,
+  SessionMessageStatusSchema,
+} from '../shared/session-message-state.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
 
@@ -1203,6 +1208,51 @@ describe('message ID schema validation', () => {
     });
 
     expect(result.success).toBe(false);
+  });
+});
+
+describe('shared lifecycle status contracts', () => {
+  it('pins the shared message and execution status vocabularies', () => {
+    expect(SessionMessageStatusSchema.options).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+    expect(ExecutionLifecycleStatusSchema.options).toEqual([
+      'pending',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+  });
+
+  it('keeps message-result and execution statuses aligned with the shared schemas', () => {
+    const baseOutput = {
+      cloudAgentSessionId: validSessionId,
+      messageId: validMessageId,
+      createdAt: 1,
+    };
+    for (const status of SessionMessageStatusSchema.options) {
+      const output =
+        status === 'failed' || status === 'interrupted'
+          ? {
+              ...baseOutput,
+              status,
+              failure: { stage: 'agent_activity', code: 'assistant_error', retryable: false },
+            }
+          : { ...baseOutput, status };
+      expect(GetMessageResultOutput.safeParse(output).success).toBe(true);
+    }
+    expect(GetMessageResultOutput.safeParse({ ...baseOutput, status: 'bogus' }).success).toBe(
+      false
+    );
+    for (const status of ExecutionLifecycleStatusSchema.options) {
+      expect(ActiveExecutionStatusSchema.safeParse(status).success).toBe(true);
+    }
+    expect(ActiveExecutionStatusSchema.safeParse('bogus').success).toBe(false);
   });
 });
 

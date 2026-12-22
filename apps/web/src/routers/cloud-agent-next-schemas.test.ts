@@ -11,6 +11,7 @@ import {
   baseGetSandboxStatusNextSchema,
   baseGetMessageResultNextOutputSchema,
   baseGetSessionNextOutputSchema,
+  executionStatusNextSchema,
   basePrepareSessionNextSchema,
   organizationPrepareSessionNextSchema,
   personalPrepareSessionNextSchema,
@@ -31,7 +32,11 @@ import {
   basePreviewOptionsNextSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
-import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import {
+  ExecutionLifecycleStatusSchema,
+  SessionMessageCompletionSourceSchema,
+  SessionMessageStatusSchema,
+} from '@cloud-agent-shared/session-message-state';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -1561,6 +1566,59 @@ describe('basePrepareSessionNextSchema config caps', () => {
       },
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
+  });
+});
+
+describe('shared lifecycle status contracts', () => {
+  it('pins the shared message and execution status vocabularies', () => {
+    expect(SessionMessageStatusSchema.options).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+    expect(ExecutionLifecycleStatusSchema.options).toEqual([
+      'pending',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+  });
+
+  it('keeps web message-result and execution statuses aligned with the shared schemas', () => {
+    const baseMessageResult = {
+      cloudAgentSessionId: `workspace_${MESSAGE_UUID}`,
+      messageId: 'msg_123456789abc123456789ABCDE',
+      createdAt: 1,
+    };
+    for (const status of SessionMessageStatusSchema.options) {
+      expect(
+        baseGetMessageResultNextOutputSchema.safeParse({ ...baseMessageResult, status }).success
+      ).toBe(true);
+    }
+    expect(
+      baseGetMessageResultNextOutputSchema.safeParse({
+        ...baseMessageResult,
+        status: 'bogus',
+      }).success
+    ).toBe(false);
+
+    const baseExecution = {
+      id: 'msg_123456789abc123456789ABCDE',
+      startedAt: 1,
+      lastHeartbeat: null,
+      processId: null,
+      error: null,
+      health: 'healthy',
+    };
+    for (const status of ExecutionLifecycleStatusSchema.options) {
+      expect(executionStatusNextSchema.safeParse({ ...baseExecution, status }).success).toBe(true);
+    }
+    expect(executionStatusNextSchema.safeParse({ ...baseExecution, status: 'bogus' }).success).toBe(
+      false
+    );
   });
 });
 

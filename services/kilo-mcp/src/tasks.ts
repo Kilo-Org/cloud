@@ -8,6 +8,10 @@ import {
 } from './types';
 import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
+import {
+  ExecutionLifecycleStatusSchema,
+  SessionMessageStatusSchema,
+} from '../../../services/cloud-agent-next/src/shared/session-message-state';
 
 /**
  * Dual-era MCP Tasks (`io.modelcontextprotocol/tasks`) backed directly by
@@ -133,7 +137,7 @@ const GetSessionOutputSchema = z.looseObject({
   execution: z
     .looseObject({
       id: z.string(),
-      status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
+      status: ExecutionLifecycleStatusSchema,
       startedAt: z.number(),
       lastHeartbeat: z.number().nullable(),
       error: z.string().nullable(),
@@ -145,7 +149,7 @@ const GetSessionOutputSchema = z.looseObject({
 const GetMessageResultOutputSchema = z.looseObject({
   cloudAgentSessionId: z.string().min(1),
   messageId: z.string().min(1),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: SessionMessageStatusSchema,
   createdAt: z.number().optional(),
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),

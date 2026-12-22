@@ -61,7 +61,11 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import {
+  ExecutionLifecycleStatusSchema,
+  SessionMessageCompletionSourceSchema,
+  SessionMessageStatusSchema,
+} from '@cloud-agent-shared/session-message-state';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -679,7 +683,7 @@ export const baseGetMessageResultNextSchema = z.object({
 export const baseGetMessageResultNextOutputSchema = z.object({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
   messageId: messageIdNextSchema,
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: SessionMessageStatusSchema,
   createdAt: z.number(),
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
@@ -907,7 +911,7 @@ export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled'
 export const executionStatusNextSchema = z
   .object({
     id: z.string(),
-    status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
+    status: ExecutionLifecycleStatusSchema,
     startedAt: z.number(),
     lastHeartbeat: z.number().nullable(),
     processId: z.string().nullable(),

@@ -4,6 +4,7 @@ import {
   SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
   SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
 } from '../shared/sandbox-idle-timeout.js';
+import { SessionMessageStatusSchema } from '../shared/session-message-state.js';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesFileSchema,
@@ -411,7 +412,7 @@ export const rejectInteractionResponseSchema = z.union([
 export const turnSchema = z
   .strictObject({
     messageId: z.string().min(1),
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    status: SessionMessageStatusSchema,
     createdAt: z.int(),
     terminalAt: z.int().nullable(),
     failure: z.strictObject({ stage: z.string(), code: z.string() }).nullable(),

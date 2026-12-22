@@ -33,6 +33,7 @@ import type { FakeScenarioStatus } from './fake-llm-server.js';
 import { workerAccessHeaders } from './worker-access.js';
 import { localDriverToken, localFakeControlToken, usesLocalFixture } from './local-workload';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { SessionMessageStatusSchema } from '../../src/shared/session-message-state.js';
 
 /**
  * Which tRPC surface the driver exercises.
@@ -911,7 +912,7 @@ export async function sendMessage(
 const messageResultSchema = z.object({
   cloudAgentSessionId: z.string(),
   messageId: z.string(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: SessionMessageStatusSchema,
   failure: CloudAgentSafeFailureSchema.safeExtend({
     stage: CloudAgentFailureStageSchema,
     code: CloudAgentFailureCodeSchema,

@@ -15,6 +15,7 @@ import {
   cloudAgentWorktreeIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import type { SessionMessageStatus } from '../shared/session-message-state.js';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { readFactoryQuestions, readPendingInteractions } from '../sandbox-session/session-rpc.js';
@@ -554,7 +555,7 @@ export async function getChat(chat: ChatHandle): Promise<ChatInfo> {
 
 export type TurnInfo = {
   messageId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  status: SessionMessageStatus;
   createdAt: number;
   terminalAt: number | null;
   failure: { stage: string; code: string } | null;

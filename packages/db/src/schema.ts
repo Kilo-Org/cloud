@@ -9703,8 +9703,8 @@ export const app_reported_messages = pgTable(
   },
   table => [
     index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id),
-    index('idx_app_reported_messages_kilo_user_id').on(table.kilo_user_id),
-    index('idx_app_reported_messages_created_at').on(table.created_at),
+    index('idx_app_reported_messages_kilo_user_id').on(table.kilo_user_id).concurrently(),
+    index('idx_app_reported_messages_created_at').on(table.created_at).concurrently(),
   ]
 );
 

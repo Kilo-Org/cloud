@@ -2260,7 +2260,8 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (deleted, including feedback text and context JSON)
  * - cloud_agent_feedback (deleted, including feedback text and recent messages)
- * - app_reported_messages (deleted for the user, including reported message content)
+ * - app_reported_messages (deleted for the user, including reported message content;
+ *   unattributable rows without a trusted owner are discarded by the retention cleanup)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
  * - Stripe early-fraud-warning/dispute retained user links (FK nulled)

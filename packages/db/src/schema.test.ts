@@ -335,6 +335,100 @@ it('migration 0370 keeps one busy-table lock per transaction', () => {
   expect(createTables).not.toContain('ALTER TABLE');
 });
 
+it('migration 0557 keeps reported-message ownership additive and retry-safe', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0557_app_reported_messages_ownership_retention.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+
+  // Replay the transaction boundaries the migrator executes, as in the 0370 test.
+  const transactions: string[][] = [[]];
+  let open = true;
+  for (const chunk of chunks) {
+    if (chunk === 'COMMIT;') {
+      open = false;
+      continue;
+    }
+    if (chunk === 'BEGIN;') {
+      transactions.push([]);
+      open = true;
+      continue;
+    }
+    if (open) transactions.at(-1)!.push(chunk);
+    else transactions.push([chunk]);
+  }
+
+  // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+  expect(chunks.at(-1)).toBe('BEGIN;');
+  expect(chunks.slice(0, 2)).toEqual(['COMMIT;', 'BEGIN;']);
+
+  const altering = transactions.filter(statements =>
+    statements.some(statement => statement.includes('ALTER TABLE "app_reported_messages"'))
+  );
+  expect(altering).toHaveLength(3);
+  for (const statements of altering) {
+    const lockTimeout = statements.findIndex(statement =>
+      statement.startsWith('SET LOCAL lock_timeout')
+    );
+    const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+    expect(lockTimeout).toBeGreaterThan(-1);
+    expect(lockTimeout).toBeLessThan(alter);
+    expect(statements.filter(statement => statement.includes('ALTER TABLE'))).toHaveLength(1);
+    expect(statements.some(statement => statement.includes('lock_not_available'))).toBe(true);
+    expect(statements.some(statement => statement.includes('deadlock_detected'))).toBe(true);
+  }
+
+  const columnStatement = chunks.find(chunk => chunk.includes('ADD COLUMN "kilo_user_id" text;'));
+  expect(columnStatement).toContain('pg_attribute');
+  expect(columnStatement).toMatch(/END \$\$;$/);
+
+  const foreignKeyStatement = chunks.find(chunk =>
+    chunk.includes('ADD CONSTRAINT "app_reported_messages_kilo_user_id_kilocode_users_id_fk"')
+  );
+  expect(foreignKeyStatement).toContain('pg_constraint');
+  expect(foreignKeyStatement).toContain('NOT VALID;');
+  expect(foreignKeyStatement).toMatch(/END \$\$;$/);
+
+  const validationStatement = chunks.find(chunk => chunk.includes('VALIDATE CONSTRAINT'));
+  expect(validationStatement).toContain('convalidated');
+  expect(validationStatement).not.toContain('ADD CONSTRAINT');
+  expect(validationStatement).toMatch(/END \$\$;$/);
+
+  // Foreign-key validation scans the table under SHARE UPDATE EXCLUSIVE, not a
+  // write-blocking lock, and gets its own transaction with the timeouts lifted.
+  const validationIndex = chunks.indexOf(validationStatement ?? '');
+  expect(validationIndex).toBeGreaterThan(-1);
+  expect(chunks[validationIndex - 3]).toBe('BEGIN;');
+  expect(chunks[validationIndex - 2]).toBe('SET LOCAL statement_timeout = 0;');
+  expect(chunks[validationIndex - 1]).toBe("SET LOCAL lock_timeout = '5s';");
+  expect(chunks[validationIndex + 1]).toBe('COMMIT;');
+
+  // Legacy ownership is not derived from the client-supplied cli_session_id.
+  expect(migration).not.toContain('UPDATE "app_reported_messages"');
+  expect(migration).not.toContain('cli_sessions');
+
+  const timeoutPosition = chunks.indexOf('SET statement_timeout = 0;');
+  expect(timeoutPosition).toBeGreaterThan(-1);
+  expect(chunks[timeoutPosition - 1]).toBe('COMMIT;');
+  expect(chunks[timeoutPosition + 1]).toBe('SET lock_timeout = 0;');
+  for (const index of [
+    'idx_app_reported_messages_kilo_user_id',
+    'idx_app_reported_messages_created_at',
+  ]) {
+    const drop = chunks.indexOf(`DROP INDEX CONCURRENTLY IF EXISTS "${index}";`);
+    const create = chunks.findIndex(chunk =>
+      chunk.startsWith(`CREATE INDEX CONCURRENTLY "${index}" `)
+    );
+    expect(drop).toBeGreaterThan(timeoutPosition);
+    expect(create).toBe(drop + 1);
+  }
+  expect(chunks.slice(-3)).toEqual(['RESET lock_timeout;', 'RESET statement_timeout;', 'BEGIN;']);
+});
+
 describe('migration 0455 makes the webhook event bodies nullable', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0455_webhook_events_v2_nullable_bodies.sql'),

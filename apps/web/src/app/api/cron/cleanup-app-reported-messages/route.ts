@@ -11,5 +11,8 @@ export const GET = auditLogRetentionCron({
     table: app_reported_messages,
     id: app_reported_messages.report_id,
     createdAt: app_reported_messages.created_at,
+    // Legacy and rollout-window rows have no trusted owner, so they are discarded on
+    // the next bounded sweep instead of waiting out the retention window.
+    unownedColumn: app_reported_messages.kilo_user_id,
   },
 });

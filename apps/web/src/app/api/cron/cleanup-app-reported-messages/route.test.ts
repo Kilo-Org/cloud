@@ -49,7 +49,7 @@ describe('GET /api/cron/cleanup-app-reported-messages', () => {
     expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
   });
 
-  it('deletes reported messages older than 90 days including legacy unowned rows without leaking payloads', async () => {
+  it('deletes expired and unowned reported messages in batches without leaking payloads', async () => {
     const owner = await insertTestUser();
     const otherUser = await insertTestUser();
     await db.insert(app_reported_messages).values([
@@ -70,6 +70,13 @@ describe('GET /api/cron/cleanup-app-reported-messages', () => {
         created_at: daysAgo(120),
       },
       {
+        kilo_user_id: null,
+        report_type: 'unparsed',
+        signature: {},
+        message: { content: 'Rollout unowned canary do-not-leak' },
+        created_at: daysAgo(1),
+      },
+      {
         kilo_user_id: otherUser.id,
         report_type: 'unparsed',
         signature: {},
@@ -84,7 +91,7 @@ describe('GET /api/cron/cleanup-app-reported-messages', () => {
     const emittedEvents = JSON.stringify(mockEmitScheduledJobEvent.mock.calls);
 
     expect(response.status).toBe(200);
-    expect(body.deletedCount).toBe(2);
+    expect(body.deletedCount).toBe(3);
     expect(body).not.toHaveProperty('message');
     expect(body).not.toHaveProperty('signature');
     expect(body).not.toHaveProperty('mode');
@@ -92,7 +99,7 @@ describe('GET /api/cron/cleanup-app-reported-messages', () => {
     expect(serializedResponse).not.toContain('canary');
     expect(emittedEvents).not.toContain('canary');
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ deleted_app_reported_messages_count: 2, has_more: false })
+      expect.objectContaining({ deleted_app_reported_messages_count: 3, has_more: false })
     );
     const remaining = await db.select().from(app_reported_messages);
     expect(remaining).toHaveLength(1);

@@ -1,6 +1,6 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
-import { asc, inArray, lt, sql } from 'drizzle-orm';
+import { asc, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import {
   buildScheduledJobFailureEvent,
@@ -25,11 +25,17 @@ const MIN_BATCH_TIMEOUT_MS = 1_000;
 // lock_not_available (lock_timeout) and query_canceled (statement_timeout).
 const BATCH_TIMEOUT_SQLSTATES: ReadonlySet<string> = new Set(['55P03', '57014']);
 
-/** An audit table pruned by age: its primary key and its indexed creation time. */
+/**
+ * An audit table pruned by age: its primary key and its indexed creation time.
+ * Tables that can lose their owner, such as rows whose user reference was nulled on
+ * deletion, also name the owner column. Those rows are unattributable, so they are
+ * discarded regardless of age in the same bounded batches.
+ */
 export type AuditLogRetentionTable = {
   table: PgTable;
   id: AnyPgColumn;
   createdAt: AnyPgColumn;
+  unownedColumn?: AnyPgColumn;
 };
 
 type BatchResult = {
@@ -43,7 +49,7 @@ type BatchResult = {
  * server after `timeoutMs`, which rolls the batch back.
  */
 async function deleteExpiredBatch(
-  { table, id, createdAt }: AuditLogRetentionTable,
+  { table, id, createdAt, unownedColumn }: AuditLogRetentionTable,
   cutoffDate: string,
   timeoutMs: number
 ): Promise<BatchResult> {
@@ -52,10 +58,11 @@ async function deleteExpiredBatch(
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
     await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${timeoutMs}'`));
 
+    const expired = lt(createdAt, cutoffDate);
     const expiredRows = await tx
       .select({ id })
       .from(table)
-      .where(lt(createdAt, cutoffDate))
+      .where(unownedColumn ? or(expired, isNull(unownedColumn)) : expired)
       .orderBy(asc(createdAt))
       .limit(BATCH_SIZE + 1);
 

@@ -9460,34 +9460,43 @@ describe('User', () => {
     it('should delete app_reported_messages owned by the deleted user and preserve other users', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
-      await db.insert(app_reported_messages).values([
-        {
-          kilo_user_id: user.id,
-          report_type: 'unparsed',
-          signature: {},
-          message: { text: 'Synthetic reported message canary do-not-leak' },
-        },
-        {
-          kilo_user_id: otherUser.id,
-          report_type: 'unparsed',
-          signature: {},
-          message: { text: 'Other user synthetic reported message' },
-        },
-      ]);
+      const inserted = await db
+        .insert(app_reported_messages)
+        .values([
+          {
+            kilo_user_id: user.id,
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'Synthetic reported message canary do-not-leak' },
+          },
+          {
+            kilo_user_id: otherUser.id,
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'Other user synthetic reported message' },
+          },
+        ])
+        .returning({ report_id: app_reported_messages.report_id });
 
-      await softDeleteUser(user.id);
+      try {
+        await softDeleteUser(user.id);
 
-      const remaining = await db
-        .select()
-        .from(app_reported_messages)
-        .where(inArray(app_reported_messages.kilo_user_id, [user.id, otherUser.id]));
-      expect(remaining).toHaveLength(1);
-      expect(remaining[0].kilo_user_id).toBe(otherUser.id);
-      expect(remaining[0].message).toEqual({ text: 'Other user synthetic reported message' });
-
-      await db
-        .delete(app_reported_messages)
-        .where(eq(app_reported_messages.kilo_user_id, otherUser.id));
+        // Assert over every row so a regression that nulls kilo_user_id instead of deleting
+        // the row cannot hide the deleted user's payload behind an ownership filter.
+        const remaining = await db.select().from(app_reported_messages);
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0].report_id).toBe(inserted[1].report_id);
+        expect(remaining[0].kilo_user_id).toBe(otherUser.id);
+        expect(remaining[0].message).toEqual({ text: 'Other user synthetic reported message' });
+        expect(JSON.stringify(remaining)).not.toContain('canary');
+      } finally {
+        await db.delete(app_reported_messages).where(
+          inArray(
+            app_reported_messages.report_id,
+            inserted.map(row => row.report_id)
+          )
+        );
+      }
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {

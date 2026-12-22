@@ -3049,7 +3049,7 @@
           "isUnique": false,
           "with": {},
           "method": "btree",
-          "concurrently": false
+          "concurrently": true
         },
         "idx_app_reported_messages_created_at": {
           "name": "idx_app_reported_messages_created_at",
@@ -3064,7 +3064,7 @@
           "isUnique": false,
           "with": {},
           "method": "btree",
-          "concurrently": false
+          "concurrently": true
         }
       },
       "foreignKeys": {

@@ -910,8 +910,9 @@ describe('source adapters', () => {
   });
 
   it('exports reported messages for the user subject scoped by owner', async () => {
+    const reportId = '123e4567-e89b-12d3-a456-426614174000';
     const row = {
-      report_id: 'report-1',
+      report_id: reportId,
       report_type: 'unparsed',
       signature: { text: 'string' },
       message: { text: 'Synthetic reported message canary' },
@@ -932,46 +933,98 @@ describe('source adapters', () => {
       },
     ]);
     expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain(
+      '($2::text IS NULL OR app_reported_messages.report_id > $2::text)'
+    );
+    expect(warehouseCalls[0]?.text).not.toContain('::uuid');
     expect(warehouseCalls[0]?.text).not.toContain('organization_id');
     expect(page?.records).toEqual([
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'report_type',
         value: 'unparsed',
       },
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'signature',
         value: '{"text":"string"}',
       },
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'message',
         value: '{"text":"Synthetic reported message canary"}',
       },
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'cli_session_id',
         value: 'session-1',
       },
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'mode',
         value: 'code',
       },
       {
         source: 'app_reported_messages',
-        id: 'report-1',
+        id: reportId,
         field: 'model',
         value: 'synthetic/model',
       },
     ]);
     expect(page?.nextCursor).toBeNull();
+  });
+
+  it('pages reported messages by a text report id cursor', async () => {
+    const firstReportId = '123e4567-e89b-12d3-a456-426614174000';
+    const secondReportId = '123e4567-e89b-12d3-a456-426614174001';
+    const makeRow = (reportId: string, text: string) => ({
+      report_id: reportId,
+      report_type: 'unparsed',
+      signature: {},
+      message: { text },
+      cli_session_id: null,
+      mode: null,
+      model: null,
+    });
+    const calls: Call[] = [];
+    const adapters = createSourceAdapters({
+      warehouseQuery: async (text, values) => {
+        calls.push({ text, values });
+        return values[1] === null
+          ? [makeRow(firstReportId, 'Synthetic first reported message')]
+          : [makeRow(secondReportId, 'Synthetic second reported message')];
+      },
+    });
+    const adapter = requireAdapter(adapters, 'app_reported_messages');
+
+    const firstPage = await adapter.readPage?.({ ...READ_PAGE_INPUT, limit: 1 });
+
+    expect(calls[0]?.values).toEqual(['owner-user', null, 1]);
+    expect(firstPage?.nextCursor).toEqual({ key: [firstReportId] });
+
+    const secondPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: firstPage?.nextCursor ?? null,
+      limit: 2,
+    });
+
+    expect(calls[1]?.values).toEqual(['owner-user', firstReportId, 2]);
+    expect(calls[1]?.text).toContain(
+      '($2::text IS NULL OR app_reported_messages.report_id > $2::text)'
+    );
+    expect(calls[1]?.text).not.toContain('::uuid');
+    expect(secondPage?.nextCursor).toBeNull();
+    expect(secondPage?.records).toContainEqual({
+      source: 'app_reported_messages',
+      id: secondReportId,
+      field: 'message',
+      value: '{"text":"Synthetic second reported message"}',
+    });
   });
 
   it('refuses an organization read of reported messages rather than returning nothing', async () => {

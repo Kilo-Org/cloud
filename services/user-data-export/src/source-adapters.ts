@@ -485,6 +485,11 @@ const userFeedbackQuery = singleKeyPageQuery({
  * structural signature. User-only: the table has no organization column and is scoped to
  * the authenticated owner's `kilo_user_id`. Rows submitted before ownership tracking are
  * unowned and reach no subject. See `USER_ONLY_SOURCES`.
+ *
+ * The warehouse stores UUID-valued identifiers as text, including `report_id`, so the
+ * cursor comparison stays in text like every other single-key source. Casting the bind
+ * parameter to `uuid` here would compare `text > uuid`, which PostgreSQL rejects when it
+ * parses the statement.
  */
 const APP_REPORTED_MESSAGES_FIELDS: Record<
   string,
@@ -504,7 +509,7 @@ const appReportedMessagesQuery: SourceQueryDefinition = {
   query: `SELECT report_id::text AS report_id, ${Object.keys(APP_REPORTED_MESSAGES_FIELDS).join(', ')}
 FROM app_reported_messages
 WHERE kilo_user_id = $1
-  AND ($2::text IS NULL OR app_reported_messages.report_id > CAST($2::text AS uuid))
+  AND ($2::text IS NULL OR app_reported_messages.report_id > $2::text)
 ORDER BY app_reported_messages.report_id
 LIMIT $3`,
   scope: 'kilo_user_id = $1',

@@ -80,13 +80,19 @@ import { removeRecursiveToolSchemaRefs } from '@kilocode/web-shared/lib/ai-gatew
 import { removeTopLevelToolSchemaCombinators } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-top-level-tool-schema-combinators';
 import { repairGeminiToolSchemas } from '@kilocode/web-shared/lib/ai-gateway/providers/repair-gemini-tool-schemas';
 import { moveInvalidToolPropertyKeys } from '@kilocode/web-shared/lib/ai-gateway/providers/move-invalid-tool-property-keys';
-import { removePaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
+import {
+  removePaidServerFeatures,
+  removePaidPluginsAndTypedTools,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import { removeWhitespaceOnlyMessages } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-whitespace-only-messages';
 import {
   addReflectionReasoningPlaceholders,
   isReflectionModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reflection';
-import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import {
+  isGatewayBackend,
+  isPromotionalModelProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 
 /**
  * The providers in `only` that `ignoredProviders` leaves, or null when `only` does not restrict
@@ -282,7 +288,6 @@ export async function applyProviderSpecificLogic({
   // the two raw inputs.
   const payer: RequestPayer =
     userByok === null ? 'kilo' : usesUserGatewayKey ? 'user_gateway' : 'user_byok';
-  const usesKiloGateway = payer === 'kilo' && isGatewayBackend(provider.type);
   // The alias cache can refresh between admission and an upstream attempt, including failover.
   const {
     resolvedModel: servedModel,
@@ -292,9 +297,14 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Custom LLMs use their admin-defined request settings, even for free model IDs.
-  if (usesKiloGateway && isFree) {
+  // Custom LLMs use their admin-defined request settings. A direct BYOK route is
+  // never free, even if the owner's model ID ends in -free (see directByokRoute).
+  const isCustomLlm = isPromotionalModelProvider(provider.type) || provider.type === 'partner';
+  if (isFree && !isCustomLlm && provider.type !== 'direct-byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
+  } else if (payer === 'user_byok') {
+    // An inference key doesn't cover gateway plugins or typed server tools.
+    removePaidPluginsAndTypedTools(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 
@@ -376,7 +386,7 @@ export async function applyProviderSpecificLogic({
   }
 
   // Kilo's provider order and exclusions only shape routes Kilo pays for, never a user's own keys.
-  if (usesKiloGateway) {
+  if (payer === 'kilo' && isGatewayBackend(provider.type)) {
     const [preferredProviderOrder, byokOnlyProviders] = await Promise.all([
       readCachedWithSource(getPreferredProviderOrderConfig),
       readCachedWithSource(getByokOnlyProvidersConfig),

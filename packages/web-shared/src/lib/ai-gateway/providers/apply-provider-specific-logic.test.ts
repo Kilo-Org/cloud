@@ -1342,7 +1342,7 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
       dataRegion: null,
     });
 
-    expect(request.body).toMatchObject(serverFeatures);
+    expect(request.body).not.toMatchObject(serverFeatures);
     expect(request.body.provider).toBeUndefined();
   });
 
@@ -1609,10 +1609,17 @@ describe('applyProviderSpecificLogic paid server features', () => {
     return request.body;
   }
 
-  it('removes them from free model requests', async () => {
+  it.each([
+    { name: 'Kilo', byok: null },
+    { name: 'an inference key', byok: userByok },
+    {
+      name: 'a user gateway key',
+      byok: [{ providerId: 'openrouter' as const, decryptedAPIKey: 'key' }],
+    },
+  ])('removes them from free model requests with $name', async ({ byok }) => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    const body = await applyTo('vendor/model:free');
+    const body = await applyTo('vendor/model:free', byok);
 
     expect(body).not.toHaveProperty('web_search_options');
     expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
@@ -1635,18 +1642,30 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it.each(['vendor/model', 'vendor/model:free'])(
-    'keeps plugins, server tools and web search on %s with an inference key',
-    async model => {
-      expect(await applyTo(model, userByok)).toMatchObject(fields);
-    }
-  );
+  it('removes paid plugins and typed server tools but keeps web_search_options on non-free inference BYOK', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const body = await applyTo('vendor/model', userByok);
 
-  it('keeps server features on a free model with a user gateway key', async () => {
-    const body = await applyTo('vendor/model:free', [
-      { providerId: 'openrouter', decryptedAPIKey: 'key' },
-    ]);
-    expect(body).toMatchObject(fields);
+    expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
+    expect(body.tools).toEqual([fields.tools[1]]);
+    expect(body).toHaveProperty('web_search_options', fields.web_search_options);
+    warn.mockRestore();
+  });
+
+  it('applies only the inference BYOK restrictions to a private provider ID ending in -free', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const request = makeRequest('private-a1b2c3d4e5/acme/coder-free');
+    Object.assign(request.body, structuredClone(fields));
+
+    await applyToRequest(request, [{ providerId: 'private-a1b2c3d4e5', decryptedAPIKey: 'key' }], {
+      ...makeProvider(null),
+      type: 'direct-byok',
+    });
+
+    expect(request.body).not.toHaveProperty('plugins');
+    expect(request.body.tools).toEqual([fields.tools[1]]);
+    expect(request.body).toHaveProperty('web_search_options', fields.web_search_options);
+    warn.mockRestore();
   });
 
   it('forwards Gemini built-ins alongside client functions on direct BYOK', async () => {
@@ -1668,7 +1687,8 @@ describe('applyProviderSpecificLogic paid server features', () => {
     expect(request.body.tools).toEqual(tools);
   });
 
-  it('keeps Vercel server tools and tool choice when routing user BYOK through Vercel', async () => {
+  it('removes typed tools and forced choices but keeps web_search_options on non-free Vercel inference BYOK', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     const serverFeatures = {
       web_search_options: {},
@@ -1679,7 +1699,14 @@ describe('applyProviderSpecificLogic paid server features', () => {
 
     await applyToRequest(request, userByok, VERCEL_AI_GATEWAY);
 
-    expect(request.body).toMatchObject(serverFeatures);
+    expect(request.body.tools).toEqual([fields.tools[1]]);
+    expect(request.body).not.toHaveProperty('tool_choice');
+    expect(request.body).toHaveProperty('web_search_options', {});
+    expect(warn).toHaveBeenCalledWith(
+      '[applyProviderSpecificLogic] Removed paid server features',
+      expect.objectContaining({ removedToolCount: 1 })
+    );
+    warn.mockRestore();
   });
 
   it('removes Vercel server tools and their forced choice on a free Kilo gateway request', async () => {

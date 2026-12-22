@@ -31,7 +31,7 @@ export const SIGNIN_BASE_CSS = `
   --foreground: #fafafa;
   --card: #202020;
   --muted-foreground: #a3a3a3;
-  --subtle-foreground: #7a7a7a;
+  --subtle-foreground: #8f8f8f;
   --secondary: #2c2c2c;
   --accent: #353535;
   --border: #ffffff1a;
@@ -55,8 +55,8 @@ export const SIGNIN_BASE_CSS = `
   --warning-icon: #fbc51c;
   --warning-surface: #f0a90014;
   --warning-border: #f0a90038;
-  --destructive: #ef4444;
-  --destructive-hover: #dc2626;
+  --destructive: #dc2626;
+  --destructive-hover: #b91c1c;
   --error: #fca5a5;
   --error-icon: #f87171;
   --error-surface: #ef444414;
@@ -287,16 +287,14 @@ a:hover { color: var(--link-hover); }
 /* A notice's own paragraphs keep the notice's color on the dark card; its <strong> keeps the
    foreground emphasis. The card's spacing rule skips [hidden], so a hidden notice adds none. */
 .notice > p { color: inherit; }
-.actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.625rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.625rem; }
+.actions > :is(button, a, form) { flex: 1 1 9rem; min-inline-size: 0; }
 .actions-stack { display: grid; gap: 0.5rem; }
 @media (any-pointer: coarse) {
   :root { --control-height: var(--control-size-touch); }
-  .back-link { min-block-size: var(--control-size-touch); }
+  .back-link, .button-compact { min-block-size: var(--control-size-touch); }
 }
 @media (max-width: 30rem) {
   .card { padding: 1.25rem; }
-}
-@media (max-width: 24rem) {
-  .actions { grid-template-columns: 1fr; }
 }
 `;

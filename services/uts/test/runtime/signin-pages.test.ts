@@ -1843,7 +1843,7 @@ describe('lazy import refusal', () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');
       expect(html).toContain('id="passkey-name"');
-      expect(html).toContain('id="passkey-register"');
+      expect(html).toContain('<button type="submit" id="passkey-register">');
       expect(html).toContain('<span>Add a passkey</span></button>');
     });
 

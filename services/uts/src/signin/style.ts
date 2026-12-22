@@ -113,6 +113,11 @@ ${SIGNIN_BASE_CSS}
   line-height: 1.3;
   pointer-events: none;
 }
+:is(button, .button):not(.button-outline, .button-ghost, .button-danger-outline, .button-destructive) .badge {
+  border-color: #1f1f1f40;
+  background: #1f1f1f1a;
+  color: var(--primary-foreground);
+}
 .legal { font-size: 0.75rem; line-height: 1.5; text-align: center; color: var(--subtle-foreground); }
 .legal a { color: var(--muted-foreground); text-decoration: underline; }
 .legal a:hover { color: var(--foreground); }
@@ -325,7 +330,7 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
   background: var(--surface-inset);
   font-size: 0.8125rem;
 }
-.details-panel .details {
+.details-panel .details, details.disclosure .details {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -430,7 +435,7 @@ details.disclosure > :not(summary), .card > details > :not(summary) {
 }
 @media (max-width: 24rem) {
   .providers .button { justify-content: flex-start; padding-inline: 0.875rem; }
-  .providers .button:has(.badge) { padding-inline-end: 4.75rem; }
+  :is(button, .button):has(.badge) { justify-content: flex-start; padding-inline: 0.875rem 4.75rem; }
 }
 
 @media (max-width: 30rem) {
@@ -442,6 +447,7 @@ details.disclosure > :not(summary), .card > details > :not(summary) {
 }
 @media (any-pointer: coarse) {
   :root, [data-page='sign-in'] .card { --control-height: var(--control-size-touch); }
+  .account button, .app-list button { min-block-size: var(--control-size-touch); }
 }
 `;
 

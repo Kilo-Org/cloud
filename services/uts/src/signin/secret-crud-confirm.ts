@@ -272,13 +272,13 @@ export async function handleSecretCrudConfirmPage(
 <div class="details-panel">
 <div class="secret-hero">
 <div class="pill-row">
-<span class="pill ${decisionTone}">${escapeHtml(canonical.decision.toUpperCase())}</span>
-<span class="pill ${operationTone}">${escapeHtml(canonical.operation.toUpperCase())}</span>
-<span class="pill pill-warning">${escapeHtml(canonical.environment)}</span>
+<span class="pill ${decisionTone}"><span class="sr-only">Decision: </span>${escapeHtml(canonical.decision.toUpperCase())}</span>
+<span class="pill ${operationTone}"><span class="sr-only">Operation: </span>${escapeHtml(canonical.operation.toUpperCase())}</span>
+<span class="pill pill-warning"><span class="sr-only">Environment: </span>${escapeHtml(canonical.environment)}</span>
 </div>
 <div class="secret-target">
-<span class="secret-folder">${escapeHtml(canonical.folder)}</span>
-<span class="secret-key">${escapeHtml(canonical.key)}</span>
+<span class="secret-folder"><span class="sr-only">Folder: </span>${escapeHtml(canonical.folder)}</span>
+<span class="secret-key"><span class="sr-only">Key: </span>${escapeHtml(canonical.key)}</span>
 </div>
 </div>
 ${detailRows.length === 0 ? '' : `<dl class="details">\n${detailRows.join('\n')}\n</dl>\n`}</div>

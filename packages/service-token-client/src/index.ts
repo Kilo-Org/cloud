@@ -1,5 +1,10 @@
 export { ServiceTokenError } from './errors';
-export { brokerProofFromEnv, createWorkerServiceTokens, workerServiceTokensFor } from './worker';
+export {
+  WORKER_ATTEMPT_TIMEOUT_MS,
+  brokerProofFromEnv,
+  createWorkerServiceTokens,
+  workerServiceTokensFor,
+} from './worker';
 export type {
   BrokerProofEnv,
   BrokerProofOptions,

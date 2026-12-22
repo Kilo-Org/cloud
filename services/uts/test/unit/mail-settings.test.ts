@@ -1,4 +1,5 @@
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { signInEmail } from '../../src/signin/email/delivery';
@@ -18,7 +19,7 @@ const config: UtsConfig = {
 
 // A distinct lifetime proves the sign-in email expiry copy derives from the contract constant.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return { ...actual, UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS: 900 };
 });
 

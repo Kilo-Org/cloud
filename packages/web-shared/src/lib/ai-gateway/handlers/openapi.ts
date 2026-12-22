@@ -1,3 +1,11 @@
+import {
+  CLASSIFIER_SUBTASK_TYPES,
+  CLASSIFIER_TASK_TYPES,
+  CONTEXT_COMPLEXITY_VALUES,
+  EXECUTION_MODE_VALUES,
+  REASONING_COMPLEXITY_VALUES,
+  RISK_LEVEL_VALUES,
+} from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import {
   ModelValidationRequestSchema,
@@ -847,37 +855,11 @@ function generateGatewayOpenApiDocument() {
             predictedVariant: { type: ['string', 'null'], minLength: 1 },
             taskType: {
               type: 'string',
-              enum: [
-                'implementation',
-                'debugging',
-                'refactoring',
-                'planning_design',
-                'investigation',
-                'agentic_execution',
-              ],
+              enum: CLASSIFIER_TASK_TYPES,
             },
             subtaskType: {
               type: 'string',
-              enum: [
-                'feature_development',
-                'code_generation',
-                'test_creation',
-                'bug_fixing',
-                'test_repair',
-                'root_cause_analysis',
-                'code_cleanup',
-                'architecture_improvement',
-                'migration',
-                'architecture_design',
-                'technical_planning',
-                'system_design',
-                'repo_exploration',
-                'codebase_understanding',
-                'external_research',
-                'tool_usage',
-                'terminal_operations',
-                'multi_step_execution',
-              ],
+              enum: CLASSIFIER_SUBTASK_TYPES,
             },
             classifierAttributes: {
               type: 'object',
@@ -889,12 +871,12 @@ function generateGatewayOpenApiDocument() {
                 'requiresTools',
               ],
               properties: {
-                contextComplexity: { type: 'string', enum: ['small', 'medium', 'large'] },
-                reasoningComplexity: { type: 'string', enum: ['low', 'medium', 'high'] },
-                riskLevel: { type: 'string', enum: ['low', 'medium', 'high'] },
+                contextComplexity: { type: 'string', enum: CONTEXT_COMPLEXITY_VALUES },
+                reasoningComplexity: { type: 'string', enum: REASONING_COMPLEXITY_VALUES },
+                riskLevel: { type: 'string', enum: RISK_LEVEL_VALUES },
                 executionMode: {
                   type: 'string',
-                  enum: ['answer_only', 'code_change', 'command_execution', 'multi_step_project'],
+                  enum: EXECUTION_MODE_VALUES,
                 },
                 requiresTools: { type: 'boolean' },
               },

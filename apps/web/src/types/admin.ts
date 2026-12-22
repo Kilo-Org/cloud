@@ -1,3 +1,4 @@
+import { KILO_PASS_ORG_AGREEMENT_STATES } from '@kilocode/app-shared/commerce';
 import * as z from 'zod';
 import type {
   User,
@@ -64,9 +65,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
   subscription_amount_usd: z.number().nullable(),
   latest_stripe_status: z.string().nullable(),
   kilo_pass_tier: z.string().nullable(),
-  kilo_pass_state: z
-    .enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended'])
-    .nullable(),
+  kilo_pass_state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES).nullable(),
   kiloclaw_count: z.number(),
   has_github_integration: z.boolean(),
   has_gitlab_integration: z.boolean(),

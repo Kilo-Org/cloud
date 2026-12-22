@@ -7,7 +7,7 @@ import {
   invalidateBenchmarkBotTokenCache,
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
-import { BenchmarkModelCatalogSchema, catalogModelSupportsTools } from './platform-models';
+import { BenchmarkModelCatalogSchema, catalogModelIsBenchmarkEligible } from './platform-models';
 
 // The organization catalog verifies the `kilo-api` audience, so it gets only a `kilo-api`
 // token, never the gateway token the CLI container holds.
@@ -44,5 +44,5 @@ export async function fetchExecutableBenchmarkModelCatalog(
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);
   }
   const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
-  return { data: catalog.data.filter(catalogModelSupportsTools) };
+  return { data: catalog.data.filter(catalogModelIsBenchmarkEligible) };
 }

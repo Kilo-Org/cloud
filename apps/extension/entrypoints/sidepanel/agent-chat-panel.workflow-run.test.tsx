@@ -215,6 +215,13 @@ vi.mock('./use-tab-debugger', () => ({
 }));
 
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
+  captureWorkflowWriteScope: () => ({
+    generation: 0,
+    indexKey: 'local:kiloAgentWorkflowsIndex',
+    pendingDraftKey: 'local:kiloPendingWorkflowSave',
+    revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
+    workflowsKey: 'local:kiloAgentWorkflows',
+  }),
   loadWorkflowSettings: () => fixture.loadWorkflowSettings(),
 }));
 

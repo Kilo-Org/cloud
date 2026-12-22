@@ -84,6 +84,24 @@ describe('Factory content download API', () => {
     expect(mockDownloadFactoryContent).not.toHaveBeenCalled();
   });
 
+  it('returns GET admission refusals before rejecting a malformed version ID', async () => {
+    const refusal = new Response(null, {
+      status: 401,
+      headers: { 'Cache-Control': 'private, no-store', 'WWW-Authenticate': 'Bearer' },
+    });
+    mockAdmitFactoryApiRequest.mockResolvedValue({ allowed: false, response: refusal });
+
+    const response = await download('not-a-version');
+
+    expect(response).toBe(refusal);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(await response.text()).toBe('');
+    expect(mockAdmitFactoryApiRequest).toHaveBeenCalledTimes(1);
+    expect(mockDownloadFactoryContent).not.toHaveBeenCalled();
+  });
+
   it('does not distinguish foreign, legacy, invalid, or missing content', async () => {
     await expectPrivateEmpty(await download(), 404);
     await expectPrivateEmpty(await download('not-a-version'), 404);
@@ -137,6 +155,23 @@ describe('Factory content download API', () => {
     const response = await headDownload();
 
     await expectPrivateEmpty(response, 404);
+    expect(mockDownloadFactoryContent).not.toHaveBeenCalled();
+  });
+
+  it('returns HEAD admission refusals with refusal headers before rejecting a malformed version ID', async () => {
+    const refusal = new Response(null, {
+      status: 503,
+      headers: { 'Cache-Control': 'private, no-store', 'Retry-After': '30' },
+    });
+    mockAdmitFactoryApiRequest.mockResolvedValue({ allowed: false, response: refusal });
+
+    const response = await headDownload('not-a-version');
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(await response.text()).toBe('');
+    expect(mockAdmitFactoryApiRequest).toHaveBeenCalledTimes(1);
     expect(mockDownloadFactoryContent).not.toHaveBeenCalled();
   });
 

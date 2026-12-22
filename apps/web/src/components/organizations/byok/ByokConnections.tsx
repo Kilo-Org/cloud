@@ -9,6 +9,9 @@ import { ConnectionModelsDialog } from './ByokModels';
 export const connectionActionClass =
   'pointer-coarse:min-h-11 h-auto min-h-8 whitespace-normal text-left @2xl:only:min-w-52';
 
+export const byokCardHeaderClass = 'grid grid-cols-[1fr_auto] items-center gap-4 p-4 pb-3 sm:px-5';
+export const byokCardContentClass = 'p-4 pt-0 sm:px-5';
+
 export function ByokConnections({
   children,
   organization = false,

@@ -10,6 +10,7 @@ import type { IdentityStore } from '../db/client';
 import {
   listOidcPoliciesForOrg,
   OidcTrustPolicyInputError,
+  OidcTrustPolicyRateLimitError,
   type StoredOidcTrustPolicy,
 } from '../oidc-exchange/store';
 import type { FeedEntry } from '../revocation/entries';
@@ -168,6 +169,7 @@ export type CreateOidcPolicyResult =
         | 'bot_user_not_found'
         | 'org_sso_required'
         | 'unavailable'
+        | 'rate_limited'
         | 'invalid_request';
       message?: string;
     };
@@ -175,13 +177,7 @@ export type RevokeOidcPolicyInput = OrgSession & {
   environment: UtsEnvironment;
   policyId: string;
 };
-export type RevokeOidcPolicyResult =
-  | 'revoked'
-  | 'not_found'
-  | 'invalid_session'
-  | 'not_org_admin'
-  | 'org_sso_required'
-  | 'unavailable';
+export type RevokeOidcPolicyResult = RevokeBotKeyResult;
 
 export type AccountStore = {
   createPat(input: CreatePatInput): Promise<CreatePatResult>;
@@ -483,6 +479,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         if (error instanceof OidcTrustPolicyInputError) {
           return { outcome: 'invalid_request', message: error.message };
         }
+        if (error instanceof OidcTrustPolicyRateLimitError) return { outcome: 'rate_limited' };
         throw error;
       }
     },
@@ -492,7 +489,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         botKeyAdmission(ports, input.accountId, input.orgId),
         settle(sessionSsoOf(store, ports, input)),
       ]);
-      if (admission.kind !== 'allowed') return admission.kind;
+      if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
       const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
         revokeOidcPolicy(tx, input, admission.sso, sessionSso, admission.authorityVersion)

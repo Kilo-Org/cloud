@@ -95,6 +95,7 @@ const NATIVE_REFUSAL_KEYS = {
   rate_limited: 'authErrors.tooManySignInAttempts',
   account_blocked: 'authErrors.blocked',
   email_unverified: 'authErrors.emailUnverified',
+  method_in_use: 'authErrors.differentOauth',
   grant_limit: 'authErrors.grantLimit',
 } satisfies Record<string, AuthErrorMessageKey>;
 

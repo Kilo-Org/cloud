@@ -310,6 +310,39 @@ describe('shadow routing table config', () => {
     expect(benchmarkFetch).not.toHaveBeenCalled();
   });
 
+  it('drops unknown taxonomy and complexity keys from a skewed shadow table', async () => {
+    const { env, configGet } = makeEnv({});
+    configGet.mockResolvedValue(
+      JSON.stringify({
+        version: 'shadow-skewed',
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        minAccuracy: 0.5,
+        switchCostFactor: 2,
+        source: 'benchmark',
+        routes: {
+          'implementation/code_generation': [
+            { model: 'fixture/model', accuracy: 1, avgCostUsd: 0.01, meetsThreshold: true },
+          ],
+          'retired_taxonomy/removed_route': [
+            { model: 'retired/model', accuracy: 1, avgCostUsd: 0.01, meetsThreshold: true },
+          ],
+        },
+        effortByComplexity: {
+          'implementation/code_generation': {
+            'fixture/model': { low: null, high: 'high', extreme: 'max' },
+          },
+          'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+        },
+      })
+    );
+    const table = await getShadowRoutingTable(env);
+    expect(table?.version).toBe('shadow-skewed');
+    expect(Object.keys(table?.routes ?? {})).toEqual(['implementation/code_generation']);
+    expect(table?.effortByComplexity).toEqual({
+      'implementation/code_generation': { 'fixture/model': { low: null, high: 'high' } },
+    });
+  });
+
   it.each(['{', '{"version":"invalid"}'])('ignores invalid shadow data: %s', async raw => {
     const { env, configGet } = makeEnv({});
     configGet.mockResolvedValue(raw);

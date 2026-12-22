@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -23,7 +24,7 @@ import type { NoticeStore, NoticesAccess } from '../../src/notices/store';
 // A distinct lifetime proves email routes, recovery bindings and message copy derive from the
 // contract constant.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return { ...actual, UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS: 900 };
 });
 

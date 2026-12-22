@@ -18,7 +18,6 @@ import { formatSessionTotalCost } from './session-list-helpers';
 
 const holder = vi.hoisted(() => ({
   instances: [] as unknown[],
-  sshEnabled: false,
   isPending: false,
   copied: [] as string[],
   utsUserId: undefined as string | undefined,
@@ -40,9 +39,6 @@ vi.mock('@tanstack/react-query', () => ({
   }),
   useQueryClient: () => ({ invalidateQueries: () => Promise.resolve() }),
   useMutation: () => ({ mutate: () => undefined, isPending: false }),
-}));
-vi.mock('@/lib/ssh/use-ssh-client-enabled', () => ({
-  useSshClientEnabled: () => holder.sshEnabled,
 }));
 vi.mock('@/lib/trpc', () => {
   const sandboxOptions = { queryOptions: () => ({ sandbox: true }), queryKey: () => [] };
@@ -445,7 +441,6 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
-  holder.sshEnabled = false;
   holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
@@ -457,13 +452,14 @@ beforeEach(() => {
 });
 
 describe('SessionContextSheet session id and running on', () => {
-  it.each([false, true])('only shows the Terminal row when SSH is enabled (%s)', async enabled => {
-    holder.sshEnabled = enabled;
-    const renderer = await mountSheet({ cloudAgentSessionId: 'workspace-fixture' });
-    expect(findByTestID(renderer.root, 'session-context-sheet-terminal')).toHaveLength(
-      enabled ? 1 : 0
-    );
-    await unmount(renderer);
+  it('shows the Terminal row for cloud agent sessions and hides it otherwise', async () => {
+    const cloudRenderer = await mountSheet({ cloudAgentSessionId: 'workspace-fixture' });
+    expect(findByTestID(cloudRenderer.root, 'session-context-sheet-terminal')).toHaveLength(1);
+    await unmount(cloudRenderer);
+
+    const localRenderer = await mountSheet({ cloudAgentSessionId: null });
+    expect(findByTestID(localRenderer.root, 'session-context-sheet-terminal')).toHaveLength(0);
+    await unmount(localRenderer);
   });
 
   it('shows the session title above the id row so the sheet names its session', async () => {

@@ -428,21 +428,26 @@ type GitHubBranch = {
  * Both callers mint their own token, so this takes the authenticated client and
  * keeps the archived filter, the projection and the stop condition in one place.
  */
-async function listInstallationRepositories(octokit: Octokit): Promise<GitHubRepository[]> {
+async function listInstallationRepositories(
+  octokit: Octokit,
+  signal?: AbortSignal
+): Promise<GitHubRepository[]> {
   const perPage = 100;
   const context = 'repository listing';
   const budget = new GitHubListingBudget(context);
+  const requestSignal = signal ? AbortSignal.any([budget.signal, signal]) : budget.signal;
 
   try {
     const repositories: GitHubRepository[] = [];
     let page = 1;
 
     while (true) {
+      signal?.throwIfAborted();
       const { data } = await withListingDeadline(budget, () =>
         octokit.apps.listReposAccessibleToInstallation({
           per_page: perPage,
           page,
-          request: { signal: budget.signal },
+          request: { signal: requestSignal },
         })
       );
       budget.retain(Buffer.byteLength(JSON.stringify(data.repositories)));
@@ -492,10 +497,18 @@ export async function fetchGitHubRepositories(
 
 export async function fetchGitHubRepositoriesForMaintenance(
   installationId: string,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  signal?: AbortSignal
 ): Promise<GitHubRepository[]> {
-  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
-  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
+  signal?.throwIfAborted();
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(
+    installationId,
+    appType,
+    signal
+  );
+  signal?.throwIfAborted();
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  return listInstallationRepositories(octokit, signal);
 }
 
 function repositoryMovedOrRenamedError(repositoryFullName: string): Error {
@@ -628,6 +641,45 @@ export async function fetchGitHubInstallationDetails(
     events: data.events ?? [],
     created_at: data.created_at,
   };
+}
+
+const GitHubRepositoryByIdSchema = z.object({
+  id: z.number(),
+  name: z.string().min(1),
+  full_name: z.string().min(1),
+  private: z.boolean(),
+});
+
+/**
+ * Fetches a single repository's authoritative live metadata by immutable numeric GitHub ID so
+ * out-of-order `repository.renamed` webhook deliveries cannot regress newer cached names.
+ * Returns null when the repository no longer exists or is no longer accessible to the installation.
+ */
+export async function fetchGitHubRepositoryById(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<{
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+} | null> {
+  // Webhook routing already verified the signature and installation routability/sharing; use the
+  // maintenance token path so agent_only and multi-workflow shared installations work too.
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  try {
+    const response = await octokit.request('GET /repositories/{repository_id}', {
+      repository_id: repositoryId,
+    });
+    return GitHubRepositoryByIdSchema.parse(response.data);
+  } catch (error) {
+    if (isHttpError(error) && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /**

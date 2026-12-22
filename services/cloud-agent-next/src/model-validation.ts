@@ -3,7 +3,12 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { SELECTED_MODEL_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/code-review';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
+import {
+  FEATURE_HEADER,
+  KNOWN_PLATFORMS,
+  validateFeatureHeader,
+  type FeatureValue,
+} from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -40,7 +45,7 @@ type ModelValidationEnv = Pick<
 type EffectiveCatalogContext = {
   token?: string;
   organizationId?: string;
-  feature: string;
+  feature: FeatureValue;
   runtimeCredential?: boolean;
   proof?: string;
 };
@@ -139,7 +144,7 @@ function effectiveCatalogContext(input: AssertKiloModelAvailableInput): Effectiv
   return {
     token: input.originalToken,
     organizationId: input.env.KILOCODE_ORG_ID_OVERRIDE ?? input.originalOrganizationId,
-    feature: input.createdOnPlatform ?? 'cloud-agent',
+    feature: validateFeatureHeader(input.createdOnPlatform ?? null) ?? 'cloud-agent',
   };
 }
 
@@ -155,7 +160,7 @@ function loggedCreatedOnPlatform(createdOnPlatform: string | undefined): string 
 function requestHeaders(context: EffectiveCatalogContext): Headers {
   const headers = new Headers();
   headers.set('Content-Type', 'application/json');
-  headers.set('X-KiloCode-Feature', context.feature);
+  headers.set(FEATURE_HEADER, context.feature);
   if (context.proof) headers.set(RUNTIME_PROXY_ATTESTATION_HEADER, context.proof);
   if (context.token) headers.set('Authorization', `Bearer ${context.token}`);
   if (context.organizationId) {
@@ -231,7 +236,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
   return { type: 'unavailable' };
 }
 
-function anonymousCatalogContext(feature: string): EffectiveCatalogContext {
+function anonymousCatalogContext(feature: FeatureValue): EffectiveCatalogContext {
   return { feature };
 }
 

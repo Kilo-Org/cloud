@@ -111,7 +111,7 @@ select
     , sum(mu.cache_hit_tokens)::float8 as "sum_cache_hit_tokens"
     , sum(mu.request_count)::float8 as "sum_request_count"
     , sum(mu.error_count)::float8 as "sum_error_count"
-    , ${sql.raw(LEADERBOARD_SERVED_MODEL_SQL)} as "served_model"
+    , ${LEADERBOARD_SERVED_MODEL_SQL} as "served_model"
 from window_usage as mu
 where
     ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
@@ -141,7 +141,7 @@ select
     , null::float8 as "sum_cache_hit_tokens"
     , null::float8 as "sum_request_count"
     , null::float8 as "sum_error_count"
-    , ${sql.raw(LEADERBOARD_SERVED_MODEL_SQL)} as "served_model"
+    , ${LEADERBOARD_SERVED_MODEL_SQL} as "served_model"
 from window_usage as mu
 where
     mu.input_tokens > 0

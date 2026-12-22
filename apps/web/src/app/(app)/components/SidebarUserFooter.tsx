@@ -23,7 +23,7 @@ import {
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
 
 type User = {
   id: string;
@@ -52,16 +52,15 @@ export default function SidebarUserFooter({
   isLoading,
   factoryAvailable = false,
 }: SidebarUserFooterProps) {
-  const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
-  const { data: exportUIAccess, isSuccess } = useQuery(
-    trpc.userExports.uiAccess.queryOptions(undefined, {
-      enabled: !isLoading && !!user,
-      staleTime: 0,
-      gcTime: 0,
-      refetchOnMount: 'always',
-    })
-  );
+  const { data: exportUIAccess, isSuccess } = useQuery({
+    queryKey: ['userExports', 'uiAccess', user?.id, user?.google_user_email],
+    queryFn: ({ signal }) => trpcClient.userExports.uiAccess.query(undefined, { signal }),
+    enabled: !isLoading && !!user,
+    staleTime: 30_000,
+    gcTime: 60_000,
+    refetchOnMount: true,
+  });
   const showDataExport =
     isSuccess &&
     exportUIAccess?.enabled === true &&

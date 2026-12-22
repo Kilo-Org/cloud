@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "अनुमत",
           "denied": "अस्वीकृत",
-          "followSetting": "एक्सटेन्सन सेटिङ पछ्याउँछ"
+          "followSetting": "Kilo को पूर्वनिर्धारित"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "पृष्ठ {{page}} · बढीमा १०० पङ्क्तिहरू",
       "previous": "अघिल्लो",
       "next": "अर्को"
+    },
+    "filters": {
+      "title": "प्रयोग फिल्टर गर्नुहोस्",
+      "open": "फिल्टर थप्नुहोस्",
+      "dimensionPicker": "फिल्टर आयाम",
+      "directionPicker": "फिल्टर दिशा",
+      "exclude": "बाहेक गर्नुहोस्",
+      "searchPlaceholder": "मानहरू खोज्नुहोस्",
+      "emptyTitle": "कुनै मिल्दो मानहरू छैनन्",
+      "emptyDescription": "फरक खोज वा आयाम प्रयास गर्नुहोस्।",
+      "activeFilters": "सक्रिय फिल्टरहरू",
+      "removeFilter": "फिल्टर {{filter}} हटाउनुहोस्",
+      "chipInclude": "{{dimension}} समावेश: {{value}}",
+      "chipExclude": "{{dimension}} बाहेक: {{value}}",
+      "dimensions": {
+        "feature": "सुविधा"
+      }
     }
   },
   "integrations": {

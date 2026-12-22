@@ -71,7 +71,7 @@ export function MainPanel(props: MainPanelProps) {
           variant="default"
           className="w-full justify-center"
           onClick={onResumePausedSubscription}
-          disabled={isResumingSubscription}
+          disabled={isResumingSubscription || isOpeningCancelFlow || isCancelingSubscription}
         >
           {resumePausedAction.label}
         </Button>
@@ -84,12 +84,13 @@ export function MainPanel(props: MainPanelProps) {
         >
           {resumeAction.label}
         </Button>
-      ) : cancelAction ? (
+      ) : null}
+      {cancelAction ? (
         <Button
           variant="destructive"
           className="w-full justify-center gap-2"
           onClick={onOpenCancelSubscription}
-          disabled={isOpeningCancelFlow || isCancelingSubscription}
+          disabled={isOpeningCancelFlow || isCancelingSubscription || isResumingSubscription}
         >
           {isOpeningCancelFlow ? (
             <>

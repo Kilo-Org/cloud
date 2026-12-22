@@ -17,6 +17,8 @@ import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/sec
 import {
   AUDIT_REGION_TAGS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptPiiGroupSchema,
   MODE_SLUG_MAX_LENGTH,
   MODE_SLUG_PATTERN,
   MODE_TOOL_GROUPS,
@@ -29,9 +31,15 @@ import {
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
-import type { STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/app-shared/commerce';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type STRIPE_SUBSCRIPTION_STATUSES,
+} from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,
@@ -196,28 +204,6 @@ export enum KiloPassScheduledChangeStatus {
 }
 
 // --- Kilo Pass for Organizations enums ---
-
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
 
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',
@@ -1260,6 +1246,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'byok_only_providers.set',
@@ -1504,8 +1491,7 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export { ENKRYPT_PII_GROUPS };
-export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
+export { ENKRYPT_PII_GROUPS, ENKRYPT_REVISE_DETECTOR_ACTIONS, EnkryptPiiGroupSchema };
 export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
 /*
@@ -1541,13 +1527,6 @@ export const ENKRYPT_RULE_FRAMEWORKS = [
 ] as const;
 
 export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
-
-/**
- * What a revise-type input detector or a configurable input detector does when it fires. The
- * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
- * to only log any of them.
- */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
 
 export const ENKRYPT_DETECTOR_LIMITS = {
   topics: 50,
@@ -2613,16 +2592,10 @@ export type PlatformRepository<TId extends number | string = number> = {
 export const REVIEW_MEMORY_PLATFORMS = ['github'] as const;
 export type ReviewMemoryPlatform = (typeof REVIEW_MEMORY_PLATFORMS)[number];
 
-export const REVIEW_MEMORY_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'rejected',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-  'superseded',
-] as const;
-export type ReviewMemoryProposalStatus = (typeof REVIEW_MEMORY_PROPOSAL_STATUSES)[number];
+export {
+  REVIEW_MEMORY_PROPOSAL_STATUSES,
+  type ReviewMemoryProposalStatus,
+} from '@kilocode/app-shared/code-review';
 
 export type ReviewMemoryEvidenceItem = { excerpt: string; prNumber: number | null };
 

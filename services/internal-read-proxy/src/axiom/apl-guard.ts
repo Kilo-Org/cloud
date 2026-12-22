@@ -90,7 +90,10 @@ function lex(apl: string): { tokens: Token[]; source: string; preview: string } 
 // A source is either a literal allowed dataset or a nested pipeline that starts from one.
 // Only these operator positions can introduce a source. Other stages accept scalar arguments,
 // not tabular expressions, stored invocations, or additional statements.
-function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] } | null {
+function parsePipeline(
+  tokens: Token[],
+  markDatasetRefused: () => void
+): { target: Dataset; datasets: Dataset[] } | null {
   const datasets = new Set<Dataset>();
   let i = 0;
   const peek = (offset = 0) => tokens[i + offset]?.text;
@@ -113,7 +116,10 @@ function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] 
     const allowed = INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(
       candidate => candidate === name
     );
-    if (allowed === undefined) return null;
+    if (allowed === undefined) {
+      markDatasetRefused();
+      return null;
+    }
     datasets.add(allowed);
     return allowed;
   }
@@ -245,11 +251,18 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
   ) {
     return { status: 'invalid_request', message: 'dataset wildcards are not allowed' };
   }
-  const sources = lexed && parsePipeline(lexed.tokens);
+  let datasetRefused = false;
+  const sources =
+    lexed &&
+    parsePipeline(lexed.tokens, () => {
+      datasetRefused = true;
+    });
   if (lexed === null || sources === null) {
     return {
       status: 'invalid_request',
-      message: 'APL must be one pipeline over explicitly allowed datasets and supported operators',
+      message: datasetRefused
+        ? `dataset not allowed; allowed datasets: ${INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.join(', ')}`
+        : 'APL must be one pipeline over explicitly allowed datasets and supported operators',
     };
   }
   return {

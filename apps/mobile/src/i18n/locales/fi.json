@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Sallittu",
           "denied": "Kielletty",
-          "followSetting": "Noudattaa laajennuksen asetusta"
+          "followSetting": "Kilon oletus"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Sivu {{page}} · enintään 100 riviä",
       "previous": "Edellinen",
       "next": "Seuraava"
+    },
+    "filters": {
+      "title": "Suodata käyttöä",
+      "open": "Lisää suodatin",
+      "dimensionPicker": "Suodattimen ulottuvuus",
+      "directionPicker": "Suodattimen suunta",
+      "exclude": "Sulje pois",
+      "searchPlaceholder": "Hae arvoja",
+      "emptyTitle": "Ei vastaavia arvoja",
+      "emptyDescription": "Kokeile toista hakua tai ulottuvuutta.",
+      "activeFilters": "Aktiiviset suodattimet",
+      "removeFilter": "Poista suodatin {{filter}}",
+      "chipInclude": "Sisällytä {{dimension}}: {{value}}",
+      "chipExclude": "Sulje pois {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Ominaisuus"
+      }
     }
   },
   "integrations": {

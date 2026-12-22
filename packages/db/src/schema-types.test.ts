@@ -1,4 +1,8 @@
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import {
+  KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
+} from '@kilocode/app-shared/commerce';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -6,6 +10,8 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import {
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS as APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  EnkryptPiiGroupSchema as APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA,
   MODE_SLUG_MAX_LENGTH as APP_SHARED_MODE_SLUG_MAX_LENGTH,
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
@@ -33,12 +39,15 @@ import {
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
@@ -1660,9 +1669,11 @@ describe('Enkrypt guardrail contracts', () => {
     expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
   });
 
-  it('re-exports the canonical PII groups by reference', () => {
+  it('re-exports the canonical PII groups and detector actions by reference', () => {
     expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+    expect(EnkryptPiiGroupSchema).toBe(APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA);
     expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+    expect(ENKRYPT_REVISE_DETECTOR_ACTIONS).toBe(APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS);
   });
 });
 
@@ -1792,6 +1803,13 @@ describe('AgentConfigSchema bounds', () => {
     };
     expect(StoredAgentConfigSchema.safeParse(stored).success).toBe(true);
     expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
+  });
+});
+
+describe('Organization Kilo Pass contract', () => {
+  it('re-exports the canonical agreement state and processing condition objects by reference', () => {
+    expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
   });
 });
 

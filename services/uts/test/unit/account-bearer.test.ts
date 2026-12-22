@@ -8,6 +8,7 @@ import {
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { SignJWT, exportJWK, generateKeyPair, importJWK } from 'jose';
+import type * as Jose from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
   checkAccountBearer,
@@ -19,7 +20,7 @@ import type { UtsConfig } from '../../src/env';
 import { generateEs384OidcKey, importSigningKey } from '../../src/keys/ed25519';
 
 vi.mock('jose', async importOriginal => {
-  const actual = await importOriginal<typeof import('jose')>();
+  const actual = await importOriginal<typeof Jose>();
   return { ...actual, importJWK: vi.fn(actual.importJWK) };
 });
 

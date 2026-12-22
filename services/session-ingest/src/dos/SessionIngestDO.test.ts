@@ -902,6 +902,10 @@ describe('SessionIngestDO live activity + cost persist', () => {
       cost_usd?: number | null;
       item_data_r2_key?: string | null;
     }>;
+    /** If set, Postgres update awaits this gate before resolving. */
+    persistGate?: Promise<void>;
+    /** If set, runs right after each Postgres transaction callback finishes (before COMMIT resolves). */
+    afterTransaction?: () => Promise<void>;
     /** If set, Postgres update rejects with this error. */
     persistError?: Error;
     r2Objects?: Record<string, string>;
@@ -1271,10 +1275,15 @@ describe('SessionIngestDO live activity + cost persist', () => {
     const pgWhere = vi.fn((_condition: unknown) => {
       const resolveUpdate = () => {
         pgCallCount += 1;
-        if (options.persistError) {
-          return Promise.reject(options.persistError);
-        }
-        return Promise.resolve([returnedSessionRow]);
+        return (async () => {
+          if (options.persistGate) {
+            await options.persistGate;
+          }
+          if (options.persistError) {
+            throw options.persistError;
+          }
+          return [returnedSessionRow];
+        })();
       };
       return {
         returning: vi.fn(() => resolveUpdate()),
@@ -1324,7 +1333,13 @@ describe('SessionIngestDO live activity + cost persist', () => {
     };
     dbClientMocks.getWorkerDb.mockReturnValue({
       ...pg,
-      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
+      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => {
+        const result = await operation(pg);
+        if (options.afterTransaction) {
+          await options.afterTransaction();
+        }
+        return result;
+      },
     });
 
     const ingestSessionMetrics = vi.fn(async (_params: unknown) => undefined);
@@ -3554,6 +3569,240 @@ describe('SessionIngestDO live activity + cost persist', () => {
     expect(meta.get('lastCostPersistedMicrodollars')).toBe('350000');
     // activity value also max-merged
     expect(Number(meta.get('lastActivityPersistedValueMs'))).toBe(20_000);
+  });
+
+  function missingActivityLogs(warn: { mock: { calls: unknown[][] } }) {
+    return warn.mock.calls
+      .map(([line]) => line)
+      .filter(
+        (line): line is string =>
+          typeof line === 'string' && line.includes('session_ingest_activity_missing')
+      )
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+  }
+
+  it('does not log session_ingest_activity_missing while an earlier activity persist is in flight', async () => {
+    const { promise: persistGate, resolve: releasePersist } = Promise.withResolvers<void>();
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      persistGate,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // Batch 1 writes a message and schedules its Postgres activity persist, held on persistGate.
+      await harness.durableObject.ingest(
+        [assistantItem('m1', 0.05)],
+        'usr_live',
+        'ses_inflight',
+        1,
+        10_000
+      );
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBeUndefined();
+
+      // Batch 2 arrives concurrently before Batch 1's Postgres write resolves.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_inflight',
+        1,
+        11_000
+      );
+      expect(missingActivityLogs(warn)).toEqual([]);
+
+      releasePersist();
+      await harness.settle();
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
+    } finally {
+      releasePersist();
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing when a concurrent batch interleaves during scoped Postgres commit', async () => {
+    const { promise: commitGate, resolve: releaseCommit } = Promise.withResolvers<void>();
+    const { promise: rowsCommitted, resolve: markRowsCommitted } = Promise.withResolvers<void>();
+    let paused = false;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        // Hold the live-write-lock transaction right after applyLiveRows
+        // committed the assistant message into SQLite, before ingestScoped
+        // reaches decideLivePersist / ctx.waitUntil.
+        if (!paused && harness.itemRows.size > 0) {
+          paused = true;
+          markRowsCommitted();
+          await commitGate;
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const scopedPromise = harness.durableObject.ingestScoped(
+        [assistantItem('m_scoped', 0.05)],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        10_000,
+        crypto.randomUUID()
+      );
+      await rowsCommitted;
+      expect(harness.itemRows.size).toBe(1);
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBeUndefined();
+
+      // Concurrent status-only batch arrives while scoped COMMIT is still pending.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        11_000
+      );
+      expect(missingActivityLogs(warn)).toEqual([]);
+
+      releaseCommit();
+      const scopedResult = await scopedPromise;
+      expect(scopedResult).toMatchObject({ accepted: true });
+      await harness.settle();
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
+    } finally {
+      releaseCommit();
+      warn.mockRestore();
+    }
+  });
+
+  it('releases the in-flight activity claim if a scoped commit throws before waitUntil', async () => {
+    let shouldFailCommit = true;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        if (shouldFailCommit && harness.itemRows.size > 0) {
+          shouldFailCommit = false;
+          throw new Error('simulated commit failure');
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        harness.durableObject.ingestScoped(
+          [assistantItem('m_fail', 0.05)],
+          'usr_live',
+          'ses_commit_fail',
+          1,
+          10_000,
+          crypto.randomUUID()
+        )
+      ).rejects.toThrow('simulated commit failure');
+
+      // Because the claim was released in finally, a later idle batch sees
+      // the stored message with no persisted or in-flight activity and warns.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_commit_fail',
+        1,
+        11_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'cost_without_activity',
+          sessionId: 'ses_commit_fail',
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing on an empty busy->idle turn with no messages', async () => {
+    const harness = makeLiveHarness({ seedMeta: { status: 'busy' } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_empty_turn',
+        1,
+        10_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing on a cloned session without local activity meta', async () => {
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy', cloneSourceSessionId: 'ses_origin' },
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_cloned',
+        1,
+        10_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs session_ingest_activity_missing with sessionId when work lands with no activity written', async () => {
+    const costHarness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
+    });
+    const turnHarness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      seedMessageRows: [{ item_data: JSON.stringify(userItem('u1').data), cost_usd: 0 }],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await costHarness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_missing_cost',
+        1,
+        10_000
+      );
+      await costHarness.settle();
+
+      await turnHarness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_missing_turn',
+        1,
+        10_000
+      );
+      await turnHarness.settle();
+
+      expect(missingActivityLogs(warn)).toEqual([
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'cost_without_activity',
+          sessionId: 'ses_missing_cost',
+        },
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'turn_without_activity',
+          sessionId: 'ses_missing_turn',
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

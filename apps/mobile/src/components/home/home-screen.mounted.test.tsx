@@ -58,7 +58,6 @@ vi.mock('@tanstack/react-query', async importOriginal => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({ organizations: { list: { queryOptions: () => ({}) } } }),
 }));
-vi.mock('@/lib/ssh/use-ssh-client-enabled', () => ({ useSshClientEnabled: () => false }));
 vi.mock('@expo/react-native-action-sheet', () => ({
   useActionSheet: () => ({ showActionSheetWithOptions: vi.fn() }),
 }));
@@ -151,6 +150,7 @@ vi.mock('@/components/ui/icons', () => ({
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',
   ShieldCheck: 'ShieldCheck',
+  Terminal: 'Terminal',
   WifiOff: 'WifiOff',
 }));
 vi.mock('@/components/ui/directional-icons', () => ({

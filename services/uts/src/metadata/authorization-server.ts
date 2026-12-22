@@ -26,7 +26,6 @@ import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
 import { SignableIdTokenClaimsSchema } from '../keys/claims';
 import { UTS_ID_TOKEN_SIGNING_ALGS } from '../keys/ed25519';
-import { SUPPORTED_ALGS } from '../oidc-exchange/verify-jwt';
 import type { OAuthService } from '../oauth/routes';
 
 /** Which conditionally served members the metadata lists. */
@@ -103,21 +102,20 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
-      ...(oauth.deps.workloadOidc
-        ? [UTS_GRANT_TYPES.jwtBearer, UTS_GRANT_TYPES.clientCredentials]
-        : []),
+      // `/token` also serves `client_credentials`, but only for assertions a trust policy's OIDC
+      // issuer signed. It is not listed, because a generic RFC 7523 or MCP SEP-1046 client would
+      // read it as support for assertions it signs itself.
+      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: [
       'none',
-      ...(webClientReady || oauth.deps.workloadOidc ? ['private_key_jwt'] : []),
+      ...(webClientReady ? ['private_key_jwt'] : []),
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
-    ...(oauth.deps.workloadOidc
-      ? { token_endpoint_auth_signing_alg_values_supported: [...SUPPORTED_ALGS] }
-      : webClientReady
-        ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
-        : {}),
+    ...(webClientReady
+      ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
+      : {}),
     // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
     ...(attestReady
       ? {

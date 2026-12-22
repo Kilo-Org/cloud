@@ -4,7 +4,7 @@ import {
   type ClassifierOutput,
   type NormalizedClassifierInput,
 } from '../index';
-import classifierTaxonomy from './taxonomy.json';
+import { classifierTaxonomy } from './taxonomy';
 
 // OpenRouter serves System One models (TypeSafe Jev, Cloudflare Clef) at
 // /systemone and reports usage.cost like chat completions, so the classifier
@@ -61,9 +61,9 @@ const UNTRUSTED =
 
 type RichEntry = {
   description: string;
-  useWhen?: string[];
-  avoidWhen?: string[];
-  examples?: string[];
+  useWhen?: readonly string[];
+  avoidWhen?: readonly string[];
+  examples?: readonly string[];
 };
 
 function richCriterion(entry: RichEntry) {
@@ -101,7 +101,7 @@ function findRule(prefix: string): string | undefined {
 const requiresToolsValues = axes.requiresTools.values;
 const toolsTrue = requiresToolsValues.find(value => value.id === 'true');
 const toolsFalse = requiresToolsValues.find(value => value.id === 'false');
-if (!toolsTrue || !toolsFalse) throw new Error('taxonomy.json requiresTools needs true and false');
+if (!toolsTrue || !toolsFalse) throw new Error('taxonomy requiresTools needs true and false');
 
 // Axis rules belong to the axis questions. The "preserving behavior → refactoring"
 // rule is left out of the route-key question: with it, Jev pulled two more of the

@@ -1,7 +1,10 @@
 import { coding_plan_key_inventory } from '@kilocode/db/schema';
 import type { ByokDataKey } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { TEST_BYOK_DATA_KEY } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import {
+  TEST_BYOK_DATA_KEY,
+  isFakeByokKmsRequest,
+} from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import {
   sealCodingPlanInventoryCredential,
@@ -19,6 +22,68 @@ export const TEST_INVENTORY_DATA_KEY: ByokDataKey = {
 /** The credential columns a writer stores for `plaintext`: the KMS envelope. */
 export function sealedInventoryColumns(plaintext: string): CodingPlanInventoryCredentialColumns {
   return sealCodingPlanInventoryCredential(plaintext, TEST_INVENTORY_DATA_KEY);
+}
+
+/** Gates the first KMS request until the second starts, so sequential awaits fail. */
+export function gateConcurrentKms() {
+  const kmsFetch = global.fetch;
+  const started: string[] = [];
+  let releaseOverlap!: () => void;
+  const overlap = new Promise<void>(resolve => {
+    releaseOverlap = resolve;
+  });
+  // Start the deadline when the first KMS request arrives, not when the gate is installed:
+  // the caller's preview/preflight queries run first and can exceed the overlap margin.
+  let deadline: Promise<never> | undefined;
+  global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (isFakeByokKmsRequest(input)) {
+      const currentDeadline = (deadline ??= new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('KMS requests did not overlap')), 1_000);
+        void overlap.then(() => clearTimeout(timer));
+      }));
+      started.push(new URL(String(input)).pathname);
+      if (started.length === 2) releaseOverlap();
+      await Promise.race([overlap, currentDeadline]);
+    }
+    return kmsFetch(input, init);
+  }) as typeof fetch;
+  return {
+    started,
+    restore: () => {
+      global.fetch = kmsFetch;
+    },
+  };
+}
+
+/**
+ * Holds `/decrypt` in flight and refuses `/data-key` once it starts, so a caller's
+ * data-key failure path can be checked against a decrypt that has not settled.
+ */
+export function gateDecryptForDataKeyRefusal() {
+  const kmsFetch = global.fetch;
+  const decryptStarted = Promise.withResolvers<void>();
+  const dataKeyRefused = Promise.withResolvers<void>();
+  const releaseDecrypt = Promise.withResolvers<Response>();
+  global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (isFakeByokKmsRequest(input)) {
+      if (new URL(String(input)).pathname === '/decrypt') {
+        decryptStarted.resolve();
+        return await releaseDecrypt.promise;
+      }
+      await decryptStarted.promise;
+      dataKeyRefused.resolve();
+      return new Response('{}', { status: 403 });
+    }
+    return kmsFetch(input, init);
+  }) as typeof fetch;
+  return {
+    /** Resolves once `/data-key` has been refused, after a decrypt is already in flight. */
+    dataKeyRefused: dataKeyRefused.promise,
+    release: () => releaseDecrypt.resolve(new Response('{}', { status: 403 })),
+    restore: () => {
+      global.fetch = kmsFetch;
+    },
+  };
 }
 
 export async function insertInventoryRow(

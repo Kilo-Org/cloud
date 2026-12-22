@@ -7,6 +7,7 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
@@ -139,7 +140,7 @@ const terminalAuditFindingColumns = sql`
   analysis_completed_at::text AS analysis_completed_at
 `;
 
-const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%')`;
+const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN})`;
 
 async function insertTerminalAnalysisAuditEvent(
   db: SecurityFindingAuditWriterDb,

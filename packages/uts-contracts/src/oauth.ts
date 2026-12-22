@@ -60,9 +60,9 @@ export const UTS_GRANT_TYPES = {
    */
   jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
   /**
-   * RFC 6749 §4.4 / MCP `io.modelcontextprotocol/oauth-client-credentials` (SEP-1046): machine-to-
-   * machine grant authenticated via RFC 7523 `private_key_jwt` assertions against active OIDC trust
-   * policies (never shared client secrets).
+   * RFC 6749 §4.4: machine-to-machine grant authenticated via RFC 7523 `private_key_jwt` assertions
+   * the OIDC issuer of an active trust policy signed (never a self-issued assertion or a shared
+   * client secret). Discovery does not list it.
    */
   clientCredentials: 'client_credentials',
 } as const;

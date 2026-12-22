@@ -15,7 +15,10 @@ import {
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_MANAGE_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { SSO_POLICY_MISCONFIGURATION_REASONS } from '@kilocode/app-shared/organizations/sso-policy';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
@@ -40,7 +43,7 @@ const SeatCountSchema = z.object({
   total: z.number().int().nonnegative(),
 });
 
-const SubOrganizationManagingRoleSchema = z.enum(['owner', 'admin', 'billing_manager']);
+const SubOrganizationManagingRoleSchema = z.enum(ORGANIZATION_BILLING_ROLES);
 
 const RoleBreakdownSchema = z.object({
   owner: z.number().int().nonnegative(),
@@ -1041,7 +1044,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             .where(
               and(
                 eq(organization_memberships.organization_id, input.organizationId),
-                inArray(organization_memberships.role, ['owner', 'admin', 'billing_manager'])
+                inArray(organization_memberships.role, ORGANIZATION_BILLING_ROLES)
               )
             ),
           childIds.length > 0

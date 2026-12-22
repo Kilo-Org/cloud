@@ -20,6 +20,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../db/client';
 import type { UtsConfig } from '../env';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../sso-authority/ports';
 import { windowRetryAfter } from '../windows';
 import { requestFirstPartyClient } from '../oauth/clients';
 import {
@@ -246,13 +247,25 @@ export type TicketRedeemResult =
 export const TICKET_REDEEM_IN_FLIGHT_CAP = 32;
 
 /**
- * How long a redemption holds its in-flight slot at most: twice the combined connect and
- * operation deadline of one identity-store call. Workers cancels work that outlives its request
- * without running `finally`, so a lease older than this no longer counts; keeping it past the
- * store deadline means a slow redemption cannot release its slot while it may still hold a
- * primary PostgreSQL connection.
+ * The longest outbound authority phase of one redemption: an organization-bound ticket reads its
+ * membership and, when that policy requires SSO, its live authority in sequence, while the
+ * ticket's own connection authority read runs alongside them. Each authority port call is bounded
+ * by `AUTHORITY_CALL_DEADLINE_MS`.
  */
-export const TICKET_REDEEM_LEASE_MS = 2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS);
+export const TICKET_REDEEM_AUTHORITY_MS = 2 * AUTHORITY_CALL_DEADLINE_MS;
+
+/**
+ * How long a redemption holds its in-flight slot at most: two separately bounded identity-store
+ * phases (the ticket authority pre-read and the consuming transaction), the outbound authority
+ * lookups between them, and one connect deadline of slack for timer scheduling. Workers cancels
+ * work that outlives its request without running `finally`, so a lease older than this no longer
+ * counts; keeping it past both store deadlines and the authority phase means a slow redemption
+ * cannot release its slot while it may still hold a primary PostgreSQL connection.
+ */
+export const TICKET_REDEEM_LEASE_MS =
+  2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+  TICKET_REDEEM_AUTHORITY_MS +
+  CONNECT_DEADLINE_MS;
 
 /**
  * In-flight ticket redemptions of one isolate, as plain data: each lease is keyed by a number and

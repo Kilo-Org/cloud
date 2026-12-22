@@ -1,5 +1,5 @@
-import { and, eq, gte, notExists, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { sql, type SQL } from 'drizzle-orm';
+import { type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
@@ -8,9 +8,16 @@ import {
 import { Buffer } from 'node:buffer';
 import { advisoryLockSql, advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
-import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
+import { type browserSessions, dpopProofs } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { originalConnectionLive, preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import {
+  browserSessionLivenessSql,
+  preparedHoldAccountMaskSql,
+  subjectNotRevoked,
+} from '../subjects/predicates';
+import { originalConnectionLive } from '../subjects/selected-sso';
+
+export { subjectNotRevoked };
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -31,16 +38,13 @@ export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAU
  * live session, active account, prepared-hold mask. One fragment each, so the read-only
  * snapshot and the device list cannot drift apart.
  */
-export const browserSessionLiveSql = sql`(bs.status = 'active'
-  AND bs.idle_expires_at > now()
-  AND bs.expires_at > now()
-  AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
-  AND NOT EXISTS (
-    SELECT 1 FROM uts.revocations AS r
-    WHERE r.kind = 'subject'
-      AND r.subject_id = bs.account_id
-      AND r.revoked_before >= bs.handle_issued_at
-  ))`;
+export const browserSessionLiveSql = browserSessionLivenessSql({
+  status: sql`bs.status`,
+  idleExpiresAt: sql`bs.idle_expires_at`,
+  expiresAt: sql`bs.expires_at`,
+  accountId: sql`bs.account_id`,
+  issuedAt: sql`bs.handle_issued_at`,
+});
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
@@ -56,30 +60,6 @@ export async function acceptClientAssertion(
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return accepted !== undefined;
-}
-
-export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWrapper) {
-  const cutoff = alias(accounts, 'subject_cutoff');
-  return and(
-    notExists(
-      db
-        .select({ id: revocations.id })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, subject),
-            gte(revocations.revokedBefore, issued)
-          )
-        )
-    ),
-    notExists(
-      db
-        .select({ id: cutoff.id })
-        .from(cutoff)
-        .where(and(eq(cutoff.id, subject), gte(cutoff.revokedBefore, issued)))
-    )
-  );
 }
 
 /**

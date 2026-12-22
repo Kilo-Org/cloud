@@ -28,7 +28,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   }
   assert.equal(out.manifests, 'true');
   assert.equal(out.web_test_mode, 'full');
-  assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
+  assert.equal(out.web_test_shards, '[1,2,3,4,5,6]');
 });
 
 test('docs-only PR matches zero filters', () => {
@@ -43,7 +43,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('PR web source change selects related web test mode while merge_group selects full 16 shards', () => {
+test('scoped PR web source changes select related web test mode while merge_group and push select full 6 shards', () => {
   const prOut = evaluateFilters({
     changedFiles: ['apps/web/src/routers/user-router.ts'],
     baseValid: true,
@@ -55,20 +55,15 @@ test('PR web source change selects related web test mode while merge_group selec
   assert.equal(prOut.web_test_shards, '[1]');
   assert.deepEqual(JSON.parse(prOut.web_test_files), ['apps/web/src/routers/user-router.ts']);
 
-  const mgOut = evaluateFilters({
-    changedFiles: ['apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'merge_group',
-  });
-  assert.equal(mgOut.web_test_mode, 'full');
-  assert.equal(mgOut.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
-
-  const dbOut = evaluateFilters({
-    changedFiles: ['packages/db/src/schema.ts', 'apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'pull_request',
-  });
-  assert.equal(dbOut.web_test_mode, 'full');
+  for (const eventName of ['merge_group', 'push']) {
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/routers/user-router.ts'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]', eventName);
+  }
 });
 
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
@@ -100,7 +95,7 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
-test('PR touching both web source and another workspace falls back to full 16-shard web-test', () => {
+test('PR touching both web source and another workspace falls back to full 6-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/lib/utils.ts',
@@ -111,7 +106,7 @@ test('PR touching both web source and another workspace falls back to full 16-sh
   });
   assert.equal(mixed.kilocode_backend, 'true');
   assert.equal(mixed.web_test_mode, 'full');
-  assert.equal(mixed.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
+  assert.equal(mixed.web_test_shards, '[1,2,3,4,5,6]');
 
   const withDocs = evaluateFilters({
     changedFiles: ['apps/web/src/lib/utils.ts', 'docs/notes.md'],

@@ -6,6 +6,10 @@ import {
   AWS_EC2_INSTANCE_TYPES,
 } from '../../../../packages/worker-utils/src/aws-ec2-instance-types.ts';
 import { AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN } from '../../../../packages/worker-utils/src/aws-patterns.ts';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from '../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
 const publicResolvers = JSON.parse(
@@ -22,7 +26,7 @@ const controller = statements('ControllerRole');
 const proxy = statements('ProxyRole');
 const actions = role => Object.values(role).flatMap(statement => [statement.Action].flat());
 const ofType = type => Object.values(resources).filter(({ Type }) => Type === type);
-const PROXY_ADDRESS = '10.84.0.10';
+const PROXY_ADDRESS = AWS_STACK_PROXY_VM_ADDRESS;
 
 test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', () => {
   assert.equal(template.Metadata.KiloProvider, 'aws-ec2');
@@ -81,10 +85,24 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
     assert.deepEqual(rule.DestinationSecurityGroupId, { Ref: 'ProxySecurityGroup' });
     assert.equal(rule.CidrIp, undefined);
   }
+  assert.deepEqual(
+    sandboxGroup.SecurityGroupEgress.map(({ IpProtocol, FromPort, ToPort }) => [
+      IpProtocol,
+      FromPort,
+      ToPort,
+    ]),
+    [
+      ['udp', 53, 53],
+      ['tcp', 53, 53],
+      ['tcp', 80, 80],
+      ['tcp', 443, 443],
+      ['tcp', AWS_STACK_PROXY_VM_PORT, AWS_STACK_PROXY_VM_PORT],
+    ]
+  );
   const proxyIngress = ofType('AWS::EC2::SecurityGroupIngress');
   assert.deepEqual(
     proxyIngress.map(({ Properties }) => `${Properties.IpProtocol}/${Properties.FromPort}`).sort(),
-    ['tcp/3129', 'tcp/443', 'tcp/53', 'tcp/80', 'udp/53']
+    [`tcp/${AWS_STACK_PROXY_VM_PORT}`, 'tcp/443', 'tcp/53', 'tcp/80', 'udp/53']
   );
   for (const { Properties } of proxyIngress) {
     assert.deepEqual(Properties.GroupId, { Ref: 'ProxySecurityGroup' });
@@ -122,6 +140,7 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
   assert.equal(template.Outputs.TemplateVersion.Value, '2');
   assert.equal(resources.ProxyInterface, undefined);
   assert.equal(resources.EgressAssociation, undefined);
+  assert.equal(template.Outputs.ProxyAddress.Value, PROXY_ADDRESS);
   assert.deepEqual(resources.ProxyAddressReservation.Properties, {
     SubnetId: { Ref: 'PublicSubnet' },
     Cidr: `${PROXY_ADDRESS}/32`,

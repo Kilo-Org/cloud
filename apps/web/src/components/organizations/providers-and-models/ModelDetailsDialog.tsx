@@ -84,7 +84,7 @@ export function ModelDetailsDialog({
           <DialogDescription>{infoModel ? infoModel.modelId : 'Model details'}</DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoBaseModel ? (
             <div className="space-y-3">
               <MarkdownProse markdown={infoBaseModel.description} />

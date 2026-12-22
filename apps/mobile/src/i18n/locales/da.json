@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Tilladt",
           "denied": "Afvist",
-          "followSetting": "Følger udvidelsesindstillingen"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Side {{page}} · Op til 100 rækker",
       "previous": "Forrige",
       "next": "Næste"
+    },
+    "filters": {
+      "title": "Filtrér forbrug",
+      "open": "Tilføj filter",
+      "dimensionPicker": "Filterdimension",
+      "directionPicker": "Filterretning",
+      "exclude": "Udeluk",
+      "searchPlaceholder": "Søg i værdier",
+      "emptyTitle": "Ingen matchende værdier",
+      "emptyDescription": "Prøv en anden søgning eller dimension.",
+      "activeFilters": "Aktive filtre",
+      "removeFilter": "Fjern filter {{filter}}",
+      "chipInclude": "Medtag {{dimension}}: {{value}}",
+      "chipExclude": "Udeluk {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funktion"
+      }
     }
   },
   "integrations": {

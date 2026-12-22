@@ -1381,6 +1381,55 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('prefers deadline_exceeded when a mint failure also carries a documented overload message', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name === undefined
+        ? ({
+            mint: async () => {
+              throw Object.assign(
+                new Error('Durable Object is overloaded. Too much data queued.'),
+                { name: 'TimeoutError' }
+              );
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-overload-deadline');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'deadline_exceeded',
+        }),
+      ]);
+    } finally {
+      get.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   it('answers 503 with Retry-After when ticket consume throws an internal reference error', async () => {
     const { ticket } = await storeTicket({
       userId: 'user-ticket-consume-internal-error',

@@ -13,7 +13,10 @@ import {
   resolvePurchasePresentation,
   type PurchasePresentationCta,
 } from './purchase-presentation';
-import { STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES } from './index';
+import {
+  KILO_PASS_TIER_CONFIG,
+  STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES,
+} from './index';
 
 describe('resolvePurchasePresentation', () => {
   it('marks iOS credits unavailable with no CTA', () => {
@@ -196,6 +199,15 @@ describe('canonical commerce literals', () => {
     expect(isKiloPassSubscriptionEndedStatus('paused')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('unknown-status')).toBe(false);
     expect(isKiloPassSubscriptionEndedStatus('constructor')).toBe(false);
+  });
+
+  it('keeps the shared Kilo Pass tier catalog aligned with the canonical enum', () => {
+    expect(Object.keys(KILO_PASS_TIER_CONFIG)).toEqual(Object.values(KiloPassTier));
+    expect(KILO_PASS_TIER_CONFIG).toMatchObject({
+      tier_19: { monthlyPriceUsd: 19 },
+      tier_49: { monthlyPriceUsd: 49 },
+      tier_199: { monthlyPriceUsd: 199 },
+    });
   });
 
   it('keeps the Kilo Pass tier tuple derived from the canonical enum', () => {

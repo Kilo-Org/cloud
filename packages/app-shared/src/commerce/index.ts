@@ -1,4 +1,5 @@
 export * from './purchase-presentation';
+export * from './kilo-pass-tiers';
 export * from './store-purchase-messages';
 export {
   STRIPE_SUBSCRIPTION_STATUSES,

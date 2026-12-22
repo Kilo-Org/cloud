@@ -1,5 +1,11 @@
 # Drizzle ORM + Durable Object SQLite Migration Workflow
 
+## Scope
+
+Drizzle (`drizzle-orm/durable-sqlite`) with generated migrations is the default convention for new Durable Object SQLite schemas and migrations.
+
+Raw `ctx.storage.sql.exec` is also permitted and is used by active services that manage SQL directly. For existing Durable Object SQLite code, follow the owning service's established persistence pattern and nearer `AGENTS.md`.
+
 ## Schema location
 
 Each worker defines its schema in `src/db/sqlite-schema.ts` using `sqliteTable` from `drizzle-orm/sqlite-core`.

@@ -1298,41 +1298,62 @@ async function reconcileWithdrawnDependabotAlerts(
   }
 ): Promise<number> {
   const providerRepositoryId = String(params.repositoryId);
-  const openRows = await db
-    .select({
-      id: security_findings.id,
-      source: security_findings.source,
-      source_id: security_findings.source_id,
-      repo_full_name: security_findings.repo_full_name,
-      title: security_findings.title,
-      severity: security_findings.severity,
-      status: security_findings.status,
-      package_name: security_findings.package_name,
-      package_ecosystem: security_findings.package_ecosystem,
-      manifest_path: security_findings.manifest_path,
-      patched_version: security_findings.patched_version,
-      ghsa_id: security_findings.ghsa_id,
-      cve_id: security_findings.cve_id,
-      cwe_ids: security_findings.cwe_ids,
-      cvss_score: security_findings.cvss_score,
-      dependabot_html_url: security_findings.dependabot_html_url,
-      first_detected_at: security_findings.first_detected_at,
-      fixed_at: security_findings.fixed_at,
-      sla_due_at: security_findings.sla_due_at,
-      session_id: security_findings.session_id,
-      owned_by_user_id: security_findings.owned_by_user_id,
-      owned_by_organization_id: security_findings.owned_by_organization_id,
-    })
-    .from(security_findings)
-    .where(
-      and(
-        findingOwnerPredicate(params.owner),
-        eq(security_findings.source, SecurityFindingSource.DEPENDABOT),
-        eq(security_findings.provider_repository_id, providerRepositoryId),
-        eq(security_findings.status, SecurityFindingStatus.OPEN)
-      )
-    );
+  const openRowSchema = z.object({
+    id: z.string().uuid(),
+    source: z.string(),
+    source_id: z.string(),
+    repo_full_name: z.string(),
+    title: z.string(),
+    severity: z.string(),
+    status: z.string(),
+    package_name: z.string().nullable(),
+    package_ecosystem: z.string().nullable(),
+    manifest_path: z.string().nullable(),
+    patched_version: z.string().nullable(),
+    ghsa_id: z.string().nullable(),
+    cve_id: z.string().nullable(),
+    cwe_ids: z.array(z.string()).nullable(),
+    cvss_score: z.union([z.string(), z.number()]).nullable(),
+    dependabot_html_url: z.string().nullable(),
+    first_detected_at: z.union([z.string(), z.date()]),
+    fixed_at: z.union([z.string(), z.date()]).nullable(),
+    sla_due_at: z.union([z.string(), z.date()]).nullable(),
+    session_id: z.string().nullable(),
+    owned_by_user_id: z.string().nullable(),
+    owned_by_organization_id: z.string().nullable(),
+  });
+  const openRowsResult = await db.execute<Record<string, unknown>>(sql`
+    SELECT
+      ${security_findings.id} AS id,
+      ${security_findings.source} AS source,
+      ${security_findings.source_id} AS source_id,
+      ${security_findings.repo_full_name} AS repo_full_name,
+      ${security_findings.title} AS title,
+      ${security_findings.severity} AS severity,
+      ${security_findings.status} AS status,
+      ${security_findings.package_name} AS package_name,
+      ${security_findings.package_ecosystem} AS package_ecosystem,
+      ${security_findings.manifest_path} AS manifest_path,
+      ${security_findings.patched_version} AS patched_version,
+      ${security_findings.ghsa_id} AS ghsa_id,
+      ${security_findings.cve_id} AS cve_id,
+      ${security_findings.cwe_ids} AS cwe_ids,
+      ${security_findings.cvss_score} AS cvss_score,
+      ${security_findings.dependabot_html_url} AS dependabot_html_url,
+      ${security_findings.first_detected_at} AS first_detected_at,
+      ${security_findings.fixed_at} AS fixed_at,
+      ${security_findings.sla_due_at} AS sla_due_at,
+      ${security_findings.session_id} AS session_id,
+      ${security_findings.owned_by_user_id} AS owned_by_user_id,
+      ${security_findings.owned_by_organization_id} AS owned_by_organization_id
+    FROM ${security_findings}
+    WHERE ${findingOwnerPredicate(params.owner)}
+      AND ${security_findings.source} = ${SecurityFindingSource.DEPENDABOT}
+      AND ${security_findings.provider_repository_id} = ${providerRepositoryId}
+      AND ${security_findings.status} = ${SecurityFindingStatus.OPEN}
+  `);
 
+  const openRows = openRowsResult.rows.map(row => openRowSchema.parse(row));
   const missingRows = openRows.filter(row => !params.fetchedSourceIds.has(row.source_id));
   if (missingRows.length === 0) return 0;
 

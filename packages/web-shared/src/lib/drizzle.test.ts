@@ -874,6 +874,28 @@ describe('drizzle', () => {
         if (!destroyed) reader.release();
       }
     });
+
+    it('returns well within the default 5s hook timeout when a concurrent reader never releases', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+        await insertTestUser();
+
+        const startedAt = Date.now();
+        await cleanupDbForTest();
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(elapsedMs).toBeLessThan(3_000);
+        expect(await nonEmptyRelations()).toEqual([]);
+      } finally {
+        destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        ended = true;
+        if (!destroyed) reader.release();
+      }
+    });
   });
 });
 

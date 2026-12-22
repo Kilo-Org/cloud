@@ -558,6 +558,8 @@ export async function decideDeviceCode(
       approvedAt: now,
       approvalSource: source,
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
+      // `greatest` ignores a null: a passkey step-up proves the user after a silent sign-in too.
+      provenAuthTime: sql`greatest(${live.provenAuthTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
       ...(input.thirdParty === undefined && selectedSso !== null
         ? {

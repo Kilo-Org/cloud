@@ -633,8 +633,16 @@ describe('provider sign-in', () => {
     await seedMethod(accountId, 'google', subject, email);
     const held = await browserSession(accountId);
     const { flow } = await startFlow('google');
+    const {
+      rows: [stored],
+    } = await owner.query<{ created_at: Date }>(
+      `UPDATE uts.sign_in_flows SET created_at = created_at - interval '2 minutes',
+         expires_at = expires_at - interval '2 minutes'
+       WHERE state_hash = $1 RETURNING created_at`,
+      [sha256(flow.state)]
+    );
     const read = await store.readFlow(sha256(flow.state), sha256(flow.binder), 'google');
-    expect(Math.abs((read?.startedAt?.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
+    expect(read?.startedAt).toEqual(stored.created_at);
 
     const sessionToken = token();
     const result = await store.completeFlow({

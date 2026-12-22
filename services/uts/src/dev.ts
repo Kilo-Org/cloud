@@ -375,6 +375,7 @@ async function localStackRequest(
           accountId: account,
           browserSessionId: null,
           authTime: new Date(),
+          provenAuthTime: new Date(),
           amr: ['passkey'],
           orgId: null,
           clientKind: 'first_party',

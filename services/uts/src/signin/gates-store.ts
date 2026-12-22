@@ -73,7 +73,7 @@ export async function tierBChecks(
     browserSessionId === null
       ? await tx
           .select({
-            recent: sql<boolean>`${d.authTime} > ${recent} and ${d.authTime} <= ${now}`,
+            recent: sql<boolean>`${d.provenAuthTime} > ${recent} and ${d.provenAuthTime} <= ${now}`,
             step: hasStepUp,
           })
           .from(d)

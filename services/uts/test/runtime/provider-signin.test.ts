@@ -27,6 +27,7 @@ import {
   signInChoices,
 } from '../../src/signin/flows';
 import { signInHandoff } from '../../src/signin/handoff';
+import { requiresReauthentication } from '../../src/signin/reauthentication';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
@@ -3243,6 +3244,22 @@ describe('IdP-initiated SSO', () => {
     expect(await result.response.text()).toContain('id="continue"');
   });
 
+  it('requires fresh authentication on the ordinary fallback for a connection hint', async () => {
+    const { handoff } = handoffWith({ ssoConnectionCard: async () => undefined });
+    const target = new URL(authorizeUrl());
+    target.searchParams.set('scope', 'openid');
+    target.searchParams.set('prompt', 'consent login');
+    const result = await handoff(new Request(target), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    const returnTo = /data-return-to="([^"]+)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
+    if (returnTo === undefined) throw new Error('the picker names no passkey return path');
+    const next = new URL(returnTo, ISSUER);
+    expect(next.searchParams.get('connection_id')).toBeNull();
+    expect(next.searchParams.get('prompt')).toBe('login');
+    expect(requiresReauthentication(returnTo)).toBe(true);
+  });
+
   it('leaves the selector-free ordinary page when the confirmed start cannot begin', async () => {
     const ip = '203.0.113.33';
     const binding = await bindingFor(posted(ip), card);
@@ -5960,6 +5977,34 @@ describe('existing-method step-up', () => {
     expect(calls.map(call => call.method)).toEqual(['verifyEmailCode', 'finishResolvedEmail']);
     expect(calls[1].input).not.toHaveProperty('expectedAccount');
   });
+
+  it.each([original, 'another-account'])(
+    'carries the time of a mailbox proof for %s into ordinary sign-in only for its owner',
+    async accountId => {
+      const observedAt = Date.now() - 300_000;
+      const { methods, calls } = methodsOf({
+        ...flow,
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: { ...session, accountId },
+        }),
+      });
+      const response = await callback(
+        methods,
+        async () => ({ outcome: 'ready', accountId }),
+        await proofCookie(original, observedAt)
+      );
+      expect(response.status).toBe(303);
+      const completed = calls.find(call => call.method === 'completeFlow')?.input;
+      expect(completed).toHaveProperty('expectedAccount', accountId);
+      if (accountId === original) {
+        expect(completed).toHaveProperty('provenAuthTime', new Date(observedAt));
+      } else {
+        expect(completed).not.toHaveProperty('provenAuthTime');
+      }
+    }
+  );
 
   describe('for a request that needs a new authentication', () => {
     const reauthReturn = `/authorize?${new URLSearchParams({

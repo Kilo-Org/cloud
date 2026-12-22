@@ -416,6 +416,8 @@ export type BeginSignUpInput = {
   vercelJa4?: string;
   providerIssuer?: string | null;
   providerSid?: string | null;
+  /** When the provider authenticated the user; absent when it could have answered silently. */
+  provenAuthTime?: Date;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */

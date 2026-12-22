@@ -211,7 +211,7 @@ async function oidcReauthSetCookie(
  * A verified `id_token_hint` as the request carries it from then on. An ID Token (about 7 KB) is
  * too long for a return path or a pushed request, so UTS replaces it in the request with this
  * sealed value, which holds the user the hint named and when the request arrived. `binding` ties it
- * to one client and code challenge, so it is worth nothing in another request.
+ * to one request, and it opens for 10 minutes, so it is worth nothing in another request.
  */
 const SEALED_HINT_PREFIX = 'uts-hint.';
 const SEALED_HINT_PURPOSE = 'uts.oidc.id_token_hint.v1';
@@ -222,17 +222,24 @@ const SealedHintSchema = z.strictObject({
   receivedAtMs: z.number().int().positive(),
 });
 
-async function hintBinding(clientId: string, codeChallenge: string): Promise<string> {
-  return base64url(await sha256(`${codeChallenge}\n${clientId}`));
+type HintedRequest = {
+  clientId: string;
+  codeChallenge: string;
+  redirectUri: string;
+  scopes: readonly string[];
+};
+
+async function hintBinding(request: HintedRequest): Promise<string> {
+  const { clientId, codeChallenge, redirectUri, scopes } = request;
+  return base64url(await sha256(JSON.stringify([clientId, codeChallenge, redirectUri, scopes])));
 }
 
 async function sealIdTokenHint(
   key: Uint8Array,
-  clientId: string,
-  codeChallenge: string,
+  request: HintedRequest,
   hint: { subject: string; receivedAtMs: number }
 ): Promise<string> {
-  const binding = await hintBinding(clientId, codeChallenge);
+  const binding = await hintBinding(request);
   const sealed = await sealContinuation(
     key,
     SEALED_HINT_PURPOSE,
@@ -243,8 +250,7 @@ async function sealIdTokenHint(
 
 async function openIdTokenHint(
   key: Uint8Array,
-  clientId: string,
-  codeChallenge: string,
+  request: HintedRequest,
   value: string
 ): Promise<{ subject: string; receivedAtMs: number } | null> {
   const plain = await openContinuation(
@@ -253,12 +259,19 @@ async function openIdTokenHint(
     value.slice(SEALED_HINT_PREFIX.length)
   );
   if (plain === null) return null;
-  // Only UTS seals this value, so what opens is the JSON it wrote.
-  const parsed = SealedHintSchema.safeParse(JSON.parse(plain));
-  if (!parsed.success || parsed.data.binding !== (await hintBinding(clientId, codeChallenge))) {
+  let hint: z.infer<typeof SealedHintSchema>;
+  try {
+    hint = SealedHintSchema.parse(JSON.parse(plain));
+  } catch {
     return null;
   }
-  return { subject: parsed.data.subject, receivedAtMs: parsed.data.receivedAtMs };
+  if (
+    hint.receivedAtMs < Date.now() - FRESH_AFTER_WINDOW_MS ||
+    hint.binding !== (await hintBinding(request))
+  ) {
+    return null;
+  }
+  return { subject: hint.subject, receivedAtMs: hint.receivedAtMs };
 }
 
 function clearOidcReauthCookie(): string {
@@ -1375,16 +1388,20 @@ async function authorize(
         ? promptNoneFail('temporarily_unavailable')
         : refuse('temporarily_unavailable', 'the authorization service is temporarily unavailable');
     const invalid = () =>
-      refuse('invalid_request', 'id_token_hint is not an ID Token Kilo issued to this client');
+      refuse(
+        'invalid_request',
+        'id_token_hint is not an ID Token Kilo issued to this client, or this sign-in took too long'
+      );
     const sealKey = deps.sealKey?.status === 'on' ? deps.sealKey.key : null;
+    const hintedRequest = {
+      clientId: client.clientId,
+      codeChallenge: challenge.value,
+      redirectUri,
+      scopes,
+    };
     if (hintParam.value.startsWith(SEALED_HINT_PREFIX)) {
       if (sealKey === null) return unavailable();
-      const opened = await openIdTokenHint(
-        sealKey,
-        client.clientId,
-        challenge.value,
-        hintParam.value
-      );
+      const opened = await openIdTokenHint(sealKey, hintedRequest, hintParam.value);
       if (opened === null) return invalid();
       sealedHint = hintParam.value;
       oidc = { ...oidc, hintedUser: opened };
@@ -1403,7 +1420,7 @@ async function authorize(
       // `prompt=none` shows no page, so nothing carries its request further unless it is pushed.
       if (!oidc.promptNone || pushed !== null) {
         if (sealKey === null) return unavailable();
-        sealedHint = await sealIdTokenHint(sealKey, client.clientId, challenge.value, hintedUser);
+        sealedHint = await sealIdTokenHint(sealKey, hintedRequest, hintedUser);
         // The pages return to, and post to, the request with the sealed hint. As a GET: a request
         // that still carries the ID Token starts here, so it is no page's own submission.
         const sealedUrl = new URL(effectiveRequest.url);
@@ -1593,6 +1610,9 @@ async function authorize(
             ? challenge.value
             : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
+        ...(approval.browserSessionId === null && approval.provenAuthTime != null
+          ? { provenAuthTime: approval.provenAuthTime }
+          : {}),
         amr: approval.amr,
         serviceAccountId:
           approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,

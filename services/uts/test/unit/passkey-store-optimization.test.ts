@@ -286,8 +286,7 @@ describe('passkey assertion reads', () => {
     await liveBrowserSession(tx, TOKEN_HASH);
     const selection = selects(statements)[0]?.selection ?? [];
     const params = selection.flatMap(value => dialect.sqlToQuery(value).params);
-    expect(params).toEqual(expect.arrayContaining([300, 600]));
-    expect(params).toHaveLength(2);
+    expect(params).toEqual([600, 600, 300]);
   });
 
   it('reads a step_up assertion with one joined query and touches only after success', async () => {

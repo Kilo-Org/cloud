@@ -194,8 +194,9 @@ export async function insertDeviceSession(
   clientClass: 'desktop' | 'mobile' = 'desktop'
 ): Promise<string> {
   const result = await client.query<{ id: string }>(
-    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
-     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}')
+    `INSERT INTO uts.device_sessions
+       (account_id, client_class, device_label, platform, auth_time, amr, proven_auth_time)
+     VALUES ($1, $2, 'test device', 'linux', now(), '{passkey}', now())
      RETURNING id`,
     [accountId, clientClass]
   );

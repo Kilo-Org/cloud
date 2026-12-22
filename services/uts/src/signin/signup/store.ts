@@ -63,13 +63,13 @@ export async function beginSignUp(
       ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
       ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
       ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.providerIssuer)}, ${col(p.providerSid)},
-      ${col(p.expiresAt)})
+      ${col(p.provenAuthTime)}, ${col(p.expiresAt)})
     values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
       ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
       ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null},
       ${hasProviderSid ? input.providerIssuer : null}, ${hasProviderSid ? input.providerSid : null},
-      now() + interval '10 minutes')
+      ${input.provenAuthTime?.toISOString() ?? null}, now() + interval '10 minutes')
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];
@@ -146,6 +146,7 @@ export async function completeSignUp(
       providerIssuer: p.providerIssuer,
       providerSid: p.providerSid,
       createdAt: p.createdAt,
+      provenAuthTime: p.provenAuthTime,
     })
     .from(p)
     .where(
@@ -159,6 +160,7 @@ export async function completeSignUp(
     .for('update');
   if (row === undefined) return { outcome: 'expired' };
   const method = signUpMethod(row.method);
+  const provenAuthTime = method === 'oauth' ? row.provenAuthTime : row.createdAt;
   const providerSession =
     row.providerIssuer !== null && row.clientId !== null && row.providerSid !== null
       ? { issuer: row.providerIssuer, clientId: row.clientId, sid: row.providerSid }
@@ -173,8 +175,8 @@ export async function completeSignUp(
         ? {}
         : { replacedSessionTokenHash: input.replacedSessionTokenHash }),
       ...(providerSession === undefined ? {} : { providerSession }),
-      // The address was proved when the card opened, not when the user submits it.
-      ...(method === 'oauth' ? {} : { provenAuthTime: new Date(row.createdAt) }),
+      // The user was proved before the card opened, not when it is submitted.
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
     },
     {
       provider: row.provider,

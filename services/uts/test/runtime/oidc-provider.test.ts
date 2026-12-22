@@ -39,6 +39,7 @@ import {
   handleUserinfo,
 } from '../../src/oauth/userinfo';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
+import { sealContinuation } from '../../src/signin/continuation-seal';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import { idTokenClaims, idTokenSignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
@@ -1011,7 +1012,7 @@ describe('id_token_hint at /authorize', () => {
     const seen: PendingAuthorization[] = [];
     let shown: Request | undefined;
     const { response } = await authorizeAs(
-      { id_token_hint: await hintFor(ACCOUNT) },
+      { id_token_hint: await hintFor(ACCOUNT), scope: 'openid email' },
       async (request, pending) => {
         shown = request;
         return await interacting(seen)(request, pending);
@@ -1027,19 +1028,31 @@ describe('id_token_hint at /authorize', () => {
     expect((shown?.url ?? '').length).toBeLessThan(4096);
 
     // The page returns with it: the same user, and the time the request first arrived.
-    const returned = await authorizeAs({ id_token_hint: sealed }, interacting(seen));
+    const withHint = { id_token_hint: sealed, scope: 'email openid' };
+    const returned = await authorizeAs(withHint, interacting(seen));
     expect(returned.response.status).toBe(200);
     expect(seen[1]?.oidc?.hintedUser).toEqual({ subject: ACCOUNT, receivedAtMs: stamp });
 
-    // In a request with another code challenge, or altered, it is worth nothing.
+    const malformed = await sealContinuation(REAUTH_KEY, 'uts.oidc.id_token_hint.v1', '{');
     const invalidHintCases: Record<string, string>[] = [
-      { id_token_hint: sealed, code_challenge: await s256Challenge(`other-${VERIFIER}`) },
-      { id_token_hint: `${sealed.slice(0, -4)}AAAA` },
+      { ...withHint, code_challenge: await s256Challenge(`other-${VERIFIER}`) },
+      { ...withHint, redirect_uri: OTHER_ORIGIN_REDIRECT },
+      { ...withHint, scope: 'openid' },
+      { ...withHint, id_token_hint: `${sealed.slice(0, -4)}AAAA` },
+      { ...withHint, id_token_hint: `uts-hint.${malformed}` },
     ];
     for (const fields of invalidHintCases) {
       const refused = await authorizeAs(fields, interacting(seen));
       expect(refused.response.status).toBe(400);
       expect(await errorOf(refused.response)).toBe('invalid_request');
+    }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(stamp + 600_001);
+    try {
+      const expired = await authorizeAs(withHint, interacting(seen));
+      expect(expired.response.status).toBe(400);
+      expect(await errorOf(expired.response)).toBe('invalid_request');
+    } finally {
+      clock.mockRestore();
     }
     expect(seen).toHaveLength(2);
   });

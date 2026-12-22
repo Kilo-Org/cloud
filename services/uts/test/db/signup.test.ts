@@ -79,7 +79,12 @@ async function waitUntilBlocked(pid: number): Promise<void> {
   );
 }
 
-async function oauthPending(subject: string, email: string, vercelJa4?: string) {
+async function oauthPending(
+  subject: string,
+  email: string,
+  vercelJa4?: string,
+  provenAuthTime?: Date
+) {
   const started = await store.beginSignUp({
     environment,
     provider: 'google',
@@ -94,6 +99,7 @@ async function oauthPending(subject: string, email: string, vercelJa4?: string) 
     name: 'New Person',
     imageUrl: 'https://example.test/avatar.png',
     ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
+    ...(provenAuthTime === undefined ? {} : { provenAuthTime }),
   });
   return { ...started, cookieHash: sha256(started.secret) };
 }
@@ -370,10 +376,10 @@ describe('pending sign-ups', () => {
     });
     if (first.outcome !== 'signed_in') throw new Error('expected a session');
     const session = await owner.query(
-      `SELECT amr::text[] AS amr FROM uts.browser_sessions WHERE account_id = $1`,
+      `SELECT amr::text[] AS amr, proven_auth_time FROM uts.browser_sessions WHERE account_id = $1`,
       [accountId]
     );
-    expect(session.rows).toEqual([{ amr: ['oauth'] }]);
+    expect(session.rows).toEqual([{ amr: ['oauth'], proven_auth_time: null }]);
     const consumed = await owner.query(
       'SELECT consumed_at FROM uts.sign_in_pending_signups WHERE id = $1',
       [id]
@@ -419,6 +425,21 @@ describe('pending sign-ups', () => {
     expect(await store.completeSignUp(completion(id, cookieHash, accountId))).toEqual({
       outcome: 'expired',
     });
+  });
+
+  it('keeps the upstream authentication time through OAuth sign-up', async () => {
+    const email = address();
+    const subject = randomUUID();
+    const accountId = await accountWithMethod('google', subject, email);
+    const proven = new Date(Date.now() - 300_000);
+    const { id, cookieHash } = await oauthPending(subject, email, undefined, proven);
+    const result = await store.completeSignUp(completion(id, cookieHash, accountId));
+    if (result.outcome !== 'signed_in') throw new Error(result.outcome);
+    const { rows } = await owner.query<{ proven_auth_time: Date }>(
+      'SELECT proven_auth_time FROM uts.browser_sessions WHERE id = $1',
+      [result.signedIn.sessionId]
+    );
+    expect(rows[0]?.proven_auth_time).toEqual(proven);
   });
 
   it('dates an email sign-up as proven when its card opened, not when it is submitted', async () => {

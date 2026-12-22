@@ -1388,8 +1388,10 @@ the organization's identity provider authenticate the user again, but its profil
 session was created. It is null after a provider sign-in that could be silent, whatever path that
 sign-in returned to, so such a session never satisfies `prompt=login`, `max_age`, a `kilo-web`
 recovery, a Tier A gate or the Tier B gate of a credential write. The first consent to a third-party
-app and a typed device code still accept any sign-in within 10 minutes. An ID Token's `auth_time` is
-the proven time where there is one.
+app and typed `kilo login` approval still accept any sign-in within 10 minutes. A CLI device
+session inherits the approving browser's proven time, if any. Creating a PAT or bot key from
+that device session requires a recent proven sign-in or a passkey step-up. An ID Token's
+`auth_time` is the proven time where there is one.
 
 | Provider | Protocol | PKCE | ID-token `nonce` | Client authentication | Scopes | Proof of the address |
 |---|---|---|---|---|---|---|

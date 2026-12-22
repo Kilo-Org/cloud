@@ -6,6 +6,7 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
+  UTS_DEVICE_GRANTS_PER_CLIENT_MAX,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
@@ -14,6 +15,7 @@ import {
   UTS_SCOPE_REGISTRY,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { eq } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -24,6 +26,7 @@ import {
   type IdentityStoreTransactionOptions,
   type UtsDb,
 } from '../../src/db/client';
+import { thirdPartyGrantFamilies } from '../../src/db/schema';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
@@ -35,7 +38,8 @@ import {
 import { grantIssuanceAllowed } from '../../src/grants/limits';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { endAllWebSessions, endWebSession, lockReplacedSession } from '../../src/bff/session-end';
-import { endGrant } from '../../src/grants/end';
+import { endGrant, revokeThirdPartyFamilies } from '../../src/grants/end';
+import { MAX_BACKCHANNEL_LOGOUT_TARGETS } from '../../src/oauth/backchannel-logout-dispatch';
 import { identityStoreBackchannelLogoutOutbox } from '../../src/oauth/backchannel-logout-outbox';
 import type { FeedPublish } from '../../src/revocation/publish';
 import type { SignInDeps } from '../../src/signin/deps';
@@ -3776,25 +3780,70 @@ describe('relying-party sessions of an issuer browser session', () => {
     }
   });
 
-  it('keeps no grant slot for a family that expired long before the sign-out revoked it', async () => {
-    const accountId = await insertAccount(owner);
-    const issuer = await issuerSession(accountId);
-    const family = await expiredFamily(accountId, issuer.id);
-    // More sign-ins of one session than the client's or the account's grant limit admits.
-    await owner.query(
+  async function repeatExpiredFamily(id: string, count: number) {
+    const { rows } = await owner.query<{ id: string }>(
       `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
          auth_time, amr, created_at, expires_at, issuer_browser_session_id)
        SELECT account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at,
          issuer_browser_session_id
-       FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 120) WHERE id = $1`,
-      [family.id]
+       FROM uts.third_party_grant_families CROSS JOIN generate_series(1, $2::integer) WHERE id = $1
+       RETURNING id`,
+      [id, count]
     );
-    await signIn.endSession(environment, issuer.hash);
+    return rows.map(row => row.id);
+  }
+
+  it('bounds expired family revocations and logout messages without charging grant slots', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const old = await expiredFamily(accountId, issuer.id);
+    const extra = await repeatExpiredFamily(old.id, UTS_DEVICE_GRANTS_PER_CLIENT_MAX);
+    const live = await expiredFamily(accountId, issuer.id);
+    await owner.query(
+      `UPDATE uts.third_party_grant_families SET
+         auth_time = now(), created_at = now(), expires_at = now() + interval '660 seconds'
+       WHERE id = $1`,
+      [live.id]
+    );
+    const ended = await signIn.endSession(environment, issuer.hash);
+    expect(ended.feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'third_party_family', id: live.id })
+    );
+    const ids = [old.id, ...extra, live.id];
+    const { rows: revoked } = await owner.query<{ id: string }>(
+      `SELECT id FROM uts.third_party_grant_families
+       WHERE id = ANY($1::uuid[]) AND status = 'revoked' ORDER BY id`,
+      [ids]
+    );
+    const revokedIds = revoked.map(row => row.id);
+    expect(revokedIds).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS + 1);
+    expect(revokedIds).toContain(live.id);
+    expect(await queuedLogouts(ids)).toEqual(revokedIds);
     expect(
       await new IdentityStore(app).transaction(tx =>
-        grantIssuanceAllowed(tx, accountId, family.clientId)
+        grantIssuanceAllowed(tx, accountId, old.clientId)
       )
     ).toBe(true);
+  });
+
+  it('retains the grant slots of expired families while their conservative feed entries live', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const family = await expiredFamily(accountId, issuer.id);
+    await repeatExpiredFamily(family.id, UTS_DEVICE_GRANTS_PER_CLIENT_MAX - 1);
+    const store = new IdentityStore(app);
+    const allowed = () =>
+      store.transaction(tx => grantIssuanceAllowed(tx, accountId, family.clientId));
+    expect(await allowed()).toBe(true);
+    await store.transaction(tx =>
+      revokeThirdPartyFamilies(
+        tx,
+        eq(thirdPartyGrantFamilies.issuerBrowserSessionId, issuer.id),
+        'account_recovery',
+        'conservative'
+      )
+    );
+    expect(await allowed()).toBe(false);
   });
 
   it.each([
@@ -3934,6 +3983,23 @@ describe('relying-party sessions of an issuer browser session', () => {
     expect(retry.feedEntries.map(entry => entry.id).sort()).toEqual([web.id, third.id].sort());
   });
 
+  it('ends both sets of relying parties after two replacements of the same handle-backed session', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const before = await expiredFamily(accountId, web.id);
+    const first = await signInOver(accountId, web);
+    const during = await expiredFamily(accountId, first.id);
+    const second = await signInOver(accountId, web);
+    expect(await sessionStatus(first.id)).toBe('revoked');
+    expect((await endWeb(handleHash)).outcome).toBe('ended');
+    expect(await sessionStatus(second.id)).toBe('revoked');
+    for (const { id } of [before, during]) {
+      expect(await familyRow(id)).toEqual({ status: 'revoked', session: second.id });
+    }
+    expect(await queuedLogouts([before.id, during.id])).toEqual([before.id, during.id].sort());
+  });
+
   it('leaves a newer web session alone when the one it replaced signs out', async () => {
     const accountId = await insertAccount(owner);
     const handleHash = randomBytes(32);
@@ -3958,11 +4024,13 @@ describe('relying-party sessions of an issuer browser session', () => {
     const family = await expiredFamily(accountId, web.id);
     const signingIn = await db.connect('uts_app_a');
     const { rows } = await signingIn.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    const settled = Promise.withResolvers<void>();
-    const commit = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
     const signedIn = new IdentityStore(signingIn).transaction(async tx => {
       await lockReplacedSession(tx, web.hash, { checkedAccountId: accountId });
-      const opened = await openBrowserSession(
+      locked.resolve();
+      await proceed.promise;
+      return openBrowserSession(
         tx,
         {
           environment,
@@ -3974,11 +4042,8 @@ describe('relying-party sessions of an issuer browser session', () => {
         'passkey',
         {}
       );
-      settled.resolve();
-      await commit.promise;
-      return opened;
     });
-    await Promise.race([settled.promise, signedIn]);
+    await Promise.race([locked.promise, signedIn]);
     const endedAll = new IdentityStore(app).transaction(tx =>
       endAllWebSessions(tx, {
         environment,
@@ -3993,7 +4058,8 @@ describe('relying-party sessions of an issuer browser session', () => {
     try {
       await waitForLockWaiters(owner, rows[0].pid, 1);
     } finally {
-      commit.resolve();
+      proceed.resolve();
+      await Promise.allSettled([signedIn, endedAll]);
     }
     const next = await signedIn;
     expect((await endedAll).outcome).toBe('ended');

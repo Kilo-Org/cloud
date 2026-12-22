@@ -1770,6 +1770,10 @@ export async function finishFlow(
                 ...(proved.issuer !== undefined && proved.sid !== undefined
                   ? { providerIssuer: proved.issuer, providerSid: proved.sid }
                   : {}),
+                // An email proof names an existing account, so it dates no new one.
+                ...(proved.authenticatedAt === undefined
+                  ? {}
+                  : { provenAuthTime: proved.authenticatedAt }),
               })
             );
             return withCleared(signUpRedirect(pending));
@@ -1818,11 +1822,14 @@ export async function finishFlow(
   // WorkOS states no authentication time: its flow asked the identity provider for a new one.
   let provenAuthTime =
     provider === 'workos' && reauthenticate ? new Date() : proved.authenticatedAt;
-  if (reauthenticate && mailboxProof !== null) {
-    // The proved address belongs to one account; the provider must name that same one.
+  if (mailboxProof !== null) {
+    // Only the account that proved the mailbox can inherit its authentication time.
     const provedAccount = mailboxProof.claims.accountId;
-    expectedAccount ??= provedAccount;
-    if (expectedAccount !== provedAccount) {
+    if (reauthenticate) expectedAccount ??= provedAccount;
+    if (expectedAccount === provedAccount) {
+      // The proof lives 10 minutes, so a request may ask for an authentication newer than it.
+      provenAuthTime = new Date(mailboxProof.claims.observedAt);
+    } else if (reauthenticate) {
       const refused = refusalPage(
         'reauthentication_required',
         await pageBack(storedReturnTo),
@@ -1831,8 +1838,6 @@ export async function finishFlow(
       refused.headers.append('Set-Cookie', CLEARED_MAILBOX_PROOF);
       return withCleared(refused);
     }
-    // The proof lives 10 minutes, so a request may ask for an authentication newer than it.
-    provenAuthTime = new Date(mailboxProof.claims.observedAt);
   }
   const sessionToken = randomCredential();
   let result;

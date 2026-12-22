@@ -110,8 +110,10 @@ async function session(
 ): Promise<Session> {
   const accountId = options.accountId ?? (await insertAccount(owner));
   const device = await owner.query<{ id: string }>(
-    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
-     VALUES ($1, 'desktop', 'test device', 'linux', now() - make_interval(mins => $2), $3)
+    `INSERT INTO uts.device_sessions
+       (account_id, client_class, device_label, platform, auth_time, amr, proven_auth_time)
+     VALUES ($1, 'desktop', 'test device', 'linux', now() - make_interval(mins => $2), $3,
+       now() - make_interval(mins => $2))
      RETURNING id`,
     [accountId, options.minutesAgo ?? 1, options.amr ?? ['passkey']]
   );

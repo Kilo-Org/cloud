@@ -5,6 +5,7 @@ import {
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  tokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
@@ -12,6 +13,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createPat } from '../../src/account/credential-writes';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
@@ -1379,6 +1381,74 @@ function exchangeInput(
 }
 
 describe('device grant', () => {
+  it.each(['device', 'authorization'] as const)(
+    'requires a proven sign-in to create a PAT from a CLI grant redeemed from a %s code',
+    async kind => {
+      const accountId = await insertAccount(owner);
+      const session = await browserSession(accountId);
+      const observedAt = new Date(Date.now() - 120_000);
+      for (const provenAuthTime of [null, observedAt]) {
+        const {
+          rows: [browser],
+        } = await owner.query<{ auth_time: Date }>(
+          'UPDATE uts.browser_sessions SET proven_auth_time = $2 WHERE id = $1 RETURNING auth_time',
+          [session.id, provenAuthTime]
+        );
+        let grantId: string;
+        if (kind === 'device') {
+          const { code, userCodeHash, deviceCodeId } = await deviceCode();
+          expect(
+            await signIn.decideDeviceCode({
+              environment,
+              userCodeHash,
+              deviceCodeId,
+              sessionTokenHash: session.hash,
+              clientIp: network.clientIp,
+              source: 'typed',
+              approve: true,
+            })
+          ).toBe('approved');
+          grantId = randomUUID();
+          expect((await signIn.exchangeDeviceCode(exchangeInput(code, { grantId }))).outcome).toBe(
+            'issued'
+          );
+        } else {
+          const issued = await firstPartyGrant(accountId, undefined, null, {
+            browserSessionId: session.id,
+            authTime: browser.auth_time,
+          });
+          grantId = issued.grantId;
+        }
+        const { rows } = await owner.query<{ proven_auth_time: Date | null }>(
+          `SELECT session.proven_auth_time FROM uts.refresh_grants AS grant_row
+           JOIN uts.device_sessions AS session ON session.id = grant_row.device_session_id
+           WHERE grant_row.id = $1`,
+          [grantId]
+        );
+        expect(rows[0]?.proven_auth_time).toEqual(provenAuthTime);
+        const pat = await new IdentityStore(app).transaction(tx =>
+          createPat(
+            tx,
+            {
+              environment,
+              accountId,
+              grantId,
+              kid: tokenKid(3, 'A'.repeat(43)),
+              name: 'CLI credential',
+              tokenHash: randomBytes(32),
+              lastFour: 'test',
+              scope: 'uts:probe.read',
+              orgId: null,
+              lifetimeDays: 30,
+            },
+            null
+          )
+        );
+        expect(pat.outcome).toBe(provenAuthTime === null ? 'gate_required' : 'created');
+      }
+    }
+  );
+
   it('only renews expired account and network failure windows', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -3425,7 +3495,8 @@ describe('device organization eligibility', () => {
 async function firstPartyGrant(
   accountId: string,
   scopes = ['gateway:models.read', 'kilo-chat:messages.read'],
-  orgId: string | null = null
+  orgId: string | null = null,
+  browser?: { browserSessionId: string; authTime: Date }
 ) {
   const code = token();
   const verifier = token();
@@ -3437,14 +3508,14 @@ async function firstPartyGrant(
       codeHash: sha256(code),
       client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
       accountId,
-      browserSessionId: null,
+      browserSessionId: browser?.browserSessionId ?? null,
       redirectUri: 'http://127.0.0.1:4100/callback',
       audiences: [...new Set(scopes.map(scope => scope.split(':')[0]))],
       scopes,
       orgId,
       codeChallenge: challengeValue,
-      authTime: new Date(),
-      amr: ['passkey'],
+      authTime: browser?.authTime ?? new Date(),
+      amr: browser === undefined ? ['passkey'] : ['oauth'],
     })
   ).toEqual({ outcome: 'issued', orgRole: orgId === null ? null : expect.any(String) });
   const refreshToken = `kilo_rt_${token()}`;

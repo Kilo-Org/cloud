@@ -677,7 +677,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
       // that can be approved.
       url.searchParams.delete('connection_id');
-      if (pending.ssoConnectionId !== undefined) url.searchParams.delete('prompt');
+      if (pending.ssoConnectionId !== undefined) {
+        // Only `consent` was for the connection's card. `login` still needs a new authentication,
+        // which the sign-in page reads from its return path.
+        const prompt = url.searchParams
+          .getAll('prompt')
+          .flatMap(value => value.split(' '))
+          .filter(word => word !== '' && word !== 'consent')
+          .join(' ');
+        if (prompt === '') url.searchParams.delete('prompt');
+        else url.searchParams.set('prompt', prompt);
+      }
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
       url.searchParams.delete('sso');
       url.searchParams.delete('domain');

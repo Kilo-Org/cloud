@@ -78,6 +78,8 @@ export type IssueCodeInput = {
   orgId: string | null;
   codeChallenge: string;
   authTime: Date;
+  /** Read only without a browser session; otherwise the session's own stored value counts. */
+  provenAuthTime?: Date | null;
   amr: readonly string[];
   serviceAccountId?: string | null;
   /**

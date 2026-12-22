@@ -613,7 +613,6 @@ describe('discord-service rebind result', () => {
 
 describe('discord-service previous guild release', () => {
   const guildId = '111111111111111111';
-  const otherOwner = { type: 'user', id: 'user-2' } satisfies Owner;
   const lockState = { depth: 0 };
 
   beforeEach(() => {
@@ -635,8 +634,8 @@ describe('discord-service previous guild release', () => {
     });
   });
 
-  it('leaves a server that is not exclusively its own alone', async () => {
-    mockLimit.mockResolvedValueOnce([buildDiscordIntegration({ owned_by_user_id: otherOwner.id })]);
+  it('leaves a server that any connection still records alone', async () => {
+    mockLimit.mockResolvedValueOnce([{ id: 'integration-recorded' }]);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     await expect(releasePreviousDiscordGuild(owner, guildId)).resolves.toBeUndefined();
@@ -671,10 +670,10 @@ describe('discord-service previous guild release', () => {
     expect(
       statements.some(text => text.includes(`lock_timeout = '${INSTALLATION_LOCK_WAIT_MS}ms'`))
     ).toBe(true);
-    // A statement budget is per statement, and the guard read runs up to two
-    // lookups: the canonical query and the legacy account-column fallback.
+    // The locked section runs one recorded-guild lookup and the bounded
+    // Discord removal request.
     expect(
-      2 * INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + DISCORD_RELEASE_REMOVAL_TIMEOUT_MS
+      INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + DISCORD_RELEASE_REMOVAL_TIMEOUT_MS
     ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
   });
 
@@ -700,7 +699,7 @@ describe('discord-service previous guild release', () => {
     expect(statements.some(text => text.includes("lock_timeout = '5s'"))).toBe(false);
   });
 
-  it('checks for another owner under the server lock before calling Discord unlocked', async () => {
+  it('serializes the recorded-guild lookup and Discord removal under the server lock', async () => {
     const events: string[] = [];
     mockLimit.mockImplementation(async () => {
       events.push(`lookup:${lockState.depth}`);
@@ -713,14 +712,14 @@ describe('discord-service previous guild release', () => {
 
     await expect(releasePreviousDiscordGuild(owner, guildId)).resolves.toBeUndefined();
 
-    // The canonical lookup and the legacy fallback both run under the lock,
-    // while the Discord request runs after the transaction has closed.
-    expect(events).toEqual(['lookup:1', 'lookup:1', 'fetch:0']);
+    // Both the recorded-guild lookup and the Discord removal hold the
+    // per-server lock so no concurrent connect can claim the guild in between.
+    expect(events).toEqual(['lookup:1', 'fetch:1']);
   });
 
   it.each([204, 404])('leaves the server without reporting a %i answer', async status => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      expect(lockState.depth).toBe(0);
+      expect(lockState.depth).toBe(1);
       return new Response(null, { status });
     });
 

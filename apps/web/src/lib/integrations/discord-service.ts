@@ -74,10 +74,10 @@ const DISCORD_BOT_REMOVAL_TIMEOUT_MS = 10_000;
 export const DISCORD_API_TIMEOUT_MS = 10_000;
 
 /**
- * Budget for the release's removal request, the external call made after the
- * server-lock check has committed. The locked check runs at most two lookups at
- * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS` each, so its worst case is
- * `2 statements x 1s = 2s < 5s wait`.
+ * Budget for the release's removal request, the external call in its locked
+ * section. The section runs one recorded-guild lookup at
+ * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS`, so its worst case is
+ * `1 statement x 1s + 2s removal = 3s < 5s wait`.
  */
 export const DISCORD_RELEASE_REMOVAL_TIMEOUT_MS = 2_000;
 
@@ -315,6 +315,28 @@ export async function getInstallationByGuildId(
     .limit(1);
 
   return integration || null;
+}
+
+/**
+ * Whether any connection row records `guildId`. A release leaves a server that
+ * a connection recorded after the move alone, so the removal never takes the
+ * bot out of a server the connection state still points at.
+ */
+async function hasDiscordGuildRecord(
+  guildId: string,
+  database: typeof db | DrizzleTransaction = db
+): Promise<boolean> {
+  const [record] = await database
+    .select({ id: platform_integrations.id })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.DISCORD),
+        recordsDiscordGuildCondition(guildId)
+      )
+    )
+    .limit(1);
+  return record !== undefined;
 }
 
 /**
@@ -765,30 +787,34 @@ export async function discardDiscordGuildRows(
  * committed: it never throws, because a release that does not settle is reported
  * to operators rather than reported as a failed connection.
  *
- * The previous server is released only while it is still unclaimed. A server
- * that another owner has since recorded belongs to that connection, so it is
- * left alone. The lookup holds the per-server lock the connect write takes, and
- * the Discord request runs after that lock is released. That lock takes no owner
- * key, so a release in flight never delays another connection of the same owner.
+ * The previous server is released only while no connection records it. Because
+ * the move already updated the releasing owner's row away from this server, no
+ * row marks it while the removal is in flight; the lookup and the Discord
+ * removal therefore run together under the per-server lock the connect write
+ * takes. A concurrent connect either wins the lock first (so the lookup sees
+ * the row and skips removal) or waits until the removal finishes (so its
+ * post-write presence probe sees the bot absent and discards the row). That
+ * lock takes no owner key, so a release in flight never delays another
+ * connection of the same owner.
  */
 export async function releasePreviousDiscordGuild(
-  owner: Owner,
+  _owner: Owner,
   previousGuildId: string
 ): Promise<void> {
   try {
-    let recordedByAnotherOwner = false;
-    await withInstallationServerLock(PLATFORM.DISCORD, previousGuildId, async tx => {
-      recordedByAnotherOwner =
-        (await getConflictingDiscordInstallation(owner, previousGuildId, tx)) !== null;
-    });
+    const removal = await withInstallationServerLock(
+      PLATFORM.DISCORD,
+      previousGuildId,
+      async tx => {
+        if (await hasDiscordGuildRecord(previousGuildId, tx)) {
+          return null;
+        }
 
-    if (recordedByAnotherOwner) {
-      return;
-    }
+        return removeBotFromGuild(previousGuildId, DISCORD_RELEASE_REMOVAL_TIMEOUT_MS);
+      }
+    );
 
-    const removal = await removeBotFromGuild(previousGuildId, DISCORD_RELEASE_REMOVAL_TIMEOUT_MS);
-
-    if (removal.status === 'left' || removal.status === 'already_absent') {
+    if (removal === null || removal.status === 'left' || removal.status === 'already_absent') {
       return;
     }
 

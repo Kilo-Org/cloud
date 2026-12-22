@@ -44,7 +44,7 @@ const DATA_COLLECTION_OPTIONS = [
     key: 'deny',
     value: 'deny',
     label: 'Deny data collection',
-    description: 'Hides models and avoids providers that may train on prompts',
+    description: 'Avoids providers that may train on prompts, except with your own provider keys',
   },
 ] as const satisfies readonly {
   key: string;

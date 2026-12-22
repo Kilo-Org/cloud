@@ -13,7 +13,11 @@ import {
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  isGatewayUserByokProviderId,
+  type UserByokProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { listAvailableCustomLlms } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlms';
 import { getDirectByokModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getAllowedDirectByokCatalogServing } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
@@ -150,7 +154,12 @@ export async function getAvailableModelsForOrganization(
   );
 
   if (organization.settings.data_collection === 'deny') {
-    availableModels = availableModels.filter(model => model.mayTrainOnYourPrompts !== true);
+    availableModels = await withoutModelsDataCollectionDenyRefuses(
+      availableModels,
+      byokProviderIds,
+      directByokCatalogServing,
+      allowedProvidersByModel
+    );
   }
 
   if (isOrganizationAutoEnabled(organization)) {
@@ -198,6 +207,38 @@ export async function getAvailableModelsForOrganization(
     ...responseData,
     data: publishEnkryptModels(data, snapshot),
   };
+}
+
+/**
+ * Leaves out the models that may train on prompts, except those the organization's own provider key
+ * serves: its agreement with that provider applies, and routing serves the request despite the
+ * denial. An OpenRouter or Vercel AI Gateway key does not count, since those gateways enforce the
+ * denial themselves, and no key exempts a model the gateway refuses before routing, such as a free one.
+ */
+async function withoutModelsDataCollectionDenyRefuses(
+  models: OpenRouterCatalogModel[],
+  byokProviderIds: readonly UserByokProviderId[],
+  directByokCatalogServing: DirectByokCatalogServing,
+  allowedProvidersByModel: ReadonlyMap<string, ReadonlySet<string>>
+): Promise<OpenRouterCatalogModel[]> {
+  const mayTrain = models.filter(model => model.mayTrainOnYourPrompts === true);
+  const withProviderKeys = await addUserByokAvailability(
+    mayTrain,
+    byokProviderIds.filter(providerId => !isGatewayUserByokProviderId(providerId)),
+    modelId => allowedProvidersByModel.get(modelId)
+  );
+  const refused = new Set<string>();
+  for (const model of withProviderKeys) {
+    const servedByProviderKey =
+      model.hasUserByokAvailable === true || directByokCatalogServing.has(model.id);
+    if (
+      !servedByProviderKey ||
+      (await isDeniedByProviderPrivacy(model.alias_target ?? model.id, { data_collection: 'deny' }))
+    ) {
+      refused.add(model.id);
+    }
+  }
+  return models.filter(model => !refused.has(model.id));
 }
 
 /**

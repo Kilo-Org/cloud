@@ -207,6 +207,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   getEnabledByokProviders: mockEnabledKeys,
   hasInferenceProviderUserByokForModel: mockInferenceProviderUserByok,
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
+  isDeniedByProviderPrivacy: async (modelId: string) => modelId.endsWith(':free'),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
   prepareOpenAiChatGptByokEligibility: mockPrepareChatGpt,
   tagOpenAiChatGptByokModels: mockTagChatGpt,
@@ -583,6 +586,67 @@ describe('organization model producer publication', () => {
       expect(result.data.some(model => model.id === 'provider/training')).toBe(false);
     }
   );
+
+  describe('models that may train on prompts under a denial', () => {
+    const isListed = async (id = 'provider/training') =>
+      (await resultFor()).data.some(model => model.id === id);
+    const defaultAvailability = mockAvailability.getMockImplementation();
+
+    beforeEach(() => {
+      mockContext.organization.settings = { data_collection: 'deny' };
+      // Any key serves the training models, so only the kind of key decides.
+      mockAvailability.mockImplementation(async (models, providers) =>
+        models.map(model => ({ ...model, hasUserByokAvailable: providers.length > 0 }))
+      );
+    });
+
+    afterEach(() => {
+      mockAvailability.mockImplementation(defaultAvailability);
+    });
+
+    it.each([
+      ['a provider key', ['minimax'], true],
+      ['a provider key beside a gateway key', ['openrouter', 'minimax'], true],
+      ['only an OpenRouter key', ['openrouter'], false],
+      ['only a Vercel AI Gateway key', ['vercel-ai-gateway'], false],
+      ['no key', [], false],
+    ])('with %s', async (_name, providerIds, listed) => {
+      mockEnabledKeys.mockResolvedValueOnce(
+        providerIds.map(providerId => ({ providerId, serveCatalogModels: false }))
+      );
+
+      expect(await isListed()).toBe(listed);
+    });
+
+    it('lists a model a catalog-mode direct key serves', async () => {
+      mockEnabledKeys.mockResolvedValueOnce([]);
+      mockDirectByokCatalogServing.mockResolvedValueOnce(catalogServing(['provider/training']));
+
+      expect(await isListed()).toBe(true);
+    });
+
+    it('hides a free model even with a provider key', async () => {
+      mockCatalog.data.push(
+        catalogModel('provider/training:free', { mayTrainOnYourPrompts: true })
+      );
+      mockEnabledKeys.mockResolvedValueOnce([{ providerId: 'minimax', serveCatalogModels: false }]);
+
+      expect(await isListed('provider/training:free')).toBe(false);
+    });
+
+    it('checks provider keys against the providers the policy allows for the model', async () => {
+      const allowed = new Set(['minimax']);
+      mockProviderRoutes['provider/training'] = allowed;
+      mockEnabledKeys.mockResolvedValueOnce([{ providerId: 'minimax', serveCatalogModels: false }]);
+
+      await resultFor();
+
+      const [models, providers, getAllowedProviders] = mockAvailability.mock.calls[1];
+      expect(models.map(model => model.id)).toEqual(['provider/training']);
+      expect(providers).toEqual(['minimax']);
+      expect(getAllowedProviders?.('provider/training')).toBe(allowed);
+    });
+  });
 
   it('reads the snapshot through the read client a gateway caller passes', async () => {
     const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');

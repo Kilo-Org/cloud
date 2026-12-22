@@ -49,8 +49,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { invitedEmailStatusLabel } from './members/invited-email-status';
 import {
+  canAssignOrganizationRole,
   canManageOrganization,
-  canManageOrganizationOwners,
+  canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 
 const formatDate = (dateString: string) => {
@@ -90,7 +91,7 @@ const canManageMembers = (role: OrganizationRole, isKiloAdmin: boolean): boolean
   isKiloAdmin || canManageOrganization(role);
 
 const canInviteMembers = (role: OrganizationRole, isKiloAdmin: boolean): boolean =>
-  canManageMembers(role, isKiloAdmin) || role === 'billing_manager';
+  isKiloAdmin || canManageOrganizationBilling(role);
 
 /**
  * True when the viewer may act on `targetRole`'s membership or invitation.
@@ -101,7 +102,7 @@ const canActOnMemberRole = (
   currentUserRole: OrganizationRole,
   isKiloAdmin: boolean,
   targetRole: OrganizationRole
-): boolean => isKiloAdmin || targetRole !== 'owner' || canManageOrganizationOwners(currentUserRole);
+): boolean => canAssignOrganizationRole(currentUserRole, targetRole, isKiloAdmin);
 
 // Business rules for member removal:
 // - Kilo admins can remove anyone

@@ -1,19 +1,12 @@
 import {
-  canManageOrganization,
-  canManageOrganizationBilling,
-  canManageOrganizationOwners,
-  ORGANIZATION_ROLES,
+  assignOrganizationRoles,
+  inviteOrganizationRoles,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
 /**
- * Which roles the caller may hand out, in the order the UI draws them.
- *
- * Both lists mirror web (`getAvailableInviteRoles` in InviteMemberDialog.tsx,
- * `getAvailableRoles` in MemberRoleDropdown.tsx) and the server's own rules in
- * organization-members-router.ts: owner management — appointing an owner, or
- * acting on an owner's membership — is reserved for owners
- * (`assertOwnerAuthority`), and an admin holds every other role.
+ * Which roles the caller may hand out, in the order the UI draws them, derived
+ * from the canonical `@kilocode/app-shared/organizations` grant rules.
  *
  * Only the organization role decides here. Web also lets Kilo staff
  * (`isKiloAdmin`) hand out any role; that override exists for the staff console
@@ -26,31 +19,16 @@ import {
  * plain member and organization-management authority for anything above it.
  */
 export function invitableRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return [...ORGANIZATION_ROLES];
-  }
-  if (canManageOrganization(role)) {
-    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
-  }
-  if (canManageOrganizationBilling(role)) {
-    return ['member'];
-  }
-  return [];
+  return inviteOrganizationRoles(role);
 }
 
 /**
- * The roles the member row offers when changing a member's role, matching the
- * web's `getAvailableRoles`. Nothing for a role that cannot change membership,
- * and no owner row for an admin, who cannot act on an owner.
+ * The roles the member row offers when changing a member's role. Nothing for a
+ * role that cannot change membership, and no owner row for an admin, who cannot
+ * act on an owner.
  */
 export function assignableMemberRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return [...ORGANIZATION_ROLES];
-  }
-  if (canManageOrganization(role)) {
-    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
-  }
-  return [];
+  return assignOrganizationRoles(role);
 }
 
 /**

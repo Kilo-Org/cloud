@@ -1,5 +1,10 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import {
+  canManageOrganization,
+  canManageOrganizationBilling,
+  canManageOrganizationOwners,
+} from '@kilocode/app-shared/organizations';
 import type { BrowserInheritedMembership } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
@@ -56,11 +61,13 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
   const role = user.role;
   const inherited = context.membershipSource === 'inherited';
   const inheritedMembership: BrowserInheritedMembership | undefined =
-    inherited && (role === 'owner' || role === 'admin') ? { source: 'inherited', role } : undefined;
+    inherited && canManageOrganization(role) ? { source: 'inherited', role } : undefined;
   if (
     (inherited && inheritedMembership === undefined) ||
-    role === 'billing_manager' ||
-    (scope.startsWith('ai-attribution:') && role === 'admin')
+    (canManageOrganizationBilling(role) && !canManageOrganization(role)) ||
+    (scope.startsWith('ai-attribution:') &&
+      canManageOrganization(role) &&
+      !canManageOrganizationOwners(role))
   ) {
     return NextResponse.json(
       { error: 'Organization role cannot issue this resource token' },

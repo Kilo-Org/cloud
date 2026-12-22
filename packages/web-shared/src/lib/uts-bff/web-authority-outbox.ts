@@ -1,4 +1,5 @@
 import 'server-only';
+import { ORGANIZATION_OWNER_ADMIN_ROLES } from '@kilocode/app-shared/organizations';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { waitUntil } from '@vercel/functions';
 import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
@@ -294,7 +295,7 @@ export async function membershipRemovedEvent(
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
-        inArray(organization_memberships.role, ['owner', 'admin']),
+        inArray(organization_memberships.role, ORGANIZATION_OWNER_ADMIN_ROLES),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
         eq(kilocode_users.is_bot, false),

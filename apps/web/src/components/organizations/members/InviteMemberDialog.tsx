@@ -21,7 +21,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { hasInviteSeatCapacity } from '@kilocode/app-shared/organizations';
+import { hasInviteSeatCapacity, inviteOrganizationRoles } from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -66,23 +66,6 @@ const ROLE_LABELS = {
   member: 'Member',
   billing_manager: 'Billing Manager',
 } as const;
-
-// Business rules for inviting members:
-// - Owners and Kilo admins can invite anyone
-// - Admins can invite anyone except an owner
-// - Billing managers can invite members only
-// - Members cannot invite anyone
-const getAvailableInviteRoles = (
-  currentUserRole: OrganizationRole,
-  isKiloAdmin: boolean
-): OrganizationRole[] => {
-  if (isKiloAdmin || currentUserRole === 'owner')
-    return ['owner', 'admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'admin') return ['admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'billing_manager') return ['member'];
-
-  return [];
-};
 
 type InviteMemberDialogProps = {
   open: boolean;
@@ -132,7 +115,7 @@ export function InviteMemberDialog({
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
 
   const availableRoles = useMemo(() => {
-    return getAvailableInviteRoles(currentUserRole, isKiloAdmin);
+    return inviteOrganizationRoles(currentUserRole, isKiloAdmin);
   }, [currentUserRole, isKiloAdmin]);
   const canInviteMembers = availableRoles.length > 0;
 

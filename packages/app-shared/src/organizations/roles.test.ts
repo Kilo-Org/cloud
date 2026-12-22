@@ -1,15 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  assignOrganizationRoles,
+  canAssignOrganizationRole,
+  canInviteOrganizationRole,
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
+  inviteOrganizationRoles,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_OWNER_ADMIN_ROLES,
+  ORGANIZATION_OWNER_MEMBER_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
   ORGANIZATION_ROLES,
+  ORGANIZATION_RUNTIME_ROLES,
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  type OrganizationRole,
 } from './roles';
 
 describe('ORGANIZATION_ROLES', () => {
@@ -85,5 +93,69 @@ describe('canManageOrganization', () => {
     expect(canManageOrganization('billing_manager')).toBe(false);
     expect(canManageOrganization('member')).toBe(false);
     expect(canManageOrganization(undefined)).toBe(false);
+  });
+});
+
+describe('derived organization role subsets', () => {
+  it('keeps every subset inside the canonical vocabulary', () => {
+    for (const role of [
+      ...ORGANIZATION_OWNER_ADMIN_ROLES,
+      ...ORGANIZATION_OWNER_MEMBER_ROLES,
+      ...ORGANIZATION_RUNTIME_ROLES,
+    ]) {
+      expect(ORGANIZATION_ROLES).toContain(role);
+    }
+  });
+
+  it('keeps token and runtime role sets identical to their established values', () => {
+    expect(ORGANIZATION_OWNER_ADMIN_ROLES).toEqual(['owner', 'admin']);
+    expect(ORGANIZATION_OWNER_MEMBER_ROLES).toEqual(['owner', 'member']);
+    expect(ORGANIZATION_RUNTIME_ROLES).toEqual(['owner', 'admin', 'member']);
+  });
+});
+
+describe('organization role grant rules', () => {
+  const roles: readonly OrganizationRole[] = ORGANIZATION_ROLES;
+
+  it('lets owners and Kilo staff invite and assign every role', () => {
+    for (const target of roles) {
+      expect(canInviteOrganizationRole('owner', target)).toBe(true);
+      expect(canAssignOrganizationRole('owner', target)).toBe(true);
+      expect(inviteOrganizationRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
+      expect(assignOrganizationRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
+      for (const caller of [undefined, ...roles]) {
+        expect(canInviteOrganizationRole(caller, target, true)).toBe(true);
+        expect(canAssignOrganizationRole(caller, target, true)).toBe(true);
+      }
+    }
+  });
+
+  it('lets admins invite and assign non-owner roles but never owner', () => {
+    for (const target of roles) {
+      expect(canInviteOrganizationRole('admin', target)).toBe(target !== 'owner');
+      expect(canAssignOrganizationRole('admin', target)).toBe(target !== 'owner');
+    }
+    expect(inviteOrganizationRoles('admin')).toEqual(['admin', 'member', 'billing_manager']);
+    expect(assignOrganizationRoles('admin')).toEqual(['admin', 'member', 'billing_manager']);
+  });
+
+  it('lets billing managers invite only members and assign nothing', () => {
+    for (const target of roles) {
+      expect(canInviteOrganizationRole('billing_manager', target)).toBe(target === 'member');
+      expect(canAssignOrganizationRole('billing_manager', target)).toBe(false);
+    }
+    expect(inviteOrganizationRoles('billing_manager')).toEqual(['member']);
+    expect(assignOrganizationRoles('billing_manager')).toEqual([]);
+  });
+
+  it('gives members and undefined roles no invite or assignment option', () => {
+    for (const caller of ['member', undefined] as const) {
+      for (const target of roles) {
+        expect(canInviteOrganizationRole(caller, target)).toBe(false);
+        expect(canAssignOrganizationRole(caller, target)).toBe(false);
+      }
+      expect(inviteOrganizationRoles(caller)).toEqual([]);
+      expect(assignOrganizationRoles(caller)).toEqual([]);
+    }
   });
 });

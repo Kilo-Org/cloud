@@ -1,4 +1,5 @@
 import 'server-only';
+import { ORGANIZATION_OWNER_ADMIN_ROLES } from '@kilocode/app-shared/organizations';
 import {
   BotKeyListSchema,
   CreateBotKeyRequestSchema,
@@ -60,7 +61,7 @@ const UUID = z.uuid().regex(/^[0-9a-f-]{36}$/);
 const CREATE_BODY_BYTES = 4 * 1024;
 const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
 const ACCOUNT_API_TIMEOUT_MS = 8_000;
-const ORG_ROLES = ['owner', 'admin'] as const;
+const ORG_ROLES = ORGANIZATION_OWNER_ADMIN_ROLES;
 const ErrorSchema = z.object({
   error: z.string(),
   error_description: z.string().optional(),

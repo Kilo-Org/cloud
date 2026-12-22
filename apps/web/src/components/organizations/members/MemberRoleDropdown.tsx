@@ -20,6 +20,7 @@ import {
 } from '@/components/organizations/OrganizationContext';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
+import { assignOrganizationRoles, ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 
 const getRoleBadgeVariant = (role: string) => {
   switch (role) {
@@ -38,26 +39,6 @@ const ROLE_LABELS = {
   member: 'Member',
   billing_manager: 'Billing Manager',
 } as const;
-
-const ASSIGNABLE_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-
-/**
- * Mirrors the server rules in organization-members-router: owners and Kilo
- * staff may assign any role, admins may assign every role except owner, and
- * nobody else may change roles.
- */
-const getAvailableRoles = (
-  currentUserRole: OrganizationRole,
-  isKiloAdmin: boolean
-): OrganizationRole[] => {
-  if (isKiloAdmin || currentUserRole === 'owner') {
-    return [...ASSIGNABLE_ROLES];
-  }
-  if (currentUserRole === 'admin') {
-    return ['admin', 'member', 'billing_manager'];
-  }
-  return [];
-};
 
 type MemberRoleDropdownProps = {
   organizationId: string;
@@ -98,7 +79,7 @@ export function MemberRoleDropdown({
     );
   };
 
-  const availableRoles = getAvailableRoles(currentUserRole, isKiloAdmin);
+  const availableRoles = assignOrganizationRoles(currentUserRole, isKiloAdmin);
   // An admin may not act on an owner's membership, so show it as read-only.
   const canEditRole = availableRoles.length > 0 && availableRoles.includes(member.role);
 
@@ -135,7 +116,7 @@ export function MemberRoleDropdown({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {ASSIGNABLE_ROLES.map(role => {
+        {ORGANIZATION_ROLES.map(role => {
           const isCurrentRole = member.role === role;
           const isAllowed = availableRoles.includes(role);
           const isDisabled = isCurrentRole || mutation.isPending || !isAllowed;

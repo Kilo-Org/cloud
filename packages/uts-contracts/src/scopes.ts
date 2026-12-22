@@ -1,4 +1,8 @@
 import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_OWNER_MEMBER_ROLES,
+} from '@kilocode/app-shared/organizations';
+import {
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
   STS_SECRET_CRUD,
@@ -74,10 +78,7 @@ export const SESSION_INGEST_LIVE_REGISTER_SCOPE = 'session-ingest:live.register'
  */
 export { UTS_ORG_ROLES, type UtsOrgRole };
 
-export const INTERNAL_BOT_ORGANIZATION_ROLES = [
-  'owner',
-  'member',
-] as const satisfies readonly UtsOrgRole[];
+export const INTERNAL_BOT_ORGANIZATION_ROLES = ORGANIZATION_OWNER_MEMBER_ROLES;
 
 /**
  * Who can hold a scope: any user; only a member of the organization the token is bound to, in any
@@ -595,7 +596,7 @@ function bitbucketCodeReviewScope(): UtsScopeEntry {
   return firstPartyScope('git-token-service', [BFF], {
     requiresSession: false,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
-    orgRoles: ['owner', 'admin', 'billing_manager'],
+    orgRoles: ORGANIZATION_BILLING_ROLES,
   });
 }
 
@@ -1265,13 +1266,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // mints both for a signed-in organization member, as above.
   [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
-    orgRoles: ['owner', 'member'],
+    orgRoles: ORGANIZATION_OWNER_MEMBER_ROLES,
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
   [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
-    orgRoles: ['owner', 'member'],
+    orgRoles: ORGANIZATION_OWNER_MEMBER_ROLES,
     browserSessionMint: true,
   }),
   'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {

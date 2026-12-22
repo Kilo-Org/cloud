@@ -67,7 +67,9 @@ export const ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES = [
   'billing_manager',
 ] as const satisfies readonly OrganizationRole[];
 
-export function canManageOrganization(role: OrganizationRole | undefined): boolean {
+export function canManageOrganization(
+  role: OrganizationRole | undefined
+): role is (typeof ORGANIZATION_MANAGE_ROLES)[number] {
   return ORGANIZATION_MANAGE_ROLES.some(allowed => allowed === role);
 }
 
@@ -93,6 +95,84 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
  */
 export function canManageOrganizationBilling(role: OrganizationRole | undefined): boolean {
   return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
+}
+
+/**
+ * The owner/admin subset shared by browser inherited memberships, credential
+ * management, authority notifications and billing-only surfaces. Derived from
+ * the canonical vocabulary so these contracts stay in lockstep with it.
+ */
+export const ORGANIZATION_OWNER_ADMIN_ROLES = [
+  'owner',
+  'admin',
+] as const satisfies readonly OrganizationRole[];
+
+/**
+ * The owner/member subset carried by attribution claims and internal bot keys.
+ */
+export const ORGANIZATION_OWNER_MEMBER_ROLES = [
+  'owner',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+
+/**
+ * Roles a runtime authorization may delegate: direct membership roles other
+ * than billing-only managers.
+ */
+export const ORGANIZATION_RUNTIME_ROLES = [
+  'owner',
+  'admin',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+
+/**
+ * Whether `role` may invite a new member with `invitedRole`. Owners and Kilo
+ * staff may invite any role, admins may invite every role except owner, and
+ * billing managers may invite plain members only. Members and absent roles may
+ * invite nobody.
+ */
+export function canInviteOrganizationRole(
+  role: OrganizationRole | undefined,
+  invitedRole: OrganizationRole,
+  isKiloAdmin = false
+): boolean {
+  if (isKiloAdmin || canManageOrganizationOwners(role)) return true;
+  if (canManageOrganization(role)) return invitedRole !== 'owner';
+  return canManageOrganizationBilling(role) && invitedRole === 'member';
+}
+
+/**
+ * Whether `role` may assign `targetRole` to an existing member. Owners and Kilo
+ * staff may assign any role, while admins may assign every role except owner;
+ * billing managers, members and absent roles may assign nothing.
+ */
+export function canAssignOrganizationRole(
+  role: OrganizationRole | undefined,
+  targetRole: OrganizationRole,
+  isKiloAdmin = false
+): boolean {
+  if (isKiloAdmin || canManageOrganizationOwners(role)) return true;
+  return canManageOrganization(role) && targetRole !== 'owner';
+}
+
+/** Roles the invite UI offers `role`, in canonical UI order. */
+export function inviteOrganizationRoles(
+  role: OrganizationRole | undefined,
+  isKiloAdmin = false
+): OrganizationRole[] {
+  return ORGANIZATION_ROLES.filter(invitedRole =>
+    canInviteOrganizationRole(role, invitedRole, isKiloAdmin)
+  );
+}
+
+/** Roles the member-role UI offers `role`, in canonical UI order. */
+export function assignOrganizationRoles(
+  role: OrganizationRole | undefined,
+  isKiloAdmin = false
+): OrganizationRole[] {
+  return ORGANIZATION_ROLES.filter(targetRole =>
+    canAssignOrganizationRole(role, targetRole, isKiloAdmin)
+  );
 }
 
 // No shared role-label map: web's getRoleLabel (organization-shared-utils.tsx)

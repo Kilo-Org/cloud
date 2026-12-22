@@ -1295,7 +1295,7 @@ export class RefresherDO extends DurableObject<Env> {
             fetchedAt: row.fetchedAt,
             copy: opened.copy,
           });
-          if (row === sharedRow && sharedPair !== undefined) {
+          if (row.folder === sharedRow?.folder && sharedPair !== undefined) {
             inlineSources.push({
               folder: sharedPair.folder,
               iv: sharedPair.iv,

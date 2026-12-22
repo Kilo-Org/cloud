@@ -1341,6 +1341,57 @@ secrets: [CI_RELEASE_KEY]
     expect(legacy.get('/shared')).toEqual({ entries: [canonical], refused: [] });
   });
 
+  it('normalizes a paired inline ci-shared snapshot together with /shared', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    installManager({ secrets: [], readStatus: 503 });
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+
+    const canonical = secret('/shared', 'CANONICAL', 'paired-inline-fixture', { version: 4 });
+    const alias = 'O11Y_CF_AE_API_TOKEN';
+    const plain = secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'plain-fixture');
+    let legacyIv = '';
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const key = createEncryptionKey();
+      await state.storage.put('refresher-seal-key', key);
+      const workload = await sealJson(key, {
+        entries: [
+          plain,
+          { ...canonical, path: plain.path, name: alias, sharedTarget: canonical.name },
+        ],
+        refused: [],
+        references: [{ path: plain.path, name: alias, version: 1, target: canonical.name }],
+      });
+      const shared = await sealJson(key, { entries: [canonical], refused: [], references: [] });
+      legacyIv = shared.iv;
+      const fetchedAt = Date.now();
+      for (const [folder, sealed] of [
+        ['/workloads', workload],
+        ['/shared', shared],
+        ['ci-shared', shared],
+      ] as const) {
+        state.storage.sql.exec(
+          'INSERT INTO manager_folder (folder, fetched_at, iv, ciphertext) VALUES (?, ?, ?, ?)',
+          folder,
+          fetchedAt,
+          sealed.iv,
+          sealed.ciphertext
+        );
+      }
+    });
+
+    const fill = await withPolicy(policies, refresher => buildBundle(refresher, 'o11y'));
+    expect(fill.status).toBe('built');
+    const rows = await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ folder: string; iv: string }>(
+          `SELECT folder, iv FROM manager_folder WHERE folder IN ('/shared', 'ci-shared')`
+        )
+        .toArray()
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.iv).not.toBe(legacyIv);
+  });
+
   it('does not keep an interpolation as last-good from a pre-upgrade snapshot', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const legacy = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'prefix-${LOCAL}');

@@ -160,9 +160,11 @@ future changes. Do not use v2 as a read fallback.
   `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
   repeating strings. Resolve distinct keys before inserting misses, in that
   writer's lock order. Never advance serials on every request.
-- `user_numeric_id` is null for anonymous usage. If the user or a supplied
-  organization is missing, clear both account fields on the new v2 row. Personal
-  usage keeps the user and has a null `organization_id`. Like the legacy ledger,
+- `user_numeric_id` is null for anonymous usage. If the user is missing,
+  soft-deleted or being deleted, or a supplied organization is missing or deleted,
+  clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`
+  represents a live organization without a personal account: retain only the
+  organization. Personal usage keeps the live user and has a null `organization_id`. Like the legacy ledger,
   existing v2 rows are billing records retained on soft deletion.
 - Keep the row narrow: nullable when absent, smallest adequate numeric type,
   no foreign keys, no new raw text, JSON, arrays, request bodies or duplicated

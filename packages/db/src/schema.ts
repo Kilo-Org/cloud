@@ -3201,7 +3201,7 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Both account columns are null for anonymous usage or a missing account.
+    // Both null for anonymous usage or a missing account. Organization bots have only an org.
     organization_id: uuid(),
     user_numeric_id: integer(),
     provider_id: integer(),

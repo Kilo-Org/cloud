@@ -15,7 +15,7 @@ const dimension = (column: SQL) => sql`left(${column}, ${LOOKUP_VALUE_MAX_LENGTH
 // Read known ids without advancing the sequence or writing a new tuple. A concurrent insert
 // after our statement snapshot is visible only through ON CONFLICT ... RETURNING. Deduplicate
 // before inserting: both sides of a pair and multiple rows of a batch can share a key.
-function lookup(table: string, id: string, value: string, keys: SQL, after?: string) {
+function lookup(table: string, id: string, value: string, keys: SQL, previous: string[] = []) {
   const dict = sql.identifier(table);
   const key = sql.identifier(value);
   const numericId = sql.identifier(id);
@@ -23,10 +23,14 @@ function lookup(table: string, id: string, value: string, keys: SQL, after?: str
   const existing = sql.identifier(`${table}_existing`);
   const inserted = sql.identifier(`${table}_inserted`);
   const resolved = sql.identifier(`${table}_resolved`);
-  // Keep the rollup/Enkrypt lock order even when an intermediate dictionary has no keys.
-  const previous = after
-    ? sql`AND (SELECT count(*) FROM ${sql.identifier(`${after}_inserted`)}) >= 0`
-    : sql``;
+  // A warm or empty dictionary may never evaluate its own dependency. Before taking a new
+  // lock, drain every earlier INSERT directly, in the order shared with rollups and Enkrypt.
+  const dependencies = sql.join(
+    previous.map(
+      name => sql`AND (SELECT count(*) FROM ${sql.identifier(`${name}_inserted`)}) >= 0`
+    ),
+    sql` `
+  );
   return sql`
     ${wanted} AS (SELECT DISTINCT v FROM (${keys}) AS keys(v) WHERE v IS NOT NULL),
     ${existing} AS (
@@ -35,7 +39,7 @@ function lookup(table: string, id: string, value: string, keys: SQL, after?: str
     ${inserted} AS (
       INSERT INTO ${dict} (${key})
       SELECT v FROM ${wanted} WHERE NOT EXISTS (SELECT 1 FROM ${existing} WHERE value = v)
-      ${previous}
+      ${dependencies}
       ORDER BY v
       ON CONFLICT (${key}) DO UPDATE SET ${key} = excluded.${key}
       RETURNING ${numericId} AS id, ${key} AS value
@@ -69,7 +73,7 @@ export const microdollarUsageV2CTEs = sql`
     sql`
     SELECT ${dimension(sql`provider`)} FROM microdollar_usage_ins UNION ALL
     SELECT ${dimension(sql`inference_provider`)} FROM microdollar_usage_ins`,
-    'usage_model'
+    ['usage_model']
   )},
   ${lookup(
     'usage_project',
@@ -77,7 +81,7 @@ export const microdollarUsageV2CTEs = sql`
     'usage_project',
     sql`
     SELECT ${dimension(sql`project_id`)} FROM microdollar_usage_ins`,
-    'usage_provider'
+    ['usage_model', 'usage_provider']
   )},
   ${lookup(
     'usage_session',
@@ -86,7 +90,7 @@ export const microdollarUsageV2CTEs = sql`
     sql`
     SELECT ${headerKey(sql`session_id`)} FROM metadata_ins UNION ALL
     SELECT ${headerKey(sql`parent_session_id`)} FROM metadata_ins`,
-    'usage_project'
+    ['usage_model', 'usage_provider', 'usage_project']
   )},
   ${lookup(
     'usage_machine',
@@ -94,7 +98,7 @@ export const microdollarUsageV2CTEs = sql`
     'machine_id',
     sql`
     SELECT ${headerKey(sql`machine_id`)} FROM metadata_ins`,
-    'usage_session'
+    ['usage_model', 'usage_provider', 'usage_project', 'usage_session']
   )},
   usage_v2_ins AS (
     INSERT INTO microdollar_usage_v2 (
@@ -105,7 +109,9 @@ export const microdollarUsageV2CTEs = sql`
     )
     SELECT u.id, u.created_at, u.cost, u.input_tokens, u.output_tokens, u.cache_write_tokens,
       u.cache_hit_tokens, u.has_error, kilocode_users.user_numeric_id,
-      CASE WHEN kilocode_users.user_numeric_id IS NOT NULL THEN org.id END,
+      -- organizationBotUsageUserId identifies the organization itself, not a missing person.
+      CASE WHEN kilocode_users.user_numeric_id IS NOT NULL
+             OR u.kilo_user_id = 'org-bot-key:' || org.id::text THEN org.id END,
       model.id, requested.id, provider.id, inference.id, project.id, session.id, parent.id,
       machine.id, ${sql.join(
         metadataColumns.map(column => sql`m.${column}`),
@@ -116,6 +122,7 @@ export const microdollarUsageV2CTEs = sql`
     LEFT JOIN organizations org ON org.id = u.organization_id AND org.deleted_at IS NULL
     LEFT JOIN kilocode_users ON kilocode_users.id = u.kilo_user_id
       AND u.kilo_user_id NOT LIKE 'anon:%'
+      AND u.kilo_user_id IS DISTINCT FROM ('org-bot-key:' || org.id::text)
       AND (u.organization_id IS NULL OR org.id IS NOT NULL)
       AND ${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)} IS NOT TRUE
     LEFT JOIN usage_model_resolved model ON model.value = ${dimension(sql`u.model`)}

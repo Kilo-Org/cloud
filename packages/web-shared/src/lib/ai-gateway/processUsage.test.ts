@@ -48,6 +48,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { organizationBotUsageUserId } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   bouncer_usage_event_outbox,
   finish_reason,
@@ -2240,6 +2241,25 @@ describe('logMicrodollarUsage', () => {
     ).toMatchObject({ user_numeric_id: null, organization_id: null, cost: core.cost });
   });
 
+  test('only a matching organization bot retains its payer without a user account', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Bot usage', owner.id, 10_000);
+    for (const [kilo_user_id, expectedOrg] of [
+      [organizationBotUsageUserId(org.id), org.id],
+      [organizationBotUsageUserId(crypto.randomUUID()), null],
+      [`missing-${crypto.randomUUID()}`, null],
+    ] as const) {
+      const { core, metadata } = await defineMicrodollarUsage();
+      const usage = { ...core, kilo_user_id, organization_id: org.id };
+      expect(await insertUsageRecord(usage, metadata)).not.toBeNull();
+      expect(
+        await db.query.microdollar_usage_v2.findFirst({
+          where: eq(microdollar_usage_v2.id, core.id),
+        })
+      ).toMatchObject({ user_numeric_id: null, organization_id: expectedOrg, cost: core.cost });
+    }
+  });
+
   test('a shadow-only collision rolls back the debit and cannot confirm a legacy redelivery', async () => {
     const user = await insertTestUser({ microdollars_used: 0 });
     const { core, metadata } = await defineMicrodollarUsage();
@@ -2253,8 +2273,10 @@ describe('logMicrodollarUsage', () => {
       cache_hit_tokens: 0,
     });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const execute = jest.spyOn(db, 'execute');
     try {
       expect(await insertUsageRecord({ ...core, kilo_user_id: user.id }, metadata)).toBeNull();
+      expect(execute).toHaveBeenCalledTimes(1);
       expect((await findUserById(user.id))?.microdollars_used).toBe(0);
       expect(
         await db.query.microdollar_usage.findFirst({ where: eq(microdollar_usage.id, core.id) })
@@ -2265,6 +2287,7 @@ describe('logMicrodollarUsage', () => {
         })
       ).toBeUndefined();
     } finally {
+      execute.mockRestore();
       error.mockRestore();
       await db.delete(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, core.id));
     }

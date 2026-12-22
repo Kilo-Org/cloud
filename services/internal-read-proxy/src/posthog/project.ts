@@ -156,6 +156,16 @@ export const PosthogUpstreamFlagListSchema = z.object({
   results: z.array(PosthogUpstreamFlagSchema),
 });
 
+/** Matches only the fields that survive projection, so redacted/dropped data is never probed. */
+export function matchesProjectedFlagSearch(flag: PosthogFlagProjection, search: string): boolean {
+  const needle = search.toLowerCase();
+  return (
+    flag.key.toLowerCase().includes(needle) ||
+    (flag.name !== null && flag.name.toLowerCase().includes(needle)) ||
+    flag.tags.some(tag => tag.toLowerCase().includes(needle))
+  );
+}
+
 /** `reason` is free text and is deliberately not declared, so it is dropped. */
 export const PosthogUpstreamFlagStatusSchema = z
   .object({

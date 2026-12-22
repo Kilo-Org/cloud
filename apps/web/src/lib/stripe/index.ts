@@ -2666,9 +2666,10 @@ export async function handleStopCancellation(
       idempotencyKey,
     }
   );
+  const stateTimestamp = Math.floor(Date.now() / 1000);
 
   // we can eagerly update our database here & not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey);
+  await handleSubscriptionEvent(sub, idempotencyKey, false, stateTimestamp);
 
   return successResult({
     message: 'Subscription cancellation has been stopped. Your subscription will continue.',
@@ -2683,12 +2684,14 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   const client = await getStripeClient();
   let idempotencyKey = `sub-cancel-${randomUUID()}`;
   let sub: Stripe.Subscription;
+  let stateTimestamp: number;
   try {
     sub = await client.subscriptions.update(
       subscriptionStripeId,
       { cancel_at_period_end: true },
       { idempotencyKey }
     );
+    stateTimestamp = Math.floor(Date.now() / 1000);
   } catch (directCancelError) {
     // Release the schedule and retry. If there is no schedule the cancel
     // failed for an unrelated reason — rethrow immediately.
@@ -2711,6 +2714,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
       { cancel_at_period_end: true },
       { idempotencyKey }
     );
+    stateTimestamp = Math.floor(Date.now() / 1000);
   }
 
   // Cancel succeeded — release any remaining schedule so its phases
@@ -2725,7 +2729,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   }
 
   // Eagerly update our database here and not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey);
+  await handleSubscriptionEvent(sub, idempotencyKey, false, stateTimestamp);
 }
 
 export type UpdateSeatCountResult = {
@@ -2859,6 +2863,7 @@ export async function handleUpdateSeatCount(
   });
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
+  let stateTimestamp: number;
   try {
     const locked = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionStripeId}))`);
@@ -2889,10 +2894,12 @@ export async function handleUpdateSeatCount(
       return {
         updatedSubscription: updated,
         invoiceObj: typeof latestInvoice === 'object' ? latestInvoice : null,
+        stateTimestamp: Math.floor(Date.now() / 1000),
       };
     });
     updatedSubscription = locked.updatedSubscription;
     invoiceObj = locked.invoiceObj;
+    stateTimestamp = locked.stateTimestamp;
   } catch (error) {
     if (pendingFeeItemId) {
       await discardStagedOrganizationKiloPassServiceFeeItem({
@@ -3071,7 +3078,7 @@ export async function handleUpdateSeatCount(
 
   // immediately update our seats purchases - it will usually be updated again by the webhook
   // but this allows us to be immediately consistent
-  await handleSubscriptionEvent(updatedSubscription, idempotencyKey);
+  await handleSubscriptionEvent(updatedSubscription, idempotencyKey, false, stateTimestamp);
 
   return {
     success: true,

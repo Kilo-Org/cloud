@@ -92,6 +92,8 @@ import {
   processStripePaymentEventHook,
   handleSuccessfulChargeWithPayment,
   handleUpdateSeatCount,
+  handleStopCancellation,
+  handleCancelSubscription,
   isCardFingerprintEligibleForFreeCredits,
   KNOWN_SEAT_PRICE_IDS,
   getStripeSeatsCheckoutUrl,
@@ -133,6 +135,7 @@ import {
   impact_referral_rewards,
   stripe_service_fee_assessments,
   bouncer_credit_event_outbox,
+  organization_seats_purchases,
 } from '@kilocode/db/schema';
 import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -5596,6 +5599,90 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     );
     expect(createPreview).not.toHaveBeenCalled();
     expect(insert).not.toHaveBeenCalled();
+  });
+
+  test('records the Stripe call timestamp captured before later invoice work', async () => {
+    const updateUnixSeconds = Math.floor(Date.UTC(2099, 0, 1) / 1000);
+    let currentMillis = updateUnixSeconds * 1000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => currentMillis);
+    try {
+      const seatSubscription = orgSubscription({
+        metadata: {
+          type: 'organization_seats',
+          kiloUserId: actor.id,
+          organizationId,
+          seats: '10',
+        },
+        items: {
+          object: 'list',
+          data: [
+            {
+              id: seatItemId,
+              quantity: 5,
+              current_period_start: prorationDate,
+              current_period_end: prorationDate + 2_592_000,
+              price: {
+                id: seatPriceId,
+                product: seatProductId,
+                unit_amount: 2_900,
+                recurring: { interval: 'month' },
+              },
+            },
+          ],
+          has_more: false,
+          url: '/v1/subscription_items',
+        },
+      });
+      const updatedSubscription = orgSubscription({
+        ...seatSubscription,
+        items: {
+          ...seatSubscription.items,
+          data: [{ ...seatSubscription.items.data[0], quantity: 10 }],
+        },
+      });
+      jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatSubscription as never);
+      jest.spyOn(client.subscriptions, 'update').mockResolvedValue({
+        ...updatedSubscription,
+        latest_invoice: { ...draftInvoice(), status: 'open' },
+      } as never);
+      jest.spyOn(client.invoices, 'pay').mockImplementation(async () => {
+        currentMillis += 3_600_000;
+        return { ...draftInvoice(), status: 'paid' } as never;
+      });
+
+      await handleUpdateSeatCount(subscriptionId, 10, 5, { now });
+
+      const [purchase] = await db
+        .select()
+        .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.organization_id, organizationId));
+      expect(purchase).toBeTruthy();
+      expect(new Date(purchase!.created_at).getTime()).toBe(updateUnixSeconds * 1000);
+      expect(purchase!.seat_count).toBe(10);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test.each([
+    ['stop cancellation', () => handleStopCancellation(subscriptionId)],
+    ['cancel subscription', () => handleCancelSubscription(subscriptionId)],
+  ] as const)('records the Stripe call timestamp for %s', async (_label, invoke) => {
+    const updateUnixSeconds = Math.floor(Date.UTC(2099, 0, 6) / 1000);
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(updateUnixSeconds * 1000);
+    try {
+      jest.spyOn(client.subscriptions, 'update').mockResolvedValue(orgSubscription() as never);
+      await invoke();
+
+      const [purchase] = await db
+        .select()
+        .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.organization_id, organizationId));
+      expect(purchase).toBeTruthy();
+      expect(new Date(purchase!.created_at).getTime()).toBe(updateUnixSeconds * 1000);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   describe('with an attached cancellation schedule', () => {

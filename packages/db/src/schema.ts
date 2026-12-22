@@ -8548,6 +8548,15 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports workspaceFolders.moveSession linking unassigned descendants by
+    // owner and scope while holding row locks. Partial keeps assigned sessions
+    // out of the index. Built concurrently because `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_session_scope_unassigned')
+      .on(table.kilo_user_id, table.cloud_agent_session_scope_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -14135,6 +14144,15 @@ export const operation_ledgers = pgTable(
       .where(
         sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
       ),
+    // Supports readWorktreeRuntimeLocations resolving create_cloud allocations
+    // by owner and the session id in canonical_result without scanning all
+    // historical session ledger rows. Built concurrently.
+    index('IDX_operation_ledgers_create_cloud_session_id')
+      .on(table.kilo_user_id, sql`(${table.canonical_result}->>'cloudAgentSessionId')`)
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'create_cloud' AND ${table.canonical_result}->>'cloudAgentSessionId' IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

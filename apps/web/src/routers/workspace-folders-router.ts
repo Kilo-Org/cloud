@@ -45,6 +45,8 @@ import {
 import { validatedRootManifestEntries } from './worktree-session-manifest';
 
 const storedWorktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
+const WORKSPACE_SESSION_ID_SQL_PATTERN =
+  '^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 
 const folderInputSchema = z.object({ folderId: uuidSchema });
 const folderOutputSchema = z.object({
@@ -333,11 +335,20 @@ export const workspaceFoldersRouter = createTRPCRouter({
         };
       }
 
+      const hasOwnedRootSession = sql`exists (
+        select 1
+        from ${cli_sessions_v2}
+        where ${and(
+          eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
+          ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
+          isNull(cli_sessions_v2.parent_session_id),
+          sql`${cli_sessions_v2.cloud_agent_session_id} ~* ${WORKSPACE_SESSION_ID_SQL_PATTERN}`
+        )}
+      )`;
       const rows = await ctx.sidebarDb
         .select({
           ...folderFields,
           worktreeId: cloud_agent_worktrees.worktree_id,
-          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
         })
         .from(cloud_agent_workspace_folders)
         .leftJoin(
@@ -346,15 +357,8 @@ export const workspaceFoldersRouter = createTRPCRouter({
             eq(cloud_agent_worktrees.folder_id, cloud_agent_workspace_folders.id),
             ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),
             isNull(cloud_agent_worktrees.deletion_started_at),
-            isNull(cloud_agent_worktrees.deletion_completed_at)
-          )
-        )
-        .leftJoin(
-          cli_sessions_v2,
-          and(
-            eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
-            ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
-            isNull(cli_sessions_v2.parent_session_id)
+            isNull(cloud_agent_worktrees.deletion_completed_at),
+            hasOwnedRootSession
           )
         )
         .where(ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope))
@@ -384,10 +388,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
           folders.set(row.id, folder);
         }
         const worktreeId = cloudAgentWorktreeIdSchema.safeParse(row.worktreeId);
-        if (
-          worktreeId.success &&
-          workspaceSessionIdSchema.safeParse(row.cloudAgentSessionId).success
-        ) {
+        if (worktreeId.success) {
           folder.worktreeIds.add(worktreeId.data);
         }
       }

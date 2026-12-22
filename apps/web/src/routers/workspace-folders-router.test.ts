@@ -1200,6 +1200,57 @@ describe('workspaceFolders worktree membership', () => {
     ).toEqual(stored);
   });
 
+  it('lists folders through an EXISTS semi-join that validates owned root sessions', async () => {
+    const folder = await createFolder();
+    await insertWorktree({ folder_id: folder.id });
+    await insertSession({
+      cloud_agent_worktree_id: WORKTREE_ID,
+      cloud_agent_session_id: newWorkspaceId(),
+    });
+    await insertSession({
+      cloud_agent_worktree_id: WORKTREE_ID,
+      cloud_agent_session_id: 'agent_invalid_root',
+    });
+    const statements: string[] = [];
+    const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+      from: (...fromArgs: unknown[]) => {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => { sql: string };
+      };
+    };
+    const select = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = actualSelect(...args);
+      const originalFrom = builder.from.bind(builder);
+      builder.from = (...fromArgs: unknown[]) => {
+        const query = originalFrom(...fromArgs);
+        const originalThen = query.then?.bind(query);
+        if (originalThen) {
+          query.then = (...thenArgs: unknown[]) => {
+            if (typeof query.toSQL === 'function') statements.push(query.toSQL().sql);
+            return originalThen(...thenArgs);
+          };
+        }
+        return query;
+      };
+      return builder;
+    }) as unknown as typeof db.select);
+    try {
+      await expect(callerFor().list({ organizationId: null })).resolves.toEqual({
+        folders: [{ ...folder, worktreeIds: [WORKTREE_ID] }],
+      });
+    } finally {
+      select.mockRestore();
+    }
+    const listStatements = statements.filter(text =>
+      text.includes('"cloud_agent_workspace_folders"')
+    );
+    expect(listStatements).toHaveLength(1);
+    const listSql = listStatements[0] ?? '';
+    expect(listSql).toMatch(/\bexists\s*\(\s*select/i);
+    expect(listSql).toMatch(/cloud_agent_session_id"\s*~\*/i);
+    expect(listSql).not.toMatch(/left\s+join\s+"?cli_sessions_v2"?/i);
+  });
+
   it.each([false, true])('rejects moves on deletion fences with completed=%p', async completed => {
     const folder = await createFolder();
     await insertWorktree({

@@ -2,6 +2,8 @@ import {
   classifyProtectedIdentity,
   deletionEmailsEqual,
   DeletionRefusalCode,
+  isBlockedDeletionTargetEmail,
+  isInternalOrRelayEmail,
   normalizeDeletionEmail,
   parsePylonTicket,
   previewDeletionTargets,
@@ -141,6 +143,16 @@ describe('deletion intake', () => {
     expect(parsePylonTicket('bad ticket with spaces')).toBe(DeletionRefusalCode.MalformedTicket);
     expect(parsePylonTicket('#12345')).toBe('#12345');
     expect(parsePylonTicket('')).toBeNull();
+  });
+
+  it('only treats genuine Pylon relay domains as relay addresses', () => {
+    const relayDomain = ['service', 'usepylon', 'com'].join('.');
+    expect(isInternalOrRelayEmail(`${relayDomain}@attacker.com`)).toBe(false);
+    expect(isInternalOrRelayEmail(`user@${relayDomain}.attacker.com`)).toBe(false);
+    expect(isBlockedDeletionTargetEmail(`${relayDomain}@attacker.com`)).toBe(false);
+    expect(isBlockedDeletionTargetEmail(`user@${relayDomain}.attacker.com`)).toBe(false);
+    expect(isInternalOrRelayEmail(`user@${relayDomain}`)).toBe(true);
+    expect(isInternalOrRelayEmail(`user@mail.${relayDomain}`)).toBe(true);
   });
 
   it('refuses support relay emails and allows staff domains', () => {

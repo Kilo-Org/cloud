@@ -89,15 +89,20 @@ export function isKiloOwnedEmailDomain(domain: string): boolean {
   return KILO_OWNED_DOMAINS.some(owned => domain === owned || domain.endsWith(`.${owned}`));
 }
 
+function isPylonRelayEmailDomain(email: string): boolean {
+  const domain = emailDomainAfterLastAt(email);
+  return domain === 'service.usepylon.com' || domain.endsWith('.service.usepylon.com');
+}
+
 export function isBlockedDeletionTargetEmail(email: string): boolean {
   const normalized = normalizeDeletionEmail(email);
-  return normalized.includes('service.usepylon.com') || normalized.endsWith('@app.kilocode.ai');
+  return isPylonRelayEmailDomain(normalized) || normalized.endsWith('@app.kilocode.ai');
 }
 
 export function isInternalOrRelayEmail(email: string): boolean {
   const normalized = normalizeDeletionEmail(email);
   return (
-    normalized.includes('service.usepylon.com') ||
+    isPylonRelayEmailDomain(normalized) ||
     normalized.endsWith('@app.kilocode.ai') ||
     normalized.endsWith('@kilocode.ai') ||
     normalized.endsWith('@kilo.ai')

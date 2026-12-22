@@ -17,8 +17,11 @@ import {
 import {
   CURRENT_UGC_TERMS_VERSION,
   MODERATION_APPEAL_STATUS,
+  MODERATION_CONTENT_TARGET_KINDS,
   MODERATION_REASONS,
+  MODERATION_SURFACE,
   MODERATION_SURFACES,
+  MODERATION_TARGET_KIND,
   MODERATION_TRIAGE_STATUS,
   UGC_AGE_POSTURE,
 } from '@kilocode/app-shared/moderation';
@@ -48,7 +51,7 @@ const ReportContextSchema = z
 
 const ReportContentInput = z.object({
   surface: z.enum(MODERATION_SURFACES),
-  targetKind: z.enum(['message', 'comment']),
+  targetKind: z.enum(MODERATION_CONTENT_TARGET_KINDS),
   targetId: z.string().max(TARGET_ID_MAX_LENGTH),
   modelId: z.string().max(MODEL_ID_MAX_LENGTH).nullable().optional(),
   sessionId: z.string().max(SESSION_ID_MAX_LENGTH).nullable().optional(),
@@ -263,8 +266,8 @@ export const moderationRouter = createTRPCRouter({
         .insert(content_moderation_reports)
         .values({
           kilo_user_id: ctx.user.id,
-          surface: 'pr_discussion_user',
-          target_kind: 'user',
+          surface: MODERATION_SURFACE.pr_discussion_user,
+          target_kind: MODERATION_TARGET_KIND.user,
           target_id: input.targetId,
           reason: input.reason,
           context_json: {},

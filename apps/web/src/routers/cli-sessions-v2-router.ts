@@ -117,6 +117,7 @@ import {
   fetchPullRequestByNumber,
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -2891,7 +2892,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
         if (isGitHubIpAllowListDenial(error)) {
           logExceptInTest(
-            JSON.stringify({ event: 'github.pr_refresh_denied', reason: 'github_ip_allow_list' })
+            JSON.stringify({
+              event: 'github.pr_refresh_denied',
+              reason: GITHUB_IP_ALLOW_LIST_ERROR,
+            })
           );
           throw new TRPCError({
             code: 'FORBIDDEN',

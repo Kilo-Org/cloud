@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { fetchBatchedReviewDecisions } from '@/lib/integrations/platforms/github/adapter';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
@@ -295,7 +296,7 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
       logExceptInTest(
         JSON.stringify({
           event: 'github.batch_review_decision_denied',
-          reason: 'github_ip_allow_list',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
           claimedCount: batchEntries.length,
         })
       );

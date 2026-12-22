@@ -367,6 +367,13 @@ describe('browser authorization-code exchange round trips', () => {
     ];
     const { tx, calls } = fakeTx(call => {
       if (call.kind === 'insert') return [{ jti: ASSERTION.jti }];
+      if (call.kind === 'execute') {
+        if (call.text.includes('pg_try_advisory_xact_lock_shared')) {
+          return { rows: [{ locked: true }], rowCount: 1 };
+        }
+        if (call.text.includes('WITH consumed_code')) return { rows: updatedRows, rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      }
       if (call.kind === 'select') {
         selects++;
         if (selects === 1) return [{ ...codeRow, status: 'issued' }];
@@ -385,6 +392,7 @@ describe('browser authorization-code exchange round trips', () => {
           {
             accountActive: true,
             accountHeld: false,
+            preparedHold: false,
             stepAt: '2026-01-01T00:00:03.000Z',
           },
         ];
@@ -402,6 +410,11 @@ describe('browser authorization-code exchange round trips', () => {
     expect(sessionSelect?.lock).toContain('browser_sessions');
     expect(sessionSelect?.projection).not.toContain('step_ups');
     expect(sessionSelect?.projection).not.toContain('authority_holds');
+    const subjectLock = calls.find(
+      call => call.kind === 'execute' && call.text.includes('pg_try_advisory_xact_lock_shared')
+    );
+    expect(subjectLock?.params).toContain(ACCOUNT);
+    expect(calls.indexOf(subjectLock!)).toBeLessThan(calls.indexOf(sessionSelect!));
     expect(standingSelect?.tables).toEqual(['accounts']);
     expect(standingSelect?.projection).toContain('step_ups');
     expect(standingSelect?.projection).toContain('authority_holds');

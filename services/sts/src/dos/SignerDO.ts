@@ -65,9 +65,9 @@ const StoredSigningKeySchema = z.strictObject({
 /**
  * Holds the ECDSA P-256 key STS logs in to the manager with (design 4.2, 4.4). The key is generated
  * here and its private half never leaves this object; only the public half is served, at a key-set
- * URL of its own. It signs the login JWT of both manager identities: the refresher's, and the
- * mint objects' `minting` one (README "Cloudflare deploy tokens"). Only the signing and JWKS RPCs
- * are public; no caller reaches the signing key.
+ * URL of its own. It signs the login JWT of all four manager principals: `refresher`, `minting`
+ * (README "Cloudflare deploy tokens"), and the `crud` and `dev-crud` secret-CRUD identities. Only
+ * the signing and JWKS RPCs are public; no caller reaches the signing key.
  */
 export class SignerDO extends DurableObject<Env> {
   static {

@@ -134,7 +134,11 @@ export class WebhookGate {
   private loadedSeq = 0;
   constructor(private readonly options: { now: () => number }) {}
 
-  /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
+  /**
+   * Throws when the secret cannot be loaded and none is held, or when a held key cannot prove a
+   * refusal because a newer load is pending/cancelled/failed or the held key is stale; the caller
+   * answers 503.
+   */
   async verify(
     body: string,
     signature: string | null,

@@ -292,9 +292,10 @@ export const EnvVarsSchema = RawEnvVarsSchema.superRefine((vars, ctx) => {
 });
 
 /**
- * The two manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
- * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
- * tokens").
+ * The four manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
+ * `minting` for CI minting reads such as the deploy-token, GitHub App token, and DB migration
+ * lease objects (README "Cloudflare deploy tokens"), and `crud`/`dev-crud` for the secret-CRUD
+ * identities.
  */
 export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 

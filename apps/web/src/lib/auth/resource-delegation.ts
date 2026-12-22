@@ -23,6 +23,7 @@ import {
   KILO_API_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
@@ -71,7 +72,7 @@ export function orgResourceScopes(
   environment: UtsEnvironment | null = existingBrowserSessionSetup()?.environment ?? null
 ): readonly OrgResourceScope[] {
   const attribution = bffAttributionResourceScopes(
-    environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
+    environment !== null && resourceOriginOf(environment, AI_ATTRIBUTION_AUDIENCE) !== null
   );
   return attribution.length === 0
     ? BFF_ORG_RESOURCE_SCOPES

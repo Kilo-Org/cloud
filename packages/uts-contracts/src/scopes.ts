@@ -1,4 +1,5 @@
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
   STS_SECRET_CRUD,
@@ -419,8 +420,9 @@ export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
   'Let this app use the full Kilo API through Kilo MCP to read data and take actions. ' +
   'Admin and debug actions are excluded.';
 
-export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = 'ai-attribution:identity.read';
-export const AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE = 'ai-attribution:attributions.write';
+export { AI_ATTRIBUTION_AUDIENCE };
+export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:identity.read`;
+export const AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:attributions.write`;
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
@@ -1263,13 +1265,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
   // mints both for a signed-in organization member, as above.
-  [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
+  [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope(AI_ATTRIBUTION_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
-  [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
+  [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE]: firstPartyScope(AI_ATTRIBUTION_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
     browserSessionMint: true,

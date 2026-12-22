@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE,
@@ -91,6 +92,10 @@ export function resourceOfAudience(audience: string): string {
   return `${UTS_RESOURCE_PREFIX}${UtsAudienceSchema.parse(audience)}`;
 }
 
+const DEVELOPMENT_ISSUER = new URL(UTS_ENDPOINTS.development.issuer);
+/** Local AI Attribution Worker dev origin, on the loopback host the development issuer uses. */
+const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8787`;
+
 /**
  * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
  * audience each names; RFC 9728 metadata names the same origin (`protectedResourceMetadataFor`).
@@ -124,7 +129,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
     'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
-    'https://ai-attribution.kiloapps.io': 'ai-attribution',
+    'https://ai-attribution.kiloapps.io': AI_ATTRIBUTION_AUDIENCE,
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     'https://events.kiloapps.io': 'event-service',
@@ -145,7 +150,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
     'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
-    'http://localhost:8787': 'ai-attribution',
+    [AI_ATTRIBUTION_DEVELOPMENT_ORIGIN]: AI_ATTRIBUTION_AUDIENCE,
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',

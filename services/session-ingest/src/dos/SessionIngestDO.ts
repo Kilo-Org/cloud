@@ -1692,7 +1692,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     // in-flight activity writes, cloned sessions, and empty busy->idle turns.
     const activityPersistInFlight = this.activityPersistInFlightCount > 0;
     const mayNeedMissingCheck =
-      !decision.persistActivity && lastActivityPersistedValueMs === null && !activityPersistInFlight;
+      !decision.persistActivity &&
+      lastActivityPersistedValueMs === null &&
+      !activityPersistInFlight;
     const isClonedSession =
       mayNeedMissingCheck &&
       (readCloneMeta(this.db, 'cloneSourceSessionId') !== null ||

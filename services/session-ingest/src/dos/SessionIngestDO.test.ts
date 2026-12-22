@@ -3631,7 +3631,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
   it('does not log session_ingest_activity_missing on a cloned session without local activity meta', async () => {
     const harness = makeLiveHarness({
       seedMeta: { status: 'busy', cloneSourceSessionId: 'ses_origin' },
-      seedMessageRows: [{ item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 }],
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -3652,7 +3654,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
   it('logs session_ingest_activity_missing with sessionId when work lands with no activity written', async () => {
     const costHarness = makeLiveHarness({
       seedMeta: { status: 'busy' },
-      seedMessageRows: [{ item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 }],
+      seedMessageRows: [
+        { item_data: JSON.stringify(assistantItem('m1', 0.05).data), cost_usd: 0.05 },
+      ],
     });
     const turnHarness = makeLiveHarness({
       seedMeta: { status: 'busy' },

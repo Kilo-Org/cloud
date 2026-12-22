@@ -8,7 +8,7 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-import { GET } from './route';
+import { GET, OPTIONS } from './route';
 
 const RESOURCE = 'https://app.kilo.ai';
 const ISSUER = 'https://uts.kilo.ai';
@@ -29,6 +29,9 @@ describe('GET /.well-known/oauth-protected-resource', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('application/json');
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
 
     const body: unknown = await response.json();
     const metadata = ProtectedResourceMetadataSchema.parse(body);
@@ -64,6 +67,21 @@ describe('GET /.well-known/oauth-protected-resource', () => {
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     await expect(response.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  test('answers CORS preflight with 204 and no-store caching', async () => {
+    const response = OPTIONS();
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('access-control-allow-headers')).toBe('Accept');
+    expect(response.headers.get('access-control-max-age')).toBe('86400');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    await expect(response.text()).resolves.toBe('');
   });
 });

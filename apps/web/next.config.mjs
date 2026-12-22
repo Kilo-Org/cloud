@@ -234,6 +234,12 @@ const nextConfig = {
         headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
+        // OAuth protected-resource metadata is fetched cross-origin by browser OAuth
+        // clients; override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/oauth-protected-resource',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },

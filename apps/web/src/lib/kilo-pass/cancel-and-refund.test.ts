@@ -241,6 +241,67 @@ describe('cancelAndRefundKiloPassForUser', () => {
     );
   });
 
+  it('treats a 404 resource_missing Stripe cancel error as already canceled and completes cancellation', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockRejectedValue(
+      Object.assign(new Error('No such subscription'), {
+        code: 'resource_missing',
+        statusCode: 404,
+      })
+    );
+    const user = await insertTestUser();
+    const stripeSubscriptionId = `sub_missing_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+    });
+
+    expect(result).toEqual(expect.objectContaining({ status: 'cancelled' }));
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+    });
+    expect(subRow?.status).toBe('canceled');
+  });
+
+  it.each(['unpaid', 'incomplete_expired'] as const)(
+    'skips a %s subscription as already_canceled without calling Stripe',
+    async status => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser();
+      const stripeSubscriptionId = `sub_${status}_${crypto.randomUUID()}`;
+      await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+      await db
+        .update(kilo_pass_subscriptions)
+        .set({ status, ended_at: '2026-02-01T00:00:00.000Z' })
+        .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId));
+
+      const result = await cancelAndRefundKiloPassForUser({
+        db,
+        stripe: stripeMock as unknown as Parameters<
+          typeof cancelAndRefundKiloPassForUser
+        >[0]['stripe'],
+        userId: user.id,
+        reason: 'test-reason',
+        adminKiloUserId: user.id,
+      });
+
+      expect(result).toEqual({
+        status: 'skipped',
+        reason: { kind: 'already_canceled' },
+      });
+      expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
+      expect(stripeMock.refunds.create).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a reserved account-deletion reason before calling Stripe or mutating local state', async () => {
     const stripeMock = getStripeMock();
     const user = await insertTestUser();

@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import blacksmith from '@useblacksmith/vitest';
 import { defineConfig, type Plugin } from 'vitest/config';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 // Mirrors the wrangler.jsonc Text rule for `**/*.sql`: Durable Object migrations
 // import migration SQL as modules. `vitest related` analyzes every test file's
@@ -31,7 +36,20 @@ const durableObjectsStub = fileURLToPath(
 
 // Unit tests - run in Node (fast, supports vi.mock and global mocking)
 export default defineConfig({
-  plugins: [sqlAsText],
+  plugins: [
+    sqlAsText,
+    ...(useBlacksmithTestSelection
+      ? [
+          blacksmith({
+            dependencies: {
+              // pnpm patches modify packages at unchanged versions, which runtime
+              // package tracking cannot detect. Globs resolve from this config root.
+              '**': ['../../patches/**'],
+            },
+          }),
+        ]
+      : []),
+  ],
   resolve: {
     alias: [
       { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },

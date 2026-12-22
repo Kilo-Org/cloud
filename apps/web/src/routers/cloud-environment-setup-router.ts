@@ -41,7 +41,7 @@ import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-bu
 import { requireManageOwner, requireReadOwner } from '@/lib/cloud-agent/environment-setup/access';
 import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
-import { setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
+import { setupRunResponse, setupRunResponses } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
 import {
@@ -251,9 +251,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
       const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
-      return Promise.all(
-        runs.map(async run => ({ ...(await setupRunResponse(run, owner)), diff: null }))
-      );
+      const responses = await setupRunResponses(runs, owner);
+      return responses.map(response => ({ ...response, diff: null }));
     }),
   resolveSecretRequests: baseProcedure
     .input(runInput.extend({ skipped: z.array(keySchema).max(20) }))

@@ -1,4 +1,5 @@
 import {
+  CredentialIssuanceRetrySchema,
   utsCredentialIssuanceReceipt,
   utsCredentialIssuanceReceiptSchema,
   type UtsCredentialIssuanceLabels,
@@ -21,8 +22,7 @@ export type IssuanceFixtureEnv = {
   CF_VERSION_METADATA?: WorkerVersionMetadata;
 };
 
-const CodeRetrySchema = z.enum(['initial', 'code_retry']);
-const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CodeRetrySchema });
+const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CredentialIssuanceRetrySchema });
 const isKnownFixtureScope = (scope: string) => developmentScopes(scope) !== null;
 const ReceiptSchema = utsCredentialIssuanceReceiptSchema({
   isKnownScope: isKnownFixtureScope,
@@ -213,7 +213,7 @@ export function recordFixtureMint(
         ? { epoch: (preparationEpoch ??= crypto.randomUUID()), sequence: ++preparationSequence }
         : undefined;
     let code: z.infer<typeof CodeObservationSchema> | undefined;
-    let retry: z.infer<typeof CodeRetrySchema> | undefined;
+    let retry: z.infer<typeof CredentialIssuanceRetrySchema> | undefined;
     if (flow === 'authorization_code') {
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') throw new Error('missing fixture identity store');

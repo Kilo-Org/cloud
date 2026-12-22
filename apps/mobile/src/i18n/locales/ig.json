@@ -3467,7 +3467,7 @@
         "dataCollection": {
           "allowed": "Ekwenyere",
           "denied": "Ajụrụ",
-          "followSetting": "Na-agbaso ntọala ndọtị"
+          "followSetting": "Ndabara Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4893,6 +4893,23 @@
       "page": "Ibe {{page}} · Ruo ahịrị 100",
       "previous": "Nke gara aga",
       "next": "Nke ọzọ"
+    },
+    "filters": {
+      "title": "Zacha ojiji",
+      "open": "Tinye nzacha",
+      "dimensionPicker": "Akụkụ nzacha",
+      "directionPicker": "Ntụzịaka nzacha",
+      "exclude": "Wepu",
+      "searchPlaceholder": "Chọọ ụkpụrụ",
+      "emptyTitle": "Enweghị ụkpụrụ dabara",
+      "emptyDescription": "Nwaa nchọcha ma ọ bụ akụkụ ọzọ.",
+      "activeFilters": "Nzacha ndị na-arụ ọrụ",
+      "removeFilter": "Wepu nzacha {{filter}}",
+      "chipInclude": "Gụnye {{dimension}}: {{value}}",
+      "chipExclude": "Wepu {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Njirimara"
+      }
     }
   },
   "integrations": {

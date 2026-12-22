@@ -30,6 +30,8 @@ import {
   NEEDS_INPUT_ACTION_IDS,
   type NeedsInputActionId,
   needsInputCategoryDescriptors,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  type NotificationPreviews,
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications';
@@ -52,7 +54,6 @@ import {
   markNeedsInputReplyResult,
   notificationIdentifierForSession,
 } from './needs-input-presentation';
-import { type NotificationPreviews } from './needs-input-notification';
 import { finishHandlingNotificationResponse } from './notification-response-completion';
 
 /** Register one category per (raise kind × hasPr) descriptor. */
@@ -522,7 +523,7 @@ function resultTitleFor(args: {
   actedOnTitle: string | null | undefined;
   data: NeedsInputRaiseData;
 }): string {
-  if (args.previews === 'generic') {
+  if (args.previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews) {
     return genericPushContentForPushData(args.data, getLanguageSnapshot()).title;
   }
   return args.actedOnTitle ?? i18n.t('notifications.category.agentAttentionTitle');

@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { resolveSandboxIdClass } from '../../sandbox-placement.js';
 import type {
   ControlPlaneCredentialSource,
@@ -9,13 +10,17 @@ import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   snapshotProviderSchema,
   workspaceSnapshotIdentitySchema,
+  type SnapshotCaptureResult,
   type SnapshotProvider,
   type WorkspaceSnapshotIdentity,
 } from '../../sandbox-control/snapshots.js';
 export { workspaceSnapshotIdentitySchema, type WorkspaceSnapshotIdentity };
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { runtimeImageSchema, startupModeSchema } from '../../sandbox-control/startup-selection.js';
-import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
+import {
+  CONTROL_PLANE_TIMERS,
+  sandboxIdlePolicyForOrigins,
+} from '../../shared/control-plane-timers.js';
 import { SandboxWorkspaceSnapshotSchema } from '../../shared/sandbox-status.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
@@ -705,6 +710,13 @@ export async function captureIdleWorkspaceSnapshot(input: {
   provider: NonNullable<ProviderAdapter['workspaceSnapshots']>;
   signal?: AbortSignal;
   /**
+   * Client-side bound on one provider capture. A stalled provider that ignores
+   * the abort signal still fails the capture when this deadline passes. A
+   * function is evaluated at admission and again right before the timer starts,
+   * so a deadline clamped to an absolute time stays strict across queue delay.
+   */
+  timeoutMs?: number | (() => number);
+  /**
    * Rechecked inside the queued fence before the attempt is recorded, so two
    * overlapping idle calls cannot both claim the in-flight capture.
    */
@@ -730,7 +742,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
   stopCapture?: boolean;
   stored(): Promise<void>;
 }): Promise<'stored' | 'skipped' | 'failed'> {
-  if (!input.provider.capture) return 'skipped';
+  const providerCapture = input.provider.capture?.bind(input.provider);
+  if (providerCapture === undefined) return 'skipped';
   const logCapture = (
     phase: string,
     fields: Record<string, string | number | boolean | null | undefined>
@@ -747,6 +760,19 @@ export async function captureIdleWorkspaceSnapshot(input: {
         ? { coalesceIdentity: `workspace_snapshot_capture_skip:${input.sandboxId}` }
         : undefined
     );
+  const readTimeoutMs = () =>
+    typeof input.timeoutMs === 'function' ? input.timeoutMs() : input.timeoutMs;
+  const invalidTimeoutReason = (timeoutMs: number): string | undefined => {
+    if (!Number.isFinite(timeoutMs)) return 'invalid_timeout';
+    return timeoutMs <= 0 ? 'deadline_expired' : undefined;
+  };
+  const initialTimeoutMs = readTimeoutMs();
+  const initialTimeoutReason =
+    initialTimeoutMs === undefined ? undefined : invalidTimeoutReason(initialTimeoutMs);
+  if (initialTimeoutReason !== undefined) {
+    logCapture('provider_result', { status: 'failed', reason: initialTimeoutReason });
+    return 'failed';
+  }
   const precheck = async () => {
     const { state, routes: pendingRoutes, capable } = await input.read();
     const disk = readWorkspaceSnapshotAllocation(input.db);
@@ -831,6 +857,17 @@ export async function captureIdleWorkspaceSnapshot(input: {
     return current;
   });
   if (fence === null) return 'skipped';
+  const timeoutMs = readTimeoutMs();
+  const timeoutReason = timeoutMs === undefined ? undefined : invalidTimeoutReason(timeoutMs);
+  if (timeoutReason !== undefined) {
+    logCapture('provider_result', {
+      status: 'failed',
+      reason: timeoutReason,
+      allocationId: fence.state.allocationId,
+      workspaceId: fence.disk.owner.workspaceId,
+    });
+    return 'failed';
+  }
   logCapture('started', {
     allocationId: fence.state.allocationId,
     connectionId: fence.state.connectionId,
@@ -859,14 +896,67 @@ export async function captureIdleWorkspaceSnapshot(input: {
       return 'preparation_or_membership_changed';
     if (signal.aborted || current.disk.captureId !== captureId) return 'capture_cancelled';
   };
-  const result = await input.provider.capture(fence.providerRef, {
-    captureId,
-    workspace: fence.disk.owner,
-    allocationId: fence.allocationId,
-    connectionId: fence.connectionId,
-    signal,
-    isCurrent: () => input.enqueue(async () => changed(await candidate()) === undefined),
-  });
+  const captureBounded = async (
+    boundedSignal: AbortSignal
+  ): Promise<
+    { kind: 'result'; result: SnapshotCaptureResult } | { kind: 'aborted'; reason: unknown }
+  > => {
+    if (boundedSignal.aborted) return { kind: 'aborted', reason: boundedSignal.reason };
+    const pending = providerCapture(fence.providerRef, {
+      captureId,
+      workspace: fence.disk.owner,
+      allocationId: fence.allocationId,
+      connectionId: fence.connectionId,
+      signal: boundedSignal,
+      isCurrent: () => {
+        if (boundedSignal.aborted) return Promise.resolve(false);
+        return input.enqueue(async () => {
+          if (boundedSignal.aborted) return false;
+          const current = await candidate();
+          if (boundedSignal.aborted) return false;
+          return changed(current) === undefined;
+        });
+      },
+    });
+    // A stalled provider ignores its signal; race the abort as well and keep a
+    // rejection handler on the abandoned promise so it cannot go unhandled.
+    const settled = pending.then(
+      result => ({ kind: 'result' as const, result }),
+      (error: unknown) => ({ kind: 'error' as const, error })
+    );
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<{ kind: 'aborted'; reason: unknown }>(resolve => {
+      if (boundedSignal.aborted) {
+        resolve({ kind: 'aborted', reason: boundedSignal.reason });
+        return;
+      }
+      onAbort = () => resolve({ kind: 'aborted', reason: boundedSignal.reason });
+      boundedSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      const outcome = await Promise.race([settled, aborted]);
+      if (outcome.kind === 'aborted') return outcome;
+      if (outcome.kind === 'error') throw outcome.error;
+      return { kind: 'result', result: outcome.result };
+    } finally {
+      if (onAbort !== undefined) boundedSignal.removeEventListener('abort', onAbort);
+    }
+  };
+  const outcome =
+    timeoutMs === undefined
+      ? await captureBounded(signal)
+      : await withTimeoutSignal(timeoutMs, captureBounded, signal);
+  if (outcome.kind === 'aborted') {
+    const timedOut = outcome.reason instanceof Error && outcome.reason.name === 'TimeoutError';
+    logCapture('provider_result', {
+      status: 'failed',
+      reason: timedOut ? 'timeout' : 'aborted',
+      allocationId: fence.state.allocationId,
+      workspaceId: fence.disk.owner.workspaceId,
+    });
+    return 'failed';
+  }
+  const result = outcome.result;
   logCapture('provider_result', {
     status: result.status,
     reason: result.status === 'failed' ? result.reason : undefined,
@@ -929,13 +1019,15 @@ export function createWorkspaceSnapshotState(db: RouteDatabase) {
   let capture: AbortController | null = null;
   return {
     capturing: (): boolean => capture !== null,
-    /** Starts the capture flight; the caller has checked that none is in flight. */
+    /** Starts the capture flight, superseding and aborting any prior flight. */
     beginCapture(): AbortSignal {
+      capture?.abort();
       capture = new AbortController();
       return capture.signal;
     },
-    endCapture(): void {
-      capture = null;
+    /** Clears the flight only when it still owns the active capture. */
+    endCapture(signal?: AbortSignal): void {
+      if (signal === undefined || capture?.signal === signal) capture = null;
     },
     abortCapture(): void {
       capture?.abort();
@@ -1036,16 +1128,18 @@ export async function runIdleSnapshotCapture(
   if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return;
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
-  let activated = false;
+  let captureSignal: AbortSignal | undefined;
   try {
     await captureIdleWorkspaceSnapshot({
       db,
       sandboxId: platform.sandboxId,
       provider,
+      timeoutMs:
+        platform.timers().snapshotCaptureMs ?? CONTROL_PLANE_TIMERS.sandbox.snapshotCaptureMs,
       canCapture: () => !owners.snapshots.capturing() && !owners.stop.inFlight(),
       activate: async () => {
-        activated = true;
         const signal = owners.snapshots.beginCapture();
+        captureSignal = signal;
         await platform.reschedule();
         return signal;
       },
@@ -1081,8 +1175,8 @@ export async function runIdleSnapshotCapture(
       error: error instanceof Error ? error.name : 'unknown',
     });
   } finally {
-    if (activated) {
-      owners.snapshots.endCapture();
+    if (captureSignal !== undefined) {
+      owners.snapshots.endCapture(captureSignal);
       await platform.enqueue(async () => platform.reschedule());
     }
   }

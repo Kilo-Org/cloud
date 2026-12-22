@@ -2,6 +2,8 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type * as AdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
 import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forge-grant';
+import type * as ProjectTokenHandlesModule from '@/lib/integrations/platforms/gitlab/project-token-handles';
+import type { StoredProjectCredential } from '@/lib/integrations/platforms/gitlab/project-credential-lifecycle';
 import type { GitLabCredentialBrokerResult } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import type * as GitLabService from './gitlab-service';
 
@@ -10,6 +12,10 @@ const mockTransaction =
   jest.fn<(callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>>();
 const mockFetchGitLabCredential =
   jest.fn<(...args: unknown[]) => Promise<GitLabCredentialBrokerResult>>();
+const mockGetStoredProjectCredential =
+  jest.fn<(...args: unknown[]) => Promise<StoredProjectCredential | null>>();
+const mockRemoveStoredProjectAccessToken =
+  jest.fn<(...args: unknown[]) => Promise<ProjectTokenHandlesModule.StoredProjectTokenRemoval>>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -29,6 +35,15 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 
 jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({
   ...jest.requireActual<typeof ForgeGrantModule>('@/lib/integrations/platforms/gitlab/forge-grant'),
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/project-token-handles', () => ({
+  ...jest.requireActual<typeof ProjectTokenHandlesModule>(
+    '@/lib/integrations/platforms/gitlab/project-token-handles'
+  ),
+  getStoredProjectCredential: (...args: unknown[]) => mockGetStoredProjectCredential(...args),
+  removeStoredProjectAccessToken: (...args: unknown[]) =>
+    mockRemoveStoredProjectAccessToken(...args),
 }));
 
 let settleStoredProjectTokens: typeof GitLabService.settleStoredProjectTokens;
@@ -118,6 +133,8 @@ beforeEach(() => {
     }),
   }));
   mockTransaction.mockImplementation(async callback => callback(createTx()));
+  mockGetStoredProjectCredential.mockResolvedValue(null);
+  mockRemoveStoredProjectAccessToken.mockResolvedValue({ outcome: 'removed' });
 });
 
 describe('credential-free settleStoredProjectTokens', () => {
@@ -275,5 +292,137 @@ describe('credential-free settleStoredProjectTokens', () => {
       settleStoredProjectTokens(createIntegration(store.metadata), undefined)
     ).resolves.toBeNull();
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('credentialed settleStoredProjectTokens', () => {
+  it('prefetches credentials in one query and bounds revocation concurrency', async () => {
+    const projectTokens = Object.fromEntries(
+      Array.from({ length: 12 }, (_, index) => [String(42 + index), { token_id: 900 + index }])
+    );
+    setup({
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.com',
+        project_tokens: projectTokens,
+      },
+    });
+    let active = 0;
+    let peak = 0;
+    mockRemoveStoredProjectAccessToken.mockImplementation(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= 1;
+      return { outcome: 'removed' };
+    });
+
+    await expect(
+      settleStoredProjectTokens(createIntegration(store.metadata), 'glpat-fixture00')
+    ).resolves.toEqual({
+      revoked: 12,
+      scrubbed: 0,
+      retained: 0,
+      unattempted: 0,
+      blocking: [],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockGetStoredProjectCredential).not.toHaveBeenCalled();
+    expect(mockRemoveStoredProjectAccessToken).toHaveBeenCalledTimes(12);
+    expect(peak).toBe(5);
+    for (const [, , options] of mockRemoveStoredProjectAccessToken.mock.calls) {
+      expect(options).toMatchObject({ userToken: 'glpat-fixture00', storedCredential: null });
+    }
+  });
+
+  it('reports unreadable credential rows without removing or re-querying', async () => {
+    setup({
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.com',
+        project_tokens: {
+          '42': { token_id: 944 },
+          '43': { token_id: 945 },
+        },
+      },
+      rows: [unreadableCredentialRow('42'), validCredentialRow('43')],
+    });
+
+    await expect(
+      settleStoredProjectTokens(createIntegration(store.metadata), 'glpat-fixture00')
+    ).resolves.toEqual({
+      revoked: 1,
+      scrubbed: 0,
+      retained: 1,
+      unattempted: 0,
+      blocking: [{ projectId: '42', reason: 'stored_credential_unreadable' }],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockRemoveStoredProjectAccessToken).toHaveBeenCalledTimes(1);
+    const [, projectId, options] = mockRemoveStoredProjectAccessToken.mock.calls[0]!;
+    expect(projectId).toBe('43');
+    expect(options).toHaveProperty('storedCredential');
+    expect((options as { storedCredential: unknown }).storedCredential).not.toBeNull();
+  });
+
+  it('reloads credential state on retry instead of using a stale snapshot', async () => {
+    setup({
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.com',
+        project_tokens: { '42': { token_id: 944 } },
+      },
+      rows: [validCredentialRow('42')],
+    });
+    mockRemoveStoredProjectAccessToken
+      .mockImplementationOnce(async () => {
+        credentialRows = [];
+        return { outcome: 'retained', retryable: true, reason: 'provider_unconfirmed' };
+      })
+      .mockResolvedValueOnce({ outcome: 'removed' });
+
+    await expect(
+      settleStoredProjectTokens(createIntegration(store.metadata), 'glpat-fixture00')
+    ).resolves.toEqual({
+      revoked: 1,
+      scrubbed: 0,
+      retained: 0,
+      unattempted: 0,
+      blocking: [],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockRemoveStoredProjectAccessToken).toHaveBeenCalledTimes(2);
+    const [, , retryOptions] = mockRemoveStoredProjectAccessToken.mock.calls[1]!;
+    expect((retryOptions as { storedCredential: unknown }).storedCredential).toBeNull();
+  });
+
+  it('attempts no projects when the signal is already aborted', async () => {
+    setup({
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.com',
+        project_tokens: {
+          '42': { token_id: 944 },
+          '43': { token_id: 945 },
+        },
+      },
+    });
+
+    await expect(
+      settleStoredProjectTokens(createIntegration(store.metadata), 'glpat-fixture00', {
+        signal: AbortSignal.abort(),
+      })
+    ).resolves.toEqual({
+      revoked: 0,
+      scrubbed: 0,
+      retained: 2,
+      unattempted: 2,
+      blocking: [
+        { projectId: '42', reason: 'not_attempted' },
+        { projectId: '43', reason: 'not_attempted' },
+      ],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockRemoveStoredProjectAccessToken).not.toHaveBeenCalled();
   });
 });

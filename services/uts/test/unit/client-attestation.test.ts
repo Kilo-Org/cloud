@@ -1098,3 +1098,53 @@ describe('clientAttestationRefusal', () => {
     expect(meta.challenge_endpoint).toBe(`${ISSUER}${UTS_CHALLENGE_PATH}`);
   });
 });
+
+describe('handleAttestationChallenge fail-closed guards', () => {
+  const post = () => new Request(`${ISSUER}${UTS_CHALLENGE_PATH}`, { method: 'POST' });
+
+  async function expectAttesterNotFound(
+    clientAttestersDep: (() => ClientAttesters) | undefined
+  ): Promise<void> {
+    let nonceReads = 0;
+    const res = await handleAttestationChallenge(post(), {
+      clientAttesters: clientAttestersDep,
+      dpopNonce: async () => {
+        nonceReads++;
+        return { status: 'unavailable' };
+      },
+    });
+    expect(res.status).toBe(404);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get(UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER)).toBeNull();
+    expect(await res.text()).toBe('');
+    expect(nonceReads).toBe(0);
+  }
+
+  it('returns 404 for invalid, unconfigured, or omitted client attesters without reading nonces', async () => {
+    await expectAttesterNotFound(() => ({ status: 'invalid' }));
+    await expectAttesterNotFound(() => clientAttesters({ UTS_CLIENT_ATTESTERS: '{not-json' }));
+    await expectAttesterNotFound(() => ({ status: 'unconfigured' }));
+    await expectAttesterNotFound(undefined);
+  });
+
+  async function expectNonceUnavailable(
+    dpopNonce: (() => Promise<{ status: 'unavailable' } | { status: 'off' }>) | undefined
+  ): Promise<void> {
+    const res = await handleAttestationChallenge(post(), {
+      clientAttesters: () => attesters,
+      dpopNonce,
+    });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(res.headers.get('Retry-After')).toBe('2');
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get('Pragma')).toBe('no-cache');
+    expect(res.headers.get(UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER)).toBeNull();
+  }
+
+  it('returns 503 when the nonce key is unavailable, off, or omitted', async () => {
+    await expectNonceUnavailable(async () => ({ status: 'unavailable' }));
+    await expectNonceUnavailable(async () => ({ status: 'off' }));
+    await expectNonceUnavailable(undefined);
+  });
+});

@@ -6,6 +6,8 @@ import {
   type UtsEnvironment,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UtsAudienceSchema,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
@@ -54,8 +56,8 @@ type FactoryGrant = {
 
 export function factoryGrantBinding(grant: FactoryGrant): FactoryWorkflowBinding | null {
   if (
-    grant.purpose !== 'factory-workflow' ||
-    grant.requestingWorkload !== UTS_WORKFLOW_PURPOSES['factory-workflow'] ||
+    grant.purpose !== UTS_FACTORY_WORKFLOW_PURPOSE ||
+    grant.requestingWorkload !== UTS_FACTORY_WORKFLOW_WORKLOAD ||
     !z.uuid().safeParse(grant.orgId).success ||
     grant.scopes.length !== 1 ||
     grant.scopes[0] !== SANDBOX_V1_SCOPES.use
@@ -90,7 +92,7 @@ function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeR
       problems.push(`${at}: the purpose belongs to another workload`);
     }
     if (
-      policy.purpose === 'factory-workflow' &&
+      policy.purpose === UTS_FACTORY_WORKFLOW_PURPOSE &&
       (policy.scopes.length !== 1 || policy.scopes[0] !== SANDBOX_V1_SCOPES.use)
     ) {
       problems.push(`${at}: Factory requires only Sandbox v1 use`);

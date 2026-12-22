@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Permesa",
           "denied": "Denegada",
-          "followSetting": "Segueix la configuració de l'extensió"
+          "followSetting": "Valor per defecte de Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5069,6 +5069,23 @@
       "page": "Pàgina {{page}} · Fins a 100 files",
       "previous": "Anterior",
       "next": "Següent"
+    },
+    "filters": {
+      "title": "Filtra l'ús",
+      "open": "Afegeix un filtre",
+      "dimensionPicker": "Dimensió del filtre",
+      "directionPicker": "Direcció del filtre",
+      "exclude": "Exclou",
+      "searchPlaceholder": "Cerca valors",
+      "emptyTitle": "Cap valor coincident",
+      "emptyDescription": "Prova una altra cerca o una altra dimensió.",
+      "activeFilters": "Filtres actius",
+      "removeFilter": "Elimina el filtre {{filter}}",
+      "chipInclude": "Inclou {{dimension}}: {{value}}",
+      "chipExclude": "Exclou {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funció"
+      }
     }
   },
   "integrations": {

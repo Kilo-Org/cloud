@@ -78,7 +78,7 @@ export function ProviderDetailsDialog({
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4">
+      <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4">
         <DialogHeader>
           <div className="flex items-center gap-3">
             {infoProvider && <ProviderLogo provider={infoProvider} className="size-6" />}
@@ -104,7 +104,7 @@ export function ProviderDetailsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoProvider ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -174,7 +174,7 @@ export function ProviderDetailsDialog({
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>
-                  <TableHead>Model</TableHead>
+                  <TableHead className="w-full">Model</TableHead>
                   <TableHead className="w-px text-right">In</TableHead>
                   <TableHead className="w-px text-right">Out</TableHead>
                   <TableHead className="text-center whitespace-nowrap">No training</TableHead>

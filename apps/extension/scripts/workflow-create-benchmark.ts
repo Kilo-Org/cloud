@@ -592,9 +592,7 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const resolveConversationStorage = async (
-  sidePanel: Page
-): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
   const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
   let owner: unknown = ownerRaw;
   if (typeof ownerRaw === 'string') {
@@ -604,8 +602,24 @@ const resolveConversationStorage = async (
       owner = undefined;
     }
   }
-  const subject =
-    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+};
+
+const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
+  }
+  return `${baseKey}:${subject}`;
+};
+
+const resolveConversationStorage = async (
+  sidePanel: Page
+): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+  const subject = await readAccountSubject(sidePanel);
   if (subject !== undefined) {
     const scopedKey = `kiloAgentConversations:${subject}`;
     const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
@@ -1051,7 +1065,13 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversationItem', 'kiloAgentConversations'],
+    prefixes: [
+      'kiloAgentConversationItem',
+      'kiloAgentConversations',
+      'kiloAgentWorkflows',
+      'kiloPendingWorkflowSave',
+      'kiloWorkflowSettings',
+    ],
   });
 };
 
@@ -1076,7 +1096,8 @@ const seedWorkflowSettings = async (
     autoApproveWorkflowRuns: boolean;
   }
 ): Promise<void> => {
-  await setExtensionStorage(sidePanel, { kiloWorkflowSettings: settings });
+  const settingsKey = await accountWorkflowKey(sidePanel, 'kiloWorkflowSettings');
+  await setExtensionStorage(sidePanel, { [settingsKey]: settings });
 };
 
 const dismissConsent = async (page: Page): Promise<void> => {
@@ -2414,7 +2435,12 @@ const runAttempt = async (input: {
     const finalBenchEvents = finalSnapshot.events;
     const workflows = isTaskScenario(scenario)
       ? []
-      : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));
+      : validateWorkflows(
+          await readExtensionLocalStorage(
+            sidePanel,
+            await accountWorkflowKey(sidePanel, 'kiloAgentWorkflows')
+          )
+        );
 
     checkGatewayBlocker();
 

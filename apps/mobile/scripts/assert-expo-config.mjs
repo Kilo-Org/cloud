@@ -48,6 +48,10 @@ const HEAD_ORIGIN = `https://${APP_HOST}`;
 // Time Sensitive Notifications capability: the iOS half of the needs-input
 // raise's `interruptionLevel: 'timeSensitive'` break-through contract.
 const TIME_SENSITIVE_ENTITLEMENT = 'com.apple.developer.usernotifications.time-sensitive';
+// App Store Connect export compliance: modules/kilo-ssh ships non-exempt
+// encryption (SSH transport ciphers and the age export format), so the flag
+// must be present and true in every build profile.
+const NON_EXEMPT_ENCRYPTION_KEY = 'ITSAppUsesNonExemptEncryption';
 const BLOCKED_PERMISSIONS = [
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
@@ -337,6 +341,10 @@ check(
 check(
   config.ios?.entitlements?.[TIME_SENSITIVE_ENTITLEMENT] === true,
   `ios.entitlements must enable the Time Sensitive Notifications capability (${TIME_SENSITIVE_ENTITLEMENT})`
+);
+check(
+  config.ios?.infoPlist?.[NON_EXEMPT_ENCRYPTION_KEY] === true,
+  `ios.infoPlist.${NON_EXEMPT_ENCRYPTION_KEY} must be true`
 );
 
 const blockedPermissions = config.android?.blockedPermissions ?? [];

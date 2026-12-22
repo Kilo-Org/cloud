@@ -5,7 +5,7 @@ import { STALE_ALARM_GRACE_MS } from '../../src/dos/alarm';
 import { getAuditRelayStub } from '../../src/dos/stubs';
 import type { UtsAuditRelayDO } from '../../src/dos/UtsAuditRelayDO';
 import type { Env } from '../../src/env';
-import { startRelays } from '../../src/scheduled';
+import { AUDIT_RELAY_START_DEADLINE_MS, startRelays } from '../../src/scheduled';
 import { config, env } from './test-env';
 
 describe('the cron starting the relays', () => {
@@ -45,16 +45,70 @@ describe('the cron starting the relays', () => {
       UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
     };
     try {
+      vi.useFakeTimers({ now: Date.now() });
       await startRelays(target, config);
     } finally {
+      vi.useRealTimers();
       errors.mockRestore();
     }
     expect(getByName).toHaveBeenCalledTimes(8);
     expect(getByName).toHaveBeenLastCalledWith('development:audit-relay:7', {
       locationHint: 'weur',
+      retry: { timeoutMs: AUDIT_RELAY_START_DEADLINE_MS },
     });
     expect(failed).toHaveBeenCalledTimes(1);
     expect(armed).toHaveBeenCalledTimes(7);
+  });
+
+  it('logs a stalled shard as TimeoutError at the deadline without starving healthy shards', async () => {
+    const NOW = Date.now();
+    vi.useFakeTimers({ now: NOW });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const entered = Promise.withResolvers<void>();
+    const stalled = vi.fn(async () => {
+      entered.resolve();
+      return await new Promise<never>(() => undefined);
+    });
+    const armed = vi.fn(async () => true);
+    const options: Array<DurableObjectNamespaceGetDurableObjectOptions | undefined> = [];
+    const getByName = vi.fn(
+      (name: string, getOptions?: DurableObjectNamespaceGetDurableObjectOptions) => {
+        options.push(getOptions);
+        return { ensureStarted: name === 'development:audit-relay:5' ? stalled : armed };
+      }
+    );
+    const target = {
+      ...env,
+      UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
+    };
+    try {
+      let settled = false;
+      const pending = startRelays(target, config).then(() => {
+        settled = true;
+      });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(AUDIT_RELAY_START_DEADLINE_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(armed).toHaveBeenCalledTimes(7);
+      expect(options).toEqual(
+        Array.from({ length: 8 }, () => ({
+          locationHint: 'weur',
+          retry: { timeoutMs: AUDIT_RELAY_START_DEADLINE_MS },
+        }))
+      );
+      const notStarted = errors.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.startsWith('{"event":"uts.audit_relay.not_started"'))
+        .map(line => JSON.parse(line));
+      expect(notStarted).toEqual([
+        { event: 'uts.audit_relay.not_started', shard: 5, error: 'TimeoutError' },
+      ]);
+    } finally {
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('logs nothing when every relay object starts', async () => {

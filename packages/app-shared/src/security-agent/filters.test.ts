@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   DEPENDABOT_ALERT_STATES,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
   SECURITY_FINDING_DB_STATUSES,
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
+  SecurityAutomationMinSeveritySchema,
   getNextSecurityFindingsOffset,
   hasActiveSecurityFindingFilters,
   isSecurityFindingDbStatus,
@@ -250,6 +252,19 @@ describe('canonical security finding contracts', () => {
     expect(SECURITY_FINDING_DB_STATUSES).toEqual(['open', 'fixed', 'ignored']);
     expect(SECURITY_SEVERITIES).toEqual(['critical', 'high', 'medium', 'low']);
     expect(DEPENDABOT_ALERT_STATES).toEqual(['open', 'fixed', 'dismissed', 'auto_dismissed']);
+  });
+
+  it('exposes the canonical automation minimum-severity contract', () => {
+    expect(SECURITY_AUTOMATION_MIN_SEVERITIES).toEqual(['critical', 'high', 'medium', 'all']);
+    expect(SecurityAutomationMinSeveritySchema.options).toEqual([
+      ...SECURITY_AUTOMATION_MIN_SEVERITIES,
+    ]);
+
+    for (const severity of SECURITY_AUTOMATION_MIN_SEVERITIES) {
+      expect(SecurityAutomationMinSeveritySchema.safeParse(severity).success).toBe(true);
+    }
+    expect(SecurityAutomationMinSeveritySchema.safeParse('low').success).toBe(false);
+    expect(SecurityAutomationMinSeveritySchema.safeParse('unknown').success).toBe(false);
   });
 
   it('checks severity and DB-status membership from the canonical contracts', () => {

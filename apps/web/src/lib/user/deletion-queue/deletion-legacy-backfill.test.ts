@@ -67,6 +67,12 @@ jest.mock('@/lib/r2/cli-sessions', () => ({
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAccountDeletionCompletedEmail: jest.fn(),
 }));
+jest.mock('@/lib/bot/state', () => ({
+  getBotState: jest.fn(() => ({})),
+}));
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: jest.fn(async () => 0),
+}));
 
 const code = 'user_id_only_backfill_2026_08_26';
 const userIdSteps = [

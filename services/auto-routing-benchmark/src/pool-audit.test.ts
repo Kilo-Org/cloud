@@ -645,6 +645,68 @@ describe('pool-audit', () => {
     );
   });
 
+  it('excludes catalog entries without tool or text-output support', () => {
+    const snapshot = makeSnapshot([['Candidate', '50', '$2.00', '5.0', '1.2', '200k']]);
+    const aaRow = parseAaRows(snapshot)[0]!;
+    const catalog: Catalog = {
+      data: [
+        {
+          id: 'cap/legacy',
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+        },
+        {
+          id: 'cap/text-image',
+          supported_parameters: ['tools'],
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+          architecture: { output_modalities: ['text', 'image'] },
+        },
+        {
+          id: 'cap/no-tools',
+          supported_parameters: ['temperature'],
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+        },
+        {
+          id: 'cap/empty-tools',
+          supported_parameters: [],
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+        },
+        {
+          id: 'cap/image',
+          supported_parameters: ['tools'],
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+          architecture: { output_modalities: ['image'] },
+        },
+        {
+          id: 'cap/audio',
+          supported_parameters: ['tools'],
+          pricing: { prompt: 0.000001, completion: 0.000002 },
+          architecture: { output_modalities: ['audio'] },
+        },
+      ],
+    };
+    const result = auditPlatformPools({
+      aaSnapshot: snapshot,
+      catalog,
+      matchedCandidates: catalog.data.map(model => ({ kiloId: model.id, aaRow })),
+      efficientTable: null,
+      frontierTable: null,
+      currentEfficientModels: [],
+      currentFrontierModels: [],
+      options: { minAaRows: 1 },
+    });
+    expect(result.excluded).toEqual(
+      expect.arrayContaining([
+        { kiloId: 'cap/no-tools', reason: 'no_tool_support' },
+        { kiloId: 'cap/empty-tools', reason: 'no_tool_support' },
+        { kiloId: 'cap/image', reason: 'no_text_output' },
+        { kiloId: 'cap/audio', reason: 'no_text_output' },
+      ])
+    );
+    const exclusions = result.excluded.map(entry => entry.kiloId);
+    expect(exclusions).not.toContain('cap/legacy');
+    expect(exclusions).not.toContain('cap/text-image');
+  });
+
   it('scores the ranking proxy from the canonical routing policy weights', () => {
     const params = {
       prodWeightedCostUsd: 2.5,

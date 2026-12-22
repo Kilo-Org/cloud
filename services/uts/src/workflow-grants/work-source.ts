@@ -5,6 +5,7 @@ import {
   type UtsEnvironment,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGE_POLICY,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
@@ -335,7 +336,10 @@ export async function handleWorkSourceRevoke(
   const { grant_id, target } = body;
   try {
     const forgeScope = forgeRetirementScope(target);
-    if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
+    if (
+      forgeScope !== null &&
+      (caller.workload !== UTS_GIT_FORGE_WORKLOAD || !deps.revokeGitForgeGrant)
+    ) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     const grantId = grant_id.toLowerCase();

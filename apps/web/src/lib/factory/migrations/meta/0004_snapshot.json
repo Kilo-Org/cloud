@@ -1,5 +1,5 @@
 {
-  "id": "8a698cfa-dce7-4883-aedd-790a15fe8745",
+  "id": "ff620410-149a-4e5d-acb9-b0f68e4ae9f9",
   "prevId": "eb19ac71-8cd2-4a61-83c2-a370f230de4e",
   "version": "7",
   "dialect": "postgresql",
@@ -58,329 +58,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "factory.configuration_profile_bindings": {
-      "name": "configuration_profile_bindings",
-      "schema": "factory",
-      "columns": {
-        "configuration_id": {
-          "name": "configuration_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "profile_id": {
-          "name": "profile_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "profile_binding_status",
-          "typeSchema": "factory",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "pending_profile_name": {
-          "name": "pending_profile_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "configuration_profile_bindings_configuration_id_configurations_id_fk": {
-          "name": "configuration_profile_bindings_configuration_id_configurations_id_fk",
-          "tableFrom": "configuration_profile_bindings",
-          "tableTo": "configurations",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "configuration_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "factory_configuration_profile_bindings_profile_unique": {
-          "name": "factory_configuration_profile_bindings_profile_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "profile_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "factory_profile_binding_owner": {
-          "name": "factory_profile_binding_owner",
-          "value": "length(\"factory\".\"configuration_profile_bindings\".\"owner_id\") > 0"
-        },
-        "factory_profile_binding_pending": {
-          "name": "factory_profile_binding_pending",
-          "value": "(\"factory\".\"configuration_profile_bindings\".\"status\" = 'pending_create' and \"factory\".\"configuration_profile_bindings\".\"pending_profile_name\" is not null and length(\"factory\".\"configuration_profile_bindings\".\"pending_profile_name\") between 1 and 100) or (\"factory\".\"configuration_profile_bindings\".\"status\" = 'connected' and \"factory\".\"configuration_profile_bindings\".\"pending_profile_name\" is null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "factory.configuration_profile_managed_items": {
-      "name": "configuration_profile_managed_items",
-      "schema": "factory",
-      "columns": {
-        "configuration_id": {
-          "name": "configuration_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "profile_managed_item_kind",
-          "typeSchema": "factory",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cloud_id": {
-          "name": "cloud_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "configuration_profile_managed_items_configuration_id_configuration_profile_bindings_configuration_id_fk": {
-          "name": "configuration_profile_managed_items_configuration_id_configuration_profile_bindings_configuration_id_fk",
-          "tableFrom": "configuration_profile_managed_items",
-          "tableTo": "configuration_profile_bindings",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "configuration_id"
-          ],
-          "columnsTo": [
-            "configuration_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "configuration_profile_managed_items_configuration_id_kind_name_pk": {
-          "name": "configuration_profile_managed_items_configuration_id_kind_name_pk",
-          "columns": [
-            "configuration_id",
-            "kind",
-            "name"
-          ]
-        }
-      },
-      "uniqueConstraints": {
-        "factory_configuration_profile_managed_cloud_unique": {
-          "name": "factory_configuration_profile_managed_cloud_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "kind",
-            "cloud_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "factory_profile_managed_item_name": {
-          "name": "factory_profile_managed_item_name",
-          "value": "length(\"factory\".\"configuration_profile_managed_items\".\"name\") between 1 and 100"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "factory.configuration_profile_publications": {
-      "name": "configuration_profile_publications",
-      "schema": "factory",
-      "columns": {
-        "configuration_id": {
-          "name": "configuration_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revision_id": {
-          "name": "revision_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "profile_publication_status",
-          "typeSchema": "factory",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "confirmed_revision_id": {
-          "name": "confirmed_revision_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_attempt_at": {
-          "name": "last_attempt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "confirmed_at": {
-          "name": "confirmed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "factory_configuration_profile_publications_revision_idx": {
-          "name": "factory_configuration_profile_publications_revision_idx",
-          "columns": [
-            {
-              "expression": "revision_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "configuration_profile_publications_configuration_id_configuration_profile_bindings_configuration_id_fk": {
-          "name": "configuration_profile_publications_configuration_id_configuration_profile_bindings_configuration_id_fk",
-          "tableFrom": "configuration_profile_publications",
-          "tableTo": "configuration_profile_bindings",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "configuration_id"
-          ],
-          "columnsTo": [
-            "configuration_id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "configuration_profile_publications_revision_id_configuration_revisions_id_fk": {
-          "name": "configuration_profile_publications_revision_id_configuration_revisions_id_fk",
-          "tableFrom": "configuration_profile_publications",
-          "tableTo": "configuration_revisions",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "configuration_profile_publications_confirmed_revision_id_configuration_revisions_id_fk": {
-          "name": "configuration_profile_publications_confirmed_revision_id_configuration_revisions_id_fk",
-          "tableFrom": "configuration_profile_publications",
-          "tableTo": "configuration_revisions",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "confirmed_revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "factory_profile_publication_owner": {
-          "name": "factory_profile_publication_owner",
-          "value": "length(\"factory\".\"configuration_profile_publications\".\"owner_id\") > 0"
-        },
-        "factory_profile_publication_confirmed_pair": {
-          "name": "factory_profile_publication_confirmed_pair",
-          "value": "(\"factory\".\"configuration_profile_publications\".\"confirmed_revision_id\" is null) = (\"factory\".\"configuration_profile_publications\".\"confirmed_at\" is null)"
-        },
-        "factory_profile_publication_confirmed_status": {
-          "name": "factory_profile_publication_confirmed_status",
-          "value": "\"factory\".\"configuration_profile_publications\".\"status\" <> 'confirmed' or \"factory\".\"configuration_profile_publications\".\"confirmed_revision_id\" is not distinct from \"factory\".\"configuration_profile_publications\".\"revision_id\""
-        }
-      },
       "isRLSEnabled": false
     },
     "factory.configuration_revision_skills": {
@@ -500,6 +177,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "workflow": {
+          "name": "workflow",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -579,6 +262,10 @@
         "factory_configuration_revision_version": {
           "name": "factory_configuration_revision_version",
           "value": "\"factory\".\"configuration_revisions\".\"version\" > 0"
+        },
+        "factory_configuration_revision_workflow": {
+          "name": "factory_configuration_revision_workflow",
+          "value": "\"factory\".\"configuration_revisions\".\"workflow\" is null or jsonb_typeof(\"factory\".\"configuration_revisions\".\"workflow\") = 'object'"
         }
       },
       "isRLSEnabled": false
@@ -1111,31 +798,6 @@
         "pending",
         "ready",
         "abandoned"
-      ]
-    },
-    "factory.profile_binding_status": {
-      "name": "profile_binding_status",
-      "schema": "factory",
-      "values": [
-        "pending_create",
-        "connected"
-      ]
-    },
-    "factory.profile_managed_item_kind": {
-      "name": "profile_managed_item_kind",
-      "schema": "factory",
-      "values": [
-        "instruction",
-        "skill"
-      ]
-    },
-    "factory.profile_publication_status": {
-      "name": "profile_publication_status",
-      "schema": "factory",
-      "values": [
-        "pending",
-        "confirmed",
-        "partial"
       ]
     }
   },

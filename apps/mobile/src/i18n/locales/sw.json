@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Umeruhusiwa",
           "denied": "Umekataliwa",
-          "followSetting": "Unafuata mpangilio wa kiendelezi"
+          "followSetting": "Chaguo-msingi la Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Ukurasa {{page}} · Hadi safu 100",
       "previous": "Iliyotangulia",
       "next": "Inayofuata"
+    },
+    "filters": {
+      "title": "Chuja matumizi",
+      "open": "Ongeza chujio",
+      "dimensionPicker": "Kipimo cha kuchuja",
+      "directionPicker": "Mwelekeo wa kuchuja",
+      "exclude": "Ondoa",
+      "searchPlaceholder": "Tafuta thamani",
+      "emptyTitle": "Hakuna thamani zinazolingana",
+      "emptyDescription": "Jaribu utafutaji au kipimo tofauti.",
+      "activeFilters": "Vichujio vinavyotumika",
+      "removeFilter": "Ondoa chujio {{filter}}",
+      "chipInclude": "Jumuisha {{dimension}}: {{value}}",
+      "chipExclude": "Ondoa {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Kipengele"
+      }
     }
   },
   "integrations": {

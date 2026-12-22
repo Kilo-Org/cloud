@@ -133,6 +133,17 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('https://app.kilo.ai/%61uth/verify-magic-link');
   });
 
+  it('drops query params from custom-scheme URLs targeting a sensitive path', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/auth/verify-magic-link?token=secret&email=user%40example.com&foo=bar'
+      )
+    ).toBe('vscode://kilocode.kilo-code/auth/verify-magic-link');
+    expect(
+      sanitizeAnalyticsUrlValue('custom://host/%61uth/verify-magic-link?token=secret&foo=bar#top')
+    ).toBe('custom://host/%61uth/verify-magic-link#top');
+  });
+
   it('recursively sanitizes nested callbackPath parameters', () => {
     const callbackPath = `/workspace?state=secret&callbackPath=${encodeURIComponent(
       `/drive?token=secret-token&callbackPath=${encodeURIComponent(
@@ -223,6 +234,43 @@ describe('sanitizeAnalyticsUrl', () => {
   it('preserves non-sensitive query params', () => {
     expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/credits', 'tab=usage&page=2')).toBe(
       'https://app.kilo.ai/credits?tab=usage&page=2'
+    );
+  });
+
+  it('redacts repository filter canaries while preserving non-sensitive filters', () => {
+    const repoCanary = 'canary-private-repo-marker-8c1d4f';
+    const path = '/organizations/acme/security/audit-report';
+    const searchParams = new URLSearchParams({
+      action: 'view',
+      startDate: '2026-01-01',
+      endDate: '2026-01-02',
+      severity: 'high',
+      tab: 'findings',
+      repoFullName: repoCanary,
+    }).toString();
+
+    const sanitized = sanitizeAnalyticsUrl('https://app.kilo.ai', path, searchParams);
+    expect(sanitized).not.toContain(repoCanary);
+    expect(sanitized).toBe(
+      `https://app.kilo.ai${path}?action=view&startDate=2026-01-01&endDate=2026-01-02&severity=high&tab=findings`
+    );
+
+    const mixedCase = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      path,
+      `REPOFULLNAME=${repoCanary}&tab=findings`
+    );
+    expect(mixedCase).not.toContain(repoCanary);
+    expect(mixedCase).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
+    );
+
+    const fullUrl = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai${path}?repoFullName=${repoCanary}&tab=findings`
+    );
+    expect(fullUrl).not.toContain(repoCanary);
+    expect(fullUrl).toBe(
+      'https://app.kilo.ai/organizations/acme/security/audit-report?tab=findings'
     );
   });
 

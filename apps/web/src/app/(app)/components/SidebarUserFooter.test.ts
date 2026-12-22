@@ -3,8 +3,10 @@ import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 
+let mockUseRealQuery = false;
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
+const mockUiAccessQuery = jest.fn();
 const mockFactoryQuery = jest.fn();
 const mockPush = jest.fn();
 const mockSignOut = jest.fn();
@@ -12,15 +14,25 @@ const mockToastError = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: (...args: unknown[]) => mockUseQuery(...args),
-}));
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual('@tanstack/react-query');
+  return {
+    ...actual,
+    useQuery: (...args: unknown[]) =>
+      mockUseRealQuery
+        ? (actual.useQuery as (...a: unknown[]) => unknown)(...args)
+        : mockUseQuery(...args),
+  };
+});
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     userExports: { uiAccess: { queryOptions: mockQueryOptions } },
     kiloPass: { getSidebarPromoEligibility: { queryOptions: mockQueryOptions } },
   }),
-  useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
+  useRawTRPCClient: () => ({
+    factory: { uiAccess: { query: mockFactoryQuery } },
+    userExports: { uiAccess: { query: mockUiAccessQuery } },
+  }),
 }));
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -115,10 +127,15 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     const html = await renderFooter();
     expect(html).toContain('Request data export');
     expect(html).not.toContain('Request data deletion');
-    expect(mockQueryOptions).toHaveBeenCalledWith(
-      undefined,
-      expect.objectContaining({ enabled: true })
-    );
+    const options = mockUseQuery.mock.calls[0]?.[0];
+    expect(options.queryKey).toEqual(['userExports', 'uiAccess', user.id, user.google_user_email]);
+    expect(options.enabled).toBe(true);
+    expect(options.staleTime).toBe(30_000);
+    expect(options.gcTime).toBe(60_000);
+    expect(options.refetchOnMount).toBe(true);
+    const signal = new AbortController().signal;
+    await options.queryFn({ signal });
+    expect(mockUiAccessQuery).toHaveBeenCalledWith(undefined, { signal });
   });
 
   it.each([
@@ -158,9 +175,11 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     });
 
     expect(await renderFooter(true)).not.toContain('Request data export');
-    expect(mockQueryOptions).toHaveBeenCalledWith(
-      undefined,
-      expect.objectContaining({ enabled: false })
+    expect(mockUseQuery.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        enabled: false,
+        queryKey: ['userExports', 'uiAccess', user.id, user.google_user_email],
+      })
     );
   });
 
@@ -566,4 +585,203 @@ it('binds the footer sign-out to the rendered account so a newer sign-in is neve
       }
     }
   }
+});
+
+describe('SidebarUserFooter userExports.uiAccess cache', () => {
+  beforeEach(() => {
+    mockUseQuery.mockReset();
+    mockUiAccessQuery.mockReset();
+    mockFactoryQuery.mockReset();
+    mockUseRealQuery = true;
+  });
+
+  afterEach(() => {
+    mockUseRealQuery = false;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  async function mountHarness() {
+    const requireFromHere = createRequire(__filename);
+    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+    const { parseHTML } = requireFromNext('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const container = document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const globals = {
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const saved = [...Object.keys(globals), 'location'].map(
+      name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+    );
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    const { createRoot } = await import('react-dom/client');
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+    const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
+    const client = new QueryClient();
+    const root = createRoot(container);
+    const render = async (currentUser = user) => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(SidebarUserFooter, {
+              user: currentUser,
+              isLoading: false,
+              factoryAvailable: false,
+            })
+          )
+        );
+      });
+    };
+    const unmount = async () => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(React.Fragment, null)
+          )
+        );
+      });
+    };
+    const cleanup = async () => {
+      try {
+        await act(async () => root.unmount());
+      } finally {
+        client.clear();
+        for (const [name, descriptor] of saved) {
+          if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+          else Reflect.deleteProperty(globalThis, name);
+        }
+      }
+    };
+    return { container, client, render, unmount, cleanup };
+  }
+
+  async function settle() {
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await Promise.resolve();
+      });
+    }
+  }
+
+  it('reuses the cached result across sidebar unmount/remount within staleTime', async () => {
+    mockUiAccessQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      expect(harness.container.textContent).toContain('Request data export');
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+
+      await harness.unmount();
+      await harness.render();
+      await settle();
+
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+      expect(harness.container.textContent).toContain('Request data export');
+      expect(mockUiAccessQuery).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('isolates cache entries and fails closed while switching accounts', async () => {
+    mockUiAccessQuery.mockResolvedValueOnce({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      expect(harness.container.textContent).toContain('Request data export');
+
+      let resolveNext: (value: { enabled: boolean; email: string }) => void = () => {};
+      const pending = new Promise<{ enabled: boolean; email: string }>(resolve => {
+        resolveNext = resolve;
+      });
+      mockUiAccessQuery.mockReturnValueOnce(pending);
+      const otherUser = {
+        ...user,
+        id: 'other-user',
+        google_user_email: 'other@example.com',
+        google_user_name: 'Other User',
+      };
+
+      await harness.render(otherUser);
+      expect(harness.container.textContent).not.toContain('Request data export');
+      expect(harness.container.textContent).toContain('Request data deletion');
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(2);
+      expect(
+        harness.client.getQueryCache().findAll({ queryKey: ['userExports', 'uiAccess'] })
+      ).toHaveLength(2);
+
+      resolveNext({ enabled: false, email: otherUser.google_user_email });
+      await settle();
+      expect(harness.container.textContent).not.toContain('Request data export');
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('refetches after staleTime elapses on remount', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockUiAccessQuery
+      .mockResolvedValueOnce({ enabled: true, email: user.google_user_email })
+      .mockResolvedValueOnce({ enabled: false, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      expect(harness.container.textContent).toContain('Request data export');
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+
+      await harness.unmount();
+      now += 30_001;
+      await harness.render();
+      await settle();
+
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(2);
+      expect(harness.container.textContent).not.toContain('Request data export');
+      expect(harness.container.textContent).toContain('Request data deletion');
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('garbage-collects the inactive cache entry after gcTime', async () => {
+    mockUiAccessQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+      jest.useFakeTimers();
+      await harness.unmount();
+
+      await act(async () => {
+        jest.advanceTimersByTime(60_001);
+      });
+      expect(
+        harness.client.getQueryCache().find({ queryKey: ['userExports', 'uiAccess'] })
+      ).toBeUndefined();
+    } finally {
+      await harness.cleanup();
+    }
+  });
 });

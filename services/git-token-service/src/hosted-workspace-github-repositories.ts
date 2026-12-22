@@ -97,19 +97,35 @@ export class HostedWorkspaceGitHubRepositories {
     if (!page.success) return unavailable('repository_unavailable');
 
     return this.withInstallation(scope.data, async installation => {
-      const token = await this.tokens.getToken(
-        installation.installationId,
-        installation.githubAppType,
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        page.data,
-        installation.installationId
-      );
-      const primary =
-        findPrimary(repositories, scope.data.primaryRepo) ??
-        (await this.readPrimary(installation, scope.data.primaryRepo));
+      const pagePromise = (async () => {
+        const token = await this.tokens.getToken(
+          installation.installationId,
+          installation.githubAppType,
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, page.data, installation.installationId);
+      })();
+      let primary: Repository | undefined;
+      let repositories: Repository[];
+      let hasNextPage: boolean;
+      if (page.data === 1) {
+        const result = await pagePromise;
+        repositories = result.repositories;
+        hasNextPage = result.hasNextPage;
+        primary =
+          findPrimary(repositories, scope.data.primaryRepo) ??
+          (await this.readPrimary(installation, scope.data.primaryRepo));
+      } else {
+        const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+        // The page alone may prove the primary or decide the failure. Keep the
+        // speculative read from surfacing as unhandled when it is not awaited.
+        void primaryPromise.catch(() => undefined);
+        const pageResult = await pagePromise;
+        repositories = pageResult.repositories;
+        hasNextPage = pageResult.hasNextPage;
+        primary = findPrimary(repositories, scope.data.primaryRepo);
+        if (!primary) primary = await primaryPromise;
+      }
       if (!primary || !isEligible(primary, installation))
         return unavailable('repository_unavailable');
       if (hasNextPage && page.data === MAX_PAGE) return unavailable('temporarily_unavailable');
@@ -140,7 +156,28 @@ export class HostedWorkspaceGitHubRepositories {
     }
 
     return this.withInstallation(scope.data, async installation => {
-      const primary = await this.readPrimary(installation, scope.data.primaryRepo);
+      const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+      if (ids.data.length === 0) {
+        const primary = await primaryPromise;
+        if (!primary || !isEligible(primary, installation)) {
+          return unavailable('repository_unavailable');
+        }
+        return { success: true, primary: identity(primary), additional: [] };
+      }
+
+      const additionalPromise = (async () => {
+        const token = await this.tokens.getFreshTokenForRepositorySelection(
+          installation.installationId,
+          installation.githubAppType,
+          { repositoryIds: ids.data },
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, 1, installation.installationId);
+      })();
+      // The primary result can decide the response on its own; do not wait for
+      // the speculative additional lookup or let its rejection go unhandled.
+      void additionalPromise.catch(() => undefined);
+      const primary = await primaryPromise;
       if (!primary || !isEligible(primary, installation)) {
         return unavailable('repository_unavailable');
       }
@@ -150,21 +187,10 @@ export class HostedWorkspaceGitHubRepositories {
         return {
           success: true,
           primary: identity(primary),
-          additional: ids.data.length === 0 ? [] : [identity(primary)],
+          additional: [identity(primary)],
         };
       }
-
-      const token = await this.tokens.getFreshTokenForRepositorySelection(
-        installation.installationId,
-        installation.githubAppType,
-        { repositoryIds: otherIds },
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        1,
-        installation.installationId
-      );
+      const { repositories, hasNextPage } = await additionalPromise;
       const additional: RepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =

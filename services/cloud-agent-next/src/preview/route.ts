@@ -163,28 +163,16 @@ type CachedProxyLookup = {
   targetId: string;
   expiresAtMs: number;
   epoch: number;
-  globalEpoch: number;
-  targetGlobalEpoch: number;
-};
-
-type CredentialInflightEntry = {
-  promise: Promise<CredentialOutcome>;
-  fresh: boolean;
-};
-
-type AccessInflightEntry = {
-  promise: Promise<ProxyLookupOutcome>;
-  targetId: string | null;
-  invalidated: boolean;
-  epoch: number;
+  targetEpoch: number;
   globalEpoch: number;
   targetGlobalEpoch: number;
 };
 
 type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
-  accessInflight: Map<string, AccessInflightEntry>;
-  credentialInflight: Map<string, CredentialInflightEntry>;
+  targetEpochs: Map<string, number>;
+  lookupSequences: Map<string, number>;
+  nextLookupSequence: number;
   epoch: number;
 };
 
@@ -214,13 +202,45 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
   if (state === undefined) {
     state = {
       cache: new Map(),
-      accessInflight: new Map(),
-      credentialInflight: new Map(),
+      targetEpochs: new Map(),
+      lookupSequences: new Map(),
+      nextLookupSequence: 0,
       epoch: 0,
     };
     previewLookupStates.set(deps, state);
   }
   return state;
+}
+
+function stateTargetEpoch(state: PreviewLookupState, targetId: string | null): number {
+  return targetId === null ? 0 : (state.targetEpochs.get(targetId) ?? 0);
+}
+
+function beginLookupSequence(state: PreviewLookupState, key: string): number {
+  const sequence = state.nextLookupSequence + 1;
+  state.nextLookupSequence = sequence;
+  state.lookupSequences.delete(key);
+  while (state.lookupSequences.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES) {
+    const oldest = state.lookupSequences.keys().next().value;
+    if (oldest === undefined) break;
+    state.lookupSequences.delete(oldest);
+  }
+  state.lookupSequences.set(key, sequence);
+  return sequence;
+}
+
+function bumpStateTargetEpoch(state: PreviewLookupState, targetId: string): void {
+  if (
+    !state.targetEpochs.has(targetId) &&
+    state.targetEpochs.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES
+  ) {
+    // Reset under a new state epoch so bounded memory still invalidates every
+    // cached entry and in-flight write-back captured under the old epoch.
+    state.epoch += 1;
+    state.targetEpochs.clear();
+    state.cache.clear();
+  }
+  state.targetEpochs.set(targetId, stateTargetEpoch(state, targetId) + 1);
 }
 
 /**
@@ -244,19 +264,13 @@ export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRo
   if (targetId === undefined) {
     state.epoch += 1;
     state.cache.clear();
-    for (const entry of state.accessInflight.values()) entry.invalidated = true;
-    state.accessInflight.clear();
+    state.targetEpochs.clear();
     return;
   }
   for (const [key, entry] of state.cache) {
     if (entry.targetId === targetId) state.cache.delete(key);
   }
-  for (const [key, entry] of state.accessInflight) {
-    if (entry.targetId === targetId) {
-      entry.invalidated = true;
-      state.accessInflight.delete(key);
-    }
-  }
+  bumpStateTargetEpoch(state, targetId);
 }
 
 function proxyLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
@@ -278,6 +292,7 @@ function cachedLookupValid(
   return (
     entry.expiresAtMs > now &&
     entry.epoch === state.epoch &&
+    entry.targetEpoch === stateTargetEpoch(state, entry.targetId) &&
     entry.globalEpoch === previewLookupGlobalEpoch &&
     entry.targetGlobalEpoch === previewLookupTargetGlobalEpoch(entry.targetId)
   );
@@ -305,13 +320,21 @@ function writeCachedProxyLookup(
   outcome: { status: 'ok'; target: ResolvedPreviewTarget },
   targetId: string,
   expiresAtMs: number | undefined,
-  captured: { epoch: number; globalEpoch: number; targetGlobalEpoch: number }
+  captured: {
+    epoch: number;
+    targetEpoch: number;
+    globalEpoch: number;
+    targetGlobalEpoch: number;
+    lookupSequence: number;
+  }
 ): void {
   const now = Date.now();
   if (
     captured.epoch !== state.epoch ||
+    captured.targetEpoch !== stateTargetEpoch(state, targetId) ||
     captured.globalEpoch !== previewLookupGlobalEpoch ||
-    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId)
+    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId) ||
+    state.lookupSequences.get(key) !== captured.lookupSequence
   ) {
     return;
   }
@@ -332,6 +355,7 @@ function writeCachedProxyLookup(
     targetId,
     expiresAtMs: expiry,
     epoch: captured.epoch,
+    targetEpoch: captured.targetEpoch,
     globalEpoch: captured.globalEpoch,
     targetGlobalEpoch: captured.targetGlobalEpoch,
   });
@@ -365,99 +389,48 @@ async function resolveProxyAccessAndTarget(
     if (cached !== undefined) return { ...cached.outcome, fromCache: true };
   }
   const targetId = previewTargetId(claims);
+  const lookupSequence = beginLookupSequence(state, key);
   const captured = {
     epoch: state.epoch,
+    targetEpoch: stateTargetEpoch(state, targetId),
     globalEpoch: previewLookupGlobalEpoch,
     targetGlobalEpoch: previewLookupTargetGlobalEpoch(targetId),
+    lookupSequence,
   };
-  let inflight = state.accessInflight.get(key);
-  if (
-    inflight !== undefined &&
-    (inflight.invalidated ||
-      inflight.epoch !== captured.epoch ||
-      inflight.globalEpoch !== captured.globalEpoch ||
-      inflight.targetGlobalEpoch !== captured.targetGlobalEpoch)
-  ) {
-    state.accessInflight.delete(key);
-    inflight = undefined;
+  try {
+    const outcome = await resolveProxyAccessAndTargetLive(claims, env, deps);
+    if (cache && outcome.status === 'ok' && outcome.target.status === 'ok' && targetId !== null) {
+      writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
+    }
+    return { ...outcome, fromCache: false };
+  } finally {
+    if (state.lookupSequences.get(key) === lookupSequence) state.lookupSequences.delete(key);
   }
-  if (inflight === undefined) {
-    const created: AccessInflightEntry = {
-      promise: resolveProxyAccessAndTargetLive(claims, env, deps).then(outcome => {
-        if (
-          cache &&
-          !created.invalidated &&
-          outcome.status === 'ok' &&
-          outcome.target.status === 'ok' &&
-          targetId !== null
-        ) {
-          writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
-        }
-        return outcome;
-      }),
-      targetId,
-      invalidated: false,
-      ...captured,
-    };
-    state.accessInflight.set(key, created);
-    created.promise
-      .finally(() => {
-        if (state.accessInflight.get(key) === created) state.accessInflight.delete(key);
-      })
-      .catch(() => {});
-    inflight = created;
-  }
-  return { ...(await inflight.promise), fromCache: false };
 }
 
-function credentialLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
-  return JSON.stringify({
-    userId: claims.userId,
-    organizationId: claims.organizationId ?? null,
-    credential: claims.credential,
-    hostSuffix: env.PREVIEW_HOST_SUFFIX,
-    environment: env.ENVIRONMENT,
-  });
-}
-
-function revalidatePreviewCredentialCoalesced(
+function revalidatePreviewCredentialOutcome(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
-  deps: PreviewRouteDeps,
   fresh: boolean,
   ctx?: SecretsExecutionContext
 ): Promise<CredentialOutcome> {
   const credential = claims.credential;
   if (credential === undefined) return Promise.resolve({ status: 'ok' });
-  const state = previewLookupState(deps);
-  const key = credentialLookupKey(claims, env);
-  const existing = state.credentialInflight.get(key);
-  if (existing !== undefined && (existing.fresh || !fresh)) return existing.promise;
-  const created: CredentialInflightEntry = {
-    fresh,
-    promise: (async (): Promise<CredentialOutcome> => {
-      try {
-        const principal = {
-          userId: claims.userId,
-          orgId: claims.organizationId ?? null,
-        };
-        const valid = fresh
-          ? await revalidatePreviewCredential(env, principal, credential, ctx)
-          : await revalidatePreviewCredential(env, principal, credential, ctx, { fresh: false });
-        return valid ? { status: 'ok' } : { status: 'denied' };
-      } catch (error) {
-        if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
-        return { status: 'unavailable' };
-      }
-    })(),
-  };
-  state.credentialInflight.set(key, created);
-  created.promise
-    .finally(() => {
-      if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
-    })
-    .catch(() => {});
-  return created.promise;
+  return (async (): Promise<CredentialOutcome> => {
+    try {
+      const principal = {
+        userId: claims.userId,
+        orgId: claims.organizationId ?? null,
+      };
+      const valid = fresh
+        ? await revalidatePreviewCredential(env, principal, credential, ctx)
+        : await revalidatePreviewCredential(env, principal, credential, ctx, { fresh: false });
+      return valid ? { status: 'ok' } : { status: 'denied' };
+    } catch (error) {
+      if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
+      return { status: 'unavailable' };
+    }
+  })();
 }
 
 function fixed(status: number, message: string, retryAfter = false): Response {
@@ -746,7 +719,7 @@ async function handleEntry(
     if (claims.credential !== undefined) {
       if (claims.worktreeId === undefined || claims.allocationGeneration === undefined)
         return entryResponse(401, 'Preview ticket is missing or invalid');
-      const outcome = await revalidatePreviewCredentialCoalesced(claims, env, deps, true, ctx);
+      const outcome = await revalidatePreviewCredentialOutcome(claims, env, true, ctx);
       if (outcome.status === 'denied')
         return entryResponse(401, 'Preview ticket is missing or invalid');
       if (outcome.status === 'forbidden') return entryResponse(403, 'Preview access denied');
@@ -1047,21 +1020,9 @@ async function handleProxy(
           kid: parentCredential.kid,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(
-        tokenClaims,
-        env,
-        deps,
-        websocket,
-        ctx
-      );
+      credentialOutcome = revalidatePreviewCredentialOutcome(tokenClaims, env, websocket, ctx);
       socketCheck = async () => {
-        const outcome = await revalidatePreviewCredentialCoalesced(
-          tokenClaims,
-          env,
-          deps,
-          true,
-          ctx
-        );
+        const outcome = await revalidatePreviewCredentialOutcome(tokenClaims, env, true, ctx);
         if (outcome.status === 'ok') return 'live';
         if (outcome.status === 'unavailable') return 'unavailable';
         return 'revoked';

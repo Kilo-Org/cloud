@@ -88,14 +88,24 @@ async function fetchBenchmarkJson(
   return res.json();
 }
 
+export type RoutingTableOriginRead = {
+  /** Consumer-validated projection for this build (unknown taxonomy entries removed). */
+  table: RoutingTable;
+  /**
+   * The origin table exactly as served, including routes and complexity labels
+   * this build does not recognize. Shared caches must persist this representation.
+   */
+  rawTable: RoutingTable;
+};
+
 // The two cached origin reads below are loaded through `ttlCached` (routing-table.ts,
 // classifier-config.ts) on the `/decide` path. Their caches hand the loader the invocation's
 // `ctx`, so a token renewal or a bundle revalidation runs under its `waitUntil`.
-export async function fetchRoutingTableFromOrigin(
+export async function fetchRoutingTableOriginRead(
   env: BenchmarkEnv,
   router: AutoRouter = DEFAULT_AUTO_ROUTER,
   ctx?: SecretsExecutionContext
-): Promise<RoutingTable | null> {
+): Promise<RoutingTableOriginRead | null> {
   const path =
     router === DEFAULT_AUTO_ROUTER
       ? BENCHMARK_ROUTING_TABLE_PATH
@@ -107,7 +117,20 @@ export async function fetchRoutingTableFromOrigin(
       `benchmark routing-table response invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return parsed.data.table;
+  if (parsed.data.table === null) return null;
+  return {
+    table: parsed.data.table,
+    rawTable: (body as { table: RoutingTable }).table,
+  };
+}
+
+export async function fetchRoutingTableFromOrigin(
+  env: BenchmarkEnv,
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  ctx?: SecretsExecutionContext
+): Promise<RoutingTable | null> {
+  const read = await fetchRoutingTableOriginRead(env, router, ctx);
+  return read?.table ?? null;
 }
 
 export async function fetchClassifierWinnerFromOrigin(

@@ -1,8 +1,15 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+import type { GitTokenReadService } from '@kilocode/worker-utils/github-authorization';
 import type { SecurityDismissMessage, SecuritySyncQueueMessage } from './index';
 
 declare global {
+  /** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
+  type GitTokenService = Pick<GitTokenReadService, 'getToken'>;
+
+  /** The dismissal path also mints tokens restricted to one repository ID. */
+  type DismissTokenService = Pick<GitTokenReadService, 'getToken' | 'getRepositoryToken'>;
+
   /**
    * The Worker environment derives every deployment binding from Wrangler's generated
    * `SecuritySyncBindings` table, then refines the queue, RPC, and STS bindings to the payload

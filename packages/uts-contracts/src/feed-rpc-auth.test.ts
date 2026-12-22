@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   mintFeedRpcProof,
-  mintFeedRpcProofV2,
   readFeedRpcSecretKeys,
   verifyFeedRpcProof,
   type FeedRpcTarget,
@@ -20,9 +19,9 @@ const HEAD: FeedRpcTarget = { ...SIGNER_KEYS, entrypoint: 'FeedReads', method: '
 const VECTOR = 'FIfiovfjNWM94GyHU6jHFOMZn3LXCGOSavg6sPHAC80';
 
 describe('feed RPC proofs', () => {
-  it('verifies v2 only with the correct prefix, key and target', async () => {
+  it('verifies v2 HMAC-SHA-384 proofs and refuses legacy v1 proofs', async () => {
     const v1 = VECTOR;
-    const v2 = await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW);
+    const v2 = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
       'raw',
@@ -43,6 +42,7 @@ describe('feed RPC proofs', () => {
     expect(await verifyFeedRpcProof([PREVIOUS], SIGNER_KEYS, v2, NOW)).toBe(false);
     expect(await verifyFeedRpcProof([CURRENT], HEAD, v2, NOW)).toBe(false);
     for (const proof of [
+      v1,
       v1.slice(1),
       `v2.${v1}`,
       v2.slice(3),
@@ -53,15 +53,9 @@ describe('feed RPC proofs', () => {
     }
   });
 
-  it('emits v2 HMAC-SHA-384 by default and still verifies canonical v1 HMAC-SHA256', async () => {
-    const minted = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
-    expect(minted).toBe(await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW));
-    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, minted, NOW)).toBe(true);
-    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, VECTOR, NOW)).toBe(true);
-  });
-
   it.each([-2, -1, 0, 1, 2])('checks proofs %i buckets from the verifier clock', async offset => {
-    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, VECTOR, NOW + offset * 30_000)).toBe(
+    const proof = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, proof, NOW + offset * 30_000)).toBe(
       Math.abs(offset) <= 1
     );
   });
@@ -88,15 +82,17 @@ describe('feed RPC proofs', () => {
   });
 
   it('refuses malformed, noncanonical and incorrect proofs', async () => {
+    const valid = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
+    const flipped = valid.at(-1) === 'A' ? 'B' : 'A';
     const invalid = [
       undefined,
       null,
       {},
       42,
       '',
-      `${VECTOR}=`,
-      `${VECTOR.slice(0, -1)}1`,
-      `A${VECTOR.slice(1)}`,
+      `${valid}=`,
+      valid.slice(0, -1),
+      `${valid.slice(0, -1)}${flipped}`,
     ];
     for (const proof of invalid) {
       expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, proof, NOW)).toBe(false);
@@ -106,13 +102,15 @@ describe('feed RPC proofs', () => {
   it.each(['', ' '.repeat(32), 'a'.repeat(31), 'b'.repeat(513), `${CURRENT} key`])(
     'rejects a malformed key rather than signing or verifying with it',
     async key => {
+      const valid = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
       await expect(mintFeedRpcProof(key, SIGNER_KEYS, NOW)).rejects.toThrow();
-      expect(await verifyFeedRpcProof([CURRENT, key], SIGNER_KEYS, VECTOR, NOW)).toBe(false);
+      expect(await verifyFeedRpcProof([CURRENT, key], SIGNER_KEYS, valid, NOW)).toBe(false);
     }
   );
 
   it('refuses proofs when no verification key was provided', async () => {
-    expect(await verifyFeedRpcProof([], SIGNER_KEYS, VECTOR, NOW)).toBe(false);
+    const valid = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
+    expect(await verifyFeedRpcProof([], SIGNER_KEYS, valid, NOW)).toBe(false);
   });
 });
 
@@ -130,7 +128,7 @@ describe('readFeedRpcSecretKeys', () => {
       })
     ).toEqual({ status: 'configured', keys: [CURRENT, PREVIOUS] });
     expect(await mintFeedRpcProof(` ${CURRENT}\n`, SIGNER_KEYS, NOW)).toBe(
-      await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW)
+      await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW)
     );
   });
 

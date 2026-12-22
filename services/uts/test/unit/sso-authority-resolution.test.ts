@@ -23,9 +23,13 @@ import {
   assertAuthorityFence,
   assertMembershipAuthorityFence,
   browserSessionSatisfiesOrgSso,
+  browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSsoLocked,
   cliOrgAuthorityIsCurrent,
   membershipAuthorityFenced,
   selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoFromLockedBrowserSession,
+  storedOrgAuthority,
   subjectAuthorityHeld,
 } from '../../src/subjects/selected-sso';
 
@@ -707,6 +711,89 @@ describe('selected-organization proof predicates', () => {
       thrown = error;
     }
     expect(thrown).toMatchObject({ failure: 'retryable' });
+  });
+
+  it('fails closed for required-SSO memberships whose authority was not checked', async () => {
+    // Minimal counterexample: Web says the organization requires SSO but the authority was never
+    // read. Every predicate must refuse rather than treat the skipped read as no proof needed.
+    const unchecked = {
+      kind: 'member',
+      organization: listed('required'),
+      sso: { kind: 'not_checked' },
+    } satisfies OrgAuthorityAnswer;
+    const matchingPair = {
+      connection: CONNECTION,
+      organization: WORKOS_ORGANIZATION,
+    };
+    const matchingSession = {
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: WORKOS_ORGANIZATION,
+    };
+
+    expect(selectedOrgAuthorityIsCurrent(unchecked, matchingPair)).toBe(false);
+    expect(selectedOrgAuthorityIsCurrent(unchecked, FOREIGN)).toBe(false);
+    expect(storedOrgAuthority(unchecked, matchingPair).allowed).toBe(false);
+    expect(browserSessionSatisfiesOrgSso(unchecked, matchingSession)).toBe(false);
+    expect(browserSessionSatisfiesOrgSsoLocked(unchecked, matchingSession)).toBe(false);
+    expect(
+      selectedOrgSsoFromLockedBrowserSession(unchecked, 'session-1', ORG, {
+        ...matchingSession,
+        selectedSsoActivation: null,
+        authTimeMatches: true,
+        amr: ['sso'],
+      })
+    ).toBeNull();
+
+    const select = vi.fn(() => {
+      throw new Error('required organization with no live authority must not query sessions');
+    });
+    const tx = { select } as unknown as UtsDb;
+    await expect(
+      browserSessionSatisfiesOrgSsoById(tx, unchecked, 'session-1', 'dev:subject')
+    ).resolves.toBe(false);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('preserves non-required not_checked and checked required answers', () => {
+    const optionalUnchecked = {
+      kind: 'member',
+      organization: listed('optional'),
+      sso: { kind: 'not_checked' },
+    } satisfies OrgAuthorityAnswer;
+    const matchingPair = {
+      connection: CONNECTION,
+      organization: WORKOS_ORGANIZATION,
+    };
+    const matchingSession = {
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: WORKOS_ORGANIZATION,
+    };
+
+    expect(selectedOrgAuthorityIsCurrent(optionalUnchecked, FOREIGN)).toBe(true);
+    expect(storedOrgAuthority(optionalUnchecked, FOREIGN)).toEqual({
+      allowed: true,
+      role: 'member',
+    });
+    expect(browserSessionSatisfiesOrgSso(optionalUnchecked, matchingSession)).toBe(true);
+    expect(browserSessionSatisfiesOrgSsoLocked(optionalUnchecked, matchingSession)).toBe(true);
+
+    const requiredChecked = member('required');
+    expect(selectedOrgAuthorityIsCurrent(requiredChecked, matchingPair)).toBe(true);
+    expect(selectedOrgAuthorityIsCurrent(requiredChecked, FOREIGN)).toBe(false);
+    expect(browserSessionSatisfiesOrgSso(requiredChecked, matchingSession)).toBe(true);
+    expect(browserSessionSatisfiesOrgSsoLocked(requiredChecked, matchingSession)).toBe(true);
+    expect(
+      selectedOrgSsoFromLockedBrowserSession(requiredChecked, 'session-1', ORG, {
+        ...matchingSession,
+        selectedSsoActivation: null,
+        authTimeMatches: true,
+        amr: ['sso'],
+      })
+    ).toEqual({
+      connection: CONNECTION,
+      organization: WORKOS_ORGANIZATION,
+      activation: expect.any(String),
+    });
   });
 
   it('keeps the CLI permission-policy grant to one live connection and a verified domain', () => {

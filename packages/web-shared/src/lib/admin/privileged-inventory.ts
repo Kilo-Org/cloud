@@ -121,7 +121,6 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   kiloPass: sensitiveWrite,
   modelEvalIngest: platform,
   modelStats: platform,
-  modelTraffic: platform,
   ossSponsorship: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   preferredProviderOrder: platform,
   byokOnlyProviders: platform,

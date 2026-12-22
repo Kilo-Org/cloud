@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Pinapayagan",
           "denied": "Hindi pinapayagan",
-          "followSetting": "Sumusunod sa setting ng extension"
+          "followSetting": "Default ng Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Pahina {{page}} · Hanggang 100 row",
       "previous": "Nakaraan",
       "next": "Susunod"
+    },
+    "filters": {
+      "title": "I-filter ang paggamit",
+      "open": "Magdagdag ng filter",
+      "dimensionPicker": "Dimension ng filter",
+      "directionPicker": "Direksyon ng filter",
+      "exclude": "Ibukod",
+      "searchPlaceholder": "Maghanap ng mga halaga",
+      "emptyTitle": "Walang tumutugmang mga halaga",
+      "emptyDescription": "Subukan ang ibang paghahanap o dimension.",
+      "activeFilters": "Mga aktibong filter",
+      "removeFilter": "Alisin ang filter {{filter}}",
+      "chipInclude": "Isama ang {{dimension}}: {{value}}",
+      "chipExclude": "Ibukod ang {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Feature"
+      }
     }
   },
   "integrations": {

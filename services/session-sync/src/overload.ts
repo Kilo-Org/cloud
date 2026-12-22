@@ -1,4 +1,8 @@
-import { isDurableObjectOverloaded, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import {
+  classifyDurableObjectFailure,
+  isDurableObjectOverloaded,
+  isTransientDurableObjectFailure,
+} from '@kilocode/worker-utils';
 import { fail } from './protocol';
 
 /** The platform may omit flags when an exception crosses an RPC boundary. */
@@ -26,24 +30,25 @@ export type FailureCause =
 
 /** Classifies platform text without retaining or emitting the original message. */
 export function failureCause(error: unknown): FailureCause {
-  if (error !== null && typeof error === 'object' && 'message' in error) {
-    const message = error.message;
-    if (message === 'Durable Object is overloaded. Too many requests queued.')
+  switch (classifyDurableObjectFailure(error)) {
+    case 'overloaded_queued_requests':
       return 'queued_requests';
-    if (message === 'Durable Object is overloaded. Too much data queued.') return 'queued_bytes';
-    if (message === 'Durable Object is overloaded. Requests queued for too long.')
+    case 'overloaded_queued_bytes':
+      return 'queued_bytes';
+    case 'overloaded_queue_timeout':
       return 'queue_timeout';
-    if (
-      message ===
-      'Durable Object is overloaded. Too many requests for the same object within a 10 second window.'
-    )
+    case 'overloaded_object_rate':
       return 'object_rate';
-    if (
-      message ===
-      'Your account is generating too much load on Durable Objects. Please back off and try again later.'
-    )
+    case 'overloaded_account_rate':
       return 'account_rate';
-    if (message === 'Presence watch budget exceeded') return 'watch_budget';
+  }
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'message' in error &&
+    error.message === 'Presence watch budget exceeded'
+  ) {
+    return 'watch_budget';
   }
   return isOverloaded(error) ? 'platform_unknown' : 'unknown';
 }

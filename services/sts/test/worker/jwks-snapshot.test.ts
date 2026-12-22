@@ -10,7 +10,7 @@ import {
   SNAPSHOT_KEY_PREFIX,
   TokenKeySetDO,
 } from '../../src/dos/TokenKeySetDO';
-import { EnvVarsSchema, type Env } from '../../src/env';
+import { EnvVarsSchema, readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import {
   JWKS_SNAPSHOT_LIFETIME_MS,
@@ -33,7 +33,7 @@ function unusedKid(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-let signing: { pkcs8: string; publicKey: CryptoKey; x: string };
+let signing: { pkcs8: string; privateKey: CryptoKey; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -45,6 +45,7 @@ beforeEach(async () => {
   const pair = await generateKeyPair('EdDSA', { extractable: true });
   signing = {
     pkcs8: await exportPKCS8(pair.privateKey),
+    privateKey: pair.privateKey,
     publicKey: pair.publicKey,
     x: (await exportJWK(pair.publicKey)).x ?? '',
   };
@@ -564,6 +565,61 @@ describe('signed key-set snapshot', () => {
       }).success
     ).toBe(false);
   });
+
+  it('enforces expiry, clock skew, zero-lifetime, and max-lifetime boundaries exactly', async () => {
+    const version = 'snapshot-temporal';
+    const pins = parseJwksSnapshotPins(signing.x);
+    expect(pins).not.toBeNull();
+    const signTemporal = async (issuedAt: number, expiresAt: number): Promise<string> =>
+      await new CompactSign(
+        new TextEncoder().encode(
+          JSON.stringify({
+            issuer: config.issuer,
+            key_version: version,
+            issued_at: issuedAt,
+            expires_at: expiresAt,
+            jwks: { keys: [] },
+          })
+        )
+      )
+        .setProtectedHeader({ alg: 'EdDSA', typ: JWKS_SNAPSHOT_TYPE, kid: version })
+        .sign(signing.privateKey);
+    const check = async (
+      issuedAt: number,
+      expiresAt: number,
+      expectedOptions: { nowMs: number; clockSkewMs?: number }
+    ): Promise<boolean> =>
+      (
+        await verifyJwksSnapshot(await signTemporal(issuedAt, expiresAt), pins!, {
+          issuer: config.issuer,
+          ...expectedOptions,
+        })
+      ).ok;
+
+    const now = 1_800_000_000_000;
+
+    // Expiry: expires_at <= nowMs rejects.
+    expect(await check(now - 1_000, now, { nowMs: now })).toBe(false);
+    expect(await check(now - 1_000, now + 1, { nowMs: now })).toBe(true);
+
+    // Clock skew: default 60_000 ms included, +1 rejected.
+    expect(await check(now + 60_000, now + 61_000, { nowMs: now })).toBe(true);
+    expect(await check(now + 60_001, now + 61_001, { nowMs: now })).toBe(false);
+
+    // Explicit clock skew, including 0 and a custom positive value.
+    expect(await check(now, now + 1_000, { nowMs: now, clockSkewMs: 0 })).toBe(true);
+    expect(await check(now + 1, now + 1_001, { nowMs: now, clockSkewMs: 0 })).toBe(false);
+    expect(await check(now + 5_000, now + 6_000, { nowMs: now, clockSkewMs: 5_000 })).toBe(true);
+    expect(await check(now + 5_001, now + 6_001, { nowMs: now, clockSkewMs: 5_000 })).toBe(false);
+
+    // Zero lifetime: expires_at === issued_at rejects even while within skew and after now.
+    expect(await check(now + 1_000, now + 1_000, { nowMs: now })).toBe(false);
+    expect(await check(now + 1_000, now + 1_001, { nowMs: now })).toBe(true);
+
+    // Max lifetime: exact lifetime accepted, +1 rejected.
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS, { nowMs: now })).toBe(true);
+    expect(await check(now, now + JWKS_SNAPSHOT_LIFETIME_MS + 1, { nowMs: now })).toBe(false);
+  });
 });
 
 describe('snapshot signing key bootstrap rejection', () => {
@@ -969,6 +1025,158 @@ describe('snapshot signing key bootstrap rejection', () => {
     if (verified.ok) {
       expect(verified.alg).toBe('EdDSA');
       expect(verified.payload.key_version).toBe(version);
+    }
+  });
+});
+
+describe('JWKS snapshot public key env validation', () => {
+  async function ed25519Pin(): Promise<string> {
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    return (await exportJWK(pair.publicKey)).x ?? '';
+  }
+
+  async function mlDsa87Pin(): Promise<string> {
+    const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const jwk = await exportJWK(pair.privateKey);
+    return 'pub' in jwk && typeof jwk.pub === 'string' ? jwk.pub : '';
+  }
+
+  function messagesAtPath(error: { issues: readonly unknown[] }, expectedPath: string): string[] {
+    const messages: string[] = [];
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      if (typeof value !== 'object' || value === null) return;
+      const record = value as Record<string, unknown>;
+      if (typeof record.message === 'string') messages.push(record.message);
+      visit(record.errors);
+    };
+    for (const raw of error.issues) {
+      const issue = raw as { path?: readonly (string | number)[] };
+      const path = Array.isArray(issue.path) ? issue.path.join('.') : '';
+      if (path === expectedPath) visit(raw);
+    }
+    return messages;
+  }
+
+  it('rejects an orphan next pin when no primary pin is configured', async () => {
+    const pins = [await ed25519Pin(), await mlDsa87Pin()];
+    for (const pin of pins) {
+      const input = {
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: undefined,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pin,
+      };
+      const parsed = EnvVarsSchema.safeParse(input);
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              path: ['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'],
+              message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT requires JWKS_SNAPSHOT_PUBLIC_KEY',
+            }),
+          ])
+        );
+      }
+      expect(() => readConfig(input)).toThrow(/requires JWKS_SNAPSHOT_PUBLIC_KEY/);
+    }
+  });
+
+  it('accepts an empty next pin and normalizes it to undefined', async () => {
+    const primaryEd = await ed25519Pin();
+    const nextEd = await ed25519Pin();
+    const pqPin = await mlDsa87Pin();
+    const cases: Array<{
+      JWKS_SNAPSHOT_PUBLIC_KEY: string | undefined;
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: string;
+    }> = [
+      { JWKS_SNAPSHOT_PUBLIC_KEY: undefined, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: '' },
+      { JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: '' },
+      { JWKS_SNAPSHOT_PUBLIC_KEY: `${primaryEd},${pqPin}`, JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: '' },
+    ];
+    for (const overrides of cases) {
+      const input = { ...env, ...overrides };
+      const parsed = EnvVarsSchema.safeParse(input);
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT).toBe('');
+      }
+      const config = readConfig(input);
+      expect(config.jwksSnapshotPublicKeyNext).toBeUndefined();
+      expect(config.jwksSnapshotPublicKey).toBe(overrides.JWKS_SNAPSHOT_PUBLIC_KEY);
+    }
+
+    const validInput = {
+      ...env,
+      JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd,
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: nextEd,
+    };
+    expect(EnvVarsSchema.safeParse(validInput).success).toBe(true);
+    const validConfig = readConfig(validInput);
+    expect(validConfig.jwksSnapshotPublicKey).toBe(primaryEd);
+    expect(validConfig.jwksSnapshotPublicKeyNext).toBe(nextEd);
+  });
+
+  it('rejects whitespace-only next pins and empty primary pins', async () => {
+    const primaryEd = await ed25519Pin();
+    const whitespaceNext = EnvVarsSchema.safeParse({
+      ...env,
+      JWKS_SNAPSHOT_PUBLIC_KEY: primaryEd,
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: '   ',
+    });
+    expect(whitespaceNext.success).toBe(false);
+    if (!whitespaceNext.success) {
+      expect(
+        whitespaceNext.error.issues.some(
+          issue => issue.path.join('.') === 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'
+        )
+      ).toBe(true);
+    }
+
+    const emptyPrimary = EnvVarsSchema.safeParse({
+      ...env,
+      JWKS_SNAPSHOT_PUBLIC_KEY: '',
+      JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: undefined,
+    });
+    expect(emptyPrimary.success).toBe(false);
+    if (!emptyPrimary.success) {
+      expect(
+        emptyPrimary.error.issues.some(issue => issue.path.join('.') === 'JWKS_SNAPSHOT_PUBLIC_KEY')
+      ).toBe(true);
+    }
+  });
+
+  it('rejects comma-separated multi-pin values in the next pin field', async () => {
+    const primaryEd = await ed25519Pin();
+    const secondEd = await ed25519Pin();
+    const pqPin = await mlDsa87Pin();
+    const multiPins = [`${primaryEd},${secondEd}`, `${primaryEd},${pqPin}`];
+
+    for (const value of multiPins) {
+      const field = EnvVarsSchema.shape.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT.safeParse(value);
+      expect(field.success).toBe(false);
+      if (!field.success) {
+        expect(messagesAtPath(field.error, '')).toContain(
+          'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin'
+        );
+      }
+
+      for (const primary of [primaryEd, undefined]) {
+        const full = EnvVarsSchema.safeParse({
+          ...env,
+          JWKS_SNAPSHOT_PUBLIC_KEY: primary,
+          JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: value,
+        });
+        expect(full.success).toBe(false);
+        if (!full.success) {
+          expect(messagesAtPath(full.error, 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT')).toContain(
+            'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin'
+          );
+        }
+      }
     }
   });
 });

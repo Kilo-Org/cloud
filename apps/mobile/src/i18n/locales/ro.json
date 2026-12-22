@@ -3594,7 +3594,7 @@
         "dataCollection": {
           "allowed": "Permisă",
           "denied": "Interzisă",
-          "followSetting": "Urmează setarea extensiei"
+          "followSetting": "Implicit pentru Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5069,6 +5069,23 @@
       "page": "Pagina {{page}} · Până la 100 de rânduri",
       "previous": "Anterior",
       "next": "Următor"
+    },
+    "filters": {
+      "title": "Filtrează utilizarea",
+      "open": "Adaugă filtru",
+      "dimensionPicker": "Filtrează după dimensiune",
+      "directionPicker": "Direcția filtrului",
+      "exclude": "Exclude",
+      "searchPlaceholder": "Caută valori",
+      "emptyTitle": "Nicio valoare potrivită",
+      "emptyDescription": "Încearcă o altă căutare sau dimensiune.",
+      "activeFilters": "Filtre active",
+      "removeFilter": "Elimină filtrul {{filter}}",
+      "chipInclude": "Include {{dimension}}: {{value}}",
+      "chipExclude": "Exclude {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funcție"
+      }
     }
   },
   "integrations": {

@@ -42,12 +42,14 @@ During provisioning or migration, have the database administrator apply these pr
 Owner-scoped content and journal reads need `SELECT`, while the runtime role must not update or
 delete audit rows, change idempotency hashes or delete idempotency records. Configuration
 revisions and their named skills are append-only: the runtime role may read and insert them and
-update only a configuration's version, current revision and `updated_at`. Profile bindings and
-publications are separate mutable projection state: the runtime may insert, update only their
-state/timestamp/identity link columns and delete bindings, managed identities or publication state
-only through binding cleanup or publication reconciliation; it may not update or delete configuration
-revisions or managed publication history elsewhere. Withdraw the previous enrollment privileges on
-upgrades. Do not delete historical rows.
+update only a configuration's version, current revision and `updated_at`. Configuration workflow
+defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
+table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
+additive migration. Profile bindings and publications are separate mutable projection state: the
+runtime may insert, update only their state/timestamp/identity link columns and delete bindings,
+managed identities or publication state only through binding cleanup or publication reconciliation;
+it may not update or delete configuration revisions or managed publication history elsewhere.
+Withdraw the previous enrollment privileges on upgrades. Do not delete historical rows.
 
 ```sql
 REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
@@ -141,9 +143,17 @@ curl --fail --silent --show-error \
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Keep the additive migration and both stores intact. Clear test permissions via **Manage** on the
-new release before reverting; an older release cannot clear the bit on demotion. Keep Factory off
-until the corrected gate is deployed and approved accounts are reviewed again.
+Keep the additive migration and both stores intact. The workflow-defaults migration only adds the
+nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
+rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
+The profile-publication migration only adds separate profile binding, managed-identity and
+publication tables without changing existing configuration revisions or Cloud profile content; old
+releases ignore those tables. Rolling back to an older release keeps the column and its metadata;
+revisions created with workflow defaults then behave as the legacy minimal default until the newer
+release is deployed again. Never drop the column, profile tables or rewrite revision history as part
+of rollback. Clear test permissions via **Manage** on the new release before reverting; an older
+release cannot clear the bit on demotion. Keep Factory off until the corrected gate is deployed and
+approved accounts are reviewed again.
 
 An unavailable primary, missing runtime secret, failed storage probe or missing managed identity
 must not admit a request. Expect a hidden menu, a retry state or a failed download (503 for a
@@ -175,11 +185,13 @@ rollback.
   is checked at commit—before deleting owner-scoped content, instruction rows and their Blob objects
   only after verifying they are unreferenced, and finally owner-scoped idempotency records. Deleting
   Factory bindings/identities does not delete Cloud Agent profiles or their content; use the Cloud
-  profile deletion path separately for the bound personal profile IDs. For `content_versions`,
+  profile deletion path separately for the bound personal profile IDs. Workflow definitions are
+  JSONB metadata on their `configuration_revisions` rows and have no separate Blob object; removing
+  the owner's revision rows removes them with the rest of the revision history. For `content_versions`,
   deleting an owner's configuration revision/skill rows removes their FK references; also verify no
   retained `configuration_revisions.prompt_content_id`,
   `configuration_revision_skills.content_id`, or `attempt_instructions` row references the content
   or instruction version before deleting a ready row or Blob object. For `instruction_versions`,
   "not pinned" means no `attempt_instructions` row references the version. Preserve journal audit
-  rows (metadata only, no payload text or provider URLs) and pinned instruction history. Re-run
-  cleanup and verify remaining references. Never infer ownership for legacy rows.
+  rows (metadata only, no payload text, workflow content or provider URLs) and pinned instruction
+  history. Re-run cleanup and verify remaining references. Never infer ownership for legacy rows.

@@ -8,6 +8,7 @@ import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
+import { browserSessionLivenessSql, preparedHoldAccountMaskSql } from '../subjects/predicates';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
@@ -15,7 +16,6 @@ import {
   orgAuthorityRole,
   orgAuthorityUnavailable,
   originalConnectionLive,
-  preparedHoldAccountMaskSql,
   preparedHoldSql,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -25,7 +25,6 @@ import {
   browserSessionColumns,
   browserSessionIdleInterval,
   byteaParameter,
-  subjectNotRevoked,
   type BrowserSessionProjection,
 } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
@@ -212,12 +211,13 @@ export async function exchangeWebCode(
       isNotNull(lockedSession.tokenHash),
       gt(lockedSession.authTime, prepared.freshAfter.toISOString())
     );
-    const recoverySessionLive = and(
-      eq(lockedSession.status, 'active'),
-      gt(lockedSession.idleExpiresAt, sql`now()`),
-      gt(lockedSession.expiresAt, sql`now()`),
-      subjectNotRevoked(tx, lockedSession.accountId, lockedSession.createdAt)
-    );
+    const recoverySessionLive = browserSessionLivenessSql({
+      status: lockedSession.status,
+      idleExpiresAt: lockedSession.idleExpiresAt,
+      expiresAt: lockedSession.expiresAt,
+      accountId: lockedSession.accountId,
+      issuedAt: lockedSession.createdAt,
+    });
     // Recovery locks the joined code and session rows once, before spending the assertion, and
     // projects every fact needed to validate the remaining predicates from that locked snapshot.
     const [row] = await tx
@@ -318,10 +318,13 @@ export async function exchangeWebCode(
         and(
           eq(lockedSession.id, code.browserSessionId),
           eq(lockedSession.accountId, code.accountId),
-          eq(lockedSession.status, 'active'),
-          gt(lockedSession.idleExpiresAt, sql`now()`),
-          gt(lockedSession.expiresAt, sql`now()`),
-          subjectNotRevoked(tx, lockedSession.accountId, lockedSession.createdAt),
+          browserSessionLivenessSql({
+            status: lockedSession.status,
+            idleExpiresAt: lockedSession.idleExpiresAt,
+            expiresAt: lockedSession.expiresAt,
+            accountId: lockedSession.accountId,
+            issuedAt: lockedSession.createdAt,
+          }),
           retry ? eq(lockedSession.handleHash, handleHash) : undefined
         )
       )

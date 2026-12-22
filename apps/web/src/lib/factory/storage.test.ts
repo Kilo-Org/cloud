@@ -64,6 +64,12 @@ import {
   idempotencyRecords,
   instructionVersions,
 } from './schema';
+import { DEFAULT_FACTORY_WORKFLOW_DEFINITION, type FactoryWorkflowDefinition } from './workflows';
+import {
+  maximumSafeParallelWorkflow,
+  prdDrivenWorkflow,
+  quickFixWorkflow,
+} from './workflows.fixture';
 
 jest.mock('./blob', () => ({ factoryBlobStore: jest.fn() }));
 jest.mock('./database', () => ({
@@ -178,7 +184,7 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 5 }]);
+    expect(result.rows).toEqual([{ count: 6 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -256,6 +262,20 @@ describe('Factory storage with real PostgreSQL', () => {
     );
     expect(confirmedStatusConstraint.rows[0]?.definition).toMatch(
       /NOT \(confirmed_revision_id IS DISTINCT FROM revision_id\)/i
+    );
+    const workflowColumn = await client!.query<{
+      data_type: string;
+      is_nullable: string;
+    }>(
+      "select data_type, is_nullable from information_schema.columns where table_schema = 'factory' and table_name = 'configuration_revisions' and column_name = 'workflow'"
+    );
+    expect(workflowColumn.rows).toEqual([{ data_type: 'jsonb', is_nullable: 'YES' }]);
+    const workflowConstraint = await client!.query<{ definition: string }>(
+      "select pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_configuration_revision_workflow'"
+    );
+    expect(workflowConstraint.rows).toHaveLength(1);
+    expect(workflowConstraint.rows[0]?.definition).toMatch(
+      /jsonb_typeof\(.*workflow.*\) = 'object'/i
     );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
@@ -1257,6 +1277,7 @@ describe('Factory storage with real PostgreSQL', () => {
         createdAt: string;
         prompt: string;
         skills: Array<{ name: string; text: string }>;
+        workflow: FactoryWorkflowDefinition;
       };
       type JournalBody = {
         entries: Array<{
@@ -1324,7 +1345,9 @@ describe('Factory storage with real PostgreSQL', () => {
       expect(createA.headers.get('x-content-type-options')).toBe('nosniff');
       const summaryA1 = (await createA.json()) as Summary;
       expect(summaryA1.version).toBe(1);
-      const createB = await postConfiguration(ownerToken, 'create-b', {});
+      const createB = await postConfiguration(ownerToken, 'create-b', {
+        workflow: quickFixWorkflow,
+      });
       expect(createB.status).toBe(201);
       const summaryB1 = (await createB.json()) as Summary;
       expect(summaryB1.id).not.toBe(summaryA1.id);
@@ -1353,13 +1376,17 @@ describe('Factory storage with real PostgreSQL', () => {
         version: 1,
         prompt: FACTORY_STARTER_PROMPT,
         skills: [],
+        workflow: DEFAULT_FACTORY_WORKFLOW_DEFINITION,
       });
       const initialRevisionB = await getRevision(
         freshOwnerToken,
         summaryB1.id,
         summaryB1.currentRevisionId
       );
-      expect(((await initialRevisionB.json()) as RevisionBody).prompt).toBe(FACTORY_STARTER_PROMPT);
+      await expect(initialRevisionB.json()).resolves.toMatchObject({
+        prompt: FACTORY_STARTER_PROMPT,
+        workflow: quickFixWorkflow,
+      });
 
       for (const denied of [
         await getConfiguration(otherToken, summaryA1.id),
@@ -1381,6 +1408,7 @@ describe('Factory storage with real PostgreSQL', () => {
           { name: 'beta-skill', text: 'Beta text' },
           { name: 'alpha-skill', text: 'Alpha text' },
         ],
+        workflow: prdDrivenWorkflow,
       });
       expect(editOne.status).toBe(200);
       const summaryA2 = (await editOne.json()) as Summary;
@@ -1411,6 +1439,7 @@ describe('Factory storage with real PostgreSQL', () => {
           { name: 'alpha-skill', text: 'Alpha updated' },
           { name: 'gamma-skill', text: 'Gamma text' },
         ],
+        workflow: prdDrivenWorkflow,
       });
       const oldRevisionA = await getRevision(
         freshOwnerToken,
@@ -1422,6 +1451,7 @@ describe('Factory storage with real PostgreSQL', () => {
         version: 1,
         prompt: FACTORY_STARTER_PROMPT,
         skills: [],
+        workflow: DEFAULT_FACTORY_WORKFLOW_DEFINITION,
       });
       const middleRevisionA = await getRevision(
         freshOwnerToken,
@@ -1436,9 +1466,37 @@ describe('Factory storage with real PostgreSQL', () => {
           { name: 'alpha-skill', text: 'Alpha text' },
           { name: 'beta-skill', text: 'Beta text' },
         ],
+        workflow: prdDrivenWorkflow,
       });
       const unchangedB = await getConfiguration(freshOwnerToken, summaryB1.id);
       await expect(unchangedB.json()).resolves.toEqual(summaryB1);
+
+      const editBWorkflow = await patchConfiguration(ownerToken, summaryB1.id, 'edit-b-workflow', {
+        expectedVersion: 1,
+        workflow: maximumSafeParallelWorkflow,
+      });
+      expect(editBWorkflow.status).toBe(200);
+      const summaryB2 = (await editBWorkflow.json()) as Summary;
+      expect(summaryB2).toMatchObject({ id: summaryB1.id, version: 2 });
+      const latestRevisionB = await getRevision(
+        freshOwnerToken,
+        summaryB1.id,
+        summaryB2.currentRevisionId
+      );
+      await expect(latestRevisionB.json()).resolves.toMatchObject({
+        version: 2,
+        prompt: FACTORY_STARTER_PROMPT,
+        workflow: maximumSafeParallelWorkflow,
+      });
+      const oldRevisionB = await getRevision(
+        freshOwnerToken,
+        summaryB1.id,
+        summaryB1.currentRevisionId
+      );
+      await expect(oldRevisionB.json()).resolves.toMatchObject({
+        version: 1,
+        workflow: quickFixWorkflow,
+      });
 
       const duplicate = await patchConfiguration(ownerToken, summaryA1.id, 'duplicate-key', {
         expectedVersion: 3,
@@ -1449,6 +1507,18 @@ describe('Factory storage with real PostgreSQL', () => {
       });
       expect(duplicate.status).toBe(400);
       await expect(duplicate.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      const invalidWorkflow = await patchConfiguration(
+        ownerToken,
+        summaryA1.id,
+        'invalid-workflow',
+        {
+          expectedVersion: 3,
+          workflow: { ...quickFixWorkflow, safetyOverrides: { requireApproval: false } },
+        }
+      );
+      expect(invalidWorkflow.status).toBe(400);
+      await expect(invalidWorkflow.json()).resolves.toEqual({ error: 'invalid_request' });
 
       const stale = await patchConfiguration(ownerToken, summaryA1.id, 'stale-key', {
         expectedVersion: 2,
@@ -1478,6 +1548,7 @@ describe('Factory storage with real PostgreSQL', () => {
         expectedVersion: 3,
         prompt: 'Rejected upload prompt',
         skills: [{ name: 'rejected-skill', text: 'rejected skill text' }],
+        workflow: maximumSafeParallelWorkflow,
       });
       expect(failedUpload.status).toBe(503);
       await expect(failedUpload.json()).resolves.toEqual({ error: 'unavailable' });
@@ -1494,6 +1565,7 @@ describe('Factory storage with real PostgreSQL', () => {
           { name: 'alpha-skill', text: 'Alpha updated' },
           { name: 'gamma-skill', text: 'Gamma text' },
         ],
+        workflow: prdDrivenWorkflow,
       });
 
       const journalFirst = await getJournal(freshOwnerToken, summaryA1.id, '?limit=2');
@@ -1525,6 +1597,8 @@ describe('Factory storage with real PostgreSQL', () => {
       expect(journalJson).not.toContain(FACTORY_STARTER_PROMPT);
       expect(journalJson).not.toContain('Updated orchestrator prompt');
       expect(journalJson).not.toContain('Alpha updated');
+      expect(journalJson).not.toContain('prd-task');
+      expect(journalJson).not.toContain('prd-present');
 
       const journalB = await getJournal(ownerToken, summaryB1.id, '?limit=100');
       const journalBBody = (await journalB.json()) as JournalBody;
@@ -1537,6 +1611,14 @@ describe('Factory storage with real PostgreSQL', () => {
       await expect(invalidLimit.json()).resolves.toEqual({ error: 'invalid_request' });
 
       await expect(profileSnapshot()).resolves.toEqual(profilesBefore);
+
+      await cloudDb
+        .update(kilocode_users)
+        .set({ can_access_factory: false })
+        .where(eq(kilocode_users.id, owner.id));
+      const revoked = await getRevision(ownerToken, summaryA1.id, summaryA3.currentRevisionId);
+      expect(revoked.status).toBe(404);
+      await expect(revoked.text()).resolves.toBe('');
     } finally {
       env.restore();
     }
@@ -3376,9 +3458,9 @@ describe('Factory storage with real PostgreSQL', () => {
           [configurationId, revisionId]
         );
         await client!.query(
-          `insert into factory.configuration_revisions (id, configuration_id, version, prompt_content_id)
-           values ($1, $2, 1, $3)`,
-          [revisionId, configurationId, promptContentId]
+          `insert into factory.configuration_revisions (id, configuration_id, version, prompt_content_id, workflow)
+           values ($1, $2, 1, $3, $4::jsonb)`,
+          [revisionId, configurationId, promptContentId, JSON.stringify(quickFixWorkflow)]
         );
         await client!.query(
           `insert into factory.configuration_revision_skills (revision_id, name, content_id)
@@ -3400,10 +3482,12 @@ describe('Factory storage with real PostgreSQL', () => {
           { id: configurationId, version: 2, current_revision_id: revisionId },
         ]);
         const revisions = await client!.query(
-          'select id, prompt_content_id from factory.configuration_revisions where configuration_id = $1',
+          'select id, prompt_content_id, workflow from factory.configuration_revisions where configuration_id = $1',
           [configurationId]
         );
-        expect(revisions.rows).toEqual([{ id: revisionId, prompt_content_id: promptContentId }]);
+        expect(revisions.rows).toEqual([
+          { id: revisionId, prompt_content_id: promptContentId, workflow: quickFixWorkflow },
+        ]);
         const skills = await client!.query(
           'select name, content_id from factory.configuration_revision_skills where revision_id = $1',
           [revisionId]
@@ -3519,6 +3603,12 @@ describe('Factory storage with real PostgreSQL', () => {
           client!.query(
             'update factory.configuration_revisions set prompt_content_id = $1 where id = $2',
             [skillContentId, revisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query(
+            'update factory.configuration_revisions set workflow = $1::jsonb where id = $2',
+            ['{}', revisionId]
           )
         ).rejects.toThrow(/permission denied/);
         await expect(client!.query('delete from factory.configuration_revisions')).rejects.toThrow(

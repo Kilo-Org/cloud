@@ -1,0 +1,487 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
+import { routeAggregateKey } from './detectors';
+import { createClosedEpisode } from './episode-machine';
+import {
+  countDatasetRows,
+  createDiskResponseCache,
+  createReplayAxiomClient,
+  createReplaySignalState,
+  ReplayCutoffError,
+  runReplayTick,
+  type ReplaySignalState,
+  type ReplayTransport,
+  type ReplayTransportResult,
+} from './replay-client';
+import type { SignalStateSnapshot } from './state-types';
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const T0 = Date.UTC(2026, 0, 1, 1, 0, 0);
+const T0_ISO = '2026-01-01T01:00:00.000Z';
+
+const RowSchema = z.object({ route: z.string(), n: z.number() });
+const SUMMARIZE_APL = [
+  `['vercel']`,
+  `| where _time >= datetime(2026-01-01T00:00:00.000Z) and _time < datetime(${T0_ISO})`,
+  '| summarize n = count() by route',
+].join('\n');
+
+function okResult(rows: unknown[][], columns = ['route', 'n']): ReplayTransportResult {
+  return { columns, rows, truncated: false, isPartial: false };
+}
+
+const tempDirs: string[] = [];
+async function tempCache() {
+  const dir = await mkdtemp(join(tmpdir(), 'o11y-replay-cache-'));
+  tempDirs.push(dir);
+  return createDiskResponseCache(dir);
+}
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+describe('replay cutoff', () => {
+  function capturingTransport(sent: string[]): ReplayTransport {
+    return async request => {
+      sent.push(request.apl);
+      return okResult([['/api/x', 3]]);
+    };
+  }
+
+  it('sends the cutoff filter directly after the dataset head for an absolute-time query', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: capturingTransport(sent),
+    });
+    const result = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'ok', rows: [{ route: '/api/x', n: 3 }] });
+    expect(sent).toEqual([
+      [
+        `['vercel']`,
+        `| where _time < datetime(${T0_ISO})`,
+        `| where _time >= datetime(2026-01-01T00:00:00.000Z) and _time < datetime(${T0_ISO})`,
+        '| summarize n = count() by route',
+        '| take 1001',
+      ].join('\n'),
+    ]);
+  });
+
+  it('rejects a query whose end is after the replay time', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: capturingTransport(sent),
+    });
+    await expect(
+      client({
+        apl: SUMMARIZE_APL,
+        startMs: T0 - HOUR,
+        endMs: T0 + 1,
+        rowSchema: RowSchema,
+        maxRows: 100,
+      })
+    ).rejects.toBeInstanceOf(ReplayCutoffError);
+    expect(sent).toEqual([]);
+  });
+
+  it('rejects a future datetime hidden in the query text', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: capturingTransport(sent),
+    });
+    const apl = [
+      `['vercel']`,
+      '| where _time < datetime(2999-01-01T00:00:00.000Z)',
+      '| summarize n = count() by route',
+    ].join('\n');
+    await expect(
+      client({ apl, startMs: T0 - HOUR, endMs: T0, rowSchema: RowSchema, maxRows: 100 })
+    ).rejects.toBeInstanceOf(ReplayCutoffError);
+    expect(sent).toEqual([]);
+  });
+
+  it('rejects now() in the query text and sends nothing', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: capturingTransport(sent),
+    });
+    const apl = `['vercel']\n| where _time < now()\n| summarize n = count() by route`;
+    await expect(
+      client({ apl, startMs: T0 - HOUR, endMs: T0, rowSchema: RowSchema, maxRows: 100 })
+    ).rejects.toBeInstanceOf(ReplayCutoffError);
+    expect(sent).toEqual([]);
+  });
+
+  it('rejects ago() in the query text and sends nothing', async () => {
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport: capturingTransport(sent),
+    });
+    const apl = [
+      `['vercel']`,
+      `| where _time between (ago(10m) .. datetime(${T0_ISO}))`,
+      '| summarize n = count() by route',
+    ].join('\n');
+    await expect(
+      client({ apl, startMs: T0 - HOUR, endMs: T0, rowSchema: RowSchema, maxRows: 100 })
+    ).rejects.toBeInstanceOf(ReplayCutoffError);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('bucket splitting over the proxy row cap', () => {
+  it('splits a truncated aggregate by a hash of the group key and merges every bucket', async () => {
+    const sent: string[] = [];
+    const all = Array.from({ length: 8 }, (_, i) => [`/api/r${i}`, i]);
+    const transport: ReplayTransport = async request => {
+      sent.push(request.apl);
+      const bucket = /% 4\) == (\d+)/.exec(request.apl);
+      if (bucket === null)
+        return { columns: ['route', 'n'], rows: [], truncated: true, isPartial: false };
+      return okResult(all.filter((_, i) => i % 4 === Number(bucket[1])));
+    };
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport });
+    const result = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result.status).toBe('ok');
+    if (result.status === 'ok') {
+      expect([...result.rows].sort((a, b) => a.n - b.n)).toEqual(
+        all.map(([route, n]) => ({ route, n }))
+      );
+    }
+    expect(sent.some(apl => apl.includes('abs(hash(strcat(tostring(route))) % 4) == 0'))).toBe(
+      true
+    );
+    expect(sent.some(apl => apl.includes('abs(hash(strcat(tostring(route))) % 4) == 3'))).toBe(
+      true
+    );
+  });
+
+  it('reports a result truncated at every split as unavailable, never complete', async () => {
+    let calls = 0;
+    const transport: ReplayTransport = async () => {
+      calls += 1;
+      return { columns: ['route', 'n'], rows: [], truncated: true, isPartial: false };
+    };
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport });
+    const result = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'unavailable', reason: 'row_limit_exceeded' });
+    expect(calls).toBe(1 + 4 + 16 + 64 + 256);
+  });
+
+  it('does not split a query with no parseable group keys', async () => {
+    let calls = 0;
+    const transport: ReplayTransport = async () => {
+      calls += 1;
+      return { columns: ['route', 'n'], rows: [], truncated: true, isPartial: false };
+    };
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport });
+    const result = await client({
+      apl: `['vercel']\n| summarize n = count()`,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(result).toEqual({ status: 'unavailable', reason: 'row_limit_exceeded' });
+    expect(calls).toBe(1);
+  });
+
+  it('maps a partial upstream result to unavailable and does not cache it', async () => {
+    let calls = 0;
+    const transport: ReplayTransport = async () => {
+      calls += 1;
+      return { columns: ['route', 'n'], rows: [], truncated: false, isPartial: true };
+    };
+    const client = createReplayAxiomClient({
+      cutoffMs: () => T0,
+      transport,
+      cache: await tempCache(),
+    });
+    const query = {
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    };
+    expect(await client(query)).toEqual({ status: 'unavailable', reason: 'partial' });
+    expect(await client(query)).toEqual({ status: 'unavailable', reason: 'partial' });
+    expect(calls).toBe(2);
+  });
+});
+
+describe('response cache', () => {
+  it('serves the same window from disk on the second run with identical output', async () => {
+    let calls = 0;
+    const transport: ReplayTransport = async () => {
+      calls += 1;
+      return okResult([
+        ['/api/a', 1],
+        ['/api/b', 2],
+      ]);
+    };
+    const cache = await tempCache();
+    const query = {
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    };
+    const first = await createReplayAxiomClient({ cutoffMs: () => T0, transport, cache })(query);
+    const second = await createReplayAxiomClient({ cutoffMs: () => T0, transport, cache })(query);
+    expect(second).toEqual(first);
+    expect(calls).toBe(1);
+  });
+});
+
+describe('in-memory state mirrors the production store', () => {
+  const baseline = { startedAtMs: T0, backfilledFromMs: T0, backfillFailures: 0 };
+  function commit(state: ReplaySignalState, nowMs: number, extra: object = {}) {
+    state.commit({
+      nowMs,
+      baseline,
+      episodes: [],
+      servedSightings: [],
+      refusalSightings: [],
+      deployments: [],
+      ...extra,
+    });
+  }
+
+  it('applies the history-refresh merge and retention pruning like SignalStateDO', () => {
+    const state = createReplaySignalState();
+    commit(state, T0, {
+      servedSightings: [
+        { routeKey: 'GET /api/a', atMs: T0, ok: true },
+        { routeKey: 'GET /api/old', atMs: T0 - 5 * DAY, ok: true },
+      ],
+      refusalSightings: [{ refusalKey: 'api:GET /api/a:403', atMs: T0 }],
+    });
+    // Thirty minutes later is inside the one-hour refresh interval: timestamps do not move.
+    commit(state, T0 + 30 * MINUTE, {
+      servedSightings: [{ routeKey: 'GET /api/a', atMs: T0 + 30 * MINUTE, ok: true }],
+      refusalSightings: [{ refusalKey: 'api:GET /api/a:403', atMs: T0 + 30 * MINUTE }],
+    });
+    expect(state.snapshot().servedRoutes).toContainEqual({
+      routeKey: 'GET /api/a',
+      firstSeenAtMs: T0,
+      lastOkAtMs: T0,
+    });
+    // Two hours later the stored success is stale and refreshes.
+    commit(state, T0 + 2 * HOUR, {
+      servedSightings: [{ routeKey: 'GET /api/a', atMs: T0 + 2 * HOUR, ok: true }],
+    });
+    expect(state.snapshot().servedRoutes).toContainEqual({
+      routeKey: 'GET /api/a',
+      firstSeenAtMs: T0,
+      lastOkAtMs: T0 + 2 * HOUR,
+    });
+    expect(state.snapshot().refusalKeys).toEqual([
+      { refusalKey: 'api:GET /api/a:403', firstSeenAtMs: T0 },
+    ]);
+    // The route last seen 5 days before T0 falls past the 7-day retention by T0 + 3 days.
+    commit(state, T0 + 3 * DAY);
+    expect(state.snapshot().servedRoutes.map(record => record.routeKey)).toEqual(['GET /api/a']);
+  });
+
+  it('stores no episode the production schema would reject, and prunes closed ones past the flap window', () => {
+    const state = createReplaySignalState();
+    const finding = {
+      detectorId: 'repetition_loop' as const,
+      signalClass: 'C' as const,
+      fingerprint: 'sig_v1_0123456789abcdef',
+      surface: 'api' as const,
+      severity: 'ticket' as const,
+      mechanism: 'repetition_loop:GET /api/x',
+      failure: 'actors_retrying_without_success',
+      evidence: { distinctActors: 3, okCount: 0, failCount: 90, windowMinutes: 10 },
+    };
+    commit(state, T0, {
+      episodes: [
+        {
+          fingerprint: finding.fingerprint,
+          episode: createClosedEpisode(),
+          finding,
+          dispatchedOpen: false,
+        },
+        {
+          fingerprint: 'sig_v1_fedcba9876543210',
+          episode: createClosedEpisode(),
+          finding: { ...finding, fingerprint: 'not-a-fingerprint' },
+          dispatchedOpen: false,
+        },
+      ],
+    });
+    expect(state.snapshot().episodes.map(episode => episode.fingerprint)).toEqual([
+      'sig_v1_0123456789abcdef',
+    ]);
+    commit(state, T0 + 25 * HOUR);
+    expect(state.snapshot().episodes).toEqual([]);
+  });
+});
+
+const brokenRow = {
+  project: 'kilocode-app',
+  surface: 'api',
+  method: 'POST',
+  route: '/api/broken',
+  okCount: 0,
+  failCount: 30,
+  failingActors: 5,
+};
+
+function baselineCompleteSnapshot(): SignalStateSnapshot {
+  return {
+    baseline: { startedAtMs: T0 - 30 * DAY, backfilledFromMs: T0 - 60 * DAY, backfillFailures: 0 },
+    episodes: [],
+    servedRoutes: [
+      { routeKey: routeAggregateKey(brokenRow), firstSeenAtMs: T0 - 2 * DAY, lastOkAtMs: T0 - DAY },
+    ],
+    refusalKeys: [],
+    deployments: [],
+  };
+}
+
+describe('replay tick', () => {
+  function tickClient(routeFailures: Array<Record<string, unknown>>): AxiomClient {
+    return async <Row>(query: AxiomQuery<Row>): Promise<AxiomQueryResult<Row>> => {
+      const rows = query.apl.includes('failingActors') ? routeFailures : [];
+      return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
+    };
+  }
+
+  it('emits the open payload once and the close after three clean ticks', async () => {
+    const state = createReplaySignalState(baselineCompleteSnapshot());
+    const broken = tickClient([brokenRow]);
+    const clean = tickClient([]);
+
+    const open = await runReplayTick({ client: broken, state, nowMs: T0 });
+    expect(open.complete).toBe(true);
+    expect(open.payloads).toHaveLength(1);
+    expect(open.payloads[0]).toMatchObject({ detectorId: 'zero_success', observedAtMs: T0 });
+    expect(open.payloads[0]?.episode.state).toBe('open');
+
+    const again = await runReplayTick({ client: broken, state, nowMs: T0 + 15 * MINUTE });
+    expect(again.payloads).toEqual([]);
+
+    for (const offset of [30, 45]) {
+      const below = await runReplayTick({ client: clean, state, nowMs: T0 + offset * MINUTE });
+      expect(below.payloads).toEqual([]);
+    }
+    const closed = await runReplayTick({ client: clean, state, nowMs: T0 + 60 * MINUTE });
+    expect(closed.payloads).toHaveLength(1);
+    expect(closed.payloads[0]?.episode.state).toBe('closed');
+    expect(closed.payloads[0]?.fingerprint).toBe(open.payloads[0]?.fingerprint);
+  });
+
+  it('marks a tick with truncated reads incomplete and emits nothing for it', async () => {
+    const transport: ReplayTransport = async () => ({
+      columns: ['route', 'n'],
+      rows: [],
+      truncated: true,
+      isPartial: false,
+    });
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport });
+    const state = createReplaySignalState(baselineCompleteSnapshot());
+    const tick = await runReplayTick({ client, state, nowMs: T0 });
+    expect(tick.complete).toBe(false);
+    expect(tick.detectorStatus.zero_success).toBe('unavailable:row_limit_exceeded');
+    expect(tick.payloads).toEqual([]);
+  });
+
+  it('replays the same window twice to identical payloads, the second time from cache', async () => {
+    let calls = 0;
+    const transport: ReplayTransport = async request => {
+      calls += 1;
+      if (request.apl.includes('failingActors')) {
+        return okResult(
+          [[brokenRow.project, brokenRow.surface, brokenRow.method, brokenRow.route, 0, 30, 5]],
+          ['project', 'surface', 'method', 'route', 'okCount', 'failCount', 'failingActors']
+        );
+      }
+      if (request.apl.includes('recentRequests')) {
+        return okResult([], ['project', 'deploymentId', 'recentRequests', 'firstSeenMs']);
+      }
+      if (request.apl.includes('actorId')) {
+        return okResult(
+          [],
+          ['project', 'surface', 'method', 'route', 'actorId', 'okCount', 'failCount']
+        );
+      }
+      return okResult([], ['project', 'surface', 'route', 'status', 'failCount', 'distinctActors']);
+    };
+    const cache = await tempCache();
+    const client = createReplayAxiomClient({ cutoffMs: () => T0, transport, cache });
+
+    const first = await runReplayTick({
+      client,
+      state: createReplaySignalState(baselineCompleteSnapshot()),
+      nowMs: T0,
+    });
+    const callsAfterFirst = calls;
+    expect(first.payloads).toHaveLength(1);
+    const second = await runReplayTick({
+      client,
+      state: createReplaySignalState(baselineCompleteSnapshot()),
+      nowMs: T0,
+    });
+    expect(second.payloads).toEqual(first.payloads);
+    expect(second.complete).toBe(true);
+    expect(calls).toBe(callsAfterFirst);
+  });
+});
+
+describe('countDatasetRows', () => {
+  it('chunks to the proxy 7-day span and sums', async () => {
+    let calls = 0;
+    const client: AxiomClient = async query => {
+      calls += 1;
+      return { status: 'ok', rows: [query.rowSchema.parse({ rowCount: 5 })] };
+    };
+    await expect(countDatasetRows(client, 'vercel', T0, T0 + 8 * DAY)).resolves.toBe(10);
+    expect(calls).toBe(2);
+  });
+
+  it('throws instead of reporting an unavailable count as zero', async () => {
+    const client: AxiomClient = async () => ({ status: 'unavailable', reason: 'partial' });
+    await expect(countDatasetRows(client, 'vercel', T0, T0 + HOUR)).rejects.toThrow(/unavailable/);
+  });
+
+  it('rejects a dataset name that could break out of the APL string', async () => {
+    const client: AxiomClient = async () => ({ status: 'ok', rows: [] });
+    await expect(countDatasetRows(client, "x'] | take 1 //", T0, T0 + HOUR)).rejects.toThrow(
+      /invalid dataset/
+    );
+  });
+});

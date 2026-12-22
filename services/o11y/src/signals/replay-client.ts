@@ -1,0 +1,637 @@
+/**
+ * Offline replay of the signal detectors over past telemetry: an
+ * `AxiomClient` with the same contract `evaluateSignals` takes in
+ * production, plus the in-memory state store and one-tick runner the replay
+ * script (`scripts/replay-signals.ts`) drives. Production never imports
+ * this module; it exists so detector changes can be measured against
+ * history before they ship.
+ *
+ * No hindsight, enforced here rather than by convention:
+ * - The clock is injected (`cutoffMs`). A query whose start or end is after
+ *   the replay time throws `ReplayCutoffError`.
+ * - The read proxy's `startTime`/`endTime` do not bound a query whose APL
+ *   carries its own `_time` filter (an APL filter overrides the request
+ *   window), so every query also gets `| where _time < datetime(<cutoff>)`
+ *   inserted directly after the dataset head, and `now()` / `ago()` and any
+ *   `datetime(...)` literal past the cutoff in the query text are refused.
+ *
+ * The proxy returns at most 1,000 rows. Detector APL aggregates with
+ * `summarize ... by <group keys>` and then caps rows, so a truncated result
+ * is retried split by a hash of the group keys into 4, 16, 64 then 256
+ * buckets, each bucket fetched whole and merged. A result still truncated
+ * at the widest split (or with no parseable group keys) is
+ * `unavailable: row_limit_exceeded` — incomplete, never a partial verdict,
+ * exactly as the production client treats its 20k-row cap.
+ *
+ * Responses can be cached on disk keyed by the exact sent APL and window,
+ * so re-running a window costs no queries and yields identical output.
+ * Historical windows are immutable, so a cached truncated response stays
+ * truncated and a cached complete one stays complete.
+ */
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { z } from 'zod';
+
+import {
+  SignalEpisodeWebhookPayloadSchema,
+  type DetectorId,
+  type SignalEpisodeWebhookPayload,
+} from '@kilocode/app-shared/observability';
+
+import type { AxiomClient, AxiomQueryResult } from './axiom';
+import { FLAP_WINDOW_MS } from './episode-machine';
+import {
+  parseSignalConfig,
+  runSignalRunner,
+  StoredSignalEpisodeSchema,
+  type StoredSignalEpisode,
+} from './runner';
+import {
+  HISTORY_REFRESH_MS,
+  REFUSAL_KEY_RETENTION_MS,
+  SERVED_ROUTE_RETENTION_MS,
+  type DeploymentRecord,
+  type RefusalKeySighting,
+  type ServedRouteSighting,
+  type SignalBaselineRecord,
+  type SignalStateSnapshot,
+  type StoredEpisodeRecord,
+} from './state-types';
+import { deliverableRefusalSightings, evaluateSignals, isBaselineComplete } from './tick';
+
+/** The internal read proxy's per-request row cap (`INTERNAL_READ_PROXY_MAX_RESULT_ROWS`). */
+export const REPLAY_PROXY_MAX_ROWS = 1_000;
+/** Bucket counts tried, in order, when a result comes back truncated. */
+export const REPLAY_BUCKET_COUNTS = [1, 4, 16, 64, 256] as const;
+/** The proxy rejects an Axiom window longer than this. */
+const PROXY_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
+/** Must match the detector list the production tick runs (`DETECTORS` in `tick.ts`). */
+const DETECTORS: readonly DetectorId[] = [
+  'zero_success',
+  'repetition_loop',
+  'new_refusal_reason',
+  'release_delta',
+];
+
+/** A query reached past the replay time. A programming error: it aborts the replay. */
+export class ReplayCutoffError extends Error {}
+
+const NOW_OR_AGO = /\b(?:now|ago)\s*\(/i;
+const DATETIME_LITERAL = /\bdatetime\s*\(\s*([^)]*?)\)/gi;
+const DATASET_HEAD = /^\s*(\[(?:'[^']*'|"[^"]*")\]|[A-Za-z_][\w-]*)/;
+
+/**
+ * Reject any hindsight in `apl` / `[startMs, endMs)` relative to `cutoffMs`
+ * and return the APL to send: the input with
+ * `| where _time < datetime(<cutoff>)` directly after the dataset head, so
+ * no filter later in the pipeline can widen the window past the cutoff.
+ */
+export function guardReplayQuery(
+  apl: string,
+  startMs: number,
+  endMs: number,
+  cutoffMs: number
+): string {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !Number.isFinite(cutoffMs)) {
+    throw new ReplayCutoffError('replay query window or cutoff is not finite');
+  }
+  if (endMs > cutoffMs) {
+    throw new ReplayCutoffError(
+      `replay query end ${new Date(endMs).toISOString()} is after the replay time ${new Date(cutoffMs).toISOString()}`
+    );
+  }
+  if (startMs > cutoffMs) {
+    throw new ReplayCutoffError(
+      `replay query start ${new Date(startMs).toISOString()} is after the replay time ${new Date(cutoffMs).toISOString()}`
+    );
+  }
+  if (startMs >= endMs) {
+    throw new ReplayCutoffError('replay query window is empty or reversed');
+  }
+  if (NOW_OR_AGO.test(apl)) {
+    throw new ReplayCutoffError('replay query text uses now() or ago()');
+  }
+  for (const match of apl.matchAll(DATETIME_LITERAL)) {
+    const literalMs = Date.parse((match[1] ?? '').trim().replace(/^['"]|['"]$/g, ''));
+    if (Number.isFinite(literalMs) && literalMs > cutoffMs) {
+      throw new ReplayCutoffError(
+        `replay query text carries datetime(${match[1]?.trim()}) after the replay time ${new Date(cutoffMs).toISOString()}`
+      );
+    }
+  }
+  const head = DATASET_HEAD.exec(apl);
+  if (head === null) {
+    throw new ReplayCutoffError('replay query has no dataset head to bound');
+  }
+  const at = head[0].length;
+  return `${apl.slice(0, at)}\n| where _time < datetime(${new Date(cutoffMs).toISOString()})${apl.slice(at)}`;
+}
+
+/**
+ * The group keys of the query's last `summarize ... by ...`, or null when
+ * they cannot be read as plain output columns (then no bucket split is safe
+ * and a truncated result stays incomplete).
+ */
+export function groupKeysOf(apl: string): string[] | null {
+  const segments = apl.split('|');
+  let byClause: string | null = null;
+  for (const segment of segments) {
+    const trimmed = segment.trim();
+    if (!/^summarize\b/i.test(trimmed)) continue;
+    const by = /\bby\b([\s\S]*)$/i.exec(trimmed);
+    byClause = by?.[1] ?? null;
+  }
+  if (byClause === null) return null;
+  const keys: string[] = [];
+  for (const term of splitTopLevelCommas(byClause)) {
+    const key = groupKeyName(term.trim());
+    if (key === null) return null;
+    keys.push(key);
+  }
+  return keys.length > 0 ? keys : null;
+}
+
+function splitTopLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+const PLAIN_KEY = /^(?:[A-Za-z_][\w-]*|\[(?:'[^']*'|"[^"]*")\])$/;
+
+function groupKeyName(term: string): string | null {
+  if (PLAIN_KEY.test(term)) return term;
+  // `name = <expression>`: the output column is `name`.
+  const assigned = /^([A-Za-z_][\w-]*|\[(?:'[^']*'|"[^"]*")\])\s*=(?!=)/.exec(term);
+  return assigned?.[1] ?? null;
+}
+
+/**
+ * The APL for one bucket: the query's own trailing row cap removed (the
+ * replay owns the cap), a hash-of-group-keys bucket filter appended after
+ * the aggregation, and a sentinel cap of proxy-max + 1 so a truncated
+ * bucket always reports as truncated.
+ */
+function bucketApl(apl: string, keys: readonly string[], buckets: number, bucket: number): string {
+  const segments = apl.split('|');
+  const last = segments[segments.length - 1] ?? '';
+  const body = /^\s*take\s+\d+\s*$/i.test(last) ? segments.slice(0, -1).join('|') : apl;
+  const filter =
+    buckets === 1
+      ? ''
+      : `\n| where abs(hash(strcat(${keys.map(key => `tostring(${key})`).join(", '|', ")})) % ${buckets}) == ${bucket}`;
+  return `${body}${filter}\n| take ${REPLAY_PROXY_MAX_ROWS + 1}`;
+}
+
+/** One proxied Axiom response, rows still positional against `columns`. */
+export type ReplayTransportResult = {
+  columns: string[];
+  rows: unknown[][];
+  truncated: boolean;
+  isPartial: boolean;
+};
+
+/**
+ * Sends one APL query through the internal read proxy (the replay script's
+ * implementation shells out to `kilo-read apl`). Throws on transport or
+ * proxy failure; the client maps that to `unavailable`.
+ */
+export type ReplayTransport = (request: {
+  apl: string;
+  startMs: number;
+  endMs: number;
+  maxRows: number;
+}) => Promise<ReplayTransportResult>;
+
+export type ReplayResponseCache = {
+  get(key: string): Promise<ReplayTransportResult | null>;
+  set(key: string, value: ReplayTransportResult): Promise<void>;
+};
+
+const CachedResultSchema = z.object({
+  columns: z.array(z.string()),
+  rows: z.array(z.array(z.unknown())),
+  truncated: z.boolean(),
+  isPartial: z.boolean(),
+});
+
+/** Cache key for one sent query: the exact APL (cutoff filter and bucket included) and window. */
+export function replayCacheKey(sentApl: string, startMs: number, endMs: number): string {
+  return createHash('sha256').update(`${startMs}\n${endMs}\n${sentApl}`).digest('hex');
+}
+
+/**
+ * On-disk response cache under `dir` (the script requires a path outside
+ * the repo: cached rows are production-derived aggregates). A corrupt or
+ * unreadable entry is a miss, never a crash; writes are atomic renames.
+ */
+export function createDiskResponseCache(dir: string): ReplayResponseCache {
+  return {
+    async get(key) {
+      let text: string;
+      try {
+        text = await readFile(join(dir, `${key}.json`), 'utf8');
+      } catch {
+        return null;
+      }
+      try {
+        const parsed = CachedResultSchema.safeParse(JSON.parse(text));
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+    async set(key, value) {
+      await mkdir(dir, { recursive: true });
+      const tmp = join(dir, `${key}.${process.pid}.tmp`);
+      await writeFile(tmp, JSON.stringify(value));
+      await rename(tmp, join(dir, `${key}.json`));
+    },
+  };
+}
+
+export function createReplayAxiomClient(deps: {
+  /** The replay clock: read per query, so one client serves every tick. */
+  cutoffMs: () => number;
+  transport: ReplayTransport;
+  cache?: ReplayResponseCache;
+}): AxiomClient {
+  return async <Row>(query: {
+    apl: string;
+    startMs: number;
+    endMs: number;
+    rowSchema: z.ZodType<Row>;
+    maxRows: number;
+  }): Promise<AxiomQueryResult<Row>> => {
+    // Deliberately outside any catch: hindsight is a bug, and the replay aborts on it.
+    const guarded = guardReplayQuery(query.apl, query.startMs, query.endMs, deps.cutoffMs());
+    const keys = groupKeysOf(guarded);
+    for (const buckets of REPLAY_BUCKET_COUNTS) {
+      if (buckets > 1 && keys === null) break;
+      const rawRows: Array<Record<string, unknown>> = [];
+      let columns: string[] | null = null;
+      let truncated = false;
+      for (let bucket = 0; bucket < buckets; bucket += 1) {
+        const sentApl = bucketApl(guarded, keys ?? [], buckets, bucket);
+        const cacheKey = replayCacheKey(sentApl, query.startMs, query.endMs);
+        let result = deps.cache === undefined ? null : await deps.cache.get(cacheKey);
+        if (result === null) {
+          try {
+            result = await deps.transport({
+              apl: sentApl,
+              startMs: query.startMs,
+              endMs: query.endMs,
+              maxRows: REPLAY_PROXY_MAX_ROWS,
+            });
+          } catch {
+            return { status: 'unavailable', reason: 'fetch_failed' };
+          }
+          if (!result.isPartial) await deps.cache?.set(cacheKey, result);
+        }
+        if (result.isPartial) return { status: 'unavailable', reason: 'partial' };
+        if (columns === null) columns = result.columns;
+        else if (JSON.stringify(columns) !== JSON.stringify(result.columns)) {
+          return { status: 'unavailable', reason: 'invalid_response' };
+        }
+        if (result.truncated) truncated = true;
+        for (const row of result.rows) {
+          if (row.length !== result.columns.length) {
+            return { status: 'unavailable', reason: 'invalid_response' };
+          }
+          const record: Record<string, unknown> = {};
+          result.columns.forEach((column, index) => {
+            record[column] = row[index];
+          });
+          rawRows.push(record);
+        }
+      }
+      if (truncated) continue;
+      if (rawRows.length > query.maxRows) {
+        return { status: 'unavailable', reason: 'row_limit_exceeded' };
+      }
+      const rows: Row[] = [];
+      for (const candidate of rawRows) {
+        const row = query.rowSchema.safeParse(candidate);
+        if (!row.success) return { status: 'unavailable', reason: 'invalid_response' };
+        rows.push(row.data);
+      }
+      return { status: 'ok', rows };
+    }
+    // Every split still truncated (or unsplittable): incomplete, never partial.
+    return { status: 'unavailable', reason: 'row_limit_exceeded' };
+  };
+}
+
+/** One replay run's state commit: `SignalRunCommit` without the run lease. */
+export type ReplaySignalRunCommit = {
+  nowMs: number;
+  baseline: SignalBaselineRecord;
+  episodes: StoredEpisodeRecord[];
+  servedSightings: ServedRouteSighting[];
+  refusalSightings: RefusalKeySighting[];
+  deployments: DeploymentRecord[];
+};
+
+export type ReplaySignalState = {
+  snapshot(): SignalStateSnapshot;
+  commit(commit: ReplaySignalRunCommit): void;
+};
+
+function isStale(stored: number | null, next: number): boolean {
+  return stored === null || next - stored >= HISTORY_REFRESH_MS;
+}
+
+/**
+ * In-memory signal state with the production store's commit semantics
+ * (`SignalStateDO.commitSignalRun` minus the lease): episodes are validated
+ * on write, sightings merge with the same history-refresh rule, and history
+ * past retention is pruned the same way. Starts empty, so a replay begins
+ * with the same baseline backfill production ran at go-live (a silent
+ * baseline until `evaluateSignals` has walked 14 days of key sightings in
+ * 90-minute slices and a day has elapsed).
+ */
+export function createReplaySignalState(initial?: SignalStateSnapshot): ReplaySignalState {
+  let baseline: SignalBaselineRecord | null =
+    initial?.baseline === null || initial?.baseline === undefined ? null : { ...initial.baseline };
+  const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
+  // `lastSeenAtMs` is not part of a snapshot; a resumed snapshot seeds it from the newest known
+  // timestamp. The replay script starts empty, where every value below is exact.
+  const served = new Map<
+    string,
+    { firstSeenAtMs: number; lastSeenAtMs: number; lastOkAtMs: number | null }
+  >();
+  const refusals = new Map<string, { firstSeenAtMs: number; lastSeenAtMs: number }>();
+  const deployments = new Map<string, DeploymentRecord>();
+  for (const record of initial?.episodes ?? []) {
+    episodes.set(record.fingerprint, { record: structuredClone(record), updatedAtMs: 0 });
+  }
+  for (const record of initial?.servedRoutes ?? []) {
+    served.set(record.routeKey, {
+      firstSeenAtMs: record.firstSeenAtMs,
+      lastSeenAtMs: Math.max(record.firstSeenAtMs, record.lastOkAtMs ?? 0),
+      lastOkAtMs: record.lastOkAtMs,
+    });
+  }
+  for (const record of initial?.refusalKeys ?? []) {
+    refusals.set(record.refusalKey, {
+      firstSeenAtMs: record.firstSeenAtMs,
+      lastSeenAtMs: record.firstSeenAtMs,
+    });
+  }
+  for (const record of initial?.deployments ?? []) deployments.set(record.project, { ...record });
+
+  function applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
+    const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();
+    for (const sighting of sightings) {
+      const entry = merged.get(sighting.routeKey);
+      const okAt = sighting.ok ? sighting.atMs : null;
+      const priorOk = entry?.lastOk ?? null;
+      merged.set(sighting.routeKey, {
+        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
+        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
+        lastOk: priorOk === null ? okAt : okAt === null ? priorOk : Math.max(priorOk, okAt),
+      });
+    }
+    for (const [routeKey, next] of merged) {
+      const stored = served.get(routeKey);
+      if (stored === undefined) {
+        served.set(routeKey, {
+          firstSeenAtMs: next.first,
+          lastSeenAtMs: next.last,
+          lastOkAtMs: next.lastOk,
+        });
+        continue;
+      }
+      const first = Math.min(stored.firstSeenAtMs, next.first);
+      const refreshLast = isStale(stored.lastSeenAtMs, next.last);
+      const refreshOk = next.lastOk !== null && isStale(stored.lastOkAtMs, next.lastOk);
+      if (first === stored.firstSeenAtMs && !refreshLast && !refreshOk) continue;
+      stored.firstSeenAtMs = first;
+      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
+      stored.lastOkAtMs = refreshOk ? next.lastOk : stored.lastOkAtMs;
+    }
+  }
+
+  function applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
+    const merged = new Map<string, { first: number; last: number }>();
+    for (const sighting of sightings) {
+      const entry = merged.get(sighting.refusalKey);
+      merged.set(sighting.refusalKey, {
+        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
+        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
+      });
+    }
+    for (const [refusalKey, next] of merged) {
+      const stored = refusals.get(refusalKey);
+      if (stored === undefined) {
+        refusals.set(refusalKey, { firstSeenAtMs: next.first, lastSeenAtMs: next.last });
+        continue;
+      }
+      const first = Math.min(stored.firstSeenAtMs, next.first);
+      if (first === stored.firstSeenAtMs && !isStale(stored.lastSeenAtMs, next.last)) continue;
+      stored.firstSeenAtMs = first;
+      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
+    }
+  }
+
+  return {
+    snapshot() {
+      return {
+        baseline: baseline === null ? null : { ...baseline },
+        episodes: [...episodes.values()]
+          .map(entry => structuredClone(entry.record))
+          .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint)),
+        servedRoutes: [...served.entries()]
+          .map(([routeKey, record]) => ({
+            routeKey,
+            firstSeenAtMs: record.firstSeenAtMs,
+            lastOkAtMs: record.lastOkAtMs,
+          }))
+          .sort((a, b) => a.routeKey.localeCompare(b.routeKey)),
+        refusalKeys: [...refusals.entries()]
+          .map(([refusalKey, record]) => ({
+            refusalKey,
+            firstSeenAtMs: record.firstSeenAtMs,
+          }))
+          .sort((a, b) => a.refusalKey.localeCompare(b.refusalKey)),
+        deployments: [...deployments.values()]
+          .map(record => ({ ...record }))
+          .sort((a, b) => a.project.localeCompare(b.project)),
+      };
+    },
+    commit(commit) {
+      baseline = { ...commit.baseline };
+      for (const episode of commit.episodes) {
+        // Validated on write as in the Durable Object: a row the next load would reject is
+        // never stored, so it cannot replace a good row and take its history with it.
+        const valid = StoredSignalEpisodeSchema.safeParse({
+          episode: episode.episode,
+          finding: episode.finding,
+          dispatchedOpen: episode.dispatchedOpen,
+        } satisfies StoredSignalEpisode);
+        if (!valid.success) continue;
+        episodes.set(episode.fingerprint, {
+          record: structuredClone(episode),
+          updatedAtMs: commit.nowMs,
+        });
+      }
+      applyServedSightings(commit.servedSightings);
+      applyRefusalSightings(commit.refusalSightings);
+      for (const deployment of commit.deployments) {
+        deployments.set(deployment.project, { ...deployment });
+      }
+      for (const [fingerprint, entry] of episodes) {
+        if (
+          entry.record.episode.state === 'closed' &&
+          entry.updatedAtMs < commit.nowMs - FLAP_WINDOW_MS
+        ) {
+          episodes.delete(fingerprint);
+        }
+      }
+      for (const [routeKey, record] of served) {
+        if (record.lastSeenAtMs < commit.nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS) {
+          served.delete(routeKey);
+        }
+      }
+      for (const [refusalKey, record] of refusals) {
+        if (record.lastSeenAtMs < commit.nowMs - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS) {
+          refusals.delete(refusalKey);
+        }
+      }
+    },
+  };
+}
+
+export type ReplayTickResult = {
+  atMs: number;
+  /** False when any detector read was incomplete: the tick observed nothing for it. */
+  complete: boolean;
+  detectorStatus: Record<string, string>;
+  baselineComplete: boolean;
+  findings: number;
+  schemaErrors: number;
+  dispatchErrors: number;
+  deferred: number;
+  /** The exact webhook payloads production would have POSTed this tick. */
+  payloads: SignalEpisodeWebhookPayload[];
+};
+
+/**
+ * One replayed tick: the production tick's core (`evaluateSignals` then
+ * `runSignalRunner` then commit) with the Durable Object replaced by the
+ * in-memory store and the intake POST replaced by a capture that always
+ * succeeds, so a payload appears exactly when production would have sent
+ * it. Detectors with incomplete reads observe neither `above` nor `below`,
+ * as in production; the tick reports itself incomplete so the caller never
+ * counts it as quiet.
+ */
+export async function runReplayTick(args: {
+  client: AxiomClient;
+  state: ReplaySignalState;
+  nowMs: number;
+}): Promise<ReplayTickResult> {
+  const snapshot = args.state.snapshot();
+  const evaluation = await evaluateSignals(args.client, snapshot, args.nowMs);
+  const baselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
+  const episodes = new Map<string, StoredSignalEpisode>(
+    snapshot.episodes.map(({ fingerprint, ...episode }) => [fingerprint, episode])
+  );
+  const payloads: SignalEpisodeWebhookPayload[] = [];
+  const captureFetch: typeof fetch = async (_input, init) => {
+    const body = typeof init?.body === 'string' ? init.body : '';
+    payloads.push(SignalEpisodeWebhookPayloadSchema.parse(JSON.parse(body)));
+    return new Response(null, { status: 200 });
+  };
+  const config = parseSignalConfig({
+    O11Y_SIGNALS_ENABLED: 'true',
+    SIGNALS_DISPATCH_MODE: 'webhook',
+    SIGNALS_WEBHOOK_URL: 'https://replay.invalid/o11y-intake',
+  });
+  const summary = await runSignalRunner(
+    {
+      findings: evaluation.findings,
+      observedDetectors: evaluation.observedDetectors,
+      baselineDetectors: new Set(baselineComplete ? [] : DETECTORS),
+      episodes,
+    },
+    config,
+    { log: () => undefined, fetchImpl: captureFetch, nowMs: args.nowMs, intakeToken: 'replay' }
+  );
+  args.state.commit({
+    nowMs: args.nowMs,
+    baseline: evaluation.baseline,
+    episodes: [...summary.changed].map(([fingerprint, episode]) => ({ fingerprint, ...episode })),
+    servedSightings: evaluation.servedSightings,
+    refusalSightings: deliverableRefusalSightings(evaluation, episodes, summary.changed),
+    deployments: evaluation.deployments,
+  });
+  const complete =
+    Object.values(evaluation.detectorStatus).every(status => status === 'ok') &&
+    summary.dispatchErrors === 0 &&
+    summary.deferred === 0 &&
+    summary.schemaErrors === 0;
+  return {
+    atMs: args.nowMs,
+    complete,
+    detectorStatus: evaluation.detectorStatus,
+    baselineComplete,
+    findings: evaluation.findings.length,
+    schemaErrors: summary.schemaErrors,
+    dispatchErrors: summary.dispatchErrors,
+    deferred: summary.deferred,
+    payloads,
+  };
+}
+
+const DatasetNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
+const RowCountSchema = z.object({ rowCount: z.number().int().nonnegative() });
+
+/**
+ * Rows in `dataset` over `[startMs, endMs)`, chunked to the proxy's 7-day
+ * span cap and read through the replay client (so the cutoff guard applies
+ * with the client's clock). Throws when a chunk cannot be read: an unknown
+ * count must never be reported as zero.
+ */
+export async function countDatasetRows(
+  client: AxiomClient,
+  dataset: string,
+  startMs: number,
+  endMs: number
+): Promise<number> {
+  if (!DatasetNameSchema.safeParse(dataset).success) {
+    throw new Error(`invalid dataset name: ${dataset}`);
+  }
+  let total = 0;
+  for (let chunkStart = startMs; chunkStart < endMs; chunkStart += PROXY_MAX_SPAN_MS) {
+    const chunkEnd = Math.min(endMs, chunkStart + PROXY_MAX_SPAN_MS);
+    const result = await client({
+      apl: [
+        `['${dataset}']`,
+        `| where _time >= datetime(${new Date(chunkStart).toISOString()}) and _time < datetime(${new Date(chunkEnd).toISOString()})`,
+        '| summarize rowCount = count()',
+      ].join('\n'),
+      startMs: chunkStart,
+      endMs: chunkEnd,
+      rowSchema: RowCountSchema,
+      maxRows: 10,
+    });
+    if (result.status !== 'ok') {
+      throw new Error(`dataset ${dataset} count unavailable: ${result.reason}`);
+    }
+    total += result.rows[0]?.rowCount ?? 0;
+  }
+  return total;
+}

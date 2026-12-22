@@ -66,6 +66,42 @@ export const INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS = ['receiver', 'route', 'auth',
 export const INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN = 'double1';
 export const INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN = 'index1';
 
+/** Column layout shared by the writer and `o11y`'s SQL reader; defaults to the exported constants. */
+export type InternalAuthAnalyticsColumnLayout = {
+  countColumn: string;
+  minuteColumn: string;
+};
+export const INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT: InternalAuthAnalyticsColumnLayout = {
+  countColumn: INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN,
+  minuteColumn: INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN,
+};
+
+/** Analytics Engine supports double1..double20 and only index1. */
+const MAX_ANALYTICS_DOUBLE_COLUMNS = 20;
+
+/** The 1-based position encoded by a supported Analytics Engine column name such as `double1`. */
+function analyticsColumnPosition(column: string, prefix: 'double' | 'index'): number {
+  const match = /^([a-z]+)([1-9]\d*)$/.exec(column);
+  if (match === null || match[1] !== prefix) {
+    throw new Error(`Expected an Analytics Engine ${prefix} column, got ${column}`);
+  }
+  const position = Number(match[2]);
+  if (prefix === 'index' && position !== 1) {
+    throw new Error(`Analytics Engine supports only index1, got ${column}`);
+  }
+  if (position > MAX_ANALYTICS_DOUBLE_COLUMNS) {
+    throw new Error(
+      `Analytics Engine supports at most double${MAX_ANALYTICS_DOUBLE_COLUMNS}, got ${column}`
+    );
+  }
+  return position;
+}
+
+/** Places `value` at the 1-based `position`, filling earlier double positions so the array is dense. */
+function columnValueAt<T>(position: number, value: T, filler: T): T[] {
+  return Array.from({ length: position }, (_, index) => (index === position - 1 ? value : filler));
+}
+
 /** The part of a Workers Analytics Engine binding this module uses. */
 export type InternalAuthAnalyticsBinding = {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
@@ -77,13 +113,16 @@ export type InternalAuthAnalyticsBinding = {
  * layout constants below. Undefined without the binding, so a local or test run writes no points.
  */
 export function internalAuthAnalyticsSink(
-  binding: InternalAuthAnalyticsBinding | undefined
+  binding: InternalAuthAnalyticsBinding | undefined,
+  layout: InternalAuthAnalyticsColumnLayout = INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT
 ): InternalAuthSink | undefined {
   if (binding === undefined) return undefined;
+  const countPosition = analyticsColumnPosition(layout.countColumn, 'double');
+  analyticsColumnPosition(layout.minuteColumn, 'index');
   return line => {
     binding.writeDataPoint({
       blobs: INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS.map(field => line[field]),
-      doubles: [line.count],
+      doubles: columnValueAt(countPosition, line.count, 0),
       indexes: [String(line.minute)],
     });
   };

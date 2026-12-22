@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
   INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS,
+  INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT,
   INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN,
   INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN,
   INTERNAL_AUTH_METHODS,
@@ -187,12 +188,50 @@ describe('sink and Analytics Engine delivery', () => {
 
     observeInternalAuth('notifications', 'dispatch', 'legacy_shared_secret', 'web', sink);
 
+    const payload = writeDataPoint.mock.calls[0]?.[0];
     expect(writeDataPoint).toHaveBeenCalledTimes(1);
-    expect(writeDataPoint).toHaveBeenCalledWith({
+    expect(payload).toEqual({
       blobs: ['notifications', 'dispatch', 'legacy_shared_secret', 'web'],
       doubles: [1],
       indexes: [String(START_MINUTE)],
     });
+  });
+
+  it('writes doubles at the position named by the configured column', () => {
+    for (const [countColumn, doubles] of [
+      ['double2', [0, 1]],
+      ['double3', [0, 0, 1]],
+    ] as const) {
+      resetInternalAuthObservation();
+      const writeDataPoint = vi.fn();
+      const sink = internalAuthAnalyticsSink(
+        { writeDataPoint },
+        { countColumn, minuteColumn: 'index1' }
+      );
+
+      observeInternalAuth('notifications', 'dispatch', 'legacy_shared_secret', 'web', sink);
+
+      expect(writeDataPoint.mock.calls[0]?.[0]).toEqual({
+        blobs: ['notifications', 'dispatch', 'legacy_shared_secret', 'web'],
+        doubles,
+        indexes: [String(START_MINUTE)],
+      });
+    }
+  });
+
+  it('rejects unsupported Analytics Engine column names', () => {
+    const writeDataPoint = vi.fn();
+    for (const countColumn of ['blob1', 'double0', 'double21', 'index1']) {
+      expect(() =>
+        internalAuthAnalyticsSink({ writeDataPoint }, { countColumn, minuteColumn: 'index1' })
+      ).toThrow();
+    }
+    for (const minuteColumn of ['blob1', 'index0', 'index2', 'double1']) {
+      expect(() =>
+        internalAuthAnalyticsSink({ writeDataPoint }, { countColumn: 'double1', minuteColumn })
+      ).toThrow();
+    }
+    expect(writeDataPoint).not.toHaveBeenCalled();
   });
 
   it('writes no data points without the binding', () => {
@@ -203,6 +242,10 @@ describe('sink and Analytics Engine delivery', () => {
     expect(INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS).toEqual(['receiver', 'route', 'auth', 'caller']);
     expect(INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN).toBe('double1');
     expect(INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN).toBe('index1');
+    expect(INTERNAL_AUTH_ANALYTICS_COLUMN_LAYOUT).toEqual({
+      countColumn: INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN,
+      minuteColumn: INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN,
+    });
     expect(INTERNAL_AUTH_METHODS).toEqual(['legacy_shared_secret', 'sts']);
   });
 });

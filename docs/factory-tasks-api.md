@@ -231,11 +231,14 @@ the authenticated owner; a missing, mismatched or foreign configuration/revision
 Each task revision also pins the `machineVersion` it was created with; it defaults to the pinned
 configuration revision's resolved workflow `unitMachine.version` and, when supplied, must equal it.
 New units start in that workflow's `unitMachine.initial` state and unit `machineVersion` defaults to
-the task machine version. Configuration revisions saved before workflow defaults existed remain
-valid pins and resolve to the fixed legacy workflow (unit machine version `1` with states
-`pending`, `in-progress`, `done`); their content is never rewritten. Future workflow defaults must
-not change an existing task's pin. Repinning is explicit: send both `configurationId` and
-`configurationRevisionId` together on an edit; omitting pin fields keeps the previous pin.
+the task machine version. On a pin edit, omitted task `machineVersion` and kept-unit machine
+versions default to the newly resolved workflow version; kept units keep their previous state when
+the new workflow declares it, otherwise they take the new workflow's initial state. Configuration
+revisions saved before workflow defaults existed remain valid pins and resolve to the fixed legacy
+workflow (unit machine version `1` with states `pending`, `in-progress`, `done`); their content is
+never rewritten. Future workflow defaults must not change an existing task's pin. Repinning is
+explicit: send both `configurationId` and `configurationRevisionId` together on an edit; omitting
+pin fields keeps the previous pin.
 
 ## Routes
 

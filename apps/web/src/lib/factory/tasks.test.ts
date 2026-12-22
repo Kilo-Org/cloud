@@ -939,7 +939,83 @@ describe('Factory prompt-first tasks with real PostgreSQL', () => {
       ...quickFixWorkflow,
       unitMachine: { ...quickFixWorkflow.unitMachine, version: 2 },
     };
+    const defaultPin = await createConfigurationPin(db, store, ownerId);
     const pin = await createConfigurationPin(db, store, ownerId, customWorkflow);
+
+    const baseTask = await appliedTaskCreate(db, store, ownerId, {
+      ...defaultPin,
+      prompt: 'Repin across workflow versions.',
+      units: [
+        { id: 'A', description: 'First unit.' },
+        { id: 'B', description: 'Second unit.', conditions: [condition('A', 'done')] },
+      ],
+    });
+    const baseRead = await taskOrThrow(db, store, ownerId, baseTask.id);
+    expect(
+      baseRead.units.map(unit => ({ state: unit.state, version: unit.machineVersion }))
+    ).toEqual([
+      { state: 'pending', version: 1 },
+      { state: 'pending', version: 1 },
+    ]);
+    const repinOnly = await reviseFactoryTask(db, store, {
+      ownerId,
+      taskId: baseTask.id,
+      idempotencyKey: `repin-version-${randomUUID()}`,
+      input: { expectedVersion: 1, ...pin },
+    });
+    expect(repinOnly).toMatchObject({
+      status: 'applied',
+      response: { version: 2, machineVersion: 2, ...pin },
+    });
+    const repinnedRead = await taskOrThrow(db, store, ownerId, baseTask.id);
+    expect(
+      repinnedRead.units.map(unit => ({ state: unit.state, version: unit.machineVersion }))
+    ).toEqual([
+      { state: 'todo', version: 2 },
+      { state: 'todo', version: 2 },
+    ]);
+    const repinOldRevision = await readFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      baseTask.id,
+      baseTask.currentRevisionId
+    );
+    expect(repinOldRevision).toMatchObject({ version: 1, machineVersion: 1 });
+    expect(
+      repinOldRevision?.units.map(unit => ({ state: unit.state, version: unit.machineVersion }))
+    ).toEqual([
+      { state: 'pending', version: 1 },
+      { state: 'pending', version: 1 },
+    ]);
+
+    const unitFallbackTask = await appliedTaskCreate(db, store, ownerId, {
+      ...defaultPin,
+      prompt: 'Repin while replacing units.',
+      units: [{ id: 'A', description: 'First unit.' }],
+    });
+    const unitFallbackRepin = await reviseFactoryTask(db, store, {
+      ownerId,
+      taskId: unitFallbackTask.id,
+      idempotencyKey: `repin-unit-fallback-${randomUUID()}`,
+      input: {
+        expectedVersion: 1,
+        ...pin,
+        machineVersion: 2,
+        units: [{ id: 'A', description: 'Updated after repin.' }],
+      },
+    });
+    expect(unitFallbackRepin).toMatchObject({
+      status: 'applied',
+      response: { version: 2, machineVersion: 2 },
+    });
+    const unitFallbackRead = await taskOrThrow(db, store, ownerId, unitFallbackTask.id);
+    expect(unitFallbackRead.units[0]).toMatchObject({
+      id: 'A',
+      description: 'Updated after repin.',
+      state: 'todo',
+      machineVersion: 2,
+    });
 
     const created = await appliedTaskCreate(db, store, ownerId, {
       ...pin,

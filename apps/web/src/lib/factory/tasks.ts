@@ -759,10 +759,14 @@ function buildDraftForUpdate(
   now: Date,
   workflow: FactoryWorkflowDefinition
 ): DraftTask {
-  const machineVersion = input.machineVersion ?? previous.machineVersion;
+  const machineVersion = input.machineVersion ?? workflow.unitMachine.version;
   const configurationId = input.configurationId ?? previous.configurationId;
   const configurationRevisionId = input.configurationRevisionId ?? previous.configurationRevisionId;
   const previousUnitsById = new Map(previous.units.map(unit => [unit.id, unit]));
+  const keptUnitState = (previousState: string | undefined) =>
+    previousState !== undefined && workflow.unitMachine.states.includes(previousState)
+      ? previousState
+      : workflow.unitMachine.initial;
 
   return {
     prompt:
@@ -809,9 +813,8 @@ function buildDraftForUpdate(
               position,
               milestoneId: unit.milestoneId ?? null,
               description: { kind: 'new', text: unit.description },
-              machineVersion:
-                unit.machineVersion ?? previousUnit?.machineVersion ?? workflow.unitMachine.version,
-              state: previousUnit?.state ?? workflow.unitMachine.initial,
+              machineVersion: unit.machineVersion ?? workflow.unitMachine.version,
+              state: keptUnitState(previousUnit?.state),
               checklist: (unit.checklist ?? []).map((item, itemPosition) => {
                 const done = item.done ?? false;
                 const previousItem = previousChecklistById.get(item.id);
@@ -843,8 +846,8 @@ function buildDraftForUpdate(
             position: unit.position,
             milestoneId: unit.milestoneId,
             description: { kind: 'reuse', contentId: unit.descriptionContentId },
-            machineVersion: unit.machineVersion,
-            state: unit.state,
+            machineVersion: workflow.unitMachine.version,
+            state: keptUnitState(unit.state),
             checklist: unit.checklist.map(item => ({
               id: item.id,
               position: item.position,

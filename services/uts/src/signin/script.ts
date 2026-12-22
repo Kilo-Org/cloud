@@ -1492,6 +1492,7 @@ const SCRIPT = `'use strict';
       slots.push(slot);
     }
     const existing = field.value;
+    const hadFocus = document.activeElement === field;
     field.hidden = true;
     field.removeAttribute('required');
     field.removeAttribute('pattern');
@@ -1502,7 +1503,7 @@ const SCRIPT = `'use strict';
     const sync = () => {
       field.value = slots.map(slot => slot.value).join('');
     };
-    const fillFrom = (start, raw) => {
+    const fillFrom = (start, raw, moveFocus = true) => {
       const digits = String(raw).replace(/[^0-9]/g, '');
       if (digits === '') return;
       const begin = digits.length >= slots.length ? 0 : start;
@@ -1510,6 +1511,7 @@ const SCRIPT = `'use strict';
         slots[begin + i].value = digits[i];
       }
       sync();
+      if (!moveFocus) return;
       const next = slots[Math.min(begin + digits.length, slots.length - 1)];
       if (next && typeof next.focus === 'function') next.focus();
     };
@@ -1547,7 +1549,7 @@ const SCRIPT = `'use strict';
         fillFrom(index, text);
       });
     }
-    if (existing.trim() !== '') fillFrom(0, existing);
+    if (existing.trim() !== '') fillFrom(0, existing, hadFocus);
     else sync();
   };
   if (PAGE === 'email-code') setupEmailCode();

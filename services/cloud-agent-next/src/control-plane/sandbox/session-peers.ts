@@ -32,7 +32,7 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
-import { isWithinIngestEventLimit, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
+import { boundIngestEvent } from '../../shared/ingest-frame.js';
 import type { Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -348,18 +348,10 @@ export function createSessionPeers(
         logReviewPublicationResult(frame.sessionId, event.properties);
         return false;
       })
-      .map(withoutSummaryWriteTelemetry)
-      .filter(event =>
-        isWithinIngestEventLimit(
-          JSON.stringify(
-            slimPersistedKilocodeEvent({
-              type: event.type,
-              event: event.type,
-              properties: event.properties,
-            })
-          )
-        )
-      );
+      .flatMap(event => {
+        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
+        return bounded === null ? [] : [bounded];
+      });
     if (events.length === 0) return;
     notifications.enqueue(frame.sessionId, {
       kind: 'events',

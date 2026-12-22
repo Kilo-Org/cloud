@@ -1487,7 +1487,7 @@ it('rejects oversized conversation source, live event, and identifiers but keeps
     },
   });
   expect(sourceStored).not.toBeNull();
-  expect(JSON.stringify(sourceStored)).not.toContain('"extra"');
+  expect(sourceStored!.payload).not.toContain('"extra"');
 
   const messageStored = publish({
     ...assistantUpdate('msg_extra_fields', 'hello'),
@@ -1497,7 +1497,7 @@ it('rejects oversized conversation source, live event, and identifiers but keeps
     },
   });
   expect(messageStored).not.toBeNull();
-  expect(JSON.stringify(messageStored)).not.toContain('"extra"');
+  expect(messageStored!.payload).not.toContain('"extra"');
 
   const liveStored = publish({
     type: 'conversation.event',
@@ -1514,8 +1514,8 @@ it('rejects oversized conversation source, live event, and identifiers but keeps
     },
   });
   expect(liveStored).not.toBeNull();
-  expect(JSON.stringify(liveStored)).not.toContain('"extra"');
-  expect(JSON.stringify(liveStored)).not.toContain('"extraEvent"');
+  expect(liveStored!.payload).not.toContain('"extra"');
+  expect(liveStored!.payload).not.toContain('"extraEvent"');
 });
 
 it('stops accumulated Kilo v2 deltas and .done updates at the byte limit without mutating state', async () => {

@@ -6,6 +6,15 @@
  * entity-upserted message events are slimmed before persist.
  */
 
+import {
+  kilo2ConversationEventSchema,
+  kilo2ConversationMessageSchema,
+  kilo2ConversationSourceSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
+  publicEventProperties,
+  type SandboxControlSessionEventInput,
+} from '../sandbox-session/sandbox-control-event.js';
 import { projectSafeAssistantError } from './assistant-failure.js';
 
 /**
@@ -169,4 +178,78 @@ export function slimPersistedKilocodeEvent(data: unknown): unknown {
     ...properties,
     part: omitExpensivePart(properties.part),
   });
+}
+
+function withIngestProperties(
+  event: SandboxControlSessionEventInput,
+  properties: Record<string, unknown>
+): SandboxControlSessionEventInput {
+  return { ...event, properties };
+}
+
+function publicIngestEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput {
+  return withIngestProperties(event, publicEventProperties(event));
+}
+
+function normalizedConversationEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput | null {
+  if (event.type === 'conversation.source') {
+    const source = kilo2ConversationSourceSchema.safeParse(event.properties.source);
+    if (!source.success || event.properties.sessionID !== source.data.session.id) return null;
+    return withIngestProperties(event, {
+      sessionID: source.data.session.id,
+      source: source.data,
+    });
+  }
+  if (event.type === 'conversation.message.updated') {
+    const parsed = kilo2ConversationMessageSchema.safeParse(event.properties);
+    if (!parsed.success) return null;
+    return publicIngestEvent(withIngestProperties(event, parsed.data));
+  }
+  if (event.type === 'conversation.event') {
+    const parsed = kilo2ConversationEventSchema.safeParse(event.properties);
+    if (!parsed.success) return null;
+    return publicIngestEvent(withIngestProperties(event, parsed.data));
+  }
+  return null;
+}
+
+function withinIngestEventLimit(event: SandboxControlSessionEventInput): boolean {
+  return isWithinIngestEventLimit({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+}
+
+/**
+ * The event to forward within the ingest cap. An event that fits stays as it
+ * is; an oversized one is reduced to the public-projected, schema-normalized,
+ * or slimmed form the Session DO would store and broadcast, so a valid event
+ * is not dropped and an oversized raw event never reaches the notification
+ * queue. Null when no bounded form fits.
+ */
+export function boundIngestEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput | null {
+  if (withinIngestEventLimit(event)) return event;
+  const projected = publicIngestEvent(event);
+  if (event.type.startsWith('conversation.')) {
+    const normalized = normalizedConversationEvent(projected);
+    return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
+  }
+  if (withinIngestEventLimit(projected)) return projected;
+  const slimmed = slimPersistedKilocodeEvent({
+    type: projected.type,
+    event: projected.type,
+    properties: projected.properties,
+  });
+  if (!isRecord(slimmed)) return null;
+  const slimmedProperties = slimmed.properties;
+  if (!isRecord(slimmedProperties)) return null;
+  const bounded = withIngestProperties(projected, slimmedProperties);
+  return withinIngestEventLimit(bounded) ? bounded : null;
 }

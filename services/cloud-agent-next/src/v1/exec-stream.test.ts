@@ -1,5 +1,11 @@
-import { expect, it, vi } from 'vitest';
+import nodeProcess from 'node:process';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+vi.mock('../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
+
 import type { SandboxProcessRecord } from '../control-plane/sandbox/sandbox-processes.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { authenticationUnavailable } from './errors.js';
 import { streamExec } from './exec-stream.js';
 
 const pid = 'process-1';
@@ -32,6 +38,38 @@ const readStalledFrame = async (reader: ReadableStreamDefaultReader<Uint8Array>)
   if (result.done) return null;
   return JSON.parse(new TextDecoder().decode(result.value)) as unknown;
 };
+const readFramesUntilDone = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+  const result: unknown[] = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) return result;
+    result.push(JSON.parse(new TextDecoder().decode(next.value)) as unknown);
+  }
+};
+const stalledRead = () =>
+  Promise.withResolvers<{
+    ok: true;
+    chunks: Array<{ seq: number; stream: 'stdout'; data: string }>;
+    process: SandboxProcessRecord;
+  }>();
+const expectNoUnhandledRejection = async (reject: () => void) => {
+  const unhandled: unknown[] = [];
+  const listener = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  nodeProcess.on('unhandledRejection', listener);
+  try {
+    reject();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  } finally {
+    nodeProcess.off('unhandledRejection', listener);
+  }
+  expect(unhandled).toEqual([]);
+};
+
+beforeEach(() => {
+  vi.mocked(logControlDiagnostic).mockClear();
+});
 
 it('decodes each output chunk once and emits the exit tail before the exit frame', async () => {
   const readWorkspaceProcessOutput = vi
@@ -109,6 +147,11 @@ it.each(['access-token revocation', 'access-token expiry', 'PAT revocation'])(
         { type: 'exit', exitCode: null, error: 'unauthorized' },
       ]);
       expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_stream_terminated',
+        { route: 'exec', reason: 'credential_revoked' },
+        'warn'
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -422,4 +465,271 @@ it('drains active output pages continuously without a poll sleep', async () => {
     setTimeoutSpy.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('times out a stalled backend read as stream_unavailable without leaking timers or late rejections', async () => {
+  vi.useFakeTimers();
+  const pending = stalledRead();
+  const readWorkspaceProcessOutput = vi.fn(() => pending.promise);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_stream_terminated',
+      { route: 'exec', reason: 'stream_unavailable' },
+      'warn'
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    const remaining = await readFramesUntilDone(reader);
+    expect(remaining.filter(frame => (frame as { type?: string }).type !== 'heartbeat')).toEqual([
+      { type: 'exit', exitCode: null, error: 'stream_unavailable' },
+    ]);
+    reader = undefined;
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+  await expectNoUnhandledRejection(() => pending.reject(new Error('late backend read failure')));
+  expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+});
+
+it('clears the heartbeat and pending read timer immediately when cancelled mid-read', async () => {
+  vi.useFakeTimers();
+  const pending = stalledRead();
+  const readWorkspaceProcessOutput = vi.fn(() => pending.promise);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await reader.cancel();
+    reader = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+  await expectNoUnhandledRejection(() =>
+    pending.reject(new Error('late backend read failure after cancel'))
+  );
+  expect(logControlDiagnostic).not.toHaveBeenCalled();
+});
+
+it('clears timers and stays silent when cancelled during a stalled revalidation', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<boolean>();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  const revalidate = vi.fn(() => pending.promise);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 - 1, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await reader.cancel();
+    reader = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+    expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+  await expectNoUnhandledRejection(() =>
+    pending.reject(new Error('late revalidation failure after cancel'))
+  );
+  expect(logControlDiagnostic).not.toHaveBeenCalled();
+});
+
+it('clears the idle poll timer and heartbeat immediately when cancelled', async () => {
+  vi.useFakeTimers();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await reader.cancel();
+    reader = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+});
+
+it('clears the capacity wait timer and heartbeat when cancelled before reading', async () => {
+  vi.useFakeTimers();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await reader.cancel();
+    reader = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logControlDiagnostic).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+});
+
+it.each([
+  { name: '503 authentication_unavailable', error: () => authenticationUnavailable() },
+  { name: 'transport error', error: () => new Error('revocation check unreachable') },
+])(
+  'classifies a revalidation $name as stream_unavailable instead of unauthorized',
+  async ({ error }) => {
+    vi.useFakeTimers();
+    try {
+      const readWorkspaceProcessOutput = vi.fn(async () => ({
+        ok: true as const,
+        chunks: [],
+        process: process('running'),
+      }));
+      const revalidate = vi.fn(async () => {
+        throw error();
+      });
+      const reading = frames(
+        streamExec(
+          { readWorkspaceProcessOutput },
+          credentials(Date.now() / 1000 - 1, revalidate),
+          pid
+        )
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(reading).resolves.toEqual([
+        { type: 'start', pid },
+        { type: 'exit', exitCode: null, error: 'stream_unavailable' },
+      ]);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_stream_terminated',
+        { route: 'exec', reason: 'revalidation_unavailable' },
+        'warn'
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it('times out a stalled revalidation as stream_unavailable without leaking timers', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<boolean>();
+  const readWorkspaceProcessOutput = vi.fn(async () => ({
+    ok: true as const,
+    chunks: [],
+    process: process('running'),
+  }));
+  const revalidate = vi.fn(() => pending.promise);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 - 1, revalidate),
+      pid
+    );
+    reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(logControlDiagnostic).toHaveBeenCalledWith(
+      'cloud_agent_sandbox_v1_stream_terminated',
+      { route: 'exec', reason: 'revalidation_unavailable' },
+      'warn'
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await readFramesUntilDone(reader)).toEqual([
+      { type: 'start', pid },
+      { type: 'exit', exitCode: null, error: 'stream_unavailable' },
+    ]);
+    reader = undefined;
+  } finally {
+    vi.useRealTimers();
+    if (reader !== undefined) await reader.cancel().catch(() => undefined);
+  }
+  await expectNoUnhandledRejection(() => pending.reject(new Error('late revalidation failure')));
+  expect(logControlDiagnostic).toHaveBeenCalledTimes(1);
 });

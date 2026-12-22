@@ -1092,8 +1092,8 @@ async function handleMintRequest(
     const served = {
       webClientReady,
       deviceServed: device === 'served',
-      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
-      parServed: secret.signIn.methods.emailHashKey !== undefined,
+      // `/par` stores short opaque pushed requests in the identity store (src/oauth/routes.ts).
+      parServed: true,
       challengeServed: nonceState?.status === 'on',
     };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and

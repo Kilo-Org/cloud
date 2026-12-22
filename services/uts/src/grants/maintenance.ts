@@ -4,6 +4,7 @@ import {
   authorizationCodes,
   backchannelLogoutTokens,
   dpopProofs,
+  pushedAuthorizationRequests,
   revocations,
   thirdPartyClients,
   thirdPartyConsents,
@@ -67,6 +68,10 @@ export async function maintainOAuthRows(tx: UtsDb) {
     )`,
     backchannel_logout_tokens: sql`DELETE FROM ${backchannelLogoutTokens} WHERE (issuer, client_id, jti) IN (
       SELECT stale.issuer, stale.client_id, stale.jti FROM ${backchannelLogoutTokens} AS stale
+      WHERE stale.expires_at < now() LIMIT ${batch}
+    )`,
+    pushed_authorization_requests: sql`DELETE FROM ${pushedAuthorizationRequests} WHERE request_hash IN (
+      SELECT stale.request_hash FROM ${pushedAuthorizationRequests} AS stale
       WHERE stale.expires_at < now() LIMIT ${batch}
     )`,
   };

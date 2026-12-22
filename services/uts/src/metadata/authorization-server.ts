@@ -35,7 +35,7 @@ export type ServedEndpoints = {
   webClientReady: boolean;
   /** The device grant's user-code secret is read and valid. */
   deviceServed: boolean;
-  /** The server key that seals pushed authorization requests is read (src/oauth/par.ts). */
+  /** Pushed authorization requests (`POST /par`) are served (src/oauth/par.ts). */
   parServed: boolean;
   /** The direct HMAC key that signs stateless client-attestation challenges is read. */
   challengeServed?: boolean;
@@ -45,7 +45,7 @@ export type ServedEndpoints = {
  * RFC 8414 metadata for the issuer. It lists only what answers: the issuer and the key set on the
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
  * section 4) once its user-code secret is read and valid (`deviceServed`); the pushed
- * authorization request endpoint (RFC 9126 section 5) once its seal key is read (`parServed`);
+ * authorization request endpoint (RFC 9126 section 5) while served (`parServed`);
  * `private_key_jwt` (EdDSA or ES384) once `kilo-web`'s key set is valid (`webClientReady`);
  * `attest_jwt_client_auth` once `UTS_CLIENT_ATTESTERS` is valid; the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired

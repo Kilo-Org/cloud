@@ -157,6 +157,14 @@ describe('file handoff to the page', () => {
     expect(isUploadCall('browser_drop', { target: 'e1' })).toBe(false);
   });
 
+  it('classifies kilo_-prefixed upload and drop names the same way', () => {
+    expect(isUploadCall('kilo_browser_file_upload')).toBe(true);
+    expect(isUploadCall('kilo_browser_drop', { paths: ['/tmp/a.txt'], target: 'e1' })).toBe(true);
+    expect(isUploadCall('kilo_browser_drop', { data: { 'text/plain': 'x' }, target: 'e1' })).toBe(
+      false
+    );
+  });
+
   it('leaves every other tool alone', () => {
     expect(isUploadCall('browser_click', { target: 'e1' })).toBe(false);
   });

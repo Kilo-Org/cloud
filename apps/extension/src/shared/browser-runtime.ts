@@ -5186,9 +5186,16 @@ export const createBrowserRuntime = ({
 
           dispatched = true;
 
+          const uploadApproved =
+            agentContext !== undefined &&
+            preflight?.ok === true &&
+            (preflight.sensitiveToken?.reason === SENSITIVE_REASON.fileUpload ||
+              preflight.sensitiveToken?.reason === SENSITIVE_REASON.download);
+
           const call = runKiloBrowserTool({
             arguments: runArguments,
             options: {
+              ...(uploadApproved ? { allowLocalFilePaths: true } : {}),
               tabId: runTabId,
               tabsApi,
               ...(agentContext === undefined

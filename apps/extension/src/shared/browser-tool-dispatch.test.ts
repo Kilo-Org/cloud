@@ -12,7 +12,7 @@ import {
 } from './browser-tool-dispatch';
 import type { BrowserToolDispatchSession } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
-import type { BrowserToolCallResult } from './browser-tool-session';
+import type { BrowserToolCallResult, BrowserToolResolvedTarget } from './browser-tool-session';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserScriptingApi, BrowserTabsApi } from './tab-debugger';
 import type { BrowserToolPageTabsApi } from './browser-tool-page-actions';
@@ -23,7 +23,13 @@ interface FakeSession extends BrowserToolDispatchSession {
   readonly commands: string[];
 }
 
-const createFakeSession = (unavailableError?: string): FakeSession => {
+const createFakeSession = (
+  unavailableError?: string,
+  options: {
+    readonly boxModel?: readonly number[];
+    readonly resolveTarget?: BrowserToolResolvedTarget;
+  } = {}
+): FakeSession => {
   const commands: string[] = [];
 
   return {
@@ -37,11 +43,13 @@ const createFakeSession = (unavailableError?: string): FakeSession => {
     getToolUnavailableError: () => unavailableError,
     networkRequestsSinceLoad: () => [],
     registerRefs: () => {},
-    resolveTarget: vi.fn(async () => undefined),
+    resolveTarget: vi.fn(async () => options.resolveTarget),
     send: async method => {
       commands.push(method);
 
-      return {};
+      return method === 'DOM.getBoxModel' && options.boxModel !== undefined
+        ? { model: { content: options.boxModel } }
+        : {};
     },
     takeDialog: () => undefined,
   };
@@ -190,6 +198,37 @@ describe('runKiloBrowserTool dispatch', () => {
       })
     ).resolves.toStrictEqual({ ok: true, value: { height: 600, width: 800 } });
     expect(session.commands).toStrictEqual(['Emulation.setDeviceMetricsOverride']);
+  });
+
+  it('refuses kilo_browser_drop with local paths unless upload approval is forwarded', async () => {
+    const session = createFakeSession();
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { paths: ['/tmp/a.txt'], target: 'e70' },
+        session,
+        toolName: 'kilo_browser_drop',
+      })
+    ).resolves.toStrictEqual({
+      error: 'browser_drop with local file paths requires upload approval.',
+      ok: false,
+    });
+    expect(session.commands).toStrictEqual([]);
+
+    const approved = createFakeSession(undefined, {
+      boxModel: [10, 10, 20, 10, 20, 20, 10, 20],
+      resolveTarget: { backendNodeId: 70, kind: 'ref', ref: 'e70' },
+    });
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { paths: ['/tmp/a.txt'], target: 'e70' },
+        options: { allowLocalFilePaths: true },
+        session: approved,
+        toolName: 'kilo_browser_drop',
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(approved.commands).toContain('Input.dispatchDragEvent');
   });
 
   it('accepts the upstream browser_ name too', async () => {

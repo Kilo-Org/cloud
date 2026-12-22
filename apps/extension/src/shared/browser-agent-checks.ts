@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
-import { SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
+import { KILO_BROWSER_TOOL_PREFIX, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -55,13 +55,17 @@ export const webMcpCallArgumentError = (error: z.ZodError): string => {
  * only `data`, or an empty or malformed `paths`, names no file and is not an upload.
  */
 export const isUploadCall = (toolName: string, args: Record<string, unknown> = {}): boolean => {
-  if (toolName === 'browser_file_upload') {
+  const upstreamName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
+    ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
+    : toolName;
+
+  if (upstreamName === 'browser_file_upload') {
     return true;
   }
 
   const paths = dropPathsSchema.safeParse(args['paths']);
 
-  return toolName === 'browser_drop' && paths.success && paths.data.length > 0;
+  return upstreamName === 'browser_drop' && paths.success && paths.data.length > 0;
 };
 
 export interface BrowserGrant {

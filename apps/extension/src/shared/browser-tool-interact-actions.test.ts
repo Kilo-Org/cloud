@@ -400,6 +400,46 @@ describe('browser_drop', () => {
     ]);
   });
 
+  it('refuses non-empty paths without upload approval, alone or alongside data', async () => {
+    for (const args of [
+      { paths: ['/tmp/a.txt'], target: 'e70' },
+      { data: { 'text/plain': 'hello' }, paths: ['/tmp/a.txt'], target: 'e70' },
+    ]) {
+      const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+      const result = await runInteractBrowserTool('browser_drop', args, session);
+
+      expect(result).toEqual({
+        error: 'browser_drop with local file paths requires upload approval.',
+        ok: false,
+      });
+      expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+    }
+  });
+
+  it('drops local file paths after explicit upload approval', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { data: { 'text/plain': 'hello' }, paths: ['/tmp/a.txt'], target: 'e70' },
+      session,
+      { allowLocalFilePaths: true }
+    );
+
+    expect(result.ok).toBe(true);
+    const drags = commands.filter(command => command.method === 'Input.dispatchDragEvent');
+    expect(drags.map(command => command.params?.['type'])).toEqual([
+      'dragEnter',
+      'dragOver',
+      'drop',
+    ]);
+    expect(drags[0]?.params?.['data']).toMatchObject({
+      files: ['/tmp/a.txt'],
+      items: [{ data: 'hello', mimeType: 'text/plain' }],
+    });
+  });
+
   it('keeps the upstream wording for an empty paths list with no data', async () => {
     const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
 

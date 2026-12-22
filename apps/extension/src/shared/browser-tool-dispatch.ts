@@ -49,6 +49,8 @@ export interface BrowserToolDispatchOptions {
   readonly noteTabCreated?: ((tabId: number, openerTabId: number | undefined) => void) | undefined;
   /** Frame scoping for a CLI agent caller; absent for the panel and workflow callers. */
   readonly agentScope?: AgentReadScope | undefined;
+  /** Present only when an approved agent call may attach local filesystem paths to the page. */
+  readonly allowLocalFilePaths?: boolean | undefined;
   readonly now?: () => number;
   /** The call's shared frame inventory, so the preflight, the tool and the withheld report read one tree. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
@@ -98,7 +100,12 @@ const readEntries: [string, BrowserToolHandler][] = READ_BROWSER_TOOL_NAMES.map(
 
 const interactEntries: [string, BrowserToolHandler][] = INTERACT_BROWSER_TOOL_NAMES.map(name => [
   name,
-  (args, session) => runInteractBrowserTool(name, args, session),
+  (args, session, options) =>
+    runInteractBrowserTool(name, args, session, {
+      ...(options.allowLocalFilePaths === undefined
+        ? {}
+        : { allowLocalFilePaths: options.allowLocalFilePaths }),
+    }),
 ]);
 
 const pageEntries: [string, BrowserToolHandler][] = PAGE_BROWSER_TOOL_NAMES.map(name => [

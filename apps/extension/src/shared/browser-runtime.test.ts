@@ -350,6 +350,26 @@ describe('browser runtime', () => {
     });
   });
 
+  it('refuses a panel browser_drop with local file paths before touching the page', async () => {
+    const { debugger_, runtime } = await createHarness({ inSession: false });
+
+    await expect(
+      runtime.runTool({
+        arguments: { data: { 'text/plain': 'hello' }, paths: ['/tmp/a.txt'], target: 'e70' },
+        caller: panel('conversation-a'),
+        tabId: TAB_ID,
+        toolName: 'kilo_browser_drop',
+      })
+    ).resolves.toStrictEqual({
+      kind: 'result',
+      result: {
+        error: 'browser_drop with local file paths requires upload approval.',
+        ok: false,
+      },
+    });
+    expect(debugger_.commands()).not.toContain('Input.dispatchDragEvent');
+  });
+
   it("gives the session's next call tab_taken once after a take-over between its calls, then runs it after the panel", async () => {
     const { debugger_, runtime } = await createHarness();
     const agentCaller = agent('session-1');

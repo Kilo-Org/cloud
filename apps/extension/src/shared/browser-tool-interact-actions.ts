@@ -1012,9 +1012,12 @@ const dropArgsSchema = z.object({
 /** Upstream rule, verbatim: neither a file list nor a MIME payload makes a drop. */
 const DROP_REQUIRES_PAYLOAD_ERROR = 'At least one of "paths" or "data" must be provided.';
 
+const DROP_LOCAL_FILE_PATHS_ERROR = 'browser_drop with local file paths requires upload approval.';
+
 const handleDrop = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: InteractBrowserToolOptions
 ): Promise<EvalTabResult> => {
   const parsed = dropArgsSchema.safeParse(args);
 
@@ -1027,6 +1030,10 @@ const handleDrop = async (
 
   if (paths.length === 0 && Object.keys(data).length === 0) {
     return fail(DROP_REQUIRES_PAYLOAD_ERROR);
+  }
+
+  if (paths.length > 0 && options.allowLocalFilePaths !== true) {
+    return fail(DROP_LOCAL_FILE_PATHS_ERROR);
   }
 
   const resolved = await resolveTargetOrError(session, parsed.data.target);
@@ -1288,6 +1295,11 @@ const handlePressKey = async (
   return result.ok ? ok(`Pressed "${parsed.data.key.trim()}".`) : fail(result.error);
 };
 
+export interface InteractBrowserToolOptions {
+  /** Whether the caller was approved to attach local filesystem paths to the page. */
+  readonly allowLocalFilePaths?: boolean | undefined;
+}
+
 /**
  * Runs one interaction tool against the session. `name` accepts the upstream
  * name (`browser_click`) or the model-facing `kilo_browser_click`; `args` are
@@ -1296,7 +1308,8 @@ const handlePressKey = async (
 export const runInteractBrowserTool = async (
   name: string,
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: InteractBrowserToolOptions = {}
 ): Promise<EvalTabResult> => {
   const upstreamName = toUpstreamToolName(name);
 
@@ -1309,7 +1322,7 @@ export const runInteractBrowserTool = async (
         return await handleDrag(args, session);
       }
       case 'browser_drop': {
-        return await handleDrop(args, session);
+        return await handleDrop(args, session, options);
       }
       case 'browser_fill_form': {
         return await handleFillForm(args, session);

@@ -148,7 +148,9 @@ export async function applyBackchannelLogout(
       const pendingBrowsers = await tx
         .select({ id: browserSessions.id, accountId: browserSessions.accountId })
         .from(browserSessions)
-        .where(browserPredicate);
+        .where(browserPredicate)
+        .orderBy(browserSessions.id)
+        .for('update');
       const revokedFamiliesByAccount = new Map<string, number>();
       const deferredFamilyFeedIds: string[] = [];
       if (pendingBrowsers.length > 0) {

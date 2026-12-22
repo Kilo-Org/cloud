@@ -5,9 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { Section } from '@/components/ui/section';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
-import { GitMerge, GitPullRequest, ShieldCheck } from '@/components/ui/icons';
+import { GitMerge, GitPullRequest, ShieldCheck, Terminal } from '@/components/ui/icons';
 import { getCodeReviewerProfilePath, getPrReviewEntryPath } from '@/lib/profile-agent-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
+import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
+import { useSshClientEnabled } from '@/lib/ssh/use-ssh-client-enabled';
 
 type ProductChoicesProps = {
   organizationId: string | null;
@@ -18,6 +20,7 @@ export function ProductChoices({ organizationId, contextReady }: Readonly<Produc
   const router = useRouter();
   const { t } = useTranslation();
   const scope = organizationId ?? PERSONAL_SECURITY_SCOPE;
+  const sshEnabled = useSshClientEnabled();
 
   const rows = [
     ...(contextReady
@@ -40,6 +43,20 @@ export function ProductChoices({ organizationId, contextReady }: Readonly<Produc
             hue="honey"
             onPress={() => {
               router.push(getSecurityAgentPath(scope));
+            }}
+          />,
+        ]
+      : []),
+    ...(sshEnabled
+      ? [
+          <ConfigureRow
+            key="ssh"
+            icon={Terminal}
+            title={t('ssh.title')}
+            subtitle={t('ssh.subtitle')}
+            hue="sage"
+            onPress={() => {
+              router.push(SSH_HOSTS_ROUTE);
             }}
           />,
         ]

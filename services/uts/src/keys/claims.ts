@@ -2,20 +2,27 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   isPersonalRuntimeControlScope,
+  UTS_ACCESS_TOKEN_TYPE,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_ID_TOKEN_JWT_TYPE,
   UTS_SERVICE_NAME_PATTERN,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   UtsAcrSchema,
   UtsProcedureTargetSchema,
 } from '@kilocode/uts-contracts';
+import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 /** Legacy default token JWS algorithm; active signers read `publicJwk.alg` directly. */
-export const UTS_TOKEN_ALG = 'EdDSA';
-export const UTS_TOKEN_TYPE = 'at+jwt';
+export const UTS_TOKEN_ALG = ACCESS_TOKEN_ALGORITHM;
+export const UTS_TOKEN_TYPE = UTS_ACCESS_TOKEN_TYPE;
 
 /** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
-export const UTS_ID_TOKEN_TYPE = 'JWT';
+export const UTS_ID_TOKEN_TYPE = UTS_ID_TOKEN_JWT_TYPE;
 
 /** The longest lifetime of a UTS ID token. */
 export const UTS_MAX_ID_TOKEN_LIFETIME_SECONDS = 10 * 60;
@@ -28,7 +35,10 @@ export const UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS = 2 * 60;
  * sandbox fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
  * minutes after it stopped signing, so the signer refuses any claim set that would outlive it.
  */
-export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;
+export const UTS_MAX_TOKEN_LIFETIME_SECONDS = Math.max(
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
+);
 
 export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
   claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
@@ -44,13 +54,13 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
-        claims.exp - claims.iat <= 300) ||
+        claims.exp - claims.iat <= UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS) ||
       (claims.workflow_grant === true &&
         claims.sid !== undefined &&
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
-        claims.exp - claims.iat <= 300),
+        claims.exp - claims.iat <= UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS),
     'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
   )
   .refine(

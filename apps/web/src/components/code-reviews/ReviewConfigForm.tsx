@@ -28,9 +28,11 @@ import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
   supportsAutoResolveFixedThreads,
+  type PersonalReviewPlatform,
   type ReviewFocusArea,
   type ReviewStyle,
 } from '@kilocode/app-shared/code-review';
@@ -92,7 +94,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
-type Platform = 'github' | 'gitlab';
+type Platform = PersonalReviewPlatform;
 
 /** GitHub and GitLab repository IDs are numeric; Bitbucket UUIDs never reach this form. */
 type NumericBranchExclusionEntry = {
@@ -218,8 +220,9 @@ export function ReviewConfigForm({
 }: ReviewConfigFormProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   const isGitLab = platform === 'gitlab';
-  const platformLabel = isGitLab ? 'GitLab' : 'GitHub';
+  const platformLabel = capabilities.label;
   const prLabel = isGitLab ? 'merge requests' : 'pull requests';
   const reviewMdGuideHref = organizationId
     ? `/organizations/${organizationId}/code-reviews/review-md`
@@ -561,7 +564,9 @@ export function ReviewConfigForm({
         selectedModel: state.selectedModel,
         thinkingEffort: state.thinkingEffort,
         gateThreshold: state.gateThreshold,
-        repositorySelectionMode: isGitLab ? 'selected' : state.repositorySelectionMode,
+        repositorySelectionMode: capabilities.selectionModePicker
+          ? state.repositorySelectionMode
+          : 'selected',
         selectedRepositoryIds: [...new Set(state.selectedRepositoryIds)].sort((a, b) => a - b),
         repositoryModelOverrides: Array.from(state.repositoryModelOverrides.entries())
           .sort(([a], [b]) => a - b)
@@ -580,13 +585,13 @@ export function ReviewConfigForm({
         ),
         useReviewMd: state.useReviewMd,
         guidelineSourcesInput: isGitLab ? null : state.guidelineSourcesInput.trim(),
-        skipBotPullRequests: isGitLab ? null : state.skipBotPullRequests,
+        skipBotPullRequests: capabilities.skipBotPullRequests ? state.skipBotPullRequests : null,
         autoResolveFixedThreads: supportsAutoResolveFixedThreads(platform)
           ? state.autoResolveFixedThreads
           : null,
         sandboxAllocation: organizationId ? state.sandboxAllocation : null,
       }),
-    [isGitLab, organizationId, platform]
+    [capabilities, isGitLab, organizationId, platform]
   );
 
   const savedConfigSnapshot = useMemo(() => {
@@ -616,7 +621,9 @@ export function ReviewConfigForm({
       selectedModel: configData.modelSlug,
       thinkingEffort: normalizedThinkingEffort,
       gateThreshold: configData.gateThreshold ?? 'off',
-      repositorySelectionMode: isGitLab ? 'selected' : configData.repositorySelectionMode || 'all',
+      repositorySelectionMode: capabilities.selectionModePicker
+        ? configData.repositorySelectionMode || 'all'
+        : 'selected',
       selectedRepositoryIds: configData.selectedRepositoryIds.filter(
         (repositoryId): repositoryId is number => typeof repositoryId === 'number'
       ),
@@ -653,8 +660,8 @@ export function ReviewConfigForm({
     });
   }, [
     availableVariants,
+    capabilities,
     configData,
-    isGitLab,
     isLoadingModels,
     serializeComparableConfig,
     showCustomInstructions,
@@ -735,7 +742,7 @@ export function ReviewConfigForm({
       setGateThreshold(configData.gateThreshold ?? 'off');
       // For GitLab, default to 'selected' mode since 'all' is not supported
       const repoMode = configData.repositorySelectionMode || 'all';
-      setRepositorySelectionMode(isGitLab ? 'selected' : repoMode);
+      setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
       setSelectedRepositoryIds(
         configData.selectedRepositoryIds.filter(
           (repositoryId): repositoryId is number => typeof repositoryId === 'number'
@@ -788,7 +795,7 @@ export function ReviewConfigForm({
       setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
       setSandboxAllocation(configData.sandboxAllocation ?? null);
     }
-  }, [configData, isGitLab]);
+  }, [capabilities, configData]);
 
   const reconcileSkippedRepositoriesAfterSave = (
     refreshed:
@@ -801,7 +808,9 @@ export function ReviewConfigForm({
     if (!refreshed) return;
     setSkippedRepositoriesOnEnable(prev => {
       if (prev.length === 0) return prev;
-      if (!isGitLab && refreshed.repositorySelectionMode === 'all') return [];
+      if (capabilities.selectionModePicker && refreshed.repositorySelectionMode === 'all') {
+        return [];
+      }
       const selectedIds = new Set(
         (refreshed.selectedRepositoryIds ?? []).filter((id): id is number => typeof id === 'number')
       );
@@ -1008,7 +1017,8 @@ export function ReviewConfigForm({
       },
       {
         repositories: selectableRepositories,
-        reviewAllRepositories: !isGitLab && repositorySelectionMode === 'all',
+        reviewAllRepositories:
+          capabilities.selectionModePicker && repositorySelectionMode === 'all',
         selectedRepositoryIds,
         repositoriesLoaded:
           !isLoadingRepositories &&
@@ -1035,10 +1045,10 @@ export function ReviewConfigForm({
       };
     });
   }, [
+    capabilities,
     councilEnabledRepositoryIds,
     councilUiEnabled,
     draftRepositories,
-    isGitLab,
     isLoadingRepositories,
     repositoriesData?.integrationInstalled,
     repositoriesError,
@@ -1055,7 +1065,8 @@ export function ReviewConfigForm({
   // Council settings are shared by every opted-in repository and the personal
   // form has no council UI. Omit the fields when they are unavailable here, so a
   // save cannot clear a saved council configuration that is not on screen.
-  const councilAvailableForOwner = Boolean(organizationId) && councilUiEnabled;
+  const councilAvailableForOwner =
+    Boolean(organizationId) && councilUiEnabled && capabilities.council;
 
   const handleAddOverrideRepository = (repository: { id: RepositoryId; full_name: string }) => {
     const repositoryId = repository.id;
@@ -1145,7 +1156,7 @@ export function ReviewConfigForm({
     const savedSelectedRepositoryIds = (configData?.selectedRepositoryIds ?? []).filter(
       (repositoryId): repositoryId is number => typeof repositoryId === 'number'
     );
-    const modeChanged = !isGitLab && repositorySelectionMode !== savedMode;
+    const modeChanged = capabilities.selectionModePicker && repositorySelectionMode !== savedMode;
     const selectionChanged = repositorySelectionChanged(
       selectedRepositoryIds,
       savedSelectedRepositoryIds
@@ -1235,7 +1246,7 @@ export function ReviewConfigForm({
       repositoryExcludedBaseBranches: overridePayload.repositoryExcludedBaseBranches,
       ...(showCustomInstructions ? { customInstructions: customInstructions.trim() } : {}),
       ...(guidelineSources !== null ? { reviewGuidelineSourceRepositories: guidelineSources } : {}),
-      ...(!isGitLab ? { skipBotPullRequests } : {}),
+      ...(capabilities.skipBotPullRequests ? { skipBotPullRequests } : {}),
       ...(supportsAutoResolveFixedThreads(platform) ? { autoResolveFixedThreads } : {}),
       // Only a changed choice needs validation. Sending an unchanged saved value
       // would let a retired offer block an unrelated settings save.
@@ -1555,7 +1566,7 @@ export function ReviewConfigForm({
                 </p>
               </div>
 
-              {!isGitLab && (
+              {capabilities.selectionModePicker && (
                 <RadioGroup
                   value={repositorySelectionMode}
                   onValueChange={value => setRepositorySelectionMode(value as 'all' | 'selected')}
@@ -2134,7 +2145,7 @@ export function ReviewConfigForm({
 
             {/* GitHub only: bot detection relies on the GitHub-authoritative user.type, which
                 GitLab/Bitbucket webhooks do not provide, so the toggle is hidden there. */}
-            {!isGitLab && (
+            {capabilities.skipBotPullRequests && (
               <div className="space-y-2 border-t border-border pt-6">
                 <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
                   <label

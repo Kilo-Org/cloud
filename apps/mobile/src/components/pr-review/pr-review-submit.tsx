@@ -65,9 +65,9 @@ import {
   mutationErrorDisplay,
   type MutationErrorDisplayKind,
 } from '@/lib/pr-review/mutation-error-display';
+import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import {
   buildProviderSubmitInput,
-  type ProviderReviewEventOption,
   useSubmitReviewMutation,
 } from '@/lib/pr-review/use-pr-review-mutations';
 import { type PendingReviewItem, usePendingReview } from '@/lib/pr-review/pending-review-provider';
@@ -90,14 +90,14 @@ const EVENT_TO_PROVIDER = {
   APPROVE: 'approve',
   REQUEST_CHANGES: 'request_changes',
   COMMENT: 'comment',
-} satisfies Record<ReviewEvent, ProviderReviewEventOption>;
+} satisfies Record<ReviewEvent, ProviderReviewEvent>;
 
 /** The chip label for one capability review event. */
 const PROVIDER_EVENT_LABEL_KEYS = {
   approve: 'common.approve',
   request_changes: 'prReview.eventChips.requestChanges',
   comment: 'prReview.eventChips.comment',
-} satisfies Record<ProviderReviewEventOption, string>;
+} satisfies Record<ProviderReviewEvent, string>;
 
 /**
  * Event chips driven by the server capability list (s6). The shared
@@ -106,7 +106,7 @@ const PROVIDER_EVENT_LABEL_KEYS = {
  * request changes — so this renders only the events the provider accepts.
  */
 function CapabilityReviewEventChips(props: {
-  events: readonly ProviderReviewEventOption[];
+  events: readonly ProviderReviewEvent[];
   value: ReviewEvent;
   disabled: boolean;
   onChange: (next: ReviewEvent) => void;
@@ -181,7 +181,7 @@ type PrReviewSubmitProps = Readonly<{
    * or comment only on the viewer's own GitHub pull request. Absent on any
    * other GitHub pull request, which keeps the fixed three-option chip row.
    */
-  reviewEvents?: readonly ProviderReviewEventOption[];
+  reviewEvents?: readonly ProviderReviewEvent[];
   onDismiss: () => void;
 }>;
 

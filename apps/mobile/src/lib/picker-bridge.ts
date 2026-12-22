@@ -1,3 +1,4 @@
+import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { type AgentMode } from '@/components/agents/mode-selector';
@@ -52,7 +53,7 @@ export type ModePickerBridge = {
   customOptions?: ModeOption[];
 };
 
-export type RepoPlatform = 'github' | 'gitlab' | 'bitbucket';
+export type RepoPlatform = CodeReviewPlatform;
 
 /** i18n key for each repository provider's display name (rows, closed selector, and group headers). */
 export const REPO_PLATFORM_LABEL_KEYS = {

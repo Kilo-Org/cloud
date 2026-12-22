@@ -25,6 +25,7 @@ import {
   type WaitUntil,
 } from '@kilocode/verify';
 import { ORGANIZATION_ID_HEADER } from '../auth';
+import { AUTH_PATHS } from '../auth/http';
 import type { UtsForwardedAuth, UtsGrantProps } from '../types';
 import { utsTokenScope } from './bearer';
 import { createKiloApiAuthorizer, type KiloApiDelegation } from './delegation';
@@ -32,7 +33,7 @@ import { createKiloApiAuthorizer, type KiloApiDelegation } from './delegation';
 /** RFC 9728 metadata URL of a resource with a path (`/.well-known/...` inserted before it). */
 export function resourceMetadataUrlOf(resource: string): string {
   const url = new URL(resource);
-  return `${url.origin}/.well-known/oauth-protected-resource${url.pathname}`;
+  return `${url.origin}${AUTH_PATHS.protectedResource}${url.pathname}`;
 }
 
 export type KiloMcpUtsDeployment = {

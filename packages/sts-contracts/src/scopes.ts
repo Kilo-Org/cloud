@@ -68,6 +68,8 @@ import {
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
   USAGE_INGEST_CANARY_TOKEN,
   WEB_CANARY_TOKEN,
   stsScope,
@@ -129,6 +131,8 @@ export {
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
 };
 
 /**
@@ -445,12 +449,6 @@ export const STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE = stsScope(
   'web',
   'kiloclaw.scheduled-actions.write'
 );
-
-/** The web app dispatches a user data export; the user assertion is verified separately. */
-export const STS_USER_DATA_EXPORT_DISPATCH = stsScope('user-data-export', 'internal.dispatch');
-
-/** The web app requests a download URL for a user data export. */
-export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'internal.download');
 
 /** These scopes authenticate Web as the caller, not the user or organization it acts for. */
 export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';

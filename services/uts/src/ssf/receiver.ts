@@ -17,6 +17,12 @@ import {
   CAEP_CREDENTIAL_CHANGE,
   CAEP_DEVICE_COMPLIANCE_CHANGE,
   CAEP_SESSION_REVOKED,
+  CAEP_TOKEN_CLAIMS_CHANGE,
+  RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+  RISC_ACCOUNT_DISABLED,
+  RISC_ACCOUNT_PURGED,
+  RISC_IDENTIFIER_CHANGED,
+  RISC_SESSIONS_REVOKED,
   type SetErrorCode,
   type SetVerification,
   SSF_VERIFICATION,
@@ -25,14 +31,19 @@ import {
 } from './set';
 
 /**
- * The OpenID Shared Signals Framework 1.0 push receiver (RFC 8935) for CAEP 1.0 events. A trusted
- * transmitter (`SSF_TRANSMITTERS`, src/ssf/config.ts) POSTs one signed SET per request; a CAEP
- * event that lowers trust in a subject ends every browser and device session of the UTS accounts
- * that subject names, through the subject operations and the revocation feed. The answer is
- * `202` for a valid SET, acted on or not, and `400 { err, description }` for an invalid one.
+ * The OpenID Shared Signals Framework 1.0 push receiver (RFC 8935) for CAEP 1.0 and RISC 1.0
+ * events. A trusted transmitter (`SSF_TRANSMITTERS`, src/ssf/config.ts) POSTs one signed SET per
+ * request; an event that lowers trust or revokes/changes an account ends every browser and device
+ * session of the UTS accounts that subject names, through the subject operations and the
+ * revocation feed. The answer is `202` for a valid SET, acted on or not, and
+ * `400 { err, description }` for an invalid one.
  */
 export const SSF_EVENTS_PATH = '/ssf/events';
-export const SSF_CONFIGURATION_PATH = '/.well-known/ssf-configuration';
+/**
+ * Receiver metadata path. SSF 1.0 §7.1 reserves `/.well-known/ssf-configuration` strictly for
+ * Transmitters, so UTS publishes its receiver stream-setup metadata at `/ssf/receiver` instead.
+ */
+export const SSF_RECEIVER_METADATA_PATH = '/ssf/receiver';
 
 /** The SSF delivery method URN of push delivery. */
 const PUSH_DELIVERY_METHOD = 'urn:ietf:rfc:8935';
@@ -107,6 +118,25 @@ const DeviceComplianceChangeSchema = z.object({
   previous_status: ComplianceStatusSchema,
   current_status: ComplianceStatusSchema,
 });
+const TokenClaimsChangeSchema = z.object({
+  claims: z
+    .record(z.string().min(1), z.unknown())
+    .refine(claims => Object.keys(claims).length > 0, 'claims must be non-empty'),
+});
+const RiscOptionalReasonSchema = z.object({
+  reason: z.string().max(256).optional(),
+});
+const RiscIdentifierChangedSchema = z.object({
+  'new-value': z.string().min(1).max(320).optional(),
+});
+
+const PhoneNumberSubjectSchema = z.union([
+  z.object({ format: z.literal('phone_number') }),
+  z.object({
+    format: z.literal('complex'),
+    user: z.object({ format: z.literal('phone_number') }),
+  }),
+]);
 const VerificationSchema = z.object({ state: z.string().max(1024).optional() });
 
 type Action = { kind: 'end_sessions' } | { kind: 'ignore'; why: string } | { kind: 'invalid' };
@@ -115,12 +145,14 @@ const END_SESSIONS: Action = { kind: 'end_sessions' };
 const INVALID: Action = { kind: 'invalid' };
 
 /**
- * What an event asks of UTS. A revoked session, a changed or removed credential, a lowered
- * assurance level and a device out of compliance end the subject's sessions; a new credential, a
- * raised level, a compliant device, the stream verification event and any other event type are
- * accepted and change nothing.
+ * What an event asks of UTS. CAEP `session-revoked`, changed or removed credentials, lowered
+ * assurance level, non-compliant devices, `token-claims-change`, and RISC 1.0 `account-disabled`,
+ * `account-purged`, `account-credential-change-required`, `sessions-revoked` (accept-only), and
+ * `identifier-changed` (non-phone subjects) end the subject's sessions; a new credential, a raised
+ * level, a compliant device, `phone_number` identifier changes, the stream verification event, and
+ * any other event type are accepted and change nothing.
  */
-function actionOf({ eventType, event }: VerifiedSet): Action {
+function actionOf({ eventType, event, subId }: VerifiedSet): Action {
   switch (eventType) {
     case CAEP_SESSION_REVOKED:
       return END_SESSIONS;
@@ -145,6 +177,20 @@ function actionOf({ eventType, event }: VerifiedSet): Action {
         ? END_SESSIONS
         : { kind: 'ignore', why: 'device_compliant' };
     }
+    case CAEP_TOKEN_CLAIMS_CHANGE:
+      return TokenClaimsChangeSchema.safeParse(event).success ? END_SESSIONS : INVALID;
+    case RISC_ACCOUNT_DISABLED:
+    case RISC_ACCOUNT_PURGED:
+    case RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED:
+    case RISC_SESSIONS_REVOKED:
+      return RiscOptionalReasonSchema.safeParse(event).success ? END_SESSIONS : INVALID;
+    case RISC_IDENTIFIER_CHANGED:
+      if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
+      // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
+      // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
+      return PhoneNumberSubjectSchema.safeParse(subId).success
+        ? { kind: 'ignore', why: 'unsupported_subject_format' }
+        : END_SESSIONS;
     case SSF_VERIFICATION:
       return VerificationSchema.safeParse(event).success
         ? { kind: 'ignore', why: 'verification' }
@@ -354,14 +400,14 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
 }
 
 /**
- * `GET /.well-known/ssf-configuration`: what a transmitter needs to create a push stream to this
- * receiver. `delivery` and `events_supported` reuse the SSF stream configuration member names;
- * every SET names this issuer as its `aud`.
+ * `GET /ssf/receiver`: what a transmitter needs to create a push stream to this SSF Receiver.
+ * Served at `/ssf/receiver` (not `/.well-known/ssf-configuration`, which SSF 1.0 §7.1 reserves
+ * for Transmitters). Every SET names `audience` (the UTS issuer) as its `aud`.
  */
-export function ssfConfiguration(issuer: string) {
+export function ssfReceiverMetadata(issuer: string) {
   return {
     spec_version: '1_0',
-    issuer,
+    audience: issuer,
     delivery_methods_supported: [PUSH_DELIVERY_METHOD],
     delivery: { method: PUSH_DELIVERY_METHOD, endpoint_url: `${issuer}${SSF_EVENTS_PATH}` },
     events_supported: [
@@ -369,6 +415,11 @@ export function ssfConfiguration(issuer: string) {
       CAEP_CREDENTIAL_CHANGE,
       CAEP_ASSURANCE_LEVEL_CHANGE,
       CAEP_DEVICE_COMPLIANCE_CHANGE,
+      CAEP_TOKEN_CLAIMS_CHANGE,
+      RISC_ACCOUNT_DISABLED,
+      RISC_ACCOUNT_PURGED,
+      RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+      RISC_IDENTIFIER_CHANGED,
       SSF_VERIFICATION,
     ],
   };

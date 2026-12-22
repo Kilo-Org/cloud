@@ -275,6 +275,12 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'internal_or_infra',
     rationale: 'Authenticated loopback-only readiness probe for local Factory sign-in.',
   },
+  '/api/factory/content/[versionId]': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Owner-scoped private content download in the personal Factory API; not a tRPC/MCP capability.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',

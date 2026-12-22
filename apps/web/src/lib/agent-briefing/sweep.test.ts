@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_snapshots,
@@ -7,11 +8,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { emptySummary } from './store';
-import {
-  BRIEFING_CHARGE_BATCH_SIZE,
-  reconcileBriefingCharge,
-  reconcileBriefingCharges,
-} from './summary';
+import { BRIEFING_CHARGE_BATCH_SIZE, reconcileBriefingCharges } from './summary';
 import { BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE, sweepAgentBriefings } from './sweep';
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -315,7 +312,7 @@ it('quarantines an unreadable charge accounting row without failing valid rows i
   expect(unreadable?.nextChargeCheckAt).toBeNull();
 });
 
-it('keeps the exported single-row reconcile contract for direct callers', async () => {
+it('reconciles a single due charge through the batched entry point', async () => {
   const user = await insertTestUser();
   const generationId = `single-${crypto.randomUUID()}`;
   const usageId = crypto.randomUUID();
@@ -351,7 +348,13 @@ it('keeps the exported single-row reconcile contract for direct callers', async 
     )
     .returning();
   if (!row) throw new Error('Missing briefing snapshot');
-  const settled = await reconcileBriefingCharge(row);
+  const updated = await reconcileBriefingCharges([row.id], now.toISOString());
+  expect(updated).toBe(1);
+  const [settled] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  if (!settled) throw new Error('Missing settled briefing snapshot');
   expect(settled.summary.costMicrodollars).toBe(42);
   expect(settled.summary.chargeStatus).toBe('settled');
   expect(settled.next_charge_check_at).toBeNull();

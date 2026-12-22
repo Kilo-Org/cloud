@@ -10,11 +10,9 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
-  authorityHolds,
   deviceSessions,
   refreshGrants,
   revocations,
-  subjectOperations,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -33,12 +31,15 @@ import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityAnswerVersion,
   authorityForBoundRow,
+  authorityVersionFenceSql,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
   orgAuthorityUnavailable,
   originalConnectionLive,
+  preparedHoldSql,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
@@ -49,22 +50,12 @@ const familyRow = alias(thirdPartyGrantFamilies, 'family');
 
 function authorityHeldSql(input: DelegatedExchangeInput) {
   if (input.orgId === null) return sql<boolean>`false`;
-  return sql<boolean>`exists (
-    select 1 from ${authorityHolds}
-    where ${authorityHolds.subject} = ${input.accountId} and ${authorityHolds.state} = 'prepared'
-  )`;
+  return preparedHoldSql(input.accountId);
 }
 
 function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthorityAnswer | null) {
   if (input.orgId === null) return sql<boolean>`false`;
-  const version =
-    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion;
-  if (version === undefined) return sql<boolean>`false`;
-  return sql<boolean>`exists (
-    select 1 from ${subjectOperations}
-    where ${subjectOperations.target} = ${input.accountId}
-      and ${subjectOperations.sourceVersion} > ${String(version)}::bigint
-  )`;
+  return authorityVersionFenceSql(input.accountId, authorityAnswerVersion(authority));
 }
 
 async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise<boolean> {

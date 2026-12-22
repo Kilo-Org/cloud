@@ -47,6 +47,8 @@ type TokenOptions = {
   foreignKey?: boolean;
   /** Signs with this generated signer instead of the default test key. */
   signer?: StsSigner;
+  /** Adds a `pad` claim of this many characters to mint a longer token. */
+  padding?: number;
 };
 
 export async function stsToken(options: TokenOptions = {}): Promise<string> {
@@ -64,6 +66,7 @@ export async function stsToken(options: TokenOptions = {}): Promise<string> {
     req: workload,
     scope: options.scope ?? UTS_FEED_READ_SCOPE,
     env: options.environment ?? 'development',
+    ...(options.padding === undefined ? {} : { pad: 'a'.repeat(options.padding) }),
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
     .setIssuer(options.issuer ?? TEST_STS_ISSUER)

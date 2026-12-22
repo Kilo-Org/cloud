@@ -17,44 +17,8 @@ import { inheritedModelSettings } from '@/lib/organizations/model-allow-list';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
-
-  return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
-  };
-}
+import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
 function logAutoModelChangesForAllOrgs(
   before: NormalizedOpenRouterResponse | null,

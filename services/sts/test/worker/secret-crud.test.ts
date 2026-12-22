@@ -3577,7 +3577,9 @@ describe('secret-crud serve flow', () => {
       waitUntil: () => undefined,
     });
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
     expect(response.headers.get('content-type')).toBe('application/json');
     expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3613,7 +3615,9 @@ describe('secret-crud serve flow', () => {
     });
     // No key verifies the workload token, so the route refuses before any body read.
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
     expect(loads).toBe(1);
     expect(reads).toBe(0);
   });
@@ -3690,6 +3694,51 @@ describe('secret-crud serve flow', () => {
     }
   );
 
+  it('HTTP route rejects a DPoP-bound (cnf.jkt) workload token presented as plain Bearer', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-http-dpop-bound-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const boundWorkloadToken = await new SignJWT({
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      cnf: { jkt: 'A'.repeat(43) },
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-dpop-bound',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+      .sign(privateKey);
+
+    const response = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${boundWorkloadToken}`,
+          'x-uts-staff-authorization': 'Bearer staff-token',
+        },
+        body: JSON.stringify({ environment: 'production' }),
+      }),
+      env,
+      config,
+      policies: loadPolicies({}),
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => ({ status: 'ok', text: '{}' }),
+      waitUntil: () => undefined,
+    });
+    expect(response.status).toBe(401);
+  });
+
   it('HTTP route rejects malformed Bearer credentials without loading keys or reading the body', async () => {
     const malformed = [
       ['Basic workload-token', 'Bearer staff-token'],
@@ -3735,7 +3784,9 @@ describe('secret-crud serve flow', () => {
         waitUntil: () => undefined,
       });
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toContain(
+        `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+      );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3911,6 +3962,79 @@ describe('secret-crud serve flow', () => {
     const withHeader = await listedRow({ 'x-sts-secret-crud-include-rejected-by': '1' });
     expect('rejectedBySub' in withHeader).toBe(true);
     expect(withHeader.rejectedBySub).toBe('admin-2');
+
+    // RFC 9470 HTTP boundary: a stale passkey approval token answers 401 with step-up challenge.
+    const submitForStale = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#9470',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitForStale.status !== 'ok' || submitForStale.request === undefined) {
+      throw new Error(`submit failed: ${JSON.stringify(submitForStale)}`);
+    }
+    const staleRequestId = submitForStale.request.id;
+    const challengeForStale = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId: staleRequestId, decision: 'approve' },
+      staff('admin-1'),
+      d
+    );
+    if (challengeForStale.status !== 'ok' || challengeForStale.approvalNonce === undefined) {
+      throw new Error(`challenge failed: ${JSON.stringify(challengeForStale)}`);
+    }
+    const staleApproveToken = await signToken(utsTokenSigner, {
+      iss: UTS_ENDPOINTS[config.environment].issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'admin-1',
+      client_id: 'kilo-web',
+      scope: 'sts:secret-crud.approve',
+      sid: 'http-session-stale',
+      jti: 'http-staff-stale',
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      env: config.environment,
+      auth_time: nowSeconds - 3600,
+      amr: ['passkey'],
+      decision_binding: {
+        action: 'secret_crud_approve',
+        request_id: staleRequestId,
+        nonce: challengeForStale.approvalNonce,
+      },
+    });
+    const staleBody = JSON.stringify({
+      requestId: staleRequestId,
+      approvalNonce: challengeForStale.approvalNonce,
+    });
+    const staleResponse = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_APPROVE_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${workloadToken}`,
+          'x-uts-staff-authorization': `Bearer ${staleApproveToken}`,
+        },
+        body: staleBody,
+      }),
+      env: { ...env, UTS_FEED: feed },
+      config,
+      policies: policiesIndex,
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => ({ status: 'ok', text: staleBody }),
+      waitUntil: () => undefined,
+    });
+    expect(staleResponse.status).toBe(401);
+    expect(staleResponse.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="urn:kilocode:acr:aal2", max_age="600", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
+    expect(await staleResponse.json()).toEqual({ status: 'refused', reason: 'step_up_stale' });
   });
 
   it('enforces the RFC 9068 at+jwt typ header on workload tokens before reading the body', async () => {
@@ -3975,7 +4099,9 @@ describe('secret-crud serve flow', () => {
     for (const typ of [undefined, 'JWT', 'secevent+jwt', 'sts-jwks-snapshot+jws']) {
       const { response, reads } = await callList(await signWorkload(typ));
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toContain(
+        `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+      );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });

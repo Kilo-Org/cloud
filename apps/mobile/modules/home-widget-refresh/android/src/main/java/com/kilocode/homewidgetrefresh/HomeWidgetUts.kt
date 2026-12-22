@@ -117,7 +117,12 @@ internal object HomeWidgetUts {
     }
   }
 
-  fun tokenProof(target: Target, nonce: String? = null): String {
+  fun tokenProof(target: Target, nonce: String? = null): String = proof(target, "/token", nonce)
+
+  /** The app's one-time ticket request (`POST /tickets`) with the same device-bound key. */
+  fun ticketProof(target: Target, nonce: String? = null): String = proof(target, "/tickets", nonce)
+
+  private fun proof(target: Target, path: String, nonce: String?): String {
     val store = keyStore()
     val key = store.getKey(target.key, null) as PrivateKey
     val public = store.getCertificate(target.key).publicKey as ECPublicKey
@@ -127,7 +132,7 @@ internal object HomeWidgetUts {
     val coordBytes = if (isP384) 48 else 32
     val header = JSONObject().put("typ", "dpop+jwt").put("alg", alg).put("jwk", jwk(public))
     val claims = JSONObject(HomeWidgetUtsPolicy.proofClaims(
-      htu = target.issuer + "/token",
+      htu = target.issuer + path,
       iat = System.currentTimeMillis() / 1000,
       jti = UUID.randomUUID().toString(),
       nonce = nonce,

@@ -235,6 +235,19 @@ describe('PlatformListScreen organization access', () => {
       renderer.unmount();
     });
   });
+
+  it('hides org-only Bitbucket from the personal platform list', () => {
+    const renderer = mountScreen('personal');
+    const titles = findByType(renderer.root, 'ConfigureRowMock').map(row => row.props.title);
+
+    expect(titles).toContain('GitHub');
+    expect(titles).toContain('GitLab');
+    expect(titles).not.toContain('Bitbucket');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });
 
 // The header paints Back from its own fallback rather than waiting for the

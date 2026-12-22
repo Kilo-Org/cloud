@@ -2073,8 +2073,9 @@ limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or fe
 the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
 connection of its organization's IdP, and only a `workos` transmitter may name one, so one
 organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
-both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
-supported events.
+both routes `404`. `GET /ssf/receiver` then names the push endpoint, expected SET `audience`, and
+supported CAEP 1.0 + RISC 1.0 events (`/.well-known/ssf-configuration` is reserved by SSF 1.0 §7.1
+for Transmitters and is not served by UTS).
 
 Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
 `secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
@@ -2086,8 +2087,10 @@ and at most 30 seconds in the future. An invalid SET answers `400 { err, descrip
 `202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
 after that every request from it answers `429` with `Retry-After` before its body is read.
 
-`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
-`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+CAEP 1.0 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change`
+with `change_direction: decrease`, `device-compliance-change` to `not-compliant`, and
+`token-claims-change`, as well as RISC 1.0 `account-disabled`, `account-purged`,
+`account-credential-change-required`, `sessions-revoked`, and `identifier-changed`, end every browser
 and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
 `end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
 caller can send), and publish the feed entries. Like Apple's consent revocation, the device
@@ -2292,7 +2295,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key) |
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of up to two public `kilo-web` keys for rotation: `OKP`/`Ed25519`/`EdDSA` with `x` (32 bytes), or `EC`/`P-384`/`ES384` with `x` and `y` (48 bytes each). Coordinates use unpadded base64url. Each key has `use: sig` and `kid` equal to `kilo-web-` plus its RFC 7638 SHA-256 thumbprint. Production still signs with Ed25519. The private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
-| `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, `/token` and `/par` accept the `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` header pair (draft-ietf-oauth-attestation-based-client-auth-11) and the metadata lists `attest_jwt_client_auth`; unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
+| `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, `/token`, `/par`, and `/device_authorization` accept `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` headers (draft-ietf-oauth-attestation-based-client-auth-11), consume each PoP `jti` single-use in `uts.dpop_proofs` (failing closed if unavailable), and list `attest_jwt_client_auth` in metadata; when `UTS_DO_RPC_HMAC_KEY` is also set, `POST /attestation/challenge` issues stateless 5-to-10-minute HMAC challenges and metadata advertises `challenge_endpoint`. Unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
 | `DO_JURISDICTION` | var | `eu` in production, pinning the Durable Objects to the EU jurisdiction; `none` only in development (local unscoped). Required, and must match `UTS_ENVIRONMENT`. |
 | `UTS_STAFF_ACCOUNT_IDS` | var | Comma-separated app account ids on the platform-admin staff list; gates staff-only scope mints and both staff-only routes (emergency signing-key removal and credential-recovery clear). Absent or empty refuses every staff mint and both routes; production names three operator account ids. |
 | `SANDBOX_V1_ENABLED_IDS` | var | Comma-separated account ids, organization ids or `*` that may mint a `/v1` Sandbox API personal access token; absent or empty keeps `/v1` sandbox credentials off. Production sets the Kilo organization id `9d278969-5453-4ae3-a51f-a8d2274a7b56`. |

@@ -78,6 +78,31 @@ export const GLANCEABLE_STATUS_KINDS = ['needsInput', 'running', 'idle', 'schedu
 /** What a session's status means to a user: the one vocabulary every surface reads. */
 export type GlanceableStatusKind = (typeof GLANCEABLE_STATUS_KINDS)[number];
 
+/**
+ * Presentation rank order: what the user must act on, then what is making
+ * progress, then what will wake later, then what is only connected. Compact
+ * surfaces show the first row only, so this one order decides what a glance
+ * says on shared, in-app, and native surfaces alike. It stays separate from
+ * `GLANCEABLE_STATUS_KINDS` so membership order cannot be mistaken for rank.
+ */
+export const GLANCEABLE_STATUS_KIND_RANK = [
+  'needsInput',
+  'running',
+  'scheduled',
+  'idle',
+] as const satisfies readonly GlanceableStatusKind[];
+
+/**
+ * The rank covers every kind: adding a member to `GLANCEABLE_STATUS_KINDS`
+ * without placing it here fails to compile instead of silently dropping it
+ * from rank-driven surfaces.
+ */
+declare const _glanceableStatusKindRankCoversEveryKind: AssertTrue<
+  Exclude<GlanceableStatusKind, (typeof GLANCEABLE_STATUS_KIND_RANK)[number]> extends never
+    ? true
+    : false
+>;
+
 /** Session statuses that mean the agent waits on the user and cannot go on alone. */
 export const GLANCEABLE_NEEDS_INPUT_STATUSES = ['question', 'permission', 'retry'] as const;
 
@@ -365,6 +390,16 @@ export function countGlanceableSessions(
     counts[glanceableStatusKind(session.status)] += 1;
   }
   return counts;
+}
+
+/**
+ * The first status kind in presentation rank order with a positive count, or
+ * null when there is no eligible work. Takes the counts shape so a snapshot
+ * satisfies it structurally, and both shared presentation and mobile surfaces
+ * read this one ranking.
+ */
+export function primaryGlanceableStatusKind(counts: GlanceableCounts): GlanceableStatusKind | null {
+  return GLANCEABLE_STATUS_KIND_RANK.find(kind => counts[kind] > 0) ?? null;
 }
 
 /**

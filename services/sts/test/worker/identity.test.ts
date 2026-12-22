@@ -612,6 +612,7 @@ describe('GitHub Actions identity', () => {
       provider: 'github',
       attestationExp: issuedAt + 300,
       attestationIat: issuedAt,
+      attestationJti: expect.any(String),
       run: { jobWorkflowRef: RELEASE_WORKFLOW, runId: '9001' },
     });
   });
@@ -1216,12 +1217,30 @@ describe('single STS audience', () => {
 
   it.each([
     ['a foreign audience', FOREIGN_AUDIENCE],
+    ['a singleton audience array naming STS', [STS_ISSUER]],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
     ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
   ] satisfies Array<[string, string | string[]]>)(
     'refuses a GitHub token with %s',
     async (_name, audience) => {
       const { verify, provider } = await fixture('production');
       const token = await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS, { audience });
+      expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    }
+  );
+
+  it.each([
+    ['a singleton audience array naming STS', [STS_ISSUER]],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses a Fly token with %s',
+    async (_name, audience) => {
+      const { verify, provider } = await fixture('production');
+      const token = await signToken(
+        provider(FLY_ISSUER),
+        { org_id: '1111', org_name: 'acme', app_id: '2222', app_name: 'fly-app' },
+        { audience }
+      );
       expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
     }
   );
@@ -1240,4 +1259,132 @@ describe('single STS audience', () => {
       });
     }
   );
+});
+
+describe('OIDC verifier hardening (algorithms, JWKS validation, discovery TTL, jti)', () => {
+  it.each(['ES256', 'EdDSA'] as const)(
+    'verifies a GitHub workload token signed with %s and extracts jti',
+    async alg => {
+      const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
+      const kid = `${alg.toLowerCase()}-1`;
+      const jwk = { ...(await exportJWK(publicKey)), kid, alg, use: 'sig' };
+      const jwksUrl = `${GITHUB_ISSUER}/.well-known/jwks`;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${GITHUB_ISSUER}/.well-known/openid-configuration`) {
+            return Response.json({ issuer: GITHUB_ISSUER, jwks_uri: jwksUrl });
+          }
+          if (url === jwksUrl) return Response.json({ keys: [jwk] });
+          return new Response('not found', { status: 404 });
+        },
+      });
+      const token = await new SignJWT({
+        ...GITHUB_CLAIMS,
+        jti: 'gh-jti-unique-1',
+      })
+        .setProtectedHeader({ alg, kid, typ: 'JWT' })
+        .setIssuer(GITHUB_ISSUER)
+        .setAudience(STS_ISSUER)
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .sign(privateKey);
+      expect(await verifier.verify(token)).toMatchObject({
+        status: 'verified',
+        workload: 'ci-release',
+        provider: 'github',
+        attestationJti: 'gh-jti-unique-1',
+      });
+    }
+  );
+
+  it('refuses a GitHub JWKS carrying private key material as unavailable', async () => {
+    const { privateKey } = await generateKeyPair('ES256', { extractable: true });
+    const leaked = { ...(await exportJWK(privateKey)), kid: 'leaked-1', alg: 'ES256', use: 'sig' };
+    const jwksUrl = `${GITHUB_ISSUER}/.well-known/jwks`;
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async input => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === `${GITHUB_ISSUER}/.well-known/openid-configuration`) {
+          return Response.json({ issuer: GITHUB_ISSUER, jwks_uri: jwksUrl });
+        }
+        if (url === jwksUrl) return Response.json({ keys: [leaked] });
+        return new Response('not found', { status: 404 });
+      },
+    });
+    const token = await new SignJWT(GITHUB_CLAIMS)
+      .setProtectedHeader({ alg: 'ES256', kid: 'leaked-1', typ: 'JWT' })
+      .setIssuer(GITHUB_ISSUER)
+      .setAudience(STS_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+    expect(await verifier.verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'jwks',
+      outcome: 'unavailable',
+    });
+  });
+
+  it('re-discovers jwks_uri after the 1-hour discovery TTL expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-12-21T12:00:00Z');
+      vi.setSystemTime(start);
+      const key1 = await generateKeyPair('ES256', { extractable: true });
+      const key2 = await generateKeyPair('ES256', { extractable: true });
+      const jwk1 = { ...(await exportJWK(key1.publicKey)), kid: 'k1', alg: 'ES256', use: 'sig' };
+      const jwk2 = { ...(await exportJWK(key2.publicKey)), kid: 'k2', alg: 'ES256', use: 'sig' };
+      let currentJwksUrl = `${GITHUB_ISSUER}/.well-known/jwks-v1`;
+      let discoveryCalls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${GITHUB_ISSUER}/.well-known/openid-configuration`) {
+            discoveryCalls += 1;
+            return Response.json({ issuer: GITHUB_ISSUER, jwks_uri: currentJwksUrl });
+          }
+          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v1`)
+            return Response.json({ keys: [jwk1] });
+          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v2`)
+            return Response.json({ keys: [jwk2] });
+          return new Response('not found', { status: 404 });
+        },
+      });
+      const signWith = async (key: CryptoKey, kid: string) =>
+        await new SignJWT(GITHUB_CLAIMS)
+          .setProtectedHeader({ alg: 'ES256', kid, typ: 'JWT' })
+          .setIssuer(GITHUB_ISSUER)
+          .setAudience(STS_ISSUER)
+          .setIssuedAt()
+          .setExpirationTime('5m')
+          .sign(key);
+
+      expect(await verifier.verify(await signWith(key1.privateKey, 'k1'))).toMatchObject({
+        status: 'verified',
+      });
+      expect(discoveryCalls).toBe(1);
+
+      currentJwksUrl = `${GITHUB_ISSUER}/.well-known/jwks-v2`;
+      vi.setSystemTime(new Date(start.getTime() + 60 * 60 * 1000 + 1000));
+      expect(await verifier.verify(await signWith(key2.privateKey, 'k2'))).toMatchObject({
+        status: 'verified',
+      });
+      expect(discoveryCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

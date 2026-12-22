@@ -566,6 +566,9 @@ importers:
       '@expo-google-fonts/jetbrains-mono':
         specifier: 0.4.1
         version: 0.4.1
+      '@expo-google-fonts/roboto-mono':
+        specifier: 0.4.1
+        version: 0.4.1
       '@expo/app-integrity':
         specifier: ~58.0.2
         version: 58.0.2(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))
@@ -3494,6 +3497,9 @@ importers:
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3949,6 +3955,9 @@ importers:
 
   services/o11y:
     dependencies:
+      '@kilocode/app-shared':
+        specifier: workspace:*
+        version: link:../../packages/app-shared
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../../packages/encryption
@@ -6483,6 +6492,9 @@ packages:
 
   '@expo-google-fonts/jetbrains-mono@0.4.1':
     resolution: {integrity: sha512-CslACrtMOcRwoWXCO7OMEI+9w3fukWSoBtvNz46OqPoogEuuoY0tkDY1O8sFumk8t0pC6Cx0Xr95O0TOQhpkug==}
+
+  '@expo-google-fonts/roboto-mono@0.4.1':
+    resolution: {integrity: sha512-vVTGi93KBS/ypBvZaM6wxhgV2CWOiZjow6X7F6wMBPdtR1WasLELGrtiptgCTPipPkR5o5xpl2+3teTV1ffJGg==}
 
   '@expo/agent-cli@1.0.22':
     resolution: {integrity: sha512-ErNm/+D1uTvCeyWbOGxK9YJ2AqVZtWivrC+WSKsvWvDjSIlVhLxEr7xeCAEHyvFoMO7fIHmpHzXFy7kAanQCiw==}
@@ -24752,6 +24764,8 @@ snapshots:
       '@noble/hashes': 2.0.1
 
   '@expo-google-fonts/jetbrains-mono@0.4.1': {}
+
+  '@expo-google-fonts/roboto-mono@0.4.1': {}
 
   '@expo/agent-cli@1.0.22': {}
 

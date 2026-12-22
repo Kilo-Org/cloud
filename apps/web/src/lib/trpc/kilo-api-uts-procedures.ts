@@ -6,6 +6,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
   isGuardedMcpTarget,
   isMcpPostQuery,
   mcpInvokeTenantForTarget,
@@ -72,12 +73,19 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, Kilo
   );
 
 /**
- * The organization pending-interactions read is admitted only by its dedicated, switch-gated
- * policy (`org-pending-interactions-policy.ts`). This table never admits it, so with the switch
- * off the request stays on the path it took before the procedure declared a scope.
+ * The organization pending-interactions read declares a scope, so the router-derived
+ * `KILO_API_UTS_PROCEDURE_SCOPES` table lists it, but `kiloApiUtsProcedurePolicy` skips this path
+ * during that lookup. Only the dedicated policy in `org-pending-interactions-policy.ts` admits
+ * the two organization pending-interactions token scopes, and it has no feature switch of its
+ * own. The MCP issuer switch gates those MCP scopes at issuance, while the mobile scope is issued
+ * unconditionally and only its liveness route is gated, so a gated mobile request is admitted and
+ * then fails closed with 503 instead of taking the legacy path it took before the procedure
+ * declared a scope. The procedure is also a published, non-guarded MCP target, so `invokePolicy`
+ * separately admits a target-bound `kilo-api:mcp.call` token for it, which a
+ * `kilo-mcp:catalog.invoke` caller can forward; the pending-interactions switches do not gate that
+ * call scope.
  */
-export const ORG_PENDING_INTERACTIONS_PROCEDURE =
-  'organizations.cloudAgentNext.getPendingInteractions';
+export { ORG_PENDING_INTERACTIONS_PROCEDURE };
 
 /**
  * The target-bound MCP call policy of one exact non-batched call whose presented token names the

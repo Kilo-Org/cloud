@@ -116,4 +116,31 @@ describe('routing candidate consumer recovery', () => {
       candidateCount: 14,
     });
   });
+
+  it('rejects whitespace-only variants in strict records', () => {
+    expect(
+      AutoRoutingRecordSchema.safeParse({
+        ...routing,
+        candidates: [candidate, { ...candidate, variant: '   ' }],
+      }).success
+    ).toBe(false);
+    expect(
+      AutoRoutingRecordSchema.safeParse({
+        ...routing,
+        freshPick: { model: candidate.model, variant: '   ' },
+      }).success
+    ).toBe(false);
+  });
+
+  it('recovers whitespace-only variants as unknown and trims valid variants', () => {
+    const parsed = OptionalAutoRoutingRecordSchema.parse({
+      ...routing,
+      freshPick: { model: candidate.model, variant: '   ' },
+      candidates: [candidate, { ...candidate, variant: '   ' }, { ...sibling, variant: ' high ' }],
+    });
+    expect(parsed).toMatchObject({
+      freshPick: { model: candidate.model, variant: null },
+      candidates: [candidate, { ...sibling, variant: 'high' }],
+    });
+  });
 });

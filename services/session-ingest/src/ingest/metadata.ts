@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { NEEDS_INPUT_ATTENTION_KINDS } from '@kilocode/notifications';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
@@ -844,7 +845,7 @@ export async function resetAttentionStatusOnCliDisconnect(
           eq(cli_sessions_v2.kilo_user_id, kiloUserId),
           // Re-check in WHERE so a concurrent non-eligible write wins.
           or(
-            inArray(cli_sessions_v2.status, ['question', 'permission']),
+            inArray(cli_sessions_v2.status, [...NEEDS_INPUT_ATTENTION_KINDS]),
             and(
               eq(cli_sessions_v2.status, 'busy'),
               isNotNull(cli_sessions_v2.status_updated_at),

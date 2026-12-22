@@ -177,7 +177,12 @@ export async function handlePushedAuthorization(
         request,
         params,
         deps.config.endpoints.issuer,
-        deps.clientAttesters
+        deps.clientAttesters,
+        {
+          grants: deps.grants,
+          ...(deps.dpopNonce !== undefined ? { dpopNonce: deps.dpopNonce } : {}),
+          endpoint: 'par',
+        }
       );
       if (attestationRefused !== null) return attestationRefused;
     }

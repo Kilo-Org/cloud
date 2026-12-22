@@ -5,6 +5,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE } from '@kilocode/worker-utils/security-finding-audit';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -220,6 +221,8 @@ const CONFIGURATION_ERROR_MESSAGE_PATTERNS = [
   /^(?:NEXTAUTH_SECRET|CALLBACK_TOKEN_SECRET|INTERNAL_API_SECRET) is not configured$/,
 ];
 const AUDIT_INVARIANT_MESSAGES = new Set([
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  // Legacy messages from in-flight deployments predating the shared helper.
   'Security analysis finding has no audit owner',
   'Terminal Security Finding analysis has no completion time',
   'Security remediation finding has no audit owner',

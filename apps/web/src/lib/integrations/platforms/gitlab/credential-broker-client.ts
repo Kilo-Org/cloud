@@ -1,6 +1,11 @@
 import 'server-only';
 
-import { z } from 'zod';
+import {
+  GitLabCredentialBrokerResultSchema,
+  GitLabCredentialSelectorSchema,
+  type GitLabCredentialBrokerResult,
+  type GitLabCredentialSelector,
+} from '@kilocode/worker-utils/gitlab-credential';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
@@ -78,42 +83,8 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
   return promise;
 }
 
-export const GitLabCredentialSelectorSchema = z.discriminatedUnion('credential', [
-  z
-    .object({
-      credential: z.literal('integration'),
-      integrationId: z.uuid(),
-    })
-    .strict(),
-  z
-    .object({
-      credential: z.literal('project-exact'),
-      integrationId: z.uuid(),
-      projectId: z.string().regex(/^[1-9][0-9]*$/),
-    })
-    .strict(),
-]);
-
-export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      token: z.string().min(1).max(10_000),
-      instanceUrl: z.url().max(2048),
-      glabIsOAuth2: z.boolean(),
-      // The exact credential the broker released, for a project-exact read.
-      credentialId: z.uuid().optional(),
-      credentialVersion: z.number().int().positive().optional(),
-    })
-    .strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-]);
-
-export type GitLabCredentialSelector = z.infer<typeof GitLabCredentialSelectorSchema>;
-export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
+export { GitLabCredentialBrokerResultSchema, GitLabCredentialSelectorSchema };
+export type { GitLabCredentialBrokerResult, GitLabCredentialSelector };
 
 async function fetchGitLabCredentialOnce(
   actor: GitLabCredentialActor,

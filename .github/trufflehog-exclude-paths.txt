@@ -186,3 +186,25 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # is refused. An earlier branch commit held a literal synthetic URI that is now built from parts,
 # so exclude this test file so history does not fail the scan.
 ^scripts/prod-operator-http-loop\.test\.mjs$
+
+# SSH test-key fixtures. The kilo-ssh Rust tests parse and authenticate with
+# throwaway private keys made for the OpenSSH test containers only; no server
+# outside those containers trusts them.
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ed25519$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ed25519_encrypted$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ed25519\.pk8\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p256$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p256\.pk8\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p256\.sec1\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p384$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa\.pk8\.encrypted\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa\.pk8\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa\.pkcs1\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/unsupported\.pem$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/age-cli-passphrase\.age$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ed25519\.pub$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ed25519_encrypted\.pub$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p256\.pub$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_ecdsa_p384\.pub$
+^apps/mobile/modules/kilo-ssh/rust/ssh-core/tests/fixtures/id_rsa\.pub$

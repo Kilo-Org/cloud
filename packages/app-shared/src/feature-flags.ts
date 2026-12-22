@@ -23,6 +23,7 @@ export const CROSS_APP_FEATURE_FLAG_KEYS = {
   codeReviewMdConversion: 'code-review-md-conversion',
   codeReviewCouncil: 'code-review-council',
   organizationAutoModel: 'organization-auto-model-routing',
+  sshClient: 'ssh-client',
 } as const satisfies Record<string, string>;
 
 /**
@@ -44,6 +45,13 @@ export const CODE_REVIEW_COUNCIL_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.codeReviewCo
  * "Auto" default model in organization settings.
  */
 export const ORGANIZATION_AUTO_MODEL_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.organizationAutoModel;
+
+/**
+ * The mobile SSH client section, opened from Home. Staged behind a flag so the
+ * surface stays hidden in builds that predate it; the flag doubles as a kill
+ * switch for the native module.
+ */
+export const SSH_CLIENT_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.sshClient;
 
 /**
  * Every flag key this repository evaluates in more than one app.

@@ -7,15 +7,12 @@ import {
   mutateOrganizationSettings,
   getOrganizationById,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { buildOpenRouterSnapshot as buildCatalogSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 import {
   type User,
   type Organization,
@@ -55,8 +52,8 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 
 // The experimental-settings procedure only admits a fixed allowlist of organization
 // ids. Point that allowlist at a throwaway organization so the procedure is testable.
-jest.mock('@kilocode/web-shared/lib/organizations/constants', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/organizations/constants'),
+jest.mock('@kilocode/app-shared/organizations', () => ({
+  ...jest.requireActual('@kilocode/app-shared/organizations'),
   KILO_ORGANIZATION_ID: '3f1d8f7e-6a2b-4f0d-9a3c-0b6e5d4c2a10',
 }));
 
@@ -99,40 +96,6 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
-
-function buildCatalogSnapshot(
-  providers: Array<{ slug: string; models: string[]; byokOnly?: boolean }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models, byokOnly }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    ...(byokOnly ? { byokOnly } : {}),
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
-  return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
-  };
-}
 
 async function storeCatalogSnapshot() {
   await db.insert(modelsByProvider).values({

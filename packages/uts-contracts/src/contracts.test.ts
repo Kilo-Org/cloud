@@ -94,6 +94,7 @@ import {
 } from './account';
 import {
   UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
   UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
   isUtsOpenAiWebConnectState,
   utsOpenAiWebConnectRedirectUri,
@@ -124,6 +125,8 @@ import {
   UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
+  type EndBrowserSessionsReason,
+  webEndBrowserSessionsActorAllowed,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
 import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
@@ -178,6 +181,7 @@ import {
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
+import { UTS_TICKET_SCOPE_MAPPING, ticketMappingOfAudience } from './signin';
 import {
   BOT_EMAIL_DOMAIN,
   DEFAULT_BENCHMARK_BOT_SLUG,
@@ -225,6 +229,7 @@ import {
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
@@ -2092,6 +2097,25 @@ describe('subject operation contracts', () => {
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
   });
 
+  it('give every end-browser-sessions reason a Web actor policy', () => {
+    const samples: Record<EndBrowserSessionsReason, [string, string]> = {
+      sign_out: ['user-1', 'user:user-1'],
+      staff_signout: ['user-1', 'admin:staff-1'],
+      workos_relink: ['user-1', 'admin:staff-1'],
+      scim_mailbox_move: ['user-1', 'system:scim-mailbox-move'],
+      apple_consent_revoked: ['user-1', 'system:apple-notification'],
+    };
+    for (const reason of UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons) {
+      const [subject, actor] = samples[reason];
+      expect(webEndBrowserSessionsActorAllowed(reason, subject, actor)).toBe(true);
+    }
+    expect(webEndBrowserSessionsActorAllowed('sign_out', 'user-1', 'user:user-2')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('staff_signout', 'user-1', 'admin:')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('scim_mailbox_move', 'user-1', 'system:scim')).toBe(
+      false
+    );
+  });
+
   it('refuse an import of a uts_ id, a repeated identity or a repeated passkey', () => {
     const identity = {
       provider: 'google',
@@ -3229,12 +3253,44 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(isUtsOpenAiWebConnectState(null)).toBe(false);
 
     expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
     expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
       'https://uts.kiloapps.io/signin/oauth/openai/callback'
     );
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('ticket scope mapping grants', () => {
+  it('lets each listed client mint a ticket only under a registered scope it may hold', () => {
+    for (const mapping of Object.values(UTS_TICKET_SCOPE_MAPPING)) {
+      if (mapping.grant === undefined) continue;
+      const entry = utsScopeEntry(mapping.grant.scope);
+      expect(entry, mapping.grant.scope).not.toBeNull();
+      for (const client of mapping.grant.clients) {
+        expect(entry?.allowedClients, `${client} may hold ${mapping.grant.scope}`).toContain(
+          client
+        );
+      }
+    }
+  });
+
+  it('lets the mobile app mint a terminal ticket under the session write scope it creates the terminal with', () => {
+    expect(ticketMappingOfAudience('cloud-agent-terminal')).toEqual({
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+      service: 'cloud-agent-next',
+      grant: { clients: ['kilo-mobile'], scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite },
+    });
+    expect(ticketMappingOfAudience('cloud-agent-preview')?.grant).toBeUndefined();
   });
 });
 

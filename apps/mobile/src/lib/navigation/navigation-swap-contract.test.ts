@@ -48,6 +48,7 @@ const ALLOWED: Record<string, string> = {
   // screen owns the swap.
   'src/lib/pr-review/pr-review-copy-fixture-route.ts': 'dev link handled outside a navigator',
   'src/lib/pr-review/pr-review-instance-fixture.ts': 'dev link handled outside a navigator',
+  'src/lib/ssh/fixture.ts': 'dev link handled outside a navigator',
   // A helper, not a screen: every caller passes the stack-safe router in.
   'src/components/agents/session-detail-routes.ts': 'helper; callers pass the stack-safe router',
   // The one deliberate single-commit swap: it dispatches only after the

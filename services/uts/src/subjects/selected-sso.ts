@@ -106,9 +106,9 @@ export function authorityAnswerVersion(answer: OrgAuthorityAnswer | null): numbe
 export function authorityVersionFenceSql(
   subject: string | SQL,
   authorityVersion: number | undefined
-): SQL {
+): SQL<boolean> {
   if (authorityVersion === undefined) return sql<boolean>`false`;
-  return sql`EXISTS (
+  return sql<boolean>`EXISTS (
     SELECT 1 FROM uts.subject_operations
     WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
   )`;
@@ -130,14 +130,22 @@ export function preparedHoldAccountMaskSql(
   ))`;
 }
 
-/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
-export function authorityFenceSql(subject: string, authorityVersion: number | undefined): SQL {
-  const preparedHold = sql`EXISTS (
+/** The prepared-hold predicate for an already locked subject. */
+export function preparedHoldSql(subject: string | SQL): SQL<boolean> {
+  return sql<boolean>`EXISTS (
     SELECT 1 FROM uts.authority_holds
     WHERE subject = ${subject} AND state = 'prepared'
   )`;
+}
+
+/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
+export function authorityFenceSql(
+  subject: string | SQL,
+  authorityVersion: number | undefined
+): SQL<boolean> {
+  const preparedHold = preparedHoldSql(subject);
   if (authorityVersion === undefined) return preparedHold;
-  return sql`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
+  return sql<boolean>`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
 }
 
 /**

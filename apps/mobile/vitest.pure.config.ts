@@ -82,6 +82,7 @@ export default defineProject({
       'src/lib/onboarding/**/*.test.ts',
       'src/lib/organization/**/*.test.ts',
       'src/lib/persist/**/*.test.ts',
+      'src/lib/ssh/**/*.test.ts',
       'src/lib/passkeys/**/*.test.ts',
       'src/lib/pr-review/**/*.test.ts',
       'src/lib/app-actions/**/*.test.ts',
@@ -104,6 +105,7 @@ export default defineProject({
       'src/lib/telemetry/**/*.test.ts',
       'src/lib/tour/**/*.test.ts',
       'modules/kilo-surface-geometry/*.test.ts',
+      'modules/kilo-ssh/*.test.ts',
     ],
   },
 });

@@ -70,6 +70,22 @@ export function appUtsTokenProof(
   return module.appUtsTokenProof(key, serverNonce ?? null);
 }
 
+/**
+ * A `POST /tickets` proof from the same device-bound key. A build whose module predates the
+ * ticket proof has no signer for it, so the request is refused before it is sent.
+ */
+export function appUtsTicketProof(
+  key: string,
+  environment: UtsEnvironment,
+  serverNonce?: string
+): Promise<string> {
+  const module = widgetModule();
+  if (!key.startsWith(`native:${environment}:`) || !module?.appUtsTicketProof) {
+    throw new MobileUtsError('widget_signer_unavailable');
+  }
+  return module.appUtsTicketProof(key, serverNonce ?? null);
+}
+
 export function deleteUtsWidgetKey(key: string): Promise<void> | undefined {
   return widgetModule()?.deleteUtsWidgetKey?.(key);
 }

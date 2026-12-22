@@ -1,4 +1,5 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import {
@@ -8,6 +9,7 @@ import {
 } from '../sso-authority/ports';
 import {
   authorityAnswerVersion,
+  authorityFenceSql,
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -137,24 +139,6 @@ const selectedSnapshotBody = `
         FROM uts.browser_sessions
         INNER JOIN uts.accounts ON uts.accounts.id = uts.browser_sessions.account_id
         WHERE (uts.browser_sessions.token_hash = `;
-const selectedSnapshotHoldHead = sql.raw(`
-      WITH fence AS (
-        SELECT (EXISTS (
-          SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotHoldTail = sql.raw(
-  ` AND state = 'prepared')) AS fenced)${selectedSnapshotBody}`
-);
-const selectedSnapshotVersionHead = sql.raw(`
-      WITH fence AS (
-        SELECT ((EXISTS (
-          SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotVersionMid = sql.raw(` AND state = 'prepared') OR EXISTS (
-          SELECT 1 FROM uts.subject_operations
-          WHERE target = `);
-const selectedSnapshotVersionAfterSubject = sql.raw(` AND source_version > `);
-const selectedSnapshotVersionTail = sql.raw(`::bigint))) AS fenced)${selectedSnapshotBody}`);
 const selectedSnapshotAfterToken = sql.raw(`${liveSessionMatchAfterToken})
           and uts.accounts.status = 'active'
         LIMIT 1
@@ -176,9 +160,7 @@ export async function readIssuerBrowserSession(
     const [candidate] = await tx
       .select({
         subject: browserSessions.accountId,
-        locked: sql<boolean>`pg_try_advisory_xact_lock_shared(
-          hashtextextended('uts.subject:' || ${browserSessions.accountId}::text, 0)
-        )`,
+        locked: sql<boolean>`${advisoryTryLockSharedSql('subject', sql`${browserSessions.accountId}::text`)}`,
       })
       .from(browserSessions)
       .where(match);
@@ -189,11 +171,12 @@ export async function readIssuerBrowserSession(
     // even when the joined account is blocked, because a prepared hold stays retryable.
     const token = byteaParameter(tokenHash);
     const fenceVersion = authorityAnswerVersion(authority);
-    const { rows } = await tx.execute<SelectedIssuerSessionRow>(
-      fenceVersion === undefined
-        ? sql`${selectedSnapshotHoldHead}${candidate.subject}${selectedSnapshotHoldTail}${token}${selectedSnapshotAfterToken}`
-        : sql`${selectedSnapshotVersionHead}${candidate.subject}${selectedSnapshotVersionMid}${candidate.subject}${selectedSnapshotVersionAfterSubject}${String(fenceVersion)}${selectedSnapshotVersionTail}${token}${selectedSnapshotAfterToken}`
-    );
+    const { rows } = await tx.execute<SelectedIssuerSessionRow>(sql`
+      WITH fence AS (
+        SELECT (${authorityFenceSql(candidate.subject, fenceVersion)}) AS fenced)${sql.raw(
+          selectedSnapshotBody
+        )}${token}${selectedSnapshotAfterToken}
+    `);
     const row = rows[0];
     if (row?.fenced === true) orgAuthorityUnavailable();
     if (

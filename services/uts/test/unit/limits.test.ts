@@ -7,7 +7,6 @@ import {
   emailStartPlayDecodeAllowed,
   releaseTokenExchangeRefusal,
   reserveTokenExchangeRefusal,
-  tokenExchangeRetryAfter,
   type TokenExchangeRefusalReservation,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
@@ -276,19 +275,18 @@ describe('anonymous sign-in write limit', () => {
 });
 
 describe('token exchange refusal limit', () => {
-  it('B3-C12: peeks without counting, then refuses a writer past 120 charged refusals', () => {
+  it('B3-C12: refuses a writer past 120 charged refusals with the remaining window', () => {
     const start = 7_000_000;
     const office = '198.51.14.14';
-    // Peeking never spends the window.
-    for (let peek = 0; peek < 200; peek++) {
-      expect(tokenExchangeRetryAfter(office, start + peek)).toBeNull();
-    }
     for (let refusal = 0; refusal < 120; refusal++) {
       expect(reserveTokenExchangeRefusal(office, start + refusal).allowed).toBe(true);
     }
-    expect(tokenExchangeRetryAfter(office, start + 30_000)).toBe(30);
-    expect(tokenExchangeRetryAfter('198.51.14.15', start + 30_000)).toBeNull();
-    expect(tokenExchangeRetryAfter(office, start + 60_000)).toBeNull();
+    expect(reserveTokenExchangeRefusal(office, start + 30_000)).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
+    expect(reserveTokenExchangeRefusal('198.51.14.15', start + 30_000).allowed).toBe(true);
+    expect(reserveTokenExchangeRefusal(office, start + 60_000).allowed).toBe(true);
   });
 
   it('counts a null address in the shared unknown bucket, and releases a success reservation', () => {
@@ -300,8 +298,10 @@ describe('token exchange refusal limit', () => {
       expect(entry.allowed).toBe(true);
       if (reserve === 0 && entry.allowed) released = entry.reservation;
     }
-    expect(reserveTokenExchangeRefusal(null, start + 30_000).allowed).toBe(false);
-    expect(tokenExchangeRetryAfter(null, start + 30_000)).not.toBeNull();
+    expect(reserveTokenExchangeRefusal(null, start + 30_000)).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
     // A named writer is a different bucket.
     expect(reserveTokenExchangeRefusal('198.51.14.99', start + 30_000).allowed).toBe(true);
     // Releasing one reservation (a success) frees exactly one slot, and only once.
@@ -329,7 +329,6 @@ describe('token exchange refusal limit', () => {
     // Releasing the window-1 reservation must not uncharge window 2's full count.
     releaseTokenExchangeRefusal(first.reservation);
     expect(reserveTokenExchangeRefusal(office, start + 90_001).allowed).toBe(false);
-    expect(tokenExchangeRetryAfter(office, start + 90_001)).not.toBeNull();
   });
 
   it('reserves concurrent entries atomically, so refusals past 120 never reach the grant step', async () => {

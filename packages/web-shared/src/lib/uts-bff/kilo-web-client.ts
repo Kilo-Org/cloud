@@ -43,13 +43,14 @@ import {
   UTS_DEVICE_REVOKE_PATH,
   UTS_LINK_HANDOFF_PARAM,
   UTS_TOKEN_PATH,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
   type UtsEnvironment,
   type UtsOAuthProvider,
   audienceOfScope,
   resourceOriginOf,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
 import {
   signClientAssertion,
@@ -136,10 +137,7 @@ type ResponseParser<T> = (
   headers: Headers
 ) => { success: true; data: T } | { success: false };
 
-export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
-  `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
-export const USER_DATA_EXPORT_DISPATCH_SCOPE =
-  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
+export { USER_DATA_EXPORT_DISPATCH_SCOPE, USER_DATA_EXPORT_DOWNLOAD_SCOPE };
 
 /** The one interactive git-token-service read: an organization's Bitbucket repositories. */
 export const BITBUCKET_REPOSITORIES_READ_SCOPE =

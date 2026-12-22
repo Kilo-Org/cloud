@@ -17,8 +17,9 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
@@ -47,26 +48,6 @@ function toOwner(owner: SecurityReviewOwner): Owner {
     return { type: 'user', id: owner.userId };
   }
   throw new Error('Invalid owner: must have either organizationId or userId');
-}
-
-function toAuditOwner(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security finding has no audit owner');
-}
-
-function ownerAuditKeyPart(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): string {
-  if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security finding has no audit owner');
 }
 
 function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
@@ -239,13 +220,13 @@ async function insertAnalysisAuditEvent(
   const suggestedAction = sandbox?.suggestedAction ?? triage?.suggestedAction;
 
   await insertSecurityFindingAuditEvent(db, {
-    owner: toAuditOwner(updatedFinding),
+    owner: toSecurityFindingAuditOwner(updatedFinding),
     finding: toAuditFinding(updatedFinding),
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
     action,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(updatedFinding),
+      securityFindingAuditOwnerKeyPart(updatedFinding),
       updatedFinding.id,
       action,
       correlationId,

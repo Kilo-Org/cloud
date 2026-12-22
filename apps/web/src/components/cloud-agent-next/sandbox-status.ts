@@ -11,6 +11,13 @@ import {
   formatContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
 import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
+import {
+  CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE,
+  CLOUD_AGENT_SANDBOX_DIND_SERVICE,
+  CLOUD_AGENT_SANDBOX_SERVICE,
+  CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
+  usageServiceForSandboxClass,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
 
 export const SANDBOX_STATUS_FRESHNESS_MS = 15_000;
@@ -133,13 +140,13 @@ const sandboxTypes = {
  * after a fallback. `sandbox-status.test.ts` locks the values they share.
  */
 const sandboxTypeServices: Record<SandboxType, string | null> = {
-  shared: 'cloud-agent-next-sandbox',
-  'isolated-small': 'cloud-agent-next-sandbox-small',
-  'isolated-standard': 'cloud-agent-next-sandbox',
-  'code-review': 'cloud-agent-next-sandbox-code-review',
-  devcontainer: 'cloud-agent-next-sandbox-dind',
-  'containers-standard-3': 'cloud-agent-next-sandbox-containers-standard3',
-  'containers-standard-4': 'cloud-agent-next-sandbox-containers-standard4',
+  shared: CLOUD_AGENT_SANDBOX_SERVICE,
+  'isolated-small': CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
+  'isolated-standard': CLOUD_AGENT_SANDBOX_SERVICE,
+  'code-review': CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE,
+  devcontainer: CLOUD_AGENT_SANDBOX_DIND_SERVICE,
+  'containers-standard-3': usageServiceForSandboxClass('SandboxContainersStandard3'),
+  'containers-standard-4': usageServiceForSandboxClass('SandboxContainersStandard4'),
   unknown: null,
 };
 

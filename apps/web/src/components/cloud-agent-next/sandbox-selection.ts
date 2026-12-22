@@ -3,6 +3,12 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  CLOUD_AGENT_SANDBOX_DIND_SERVICE,
+  CLOUD_AGENT_SANDBOX_SERVICE,
+  CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
+  usageServiceForSandboxClass,
+} from '@kilocode/worker-utils/cloud-agent-compute';
+import {
   containerCapacityForService,
   formatContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
@@ -15,12 +21,12 @@ const providerLabels: Record<SandboxDestination['provider']['id'], string> = {
 };
 
 const cloudflareServices: Partial<Record<SandboxDestination['instanceType'], string>> = {
-  single: 'cloud-agent-next-sandbox-small',
-  shared: 'cloud-agent-next-sandbox',
-  'isolated-standard': 'cloud-agent-next-sandbox',
-  devcontainer: 'cloud-agent-next-sandbox-dind',
-  'standard-3': 'cloud-agent-next-sandbox-containers-standard3',
-  'standard-4': 'cloud-agent-next-sandbox-containers-standard4',
+  single: CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
+  shared: CLOUD_AGENT_SANDBOX_SERVICE,
+  'isolated-standard': CLOUD_AGENT_SANDBOX_SERVICE,
+  devcontainer: CLOUD_AGENT_SANDBOX_DIND_SERVICE,
+  'standard-3': usageServiceForSandboxClass('SandboxContainersStandard3'),
+  'standard-4': usageServiceForSandboxClass('SandboxContainersStandard4'),
 };
 
 const instanceLabels: Record<SandboxDestination['instanceType'], string> = {

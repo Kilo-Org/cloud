@@ -16,6 +16,7 @@ import {
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_WORKFLOW_GRANTS_PATH,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -40,12 +41,17 @@ import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers } from '../../src/sts-callers';
-import { handleOAuthRequest } from '../../src/oauth/routes';
+import { handleOAuthRequest, oauthService } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
 import { openLinkHandoff } from '../../src/signin/link-handoff';
 import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
-import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
+import {
+  browserSessionHandleOfExchange,
+  randomCredential,
+  sha256,
+} from '../../src/token/credentials';
+import { CALLS_PER_MINUTE_PER_HANDLE, browserSessionWindows } from '../../src/bff/limits';
 import {
   errorOf,
   fakeGrants,
@@ -122,6 +128,28 @@ async function assertionFields(audience = ISSUER, claims: JWTPayload = {}, key =
     client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
     client_assertion: await clientAssertion(audience, claims, key),
   };
+}
+
+async function recoveryRequest(
+  key: typeof KEY,
+  { state, verifier, freshAfter }: { state: string; verifier: string; freshAfter: number },
+  header: { typ?: string; kid?: string } = { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+) {
+  const issuedAt = Math.floor(freshAfter / 1000);
+  return await signed(
+    key,
+    {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: `${ISSUER}/authorize`,
+      iat: issuedAt,
+      exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      state,
+      fresh_after: freshAfter,
+      code_challenge: await s256Challenge(verifier),
+    },
+    header
+  );
 }
 
 function session(overrides: Partial<WebSession> = {}): WebSession {
@@ -305,6 +333,95 @@ describe('kilo-web client authentication', () => {
         }),
       },
     ]);
+  });
+
+  it('accepts EdDSA and ES384 recovery requests across rotation and mixed-algorithm assertion pairs', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'invalid_grant' }),
+    });
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const pairs = [
+      [KEY, KEY],
+      [KEY, EC_KEY],
+      [EC_KEY, KEY],
+      [EC_KEY, EC_KEY],
+    ] as const;
+    let index = 0;
+    for (const [requestKey, assertionKey] of pairs) {
+      const request = await recoveryRequest(requestKey, { state, verifier, freshAfter });
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery }, assertionKey)),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+      expect(sessions.calls).toHaveLength(++index);
+      expect(sessions.calls[index - 1]).toEqual({
+        method: 'exchangeCode',
+        input: expect.objectContaining({
+          codeChallenge: await browserRecoveryCodeChallenge(request),
+          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+        }),
+      });
+    }
+  });
+
+  it('refuses cross-algorithm recovery request kids, tampered ES384 signatures, and wrong typ before any statement', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const valid = await recoveryRequest(EC_KEY, { state, verifier, freshAfter });
+    const invalid = [
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: KEY.kid }
+      ),
+      await recoveryRequest(
+        KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: EC_KEY.kid }
+      ),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: 'client-authentication+jwt' }
+      ),
+      await recoveryRequest(KEY, { state, verifier, freshAfter }, { typ: 'JWT' }),
+    ];
+    for (const request of invalid) {
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery })),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+    expect(sessions.calls).toEqual([]);
   });
 
   it('rejects an invalid rotation key even alongside a valid legacy key', async () => {
@@ -1703,6 +1820,75 @@ describe('browser-session API', () => {
       (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
     ).toBe(200);
     expect(sessions.calls).toHaveLength(62);
+  });
+
+  it('shares one per-handle window across browser-session, workflow-grant consent, and OAuth web deps', async () => {
+    const handle = randomCredential();
+    const handleKey = Buffer.from(await sha256(handle)).toString('base64url');
+    browserSessionWindows.set(handleKey, {
+      startedAt: Date.now(),
+      count: CALLS_PER_MINUTE_PER_HANDLE,
+    });
+    try {
+      const callers = deployedStsCallers(config, createExecutionContext());
+      const options = {
+        authorizationHandoff: null,
+        signer: async () => ({ status: 'unavailable' as const }),
+        scopes: utsScopeEntry,
+        recordingMailer: null,
+        serviceTokens: callers.serviceTokens,
+        botTokenCallers: callers.botTokenCallers,
+        runtimeDelegationCallers: callers.runtimeDelegationCallers,
+        metadataFetcher: async () => {
+          throw new Error('unexpected metadata fetch');
+        },
+        stsCallers: null,
+      };
+      const requestEnv = {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: 'web', purpose: 'code-review', scopes: ['cloud-agent-next:sessions.read'] },
+        ]),
+      };
+      const browserSession = await handleRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(browserSession.status).toBe(429);
+      expect(await errorOf(browserSession)).toBe('slow_down');
+      const grant = await handleRequest(
+        formRequest(UTS_WORKFLOW_GRANTS_PATH, {
+          ...(await assertionFields(ISSUER)),
+          session_handle: handle,
+        }),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(grant.status).toBe(429);
+      expect(await errorOf(grant)).toBe('slow_down');
+      const service = oauthService(
+        requestEnv,
+        createExecutionContext(),
+        config,
+        options,
+        async () => ({ status: 'read' as const, values: {} })
+      );
+      if (service.kind !== 'ready') throw new Error('expected ready oauth service');
+      const oauth = await handleOAuthRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        path('read'),
+        service.deps
+      );
+      if (oauth === null) throw new Error('expected a browser-session route');
+      expect(oauth.status).toBe(429);
+      expect(await errorOf(oauth)).toBe('slow_down');
+    } finally {
+      browserSessionWindows.delete(handleKey);
+    }
   });
 });
 

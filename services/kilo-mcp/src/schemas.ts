@@ -52,8 +52,8 @@ const nonWhitespaceString = (field: string, maxLength?: number): z.ZodType<strin
  */
 export const jsonRpcEnvelopeSchema = z
   .object({
-    jsonrpc: z.string().optional(),
-    id: z.union([z.string(), z.number(), z.null()]).optional(),
+    jsonrpc: z.literal('2.0'),
+    id: z.union([z.string(), z.number().int()]).optional(),
     method: nonWhitespaceString('method'),
     params: z.unknown().optional(),
   })
@@ -79,6 +79,8 @@ export const toolsCallParamsSchema = z
   .object({
     name: nonWhitespaceString('name'),
     arguments: z.record(z.string(), z.unknown()).optional(),
+    requestState: z.string().optional(),
+    inputResponses: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 

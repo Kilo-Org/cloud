@@ -12,6 +12,7 @@ import {
   CROSS_APP_FEATURE_FLAG_KEYS,
   type FeatureFlagKey,
   ORGANIZATION_AUTO_MODEL_FLAG,
+  SSH_CLIENT_FLAG,
 } from './feature-flags';
 
 // The object the constants must alias. The short name keeps each assertion on a
@@ -32,12 +33,14 @@ const EXPECTED_KEYS: typeof CROSS_APP_FEATURE_FLAG_KEYS = {
   codeReviewMdConversion: 'code-review-md-conversion',
   codeReviewCouncil: 'code-review-council',
   organizationAutoModel: 'organization-auto-model-routing',
+  sshClient: 'ssh-client',
 };
 
 const FLAG_CONSTANTS = [
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
   ORGANIZATION_AUTO_MODEL_FLAG,
+  SSH_CLIENT_FLAG,
 ];
 
 describe('cross-app feature flags', () => {
@@ -49,6 +52,7 @@ describe('cross-app feature flags', () => {
     expect(Object.is(CODE_REVIEW_MD_CONVERSION_FLAG, KEYS.codeReviewMdConversion)).toBe(true);
     expect(Object.is(CODE_REVIEW_COUNCIL_FLAG, KEYS.codeReviewCouncil)).toBe(true);
     expect(Object.is(ORGANIZATION_AUTO_MODEL_FLAG, KEYS.organizationAutoModel)).toBe(true);
+    expect(Object.is(SSH_CLIENT_FLAG, KEYS.sshClient)).toBe(true);
   });
 
   it('names exactly the values of the key object, once each', () => {
@@ -65,6 +69,7 @@ describe('cross-app feature flags', () => {
       [CODE_REVIEW_MD_CONVERSION_FLAG]: true,
       [CODE_REVIEW_COUNCIL_FLAG]: true,
       [ORGANIZATION_AUTO_MODEL_FLAG]: true,
+      [SSH_CLIENT_FLAG]: true,
     };
 
     expect(Object.keys(enabled).sort()).toEqual([...FLAG_CONSTANTS].sort());
@@ -75,6 +80,7 @@ describe('cross-app feature flags', () => {
     const incomplete: Record<FeatureFlagKey, true> = {
       [CODE_REVIEW_MD_CONVERSION_FLAG]: true,
       [ORGANIZATION_AUTO_MODEL_FLAG]: true,
+      [SSH_CLIENT_FLAG]: true,
     };
 
     expect(Object.keys(incomplete)).toHaveLength(FLAG_CONSTANTS.length - 1);

@@ -221,7 +221,11 @@ export const BrowserSessionGrantSchema = z
     session_handle: SessionHandleSchema,
     ...SessionShape,
   })
-  .refine(ssoOnlyWithSso, SSO_RULE);
+  .refine(ssoOnlyWithSso, SSO_RULE)
+  .refine(
+    grant => grant.issued_tokens.every(token => token.token_type === grant.token_type),
+    'browser session issued tokens must match the Bearer token_type'
+  );
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z

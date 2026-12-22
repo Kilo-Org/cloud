@@ -13,6 +13,7 @@ import {
   sql,
   type SQLWrapper,
 } from 'drizzle-orm';
+import { issuanceLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -21,7 +22,9 @@ import {
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
 } from '../db/schema';
+import { grantFeedCutoff } from '../revocation/entries';
 import { BEARER_FAMILY_LIFETIME_SECONDS } from './third-party-family';
+export { grantFeedCutoff, grantFeedExpiry } from '../revocation/entries';
 
 const CODES_PER_ACCOUNT = 30;
 const CODES_PER_CLIENT = 10;
@@ -29,7 +32,6 @@ const GRANTS_PER_ACCOUNT = 100;
 const GRANTS_PER_CLIENT = UTS_DEVICE_GRANTS_PER_CLIENT_MAX;
 
 // Longer than any access token: a recently expired refresh credential can still need a feed row.
-export const grantFeedCutoff = sql`now() - interval '20 minutes'`;
 const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
 const family = thirdPartyGrantFamilies;
 const deviceFamily = sql`'device_grant'::uts.auth_method = any(${family.amr})`;
@@ -63,9 +65,7 @@ export function thirdPartyFamilyFeedEligible(tx: UtsDb) {
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
 async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`uts.issuance:${kind}:${accountId}`}, 0))`
-  );
+  await tx.execute(sql`select ${issuanceLockSql(kind, accountId)}`);
 }
 
 async function underLimit(

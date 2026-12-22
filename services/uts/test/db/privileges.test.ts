@@ -1223,6 +1223,8 @@ describe('relation privileges', () => {
           'asn',
           'country',
           'city',
+          'resources',
+          'authorization_details',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))

@@ -23,6 +23,7 @@
  */
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
+import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 import {
   type CliConnectionData,
   cliConnectionDataSchema,
@@ -85,7 +86,7 @@ const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as con
 
 /** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
 export function isAttentionStatus(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
+  return isNeedsInputAttentionKind(status);
 }
 
 /**
@@ -214,6 +215,12 @@ type PreservedFields = {
    * tray `#N` mark and PR search survive a heartbeat and a snapshot.
    */
   associatedPr: ActiveSession['associatedPr'];
+  /**
+   * Sticky: WS payloads never carry the Cloud Agent runtime id, and it is what
+   * a sandbox terminal addresses its session by. Losing it to a heartbeat
+   * would close the only route to a live sandbox.
+   */
+  cloudAgentSessionId: string | undefined;
 };
 
 function readEnrichment(current: CachedActiveSession | undefined): PreservedFields {
@@ -230,6 +237,7 @@ function readEnrichment(current: CachedActiveSession | undefined): PreservedFiel
     organizationId: current?.organizationId,
     totalCostMicrodollars: current?.totalCostMicrodollars,
     associatedPr: current?.associatedPr,
+    cloudAgentSessionId: current?.cloudAgentSessionId,
   };
 }
 

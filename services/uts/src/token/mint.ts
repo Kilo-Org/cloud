@@ -61,8 +61,13 @@ export function accessTokenClaims(
   grantId: string,
   minted: Minted,
   nowSeconds: number,
-  expiresAtSeconds = Infinity
+  expiresAtSeconds = Infinity,
+  dpopJkt?: Uint8Array
 ): UtsAccessTokenClaims[] {
+  const cnf =
+    config.bindDpopAccessTokens === true && dpopJkt !== undefined
+      ? { jkt: base64url(dpopJkt) }
+      : undefined;
   return minted.scopes.map((scope, index) =>
     UtsAccessTokenClaimsSchema.parse({
       iss: config.endpoints.issuer,
@@ -96,6 +101,7 @@ export function accessTokenClaims(
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       acr: acrOfAmr(minted.amr),
+      ...(cnf === undefined ? {} : { cnf }),
       env: config.environment,
     })
   );
@@ -320,7 +326,7 @@ export function tokenResponseBody(
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
-    token_type: 'Bearer',
+    token_type: claimSet.cnf !== undefined ? 'DPoP' : 'Bearer',
     expires_in: claimSet.exp - (accessLifetimeFromSeconds ?? claimSet.iat),
     audience: claimSet.aud,
     scope: claimSet.scope,
@@ -328,7 +334,7 @@ export function tokenResponseBody(
   const [first] = issued;
   return {
     access_token: first.access_token,
-    token_type: 'Bearer',
+    token_type: first.token_type,
     expires_in: first.expires_in,
     scope: first.scope,
     issued_tokens: issued,

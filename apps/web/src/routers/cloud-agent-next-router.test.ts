@@ -400,7 +400,10 @@ let createCaller: (ctx: {
   rejectQuestion: CloudAgentNextClient['rejectQuestion'];
   getSandboxStatus: (input: { cloudAgentSessionId: string }) => Promise<SandboxStatusSnapshot>;
   getEgressAudit: CloudAgentNextClient['getEgressAudit'];
-  createTerminal: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  createTerminal: (input: {
+    cloudAgentSessionId: string;
+    mintTicket?: boolean;
+  }) => Promise<unknown>;
   getWorktreeChanges: (input: { cloudAgentSessionId: string }) => Promise<GetWorktreeChangesOutput>;
   getWorktreeFile: (
     input: WorktreeFileQuery & { cloudAgentSessionId: string }
@@ -552,6 +555,38 @@ describe('cloudAgentNextRouter.createTerminal ticket failure', () => {
   it('leaves the PTY open when its ticket is minted', async () => {
     await createCaller({ user }).createTerminal({ cloudAgentSessionId });
     expect(mockCloseTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { mintTicket: true }])(
+    'returns the browser ticket and its socket path when the input is %o',
+    async extra => {
+      await expect(
+        createCaller({ user }).createTerminal({ cloudAgentSessionId, ...extra })
+      ).resolves.toMatchObject({
+        ptyId: 'pty_new',
+        ticket: 'uts_ticket_fixture',
+        expiresAt: 2_000_000_000,
+        wsUrl: `/terminal?cloudAgentSessionId=${cloudAgentSessionId}&ptyId=pty_new&ticket=uts_ticket_fixture`,
+      });
+      expect(mockMintTerminalTicket).toHaveBeenCalledTimes(1);
+      expect(mockCreateTerminal).toHaveBeenCalledWith({ cloudAgentSessionId });
+    }
+  );
+
+  it('creates the PTY without a ticket for a caller that mints its own at UTS', async () => {
+    const result = await createCaller({ user }).createTerminal({
+      cloudAgentSessionId,
+      mintTicket: false,
+    });
+
+    expect(result).toStrictEqual({
+      pty: expect.objectContaining({ id: 'pty_new' }),
+      ptyId: 'pty_new',
+    });
+    expect(mockMintTerminalTicket).not.toHaveBeenCalled();
+    expect(mockCloseTerminal).not.toHaveBeenCalled();
+    // The Worker's create takes only the session and size, never the ticket choice.
+    expect(mockCreateTerminal).toHaveBeenCalledWith({ cloudAgentSessionId });
   });
 });
 

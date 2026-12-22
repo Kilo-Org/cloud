@@ -18,7 +18,7 @@ import {
 import type { UsageAccountingResult } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { sweepAgentBriefings, generatePendingAgentBriefings } from './sweep';
-import { reconcileBriefingCharge, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
+import { reconcileBriefingCharges, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
 import {
   briefingFactsSchema,
   buildBriefingSnapshot,
@@ -29,6 +29,11 @@ import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import * as briefingStore from './store';
 import type { BriefingReportRow } from './store';
 import type { BriefingContext } from '@kilocode/app-shared/agent-briefing';
+
+/** A due time far enough ahead to select a row after pending re-arming. */
+function dueTimestamp(): string {
+  return new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+}
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchAgentBriefingPush: jest.fn().mockResolvedValue(false),
@@ -617,7 +622,9 @@ it('settles a delayed usage delivery against its immutable occurrence generation
     .where(eq(agent_briefing_snapshots.id, row.id));
   const [receipt] = await db.select().from(agent_briefing_snapshots);
   if (!receipt) throw new Error('No receipt');
-  const settled = await reconcileBriefingCharge(receipt);
+  await reconcileBriefingCharges([receipt.id], dueTimestamp());
+  const [settled] = await db.select().from(agent_briefing_snapshots);
+  if (!settled) throw new Error('No receipt');
   expect(settled.summary.costMicrodollars).toBe(42);
   expect(settled.summary.chargeStatus).toBe('settled');
   expect(settled.next_charge_check_at).toBeNull();
@@ -683,7 +690,8 @@ describe('briefing charge reconciliation for retried generations', () => {
   }
 
   async function reconcile(reportId: string) {
-    return reconcileBriefingCharge(await current(reportId));
+    await reconcileBriefingCharges([reportId], dueTimestamp());
+    return current(reportId);
   }
 
   function entries(row: Awaited<ReturnType<typeof current>>, generationId: string) {

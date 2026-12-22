@@ -8,6 +8,7 @@ import {
   UTS_ATTEST_JWT_CLIENT_AUTH,
   UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_END_SESSION_PATH,
   UTS_GRANT_TYPES,
@@ -36,6 +37,8 @@ export type ServedEndpoints = {
   deviceServed: boolean;
   /** Pushed authorization requests (`POST /par`) are served (src/oauth/par.ts). */
   parServed: boolean;
+  /** The direct HMAC key that signs stateless client-attestation challenges is read. */
+  challengeServed?: boolean;
 };
 
 /**
@@ -58,7 +61,7 @@ export type ServedEndpoints = {
 export function authorizationServerMetadata(
   config: UtsConfig,
   oauth: Extract<OAuthService, { kind: 'ready' }>,
-  { webClientReady, deviceServed, parServed }: ServedEndpoints
+  { webClientReady, deviceServed, parServed, challengeServed = false }: ServedEndpoints
 ): AuthorizationServerMetadata & {
   authorization_endpoint: string;
   token_endpoint: string;
@@ -118,6 +121,7 @@ export function authorizationServerMetadata(
     // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
     ...(attestReady
       ? {
+          ...(challengeServed ? { challenge_endpoint: `${issuer}${UTS_CHALLENGE_PATH}` } : {}),
           client_attestation_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
           client_attestation_pop_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
         }

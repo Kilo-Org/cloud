@@ -11,9 +11,10 @@ import { KeyRound, Mail, SquareUserRound } from 'lucide-react';
 import React, { type JSX } from 'react';
 import * as z from 'zod';
 import { UTS_OAUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/uts-contracts';
+import { AUTH_PROVIDER_IDS, type AuthProviderId } from '@kilocode/app-shared/auth';
 
 type ProviderMetadata = Readonly<{
-  id: string;
+  id: AuthProviderId;
   name: string;
   icon: JSX.Element;
   signInLabel?: string;
@@ -25,44 +26,45 @@ const fakeLoginIcon = (
   </span>
 );
 
-// Single source of truth: array of all authentication providers with full metadata.
-const AllAuthProviders = [
-  { id: 'anaconda', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, icon: <AnacondaLogo /> },
-  { id: 'email', name: 'Email', icon: <Mail /> },
-  { id: 'apple', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, icon: <AppleLogo /> },
-  {
-    id: 'openai',
+// Exhaustive over the shared provider-id contract: a provider id cannot exist
+// without metadata, and metadata cannot name an id the server does not accept.
+const AuthProviderMetadata = {
+  anaconda: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, icon: <AnacondaLogo /> },
+  email: { name: 'Email', icon: <Mail /> },
+  apple: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, icon: <AppleLogo /> },
+  openai: {
     name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai,
     signInLabel: 'Continue with ChatGPT',
     icon: <OpenAILogo />,
   },
-  { id: 'google', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, icon: <GoogleLogo /> },
-  { id: 'github', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, icon: <GitHubLogo /> },
-  {
-    id: 'gitlab',
+  google: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, icon: <GoogleLogo /> },
+  github: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, icon: <GitHubLogo /> },
+  gitlab: {
     name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab,
     icon: <GitLabLogo className="size-5" />,
   },
-  { id: 'linkedin', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, icon: <LinkedInLogo /> },
-  { id: 'discord', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, icon: <DiscordLogo /> },
-  {
-    id: 'claude',
+  linkedin: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, icon: <LinkedInLogo /> },
+  discord: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, icon: <DiscordLogo /> },
+  claude: {
     name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic,
     signInLabel: 'Continue with Claude',
     icon: <ClaudeLogo />,
   },
-  { id: 'fake-login', name: 'Test Account', icon: fakeLoginIcon },
-  { id: 'workos', name: 'Enterprise SSO', icon: <SquareUserRound /> },
+  'fake-login': { name: 'Test Account', icon: fakeLoginIcon },
+  workos: { name: 'Enterprise SSO', icon: <SquareUserRound /> },
   // Passkeys are not an OAuth account to link or unlink: they are listed and
   // managed by the passkey settings UI, so `isLinkableAuthProvider` excludes
   // this id. The metadata entry is what lets the shared provider-id union
   // (`AuthProviderId`) resolve a passkey name and icon.
-  { id: 'passkey', name: 'Passkey', icon: <KeyRound /> },
-] as const satisfies readonly ProviderMetadata[];
+  passkey: { name: 'Passkey', icon: <KeyRound /> },
+} as const satisfies Record<AuthProviderId, Omit<ProviderMetadata, 'id'>>;
 
-const AuthProviderIds = AllAuthProviders.map(p => p.id);
-export const AuthProviderIdSchema = z.enum(AuthProviderIds);
-import type { AuthProviderId } from '@kilocode/db/schema-types';
+const AllAuthProviders: readonly ProviderMetadata[] = AUTH_PROVIDER_IDS.map(id => ({
+  id,
+  ...AuthProviderMetadata[id],
+}));
+
+export const AuthProviderIdSchema = z.enum(AUTH_PROVIDER_IDS);
 
 // Subset offered for OAuth sign-in: every provider except SSO, email, passkeys
 // and the dev-only one.
@@ -97,7 +99,7 @@ export const isAccountLinkingProvider = (provider: AuthProviderId): boolean =>
 // This is the same as all providers except fake-login
 const isAuthMethod = (p: ProviderMetadata) => p.id !== 'fake-login';
 export const AllAuthMethodIds = [...AllAuthProviders.filter(isAuthMethod).map(p => p.id)] as const;
-export type AuthMethod = (typeof AllAuthMethodIds)[number];
+export type AuthMethod = Exclude<AuthProviderId, 'fake-login'>;
 
 const byId = Object.fromEntries(AllAuthProviders.map(p => [p.id, p]));
 export const getProviderById = (provider: AuthProviderId): ProviderMetadata => byId[provider];

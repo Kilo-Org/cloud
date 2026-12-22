@@ -1,3 +1,4 @@
+import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { GOOGLE_CAPABILITY } from './capabilities';
 import { createGoogleOAuthState, verifyGoogleOAuthState } from './oauth-state';
 
@@ -35,8 +36,17 @@ describe('google oauth state', () => {
   });
 
   test('rejects non-google signed state payload', async () => {
-    // This string is a syntactically valid signed state format but not the google-prefixed payload.
-    // We only validate google-specific state envelopes in this module.
-    expect(await verifyGoogleOAuthState('eyJvd25lciI6InVzZXJfMSJ9.signature')).toBeNull();
+    const payload = Buffer.from(
+      JSON.stringify({
+        owner: { type: 'user', id: 'user_1' },
+        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+      })
+    ).toString('base64url');
+    const state = await createOAuthState(`google:${payload}`, 'user_1', undefined, {
+      provider: 'github',
+    });
+
+    expect(await verifyGoogleOAuthState(state)).toBeNull();
   });
 });

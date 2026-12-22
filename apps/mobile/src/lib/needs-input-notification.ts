@@ -35,12 +35,14 @@ import { type AppState } from 'react-native';
 
 import {
   androidChannelIdForPushData,
+  type NeedsInputAttentionKind,
+  needsInputAttentionKindForStatus,
   needsInputCategoryId,
   type PushData,
 } from '@kilocode/notifications';
 import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
-import { type CachedActiveSession, isAttentionStatus } from '@/lib/active-sessions-live';
+import { type CachedActiveSession } from '@/lib/active-sessions-live';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { postedRaiseChanged } from '@/lib/notification-raise';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
@@ -54,9 +56,6 @@ import {
   notificationIdentifierForSession,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
-
-/** The two raise kinds a cached row can be in. */
-type NeedsInputAttentionKind = 'question' | 'permission';
 
 /**
  * The user's message-preview choice, mirroring the server's
@@ -152,10 +151,7 @@ export type NeedsInputPlanInput = {
 
 /** The raise kind, or null when the row is not waiting for input. */
 function attentionKindFor(status: string | null | undefined): NeedsInputAttentionKind | null {
-  if (!isAttentionStatus(status)) {
-    return null;
-  }
-  return status === 'permission' ? 'permission' : 'question';
+  return needsInputAttentionKindForStatus(status);
 }
 
 /** Path segments, so group segments like `(app)` and a query string are ignored. */

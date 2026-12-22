@@ -43,7 +43,7 @@ export class DataRateLimit {
         return ok(null);
       }
       if (now >= deadline) return overloaded();
-      const outcome = await this.purchase(limiter, userID);
+      const outcome = await this.purchase(limiter, userID, deadline);
       if (outcome === 'failed') return overloaded();
       if (outcome === 'denied') return this.denied(Date.now());
       // `granted` loops to consume a credit; `retry` crosses the boundary and repurchases.
@@ -54,7 +54,7 @@ export class DataRateLimit {
    * Coalesces concurrent purchases for one user without holding a lock across I/O,
    * so unrelated users and prepaid credits never wait behind another user's limiter.
    */
-  private purchase(limiter: RateLimit, userID: string): Promise<PurchaseOutcome> {
+  private purchase(limiter: RateLimit, userID: string, deadline: number): Promise<PurchaseOutcome> {
     const existing = this.inFlight.get(userID);
     if (existing) return existing;
     const chargedWindowEnd = this.windowEnd;
@@ -71,7 +71,8 @@ export class DataRateLimit {
       clearTimeout(timer);
       settle('failed');
     }
-    const timer = setTimeout(fail, this.purchaseTimeoutMs);
+    const remaining = Math.max(0, Math.min(this.purchaseTimeoutMs, deadline - Date.now()));
+    const timer = setTimeout(fail, remaining);
     try {
       const call = limiter.limit({ key: userID });
       Promise.resolve(call).then(value => {

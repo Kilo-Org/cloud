@@ -78,6 +78,7 @@ import {
   getCodeReviewDetailHref,
   type CodeReviewUiPlatform,
 } from '@/lib/code-reviews/code-review-links';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
 import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
@@ -809,6 +810,10 @@ export function CodeReviewJobsCard({
               const failureRecovery = actionRequiredReason
                 ? null
                 : getCodeReviewFailureRecovery(review.error_message, organizationId);
+              const repositoryUrl = toSafeHttpUrl(
+                getCodeReviewRepositoryUrl(platform, review.pr_url)
+              );
+              const prUrl = toSafeHttpUrl(review.pr_url);
 
               return (
                 <div key={review.id} className="space-y-2">
@@ -837,24 +842,32 @@ export function CodeReviewJobsCard({
                             {review.pr_title}
                           </Link>
                           <div className="text-muted-foreground mt-0.5 flex items-center gap-2 text-xs">
-                            <a
-                              href={getCodeReviewRepositoryUrl(platform, review.pr_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary transition-colors hover:underline"
-                            >
-                              {review.repo_full_name}
-                            </a>
+                            {repositoryUrl ? (
+                              <a
+                                href={repositoryUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary transition-colors hover:underline"
+                              >
+                                {review.repo_full_name}
+                              </a>
+                            ) : (
+                              <span>{review.repo_full_name}</span>
+                            )}
                             <span>&middot;</span>
-                            <a
-                              href={review.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
-                            >
-                              #{review.pr_number}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
+                            {prUrl ? (
+                              <a
+                                href={prUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
+                              >
+                                #{review.pr_number}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : (
+                              <span>#{review.pr_number}</span>
+                            )}
                             <span>&middot;</span>
                             <span>by @{review.pr_author}</span>
                           </div>

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only guard, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
+import { LATENCY_INGEST_ORIGINS } from '@kilocode/uts-contracts';
 import { type ExpoConfig } from 'expo/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -205,6 +206,7 @@ describe('committed production URL defaults (host contract)', () => {
   });
 
   it('accepts the committed latency ingest default for scheme and production host', () => {
+    expect(LATENCY_INGEST_URL_DEFAULT).toBe(LATENCY_INGEST_ORIGINS.production);
     expect(() => {
       assertUrlScheme(
         'latencyIngestUrl',

@@ -25,6 +25,7 @@ import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
+import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
 import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
 import {
   BOT_INFERENCE_SCOPES,
@@ -1299,8 +1300,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // Client latency telemetry (`apps/mobile/src/lib/telemetry/latency-ingest.ts`): each sample
   // batch is sent with the caller's own scoped token; the ingest Worker verifies it before it
   // writes a line, and the session claim keeps the identity a real sign-in.
-  'latency-ingest:telemetry.write': firstPartyScope(
-    'latency-ingest',
+  [LATENCY_INGEST_TELEMETRY_WRITE_SCOPE]: firstPartyScope(
+    LATENCY_INGEST_AUDIENCE,
     [MOBILE, CLI, EXTENSION, BFF],
     { requiresSession: true }
   ),

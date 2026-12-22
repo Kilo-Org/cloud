@@ -5,6 +5,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { LATENCY_INGEST_DEPLOYMENTS } from '@kilocode/worker-uts-auth';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -46,7 +47,7 @@ export async function readLatencyIngestSecret(
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
   const value = await workerSecretsFor(binding, {
-    brokerProof: brokerProofFromEnv(env, 'latency-ingest', 'production'),
+    brokerProof: brokerProofFromEnv(env, LATENCY_INGEST_DEPLOYMENTS.production, 'production'),
   }).get(name, ctx);
   if (value.length === 0) throw new Error(`${name} is empty in the STS bundle`);
   return value;

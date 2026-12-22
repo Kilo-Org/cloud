@@ -20,6 +20,7 @@ export * from './email-address';
 export * from './home-widget';
 export * from './jwks';
 export * from './key-revocation';
+export * from './latency-ingest';
 export * from './mcp-catalog';
 export * from './mcp-invoke';
 export * from './metadata';

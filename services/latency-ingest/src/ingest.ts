@@ -3,7 +3,13 @@ import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { createUtsUserGate, userBearerFamily, type UserBearerEnv } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_UTS_ROUTES,
+  userBearerFamily,
+  type UserBearerEnv,
+} from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 
 /** Reject a request whose raw body is larger than this before parsing it. */
@@ -56,14 +62,8 @@ const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).s
  * legacy Kilo JWT is verified against the account's signing secret, exactly as the API routes do.
  */
 const latencyUserGate = createUtsUserGate({
-  audience: 'latency-ingest',
-  routes: {
-    telemetryWrite: {
-      scope: 'latency-ingest:telemetry.write',
-      requiresSession: true,
-      org: 'optional',
-    },
-  },
+  audience: LATENCY_INGEST_AUDIENCE,
+  routes: LATENCY_INGEST_UTS_ROUTES,
 });
 
 export type LatencyRateLimiter = {

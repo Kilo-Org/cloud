@@ -66,6 +66,8 @@ export type ControlPlaneTimers = {
     providerStopRetryMs: number;
     /** Total bound on confirming the stop of a failed snapshot launch before its retry. */
     snapshotRetryStopMs: number;
+    /** Client-side deadline for a workspace snapshot capture; real external-work bound. */
+    snapshotCaptureMs: number;
   };
   wrapper: {
     heartbeatIntervalMs: number;
@@ -206,6 +208,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     providerStopLadderMs: [5_000, 10_000, 10_000, 10_000, 10_000],
     providerStopRetryMs: PROVIDER_STOP_RETRY_MS,
     snapshotRetryStopMs: SNAPSHOT_RETRY_STOP_MS,
+    snapshotCaptureMs: CAPTURE_MS,
   };
   const wrapper = {
     heartbeatIntervalMs: ms(5_000),

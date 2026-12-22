@@ -234,6 +234,7 @@ describe('policy files', () => {
       'kwf-scanner',
       'kwf-fixer',
       'kwf-webhook',
+      'kwf-incident-tick',
       'ci-kwf-infra-drift',
     ]) {
       expect(secretsOf(workload), workload).toBeDefined();
@@ -288,7 +289,16 @@ describe('policy files', () => {
         `kwf-e2e-runner must not hold ${forbidden}`
       ).not.toContain(forbidden);
     }
-    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-webhook')).toEqual([
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_AXIOM_INTAKE_TOKEN',
+      'KWF_O11Y_INTAKE_TOKEN',
+      'KWF_SENTRY_INTAKE_SECRET',
+    ]);
+    expect(secretsOf('kwf-incident-tick')).toEqual([
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+    ]);
     expect(secretsOf('kwf-publisher')).toEqual([
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -313,7 +323,7 @@ describe('policy files', () => {
         );
       }
     }
-    for (const workload of ['kwf-fixer-launcher']) {
+    for (const workload of ['kwf-fixer-launcher', 'kwf-incident-tick']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',
@@ -360,6 +370,23 @@ describe('policy files', () => {
         }))
       );
     }
+  });
+
+  it('grants kwf-incident-tick only a contents-read token on cloud and kwf-webhook none', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const tick = policies.get('production', 'kwf-incident-tick');
+    const webhook = policies.get('production', 'kwf-webhook');
+    if (tick === null || webhook === null) throw new Error('missing production KWF policy');
+    expect(githubAppTokenGrants(tick)).toEqual([
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read' },
+        maxPerHour: 60,
+      },
+    ]);
+    expect(githubAppTokenGrants(webhook)).toEqual([]);
   });
 
   it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {

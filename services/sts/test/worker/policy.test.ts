@@ -2784,13 +2784,45 @@ describe('the shipped KWF security workload policies', () => {
         serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
         subject: '106228513654147855689',
       },
-      secrets: ['KWF_GITHUB_WEBHOOK_SECRET'],
+      secrets: [
+        'KWF_GITHUB_WEBHOOK_SECRET',
+        'KWF_AXIOM_INTAKE_TOKEN',
+        'KWF_O11Y_INTAKE_TOKEN',
+        'KWF_SENTRY_INTAKE_SECRET',
+      ],
       audiences: [],
       scopes: [],
       dynamic: [],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
+  });
+
+  it('limits kwf-incident-tick to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-incident-tick')).toEqual({
+      workload: 'kwf-incident-tick',
+      environments: ['production'],
+      sharedFolder: '/workloads/kwf',
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
+        subject: '104246656482200768197',
+      },
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_AXIOM_ANNOTATIONS_READ_TOKEN'],
+      audiences: [],
+      scopes: [],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read' },
+          maxPerHour: 60,
+        },
+      ],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();
   });
 
   it('limits ci-kwf-infra-drift to its own production identity and grants', () => {

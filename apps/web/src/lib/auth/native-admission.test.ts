@@ -1825,7 +1825,7 @@ describe('play integrity decode budget', () => {
 
   test('per-account Redis cap refuses locally before charging Postgres or calling Google', async () => {
     mockChallengeConsumed();
-    mockRedisDecodeCounts([1, PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP + 1]);
+    const commands = mockRedisDecodeCounts([PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP + 1]);
     jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 1234 }] } as any);
 
     await expect(
@@ -1838,6 +1838,25 @@ describe('play integrity decode budget', () => {
 
     expect(db.insert).not.toHaveBeenCalled();
     expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+    expect(commands).toHaveLength(1);
+    expect(commands[0]!.key).toContain('native-play-integrity-decode:account:');
+  });
+
+  test('authenticated scope skips the per-IP cap bucket', async () => {
+    mockChallengeConsumed();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    mockBudgetInsert([{ decodes: 1 }]);
+    const commands = mockRedisDecodeCounts([1]);
+
+    await verifyAdmissionAsync(androidAdmission, {
+      budgetScope: 'authenticated',
+      callerIp: '203.0.113.7',
+      accountKey: 'user-1',
+    });
+
+    expect(commands).toHaveLength(1);
+    expect(commands[0]!.key).toContain('native-play-integrity-decode:account:');
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
   });
 });
 

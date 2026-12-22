@@ -43,16 +43,20 @@ import {
  * must still be able to start over with the same long-lived token. The old
  * token dies of natural expiry.
  *
- * The device must prove it is attested before any credential is read, because
- * this endpoint mints the same mobile credentials as the sign-in exchange. A
- * verified key is bound to the authenticated user in the transaction that
- * creates the device session, so a key id the client stores always names a
- * server row. A key that belongs to another account is refused.
+ * The caller authenticates first, so a request with no live token or session
+ * never triggers a device-proof decode or a Google call. Admission is
+ * verified after the caller is authenticated and its account passes domain
+ * eligibility and the per-account issuance limit, and before any device
+ * session or credential row is written. This endpoint mints the same mobile
+ * credentials as the sign-in exchange. A verified key is bound to the
+ * authenticated user in the transaction that creates the device session, so
+ * a key id the client stores always names a server row. A key that belongs to
+ * another account is refused.
  *
- * The caller-address firewall limit is counted first, before the admission
- * gate and before any credential is read, and both native credential
- * endpoints count the same rule at that point, so one caller-address budget
- * covers both of them. Only a rule that answered `allowed` proceeds.
+ * The caller-address firewall limit is counted before the admission gate and
+ * before any credential is read, and both native credential endpoints count
+ * the same rule at that point, so one caller-address budget covers both of
+ * them. Only a rule that answered `allowed` proceeds.
  *
  * Response contract (frozen — mobile client is built against it):
  *   200 { token, refreshToken, expiresIn }

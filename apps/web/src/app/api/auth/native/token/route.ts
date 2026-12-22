@@ -46,13 +46,9 @@ import {
   reportAttestedKeyCollision,
   persistAttestedKey,
   KeyCollisionError,
-  type AdmissionPayload,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import {
-  parseNativeAdmissionOrRefuse,
-  verifyParsedNativeAdmissionOrRefuse,
-} from '@/lib/auth/native-admission-gate';
+import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   startNativeTokenTelemetry,
@@ -760,48 +756,6 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
   }
 });
 
-type PendingAdmission = {
-  payload: AdmissionPayload;
-  /** Present when admission was verified before identity (iOS); absent for deferred Android. */
-  verification: VerifyAdmissionOk | undefined;
-};
-
-/**
- * Verify the deferred Android admission once identity is established. Every
- * authenticated Android call carries its caller IP and account key so the
- * per-caller decode caps apply and unauthenticated traffic cannot consume the
- * authenticated budget headroom.
- */
-async function verifyDeferredAndroidAdmission(params: {
-  request: Request;
-  pending: PendingAdmission;
-  telemetry: NativeTokenTelemetry;
-  accountKey: string;
-}): Promise<VerifyAdmissionOk | Response> {
-  const outcome = await verifyParsedNativeAdmissionOrRefuse(params.pending.payload, {
-    telemetry: params.telemetry,
-    recovery: true,
-    budgetScope: 'authenticated',
-    callerIp: callerAddressFromHeaders(params.request.headers),
-    accountKey: params.accountKey,
-  });
-  return outcome.ok ? outcome.verification : outcome.response;
-}
-
-/**
- * An Android request refused at identity verification before its Play
- * Integrity decode ran is a pre-admission request rejection, never an
- * incomplete request.
- */
-function recordIdentityRejectedBeforeAdmission(
-  telemetry: NativeTokenTelemetry,
-  pending: PendingAdmission
-): void {
-  if (pending.verification === undefined) {
-    telemetry.requestRejected('identity_rejected_before_admission');
-  }
-}
-
 async function runNativeTokenExchange(
   request: Request,
   telemetry: NativeTokenTelemetry,
@@ -847,29 +801,23 @@ async function runNativeTokenExchange(
   const data = validation.data;
   attempt.method = data.provider;
 
-  // ── Steps 1-2: Admission shape check and proof verification ──────────────
-  // Validate the proof's shape synchronously before any provider work. iOS
-  // keeps verifying admission here (preserving the unknown-key recovery
-  // before provider calls); Android defers Play Integrity decoding until after
-  // the caller's identity proof and domain eligibility are verified.
-  const parsedAdmission = parseNativeAdmissionOrRefuse(body, { telemetry });
-  if (!parsedAdmission.ok) {
-    return parsedAdmission.response;
+  // ── Steps 1-2: Admission gate and proof verification ─────────────────────
+  // The raw body carries the proof: the passkey variant of the schema does not
+  // declare it, yet every request must present one. The proof is verified
+  // before any provider call, OTP reservation, ticket consumption, or
+  // settlement, so a refusal precedes every side effect. Sign-in is an
+  // unauthenticated flow, so its Play Integrity decodes charge the
+  // unauthenticated budget and the caller's per-IP cap.
+  const admission = await verifyNativeAdmissionOrRefuse(body, {
+    telemetry,
+    recovery: true,
+    budgetScope: 'unauthenticated',
+    callerIp: callerAddressFromHeaders(request.headers),
+  });
+  if (!admission.ok) {
+    return admission.response;
   }
-  const pending: PendingAdmission = {
-    payload: parsedAdmission.payload,
-    verification: undefined,
-  };
-  if (pending.payload.platform !== 'android') {
-    const admission = await verifyParsedNativeAdmissionOrRefuse(pending.payload, {
-      telemetry,
-      recovery: true,
-    });
-    if (!admission.ok) {
-      return admission.response;
-    }
-    pending.verification = admission.verification;
-  }
+  const admissionVerification = admission.verification;
   const nextAuthSecretPromise = readNextAuthSecret();
   // Refusals do not need a signer. Only credential issuance awaits the
   // original promise and receives its failure.
@@ -878,12 +826,12 @@ async function runNativeTokenExchange(
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
-      return passkeySignIn(request, data, pending, telemetry, attempt, nextAuthSecretPromise);
+      return passkeySignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'email':
-      return emailCodeSignIn(request, data, pending, telemetry, attempt, nextAuthSecretPromise);
+      return emailCodeSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'apple':
     case 'google':
-      return providerSignIn(request, data, pending, telemetry, attempt, nextAuthSecretPromise);
+      return providerSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
   }
 }
 
@@ -896,14 +844,12 @@ async function runNativeTokenExchange(
 async function passkeySignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
-  pending: PendingAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
   const resolved = await readSignInTicketWithUserAndSsoAuthority(data.ticket);
   if (!resolved) {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
 
@@ -911,18 +857,15 @@ async function passkeySignIn(
   attempt.userId = ticket.kilo_user_id;
   attempt.email = user?.google_user_email ?? null;
   if (!user) {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
-  let admission = pending.verification;
-  if (admission?.existingKeyUserId && admission.existingKeyUserId !== user.id) {
+  if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
     return admissionRequiredResponse();
   }
 
   if (isBlockedAccount(user)) {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
 
@@ -932,27 +875,7 @@ async function passkeySignIn(
     ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
   });
   if (!eligibility.ok) {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return eligibilityResponse(eligibility);
-  }
-
-  if (!admission) {
-    const verified = await verifyDeferredAndroidAdmission({
-      request,
-      pending,
-      telemetry,
-      accountKey: user.id,
-    });
-    if (verified instanceof Response) {
-      return verified;
-    }
-    admission = verified;
-  }
-
-  if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
-    captureMessage('native_attested_key_ownership_mismatch');
-    countAdmissionCondition('native_admission_refused');
-    return admissionRequiredResponse();
   }
 
   const rateLimited = await userRateLimitResponse(request, user.id);
@@ -1013,8 +936,7 @@ async function passkeySignIn(
 async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
-  pending: PendingAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
@@ -1034,15 +956,12 @@ async function emailCodeSignIn(
   attempt.email = existingUser?.google_user_email ?? data.email;
 
   if (reserveResult === 'invalid') {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
   }
   if (reserveResult === 'too_many_attempts') {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
   }
   if (reserveResult === 'in_progress') {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
   }
 
@@ -1061,23 +980,7 @@ async function emailCodeSignIn(
       : await checkDomainSignInEligibility(email);
     if (!eligibility.ok) {
       phase = 'release';
-      recordIdentityRejectedBeforeAdmission(telemetry, pending);
       return eligibilityResponse(eligibility);
-    }
-
-    let admission = pending.verification;
-    if (!admission) {
-      const verified = await verifyDeferredAndroidAdmission({
-        request,
-        pending,
-        telemetry,
-        accountKey: existingUser?.id ?? email,
-      });
-      if (verified instanceof Response) {
-        phase = 'release';
-        return verified;
-      }
-      admission = verified;
     }
 
     const emailDomain = email.split('@')[1];
@@ -1240,29 +1143,13 @@ async function verifyProviderIdentity(
 async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
-  pending: PendingAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
   const identity = await verifyProviderIdentity(data, attempt);
   if (!identity.ok) {
-    recordIdentityRejectedBeforeAdmission(telemetry, pending);
     return identity.response;
-  }
-
-  let admission = pending.verification;
-  if (!admission) {
-    const verified = await verifyDeferredAndroidAdmission({
-      request,
-      pending,
-      telemetry,
-      accountKey: attempt.userId ?? identity.value.args.google_user_email,
-    });
-    if (verified instanceof Response) {
-      return verified;
-    }
-    admission = verified;
   }
 
   // ── Step 4: User settlement ──────────────────────────────────────────────

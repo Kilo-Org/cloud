@@ -1655,7 +1655,7 @@ describe('POST /api/auth/native/token', () => {
       if (body.provider === 'google') expect(mockVerifyNativeGoogleIdToken).not.toHaveBeenCalled();
     });
 
-    it('releases the sign-in code when Android admission is refused after identity verification', async () => {
+    it('refuses Android admission before reserving the sign-in code', async () => {
       mockRequireAdmissionPayload.mockReturnValue({
         platform: 'android',
         kind: 'assertion',
@@ -1684,10 +1684,44 @@ describe('POST /api/auth/native/token', () => {
 
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
-      expect(mockReserveSignInCode).toHaveBeenCalledTimes(1);
       expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+      expect(mockReserveSignInCode).not.toHaveBeenCalled();
       expect(mockCommitSignInCode).not.toHaveBeenCalled();
-      expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
+      expect(mockReleaseSignInCode).not.toHaveBeenCalled();
+    });
+
+    it('refuses Android admission before spending a provider credential', async () => {
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'challenge',
+        payload: 'integrity-token',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: false,
+        errorCode: 'ADMISSION_REQUIRED',
+        detail: {
+          reason: 'integrity_device_not_recognized',
+          source: 'play_integrity',
+          proofPlatform: 'android',
+          proofKind: 'assertion',
+        },
+      });
+
+      const response = await POST(
+        createRequest({
+          provider: 'google',
+          serverAuthCode: 'auth-code',
+          googleClientId: 'web-client-id',
+          admission: { platform: 'android' },
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
+      expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+      expect(mockExchangeNativeGoogleAuthCode).not.toHaveBeenCalled();
+      expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
     });
 
     it('rejects an existing iOS key before creating a new account', async () => {
@@ -1749,13 +1783,9 @@ describe('POST /api/auth/native/token', () => {
 
         expect(response.status).toBe(500);
         expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
-        if (body.provider === 'email') {
-          expect(mockReserveSignInCode).toHaveBeenCalledTimes(1);
-          expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
-        } else {
-          expect(mockVerifyNativeGoogleIdToken).toHaveBeenCalledTimes(1);
-          expect(mockReleaseSignInCode).not.toHaveBeenCalled();
-        }
+        expect(mockReserveSignInCode).not.toHaveBeenCalled();
+        expect(mockReleaseSignInCode).not.toHaveBeenCalled();
+        expect(mockVerifyNativeGoogleIdToken).not.toHaveBeenCalled();
         expect(mockGenerateApiToken).not.toHaveBeenCalled();
         expect(mockCommitSignInCode).not.toHaveBeenCalled();
       }
@@ -1859,7 +1889,7 @@ describe('POST /api/auth/native/token', () => {
       );
     });
 
-    it('verifies Android admission after provider identity with the authenticated budget context', async () => {
+    it('verifies Android admission before provider identity with the unauthenticated budget context', async () => {
       mockRequireAdmissionPayload.mockReturnValue({
         platform: 'android',
         kind: 'assertion',
@@ -1877,8 +1907,8 @@ describe('POST /api/auth/native/token', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockVerifyNativeGoogleIdToken.mock.invocationCallOrder[0]).toBeLessThan(
-        mockVerifyAdmissionAsync.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
+      expect(mockVerifyAdmissionAsync.mock.invocationCallOrder[0]).toBeLessThan(
+        mockVerifyNativeGoogleIdToken.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
       );
       expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(
         {
@@ -1888,9 +1918,8 @@ describe('POST /api/auth/native/token', () => {
           payload: 'integrity-token',
         },
         {
-          budgetScope: 'authenticated',
+          budgetScope: 'unauthenticated',
           callerIp: 'unknown',
-          accountKey: 'googleuser@example.com',
         }
       );
     });
@@ -3487,13 +3516,14 @@ describe('POST /api/auth/native/token', () => {
       expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
     });
 
-    it('records an Android identity refusal before admission as a request rejection', async () => {
+    it('records an Android code refusal after admission as a later-stage refusal', async () => {
       mockRequireAdmissionPayload.mockReturnValue({
         platform: 'android',
         kind: 'assertion',
         challenge: 'challenge',
         payload: 'integrity-token',
       });
+      mockVerifyAdmissionAsync.mockResolvedValue({ ok: true, platform: 'android' });
       mockReserveSignInCode.mockResolvedValue('invalid');
 
       const response = await POST(
@@ -3501,11 +3531,11 @@ describe('POST /api/auth/native/token', () => {
       );
 
       expect(response.status).toBe(401);
-      expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+      expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
       expect(admissionRecords()[0]).toMatchObject({
-        admission: 'not_attempted',
-        reason: 'identity_rejected_before_admission',
-        outcome: 'request_rejected',
+        admission: 'passed',
+        proofPlatform: 'android',
+        outcome: 'refused_after_admission',
       });
     });
 

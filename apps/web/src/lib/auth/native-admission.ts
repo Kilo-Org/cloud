@@ -443,7 +443,7 @@ export type PlayIntegrityBudgetScope = 'authenticated' | 'unauthenticated';
 export type PlayIntegrityAdmissionOptions = {
   /** Defaults to `unauthenticated` so unauthenticated traffic never consumes authenticated headroom. */
   budgetScope?: PlayIntegrityBudgetScope;
-  /** The caller's IP address: enables the per-IP decode cap, keyed on its SHA-256. */
+  /** The caller's IP address: enables the per-IP decode cap for unauthenticated scope, keyed on its SHA-256. */
   callerIp?: string;
   /** The identity's account key: enables the per-account decode cap, keyed on its SHA-256. */
   accountKey?: string;
@@ -885,8 +885,12 @@ export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
  */
 export const PLAY_INTEGRITY_UNAUTHENTICATED_BUDGET_CAP = 500;
 
-/** The most decodes one caller IP may spend in one Pacific day. */
-export const PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP = 20;
+/**
+ * The most decodes one unauthenticated caller IP may spend in one Pacific
+ * day. Authenticated flows are bounded by the per-account cap instead, so
+ * several accounts behind one shared address do not share this bucket.
+ */
+export const PLAY_INTEGRITY_IP_DECODE_BUDGET_CAP = 200;
 
 /** The most decodes one account may spend in one Pacific day. */
 export const PLAY_INTEGRITY_ACCOUNT_DECODE_BUDGET_CAP = 10;
@@ -977,15 +981,18 @@ async function exhaustedPlayIntegrityBudgetError(): Promise<PlayIntegrityDecodeB
 
 /**
  * Enforce the per-IP and per-account daily decode caps before charging the
- * global Postgres budget or calling Google. An over-cap caller is refused
- * locally without touching the global budget.
+ * global Postgres budget or calling Google. The per-IP cap applies only to
+ * unauthenticated decodes; authenticated decodes are bounded by their account
+ * cap. An over-cap caller is refused locally without touching the global
+ * budget.
  */
 async function enforceCallerPlayIntegrityDecodeCaps(
+  scope: PlayIntegrityBudgetScope,
   callerIp: string | undefined,
   accountKey: string | undefined
 ): Promise<void> {
   const day = PACIFIC_DAY_FORMATTER.format(new Date());
-  if (callerIp) {
+  if (scope === 'unauthenticated' && callerIp) {
     const count = await incrementRedisDecodeCounter(
       playIntegrityDecodeIpRedisKey(sha256Digest(callerIp), day)
     );
@@ -1027,7 +1034,7 @@ async function verifyAndroidAdmission(
 
   // Bound one abusive IP or account before charging the global Postgres
   // budget or calling Google. Over-cap callers are refused locally.
-  await enforceCallerPlayIntegrityDecodeCaps(callerIp, accountKey);
+  await enforceCallerPlayIntegrityDecodeCaps(budgetScope, callerIp, accountKey);
 
   // Charge the decode budget before Google decodes anything. An exhausted
   // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),

@@ -8,6 +8,7 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
+import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 
 // Change only by review after observing freeze cycles. See docs/usage-v2-backfill.md.
 const BATCH_ROWS = 500;
@@ -160,6 +161,11 @@ export async function runUsageBackfill(db: DrizzleDatabase) {
           sql`UPDATE microdollar_usage_v2_backfill SET paused = true WHERE NOT paused`
         );
         return { status: 'unsafe', stop, ...progress };
+      }
+      // Index existing leaves before copying. New leaves are indexed before attachment.
+      if (nextProbe === 0) {
+        const indexing = await prepareUsageOrganizationIndex(db);
+        if (indexing) return indexing;
       }
       nextProbe = Date.now() + 20_000;
       if (Date.now() >= deadline) break;

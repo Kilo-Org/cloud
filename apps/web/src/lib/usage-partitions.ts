@@ -191,7 +191,7 @@ export function buildMicrodollarUsageOrganizationIndexDefinition(
   partitionName: string,
   concurrently: boolean
 ) {
-  if (!partitionName.startsWith('microdollar_usage_v2_')) {
+  if (!/^microdollar_usage_v2_\d{4}_(?:0[1-9]|1[0-2])$/.test(partitionName)) {
     throw new Error(`Invalid microdollar usage partition name: ${partitionName}`);
   }
   const name = `${partitionName}${MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX}`;

@@ -163,8 +163,8 @@ future changes. Do not use v2 as a read fallback.
   writer's lock order. Never advance serials on every request.
 - Write only `organization_numeric_id` for v2 organization attribution. Legacy
   usage keeps the UUID. The partial `(organization_numeric_id, created_at)`
-  index is leaf-local: build it online on existing partitions as documented in
-  the runbook and before attaching new leaves. PostgreSQL cannot build a
+  index is leaf-local: the backfill builds it concurrently on existing partitions
+  and the partition cron creates it before attaching new leaves. PostgreSQL cannot build a
   partitioned parent index concurrently.
 - `user_numeric_id` is null for anonymous usage. If the user is missing,
   soft-deleted or being deleted, or a supplied organization is missing or deleted,

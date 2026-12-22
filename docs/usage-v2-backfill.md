@@ -1,8 +1,9 @@
 # Historical usage copy
 
 The authenticated `microdollar-usage-backfill` web cron runs every minute. **It is idle until
-configured.** Only dictionaries, the shadow ledger and a singleton checkpoint are written.
-Legacy usage remains authoritative. Do not disable live dual writes, replay billing, change
+configured.** It writes only dictionaries, the shadow ledger, its indexes and a singleton
+checkpoint. All row reads and writes use the primary. Replicas are probed only for recovery
+and WAL replay health. Legacy usage remains authoritative. Do not disable live dual writes, replay billing, change
 vacuum settings or switch reads as part of this job.
 
 ## Start, stop and recover
@@ -15,13 +16,14 @@ vacuum settings or switch reads as part of this job.
    existing rows. Check `pg_stat_progress_vacuum` for work on v2 leaves before merging;
    an active vacuum can outlast the short DDL retry budget.
    Keep the legacy tables and all shared dictionaries intact. After deployment, confirm every
-   UTC month from March 2025 exists and provision the numeric indexes as described below.
+   UTC month from March 2025 exists. The job provisions the numeric indexes automatically.
    Record the baseline below for an hour. Check free disk on primary **and** replicas against
    projected heap, indexes, dictionaries and retained WAL; leave at least 30% headroom.
 2. The default range is **[2025-03-01 00:00 UTC, 2026-12-23 00:00 UTC)**. It includes the
    full reset day because demo requests can be dated ahead of the wall clock. The overlap
    with numeric-only writes is intentional: the copy skips matching `(id, created_at)` rows.
    The cutoff must be at least 24 hours behind the primary clock before copying begins.
+   Index preparation can start earlier, after activation and a healthy probe.
    An authorized operator activates the job once on the primary:
 
    ```sql
@@ -30,10 +32,11 @@ vacuum settings or switch reads as part of this job.
 
 3. Watch `microdollar_usage_backfill` logs (`status`, `stop`, `slowestBatchMs`, `scanned`,
    `inserted`, `cursorAt`, SQLSTATE on failure). Read durable progress with
-   `SELECT * FROM microdollar_usage_v2_backfill`. `budget` is normal. **Pause** with
+   `SELECT * FROM microdollar_usage_v2_backfill`. `indexing`, `unsettled` and `budget` are
+   normal during index setup, the settlement window and paced copying respectively. **Pause** with
    `UPDATE microdollar_usage_v2_backfill SET paused = true;` (one short transaction can finish).
    Failures retry the same page next tick. Pause after two consecutive failures or five idle
-   minutes while active. Check locks, missing partitions and query plans; fix before resuming.
+   minutes while copying. Check locks, missing partitions and query plans; fix before resuming.
    Resume with `UPDATE microdollar_usage_v2_backfill SET paused = false;` after 30 healthy minutes.
 4. `cursor_at = end_at` means this pass is complete. Extending `end_at` resumes inclusively
    there. For a late legacy write or gap, pause, save the checkpoint, then set `cursor_at` to
@@ -47,27 +50,22 @@ reading the affected rows. A page yields to a reset; a reset waits for the in-fl
 then deletes both copies by the original request keys. Replacements are dual-written even
 behind the cursor. When checking a moving demo window, compare both ledgers in one statement.
 
+Usage is paged by `(created_at, id)` below the cutoff. Metadata is first read between the
+minimum and maximum timestamps of the missing requests in that page, capped at twice the
+page size. Only unmatched IDs get a primary-key probe without a time filter: older metadata
+can have a different or null timestamp. The copy never deletes or updates either source.
+
 ## Organization index rollout
 
 The migration removes the old UUID index. Its replacement is a standalone partial B-tree on
 each leaf, `(organization_numeric_id, created_at) WHERE organization_numeric_id IS NOT NULL`.
-New partitions get the index before attachment. Existing partitions need the operator script;
-there is no blocking build on the partitioned parent. Use one operator at a time with a
-DDL-capable direct or session-mode `POSTGRES_SCRIPT_URL`, not a transaction pool. Execution
-disables statement and lock timeouts on a dedicated client for the concurrent builds; monitor
-`pg_stat_progress_create_index` for waits on old snapshots. Keep the copy inactive while building.
-
-```sh
-pnpm --filter web script:run db usage-v2-organization-indexes
-pnpm --filter web script:run db usage-v2-organization-indexes --execute
-```
-
-Dry-run validates the catalog and shows the next missing index. Execution builds concurrently,
-newest missing month first, and verifies the result. Repeat when healthy; for empty months use
-`--max-partitions 4 --sleep-ms 5000` to bound and pace a run. Repeat dry-run after the updated
-partition cron deploys until `missingPartitionCount` is zero. If a concurrent build was
-interrupted, check `pg_stat_progress_create_index` and `pg_stat_activity` before following the
-script's invalid-index remediation. Never drop a conflicting unrelated object.
+New partitions get the index before attachment. For existing leaves the backfill checks the
+catalog after the initial health probe, builds and verifies **one** missing index concurrently
+per invocation, newest first, and returns `indexing` with `partition`, `action` and `remaining`.
+No rows are copied until every attached leaf is ready. A cancelled build can leave an invalid
+index: a later invocation removes that exact standalone index concurrently, then the next one
+rebuilds it. An active build causes `busy`; a conflicting definition fails without a drop.
+Check `pg_stat_progress_create_index` and `pg_stat_activity` if a build takes multiple ticks.
 
 ## Rate and health gates
 

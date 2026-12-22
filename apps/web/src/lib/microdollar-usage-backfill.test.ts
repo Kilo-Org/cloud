@@ -23,6 +23,7 @@ import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth } from '@/lib/replication-health';
+import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
@@ -406,29 +407,126 @@ describe('backfillUsageBatch', () => {
     expect(await backfillUsageBatch(db)).toEqual({ status: 'unsettled' });
   });
 
+  function healthyReplicas() {
+    return {
+      healthy: true,
+      timestamp: end,
+      walSenders: [],
+      slots: [],
+      disabledReplicas: [],
+      errors: [],
+      replicas: KNOWN_READ_REPLICA_NAMES.map(name => ({
+        name,
+        status: 'ok' as const,
+        in_recovery: true,
+        replay_lsn: '0/1',
+        receive_lsn: '0/1',
+        receive_replay_gap_bytes: '0',
+        last_xact_replay_timestamp: end,
+        replay_delay_seconds: 0.1,
+        error: null,
+      })),
+    };
+  }
+
+  test('indexes one existing leaf per healthy tick before copying, even on a populated partition', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.insert(microdollar_usage).values(usage());
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_12 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-12-01 00:00:00+00') TO ('2099-01-01 00:00:00+00')`);
+    try {
+      await db.execute(sql`INSERT INTO microdollar_usage_v2 (id, created_at, organization_numeric_id,
+        cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+        VALUES (gen_random_uuid(), '2098-12-01 00:00:00+00', 123, 1, 0, 0, 0, 0)`);
+      const first = await runUsageBackfill(db);
+      expect(first).toMatchObject({
+        status: 'indexing',
+        action: 'created',
+        partition: 'microdollar_usage_v2_2098_12',
+      });
+      if (!('remaining' in first) || typeof first.remaining !== 'number') {
+        throw new Error('Expected index phase');
+      }
+      for (let remaining = first.remaining; remaining > 0; remaining--) {
+        expect(await runUsageBackfill(db)).toMatchObject({
+          status: 'indexing',
+          remaining: remaining - 1,
+        });
+      }
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { scanned: 0, inserted: 0 },
+      ]);
+      expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(2);
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_12`);
+    }
+  }, 30_000);
+
+  test('a competing index job yields; a conflicting index definition is not dropped', async () => {
+    await db.transaction(async tx => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('usage_v2_organization_indexes', 0))`
+      );
+      expect(await prepareUsageOrganizationIndex(db)).toEqual({ status: 'busy' });
+    });
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_11 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-11-01 00:00:00+00') TO ('2098-12-01 00:00:00+00')`);
+    try {
+      await db.execute(
+        sql`CREATE INDEX microdollar_usage_v2_2098_11_org_numeric_created_at_idx ON microdollar_usage_v2_2098_11(cost)`
+      );
+      await expect(prepareUsageOrganizationIndex(db)).rejects.toThrow('Unexpected object');
+      const { rows } = await db.execute(
+        sql`SELECT to_regclass('public.microdollar_usage_v2_2098_11_org_numeric_created_at_idx') IS NOT NULL AS retained`
+      );
+      expect(rows).toEqual([{ retained: true }]);
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_11`);
+    }
+  });
+
+  test('cleans up an interrupted concurrent build before retrying it on a later tick', async () => {
+    const partition = 'microdollar_usage_v2_2098_10';
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_10 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-10-01 00:00:00+00') TO ('2098-11-01 00:00:00+00')`);
+    try {
+      await db.transaction(async tx => {
+        // Hold a writer open so PostgreSQL creates an invalid catalog entry but cannot
+        // finish the first concurrent scan before the build session times out.
+        await tx.execute(sql`LOCK TABLE microdollar_usage_v2_2098_10 IN ROW EXCLUSIVE MODE`);
+        const builder = await db.$client.connect();
+        try {
+          await builder.query(`SET statement_timeout = '500ms'`);
+          await expect(
+            builder.query(`CREATE INDEX CONCURRENTLY microdollar_usage_v2_2098_10_org_numeric_created_at_idx
+            ON public.microdollar_usage_v2_2098_10 (organization_numeric_id, created_at)
+            WHERE organization_numeric_id IS NOT NULL`)
+          ).rejects.toMatchObject({ code: '57014' });
+        } finally {
+          builder.release(true);
+        }
+      });
+      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
+        status: 'indexing',
+        action: 'discarded_invalid',
+        partition,
+      });
+      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
+        status: 'indexing',
+        action: 'created',
+        partition,
+      });
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_10`);
+    }
+  });
+
   test.each(['lag', 'backlog', 'missing'] as const)(
     'latches a replication stop (%s) until manually resumed',
     async reason => {
       await db.insert(microdollar_usage).values(usage());
-      const health = {
-        healthy: true,
-        timestamp: end,
-        walSenders: [],
-        slots: [],
-        disabledReplicas: [],
-        errors: [],
-        replicas: KNOWN_READ_REPLICA_NAMES.map(name => ({
-          name,
-          status: 'ok' as const,
-          in_recovery: true,
-          replay_lsn: '0/1',
-          receive_lsn: '0/1',
-          receive_replay_gap_bytes: '0',
-          last_xact_replay_timestamp: end,
-          replay_delay_seconds: 0.1,
-          error: null,
-        })),
-      };
+      const health = healthyReplicas();
       const badHealth = structuredClone(health);
       if (reason === 'lag') badHealth.replicas[0].replay_delay_seconds = 5;
       if (reason === 'backlog') badHealth.replicas[0].receive_replay_gap_bytes = '33554432';
@@ -441,7 +539,7 @@ describe('backfillUsageBatch', () => {
       expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
       expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
       await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
+      await runFinalBatch(1);
     }
   );
 });

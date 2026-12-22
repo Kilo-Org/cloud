@@ -1,3 +1,4 @@
+import { SENSITIVE_PATHS } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 import { shouldDisablePostHog, shouldDisableSessionRecording } from './posthog-session-recording';
 
 describe('shouldDisablePostHog', () => {
@@ -82,6 +83,17 @@ describe('shouldDisableSessionRecording', () => {
     '/organizations/org-1/cloud-agent-fork',
   ])('leaves recording enabled on unrelated route %s', pathname => {
     expect(shouldDisableSessionRecording(pathname)).toBe(false);
+  });
+
+  it('follows the shared analytics path list', () => {
+    const temporaryPath = '/shared-analytics-test-path';
+    SENSITIVE_PATHS.add(temporaryPath);
+    try {
+      expect(shouldDisablePostHog(temporaryPath)).toBe(true);
+      expect(shouldDisableSessionRecording(temporaryPath)).toBe(true);
+    } finally {
+      SENSITIVE_PATHS.delete(temporaryPath);
+    }
   });
 
   it('preserves existing disabled-path guards', () => {

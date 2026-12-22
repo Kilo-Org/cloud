@@ -1,11 +1,13 @@
+import {
+  SENSITIVE_PATHS,
+  isSharedSessionPath,
+} from '@kilocode/web-shared/lib/sanitize-analytics-url';
+
 const CLOUD_AGENT_ORG_PATH = /^\/organizations\/[^/]+\/cloud(?:\/|$)/;
 
-const RESTRICTED_EXACT_PATHS = new Set(['/auth/verify-magic-link']);
 const RESTRICTED_PATH_PREFIXES = [
   '/admin',
   '/app-shell',
-  '/s',
-  '/share',
   '/users/accept-invite',
   '/device-auth',
   '/passkey-approval',
@@ -75,7 +77,7 @@ function isCloudAgentPath(pathname: string): boolean {
 export function shouldDisablePostHog(pathname: string): boolean {
   if (!pathname) return false;
   const normalized = normalizeRestrictedPathname(pathname);
-  if (RESTRICTED_EXACT_PATHS.has(normalized)) return true;
+  if (SENSITIVE_PATHS.has(normalized) || isSharedSessionPath(normalized)) return true;
   return RESTRICTED_PATH_PREFIXES.some(
     prefix => normalized === prefix || normalized.startsWith(`${prefix}/`)
   );

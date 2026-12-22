@@ -17,8 +17,12 @@ import {
   updateFactoryConfigurationInputSchema,
 } from './configurations';
 import {
+  assertFactoryContentReady,
+  cleanAbandonedFactoryContent,
   discardPendingFactoryContent,
+  FactoryContentUnavailableError,
   publishFactoryContent,
+  readFactoryContent,
   stageFactoryContent,
 } from './content';
 import { factoryPgConfig, type FactoryDatabase } from './database';
@@ -797,6 +801,179 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('fences abandoned content and orders blob deletion before row removal during partial batch cleanup', async () => {
+    const { objects, store: baseStore } = memoryStore();
+    const deletedKeys: string[] = [];
+    const rowsDuringDelete: Array<{ key: string; state: string | undefined }> = [];
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const goodId = await stageFactoryContent(db, baseStore, ownerId, 'good text');
+    const stuckId = await stageFactoryContent(db, baseStore, ownerId, 'stuck text');
+    const readyId = await stageFactoryContent(db, baseStore, ownerId, 'ready text');
+    const foreignId = await stageFactoryContent(db, baseStore, otherOwnerId, 'foreign pending');
+    await db.transaction(tx => publishFactoryContent(tx, ownerId, readyId));
+    const failKey = `content/${stuckId}`;
+    const store: FactoryBlobStore = {
+      put: baseStore.put,
+      get: baseStore.get,
+      delete: async key => {
+        deletedKeys.push(key);
+        const id = key.slice('content/'.length);
+        const [row] = await db
+          .select({ state: contentVersions.state })
+          .from(contentVersions)
+          .where(eq(contentVersions.id, id));
+        rowsDuringDelete.push({ key, state: row?.state });
+        if (key === failKey) throw new Error('Blob delete failed');
+        await baseStore.delete(key);
+      },
+    };
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const discarded = await discardPendingFactoryContent(db, store, ownerId, [
+        goodId,
+        stuckId,
+        readyId,
+        foreignId,
+      ]);
+      expect(discarded).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(deletedKeys).toHaveLength(2);
+    expect(deletedKeys).toEqual(
+      expect.arrayContaining([`content/${goodId}`, `content/${stuckId}`])
+    );
+    expect(rowsDuringDelete).toHaveLength(2);
+    expect(rowsDuringDelete).toEqual(
+      expect.arrayContaining([
+        { key: `content/${goodId}`, state: 'abandoned' },
+        { key: `content/${stuckId}`, state: 'abandoned' },
+      ])
+    );
+    expect(objects.has(`content/${goodId}`)).toBe(false);
+    expect(objects.has(`content/${stuckId}`)).toBe(true);
+    expect(objects.has(`content/${readyId}`)).toBe(true);
+    expect(objects.has(`content/${foreignId}`)).toBe(true);
+
+    const ownedRows = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, ownerId));
+    expect(ownedRows).toEqual(
+      expect.arrayContaining([
+        { id: stuckId, state: 'abandoned' },
+        { id: readyId, state: 'ready' },
+      ])
+    );
+    expect(ownedRows).toHaveLength(2);
+    const foreignRows = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, otherOwnerId));
+    expect(foreignRows).toEqual([{ id: foreignId, state: 'pending' }]);
+
+    await expect(
+      db.transaction(tx => publishFactoryContent(tx, ownerId, stuckId))
+    ).rejects.toBeInstanceOf(FactoryContentUnavailableError);
+    await expect(
+      db.transaction(tx => assertFactoryContentReady(tx, ownerId, stuckId))
+    ).rejects.toBeInstanceOf(FactoryContentUnavailableError);
+    expect(await readFactoryContent(db, store, ownerId, stuckId)).toBeNull();
+    expect(await discardPendingFactoryContent(db, store, ownerId, [stuckId])).toBe(0);
+    expect(deletedKeys).toHaveLength(2);
+  });
+
+  it('retries aged abandoned content cleanup after blob deletion recovers without touching ready or recent rows', async () => {
+    const { objects, store: baseStore } = memoryStore();
+    const deletedKeys: string[] = [];
+    const rowsDuringDelete: Array<{ key: string; state: string | undefined }> = [];
+    let failKey: string | undefined;
+    const store: FactoryBlobStore = {
+      put: baseStore.put,
+      get: baseStore.get,
+      delete: async key => {
+        deletedKeys.push(key);
+        const id = key.slice('content/'.length);
+        const [row] = await db
+          .select({ state: contentVersions.state })
+          .from(contentVersions)
+          .where(eq(contentVersions.id, id));
+        rowsDuringDelete.push({ key, state: row?.state });
+        if (key === failKey) throw new Error('Blob delete failed');
+        await baseStore.delete(key);
+      },
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const abandonedId = await stageFactoryContent(db, store, ownerId, 'abandoned text');
+    const readyId = await stageFactoryContent(db, store, ownerId, 'ready text');
+    const recentId = await stageFactoryContent(db, store, ownerId, 'recent pending');
+    await db.transaction(tx => publishFactoryContent(tx, ownerId, readyId));
+    await db
+      .update(contentVersions)
+      .set({ createdAt: new Date(0) })
+      .where(eq(contentVersions.id, abandonedId));
+    failKey = `content/${abandonedId}`;
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await discardPendingFactoryContent(db, store, ownerId, [abandonedId])).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(objects.has(`content/${abandonedId}`)).toBe(true);
+    expect(deletedKeys).toEqual([`content/${abandonedId}`]);
+
+    await expect(cleanAbandonedFactoryContent(db, store)).rejects.toThrow('Blob delete failed');
+    expect(rowsDuringDelete[rowsDuringDelete.length - 1]).toEqual({
+      key: `content/${abandonedId}`,
+      state: 'abandoned',
+    });
+    expect(objects.has(`content/${abandonedId}`)).toBe(true);
+    const failedRows = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(eq(contentVersions.id, abandonedId));
+    expect(failedRows).toEqual([{ id: abandonedId, state: 'abandoned' }]);
+
+    failKey = undefined;
+    expect(await cleanAbandonedFactoryContent(db, store)).toBe(1);
+    expect(rowsDuringDelete[rowsDuringDelete.length - 1]).toEqual({
+      key: `content/${abandonedId}`,
+      state: 'abandoned',
+    });
+    expect(objects.has(`content/${abandonedId}`)).toBe(false);
+    expect(
+      await db
+        .select({ id: contentVersions.id })
+        .from(contentVersions)
+        .where(eq(contentVersions.id, abandonedId))
+    ).toEqual([]);
+    expect(deletedKeys).toEqual([
+      `content/${abandonedId}`,
+      `content/${abandonedId}`,
+      `content/${abandonedId}`,
+    ]);
+    expect(objects.has(`content/${readyId}`)).toBe(true);
+    expect(objects.has(`content/${recentId}`)).toBe(true);
+    const remaining = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, ownerId));
+    expect(remaining).toEqual(
+      expect.arrayContaining([
+        { id: readyId, state: 'ready' },
+        { id: recentId, state: 'pending' },
+      ])
+    );
+    expect(remaining).toHaveLength(2);
+    const readyStream = await readFactoryContent(db, store, ownerId, readyId);
+    if (!readyStream) throw new Error('Expected ready content');
+    expect(await new Response(readyStream).text()).toBe('ready text');
   });
 
   it('rejects foreign owner reads cross-configuration revisions and cross-owner content references', async () => {

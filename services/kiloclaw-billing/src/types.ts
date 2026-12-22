@@ -204,6 +204,6 @@ export type BillingWorkerEnv = BrokerProofEnv & {
   STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: string;
   STS?: StsBinding;
+  STS_ISSUER?: string;
   WORKER_ENV?: string;
-  KILOCLAW_PLATFORM_AUTH?: string;
 };

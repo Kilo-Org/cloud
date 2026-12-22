@@ -360,7 +360,7 @@ describe('the protected-resource metadata document', () => {
   it('keeps the STS document byte-identical while UTS is off', async () => {
     const env = bindings({ environment: 'production', sts: true, feed: null });
     const response = await fetchMetadata(env, adminReceiver.metadataPath);
-    const sts = adminReceiver.protectedResourceMetadata(adminReceiverEnv(env));
+    const sts = adminReceiver.stsProtectedResourceMetadata(adminReceiverEnv(env));
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(await sts?.text());

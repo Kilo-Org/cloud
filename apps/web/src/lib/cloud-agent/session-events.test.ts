@@ -1,3 +1,4 @@
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import {
   generateBoundedInternalServiceToken,
   generatePurposeLabelledInternalServiceToken,
@@ -16,6 +17,37 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
   generatePurposeLabelledInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
+}));
+
+jest.mock('@/lib/session-ingest-web-request', () => ({
+  assertSessionIngestWebDestination: () => {},
+  sessionIngestWebRequest: async (
+    path: string,
+    userId: string,
+    request: { scope: string }
+  ) => {
+    const signing = jest.requireMock<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+    const token =
+      request.scope === 'session-ingest:session-rename.notify'
+        ? await signing.generatePurposeLabelledInternalServiceToken(userId, {
+            audience: 'session-ingest',
+            expiresIn: 60 * 60,
+          })
+        : await signing.generateBoundedInternalServiceToken(userId, {
+            audience: 'session-ingest',
+            expiresIn: 60 * 60,
+          });
+    return {
+      url: `https://ingest.test.example.com${path}`,
+      init: {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+        },
+        redirect: 'error' as const,
+      },
+    };
+  },
 }));
 
 const mockFetch = jest.fn();
@@ -108,6 +140,7 @@ describe('notifyCliSessionRenamed', () => {
         method: 'POST',
         headers: {
           Authorization: 'Bearer mock-jwt-token',
+          'x-kilo-service-authorization': 'Bearer fixture-sts-service',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ title: 'Renamed session', organization_id: null }),

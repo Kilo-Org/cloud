@@ -15,15 +15,33 @@ const message: InboundEmailQueueMessage = {
   receivedAt: '2026-04-13T12:00:00.000Z',
 };
 
-function makeEnv(response: Response): { env: AppEnv; fetchMock: ReturnType<typeof vi.fn> } {
+function makeEnv(response: Response) {
   const fetchMock = vi.fn().mockResolvedValue(response);
-  // Local development reads the Secrets Store binding; production is covered below.
+  const legacyGet = vi.fn().mockResolvedValue('internal-secret');
+  const mintTokens = vi.fn(
+    async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: `minted-${scope}`,
+        jti: 'jti-inbound-email-dev',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })
+  );
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'development',
-    INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
+    STS: {
+      getBundle: vi.fn(),
+      mintTokens,
+    },
+    INTERNAL_API_SECRET: { get: legacyGet },
     KILOCLAW: { fetch: fetchMock },
   } as unknown as AppEnv;
-  return { env, fetchMock };
+  return { env, fetchMock, legacyGet };
 }
 
 describe('deliverInboundEmail', () => {
@@ -32,14 +50,18 @@ describe('deliverInboundEmail', () => {
   });
 
   it('posts queue messages to the KiloClaw platform endpoint', async () => {
-    const { env, fetchMock } = makeEnv(new Response('ok', { status: 202 }));
+    const { env, fetchMock, legacyGet } = makeEnv(new Response('ok', { status: 202 }));
 
     await deliverInboundEmail(message, env);
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const request = fetchMock.mock.calls[0][0] as Request;
     expect(request.url).toBe('https://kiloclaw/api/platform/inbound-email');
-    expect(request.headers.get('x-internal-api-key')).toBe('internal-secret');
+    expect(request.headers.get('authorization')).toBe(
+      'Bearer minted-kiloclaw:platform.inbound-email.deliver'
+    );
+    expect(request.headers.get('x-internal-api-key')).toBeNull();
+    expect(legacyGet).not.toHaveBeenCalled();
     expect(await request.json()).toEqual(message);
   });
 
@@ -76,8 +98,8 @@ describe('handleQueue in production', () => {
 
   /**
    * A fresh binding per env: the token client keeps one client per binding for the isolate.
-   * The bundle refuses `INTERNAL_API_SECRET` and the leftover sender switch points at the
-   * shared secret, so a delivered message proves production minted instead of reading either.
+   * The bundle refuses `INTERNAL_API_SECRET` and a legacy binding sits on env, so a delivered
+   * message proves the sender minted instead of reading either.
    */
   function stsEnv(response: Response, answer: 'issue' | 'deny' = 'issue') {
     const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
@@ -110,7 +132,6 @@ describe('handleQueue in production', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
-      KILOCLAW_PLATFORM_AUTH: 'legacy',
       STS: { getBundle, mintTokens },
       INTERNAL_API_SECRET: { get: legacyGet },
       KILOCLAW: { fetch: fetchMock },

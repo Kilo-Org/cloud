@@ -18,7 +18,6 @@ export type AppEnv = Env &
     // bundle reader and the token minter of the same `SecretsBroker` entrypoint.
     STS?: StsBinding;
     WORKER_ENV?: string;
-    KILOCLAW_PLATFORM_AUTH?: string;
   };
 
 export type HonoContext = {

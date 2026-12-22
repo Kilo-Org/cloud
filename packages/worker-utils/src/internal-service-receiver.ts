@@ -20,62 +20,6 @@ import { observeInternalAuth, type InternalAuthSink } from './internal-auth-obse
 export { inspectBearerScope, type BearerInspection } from '@kilocode/verify';
 
 /**
- * The receiving side of a web -> Worker internal route (design 6.5, decision D59): the shared
- * internal API secret moves to an STS service token, one route at a time, behind the receiver's
- * own switch `INTERNAL_CREDENTIAL_ACCEPT`. The values and their meaning are o11y's
- * (`services/o11y/src/admin-middleware.ts`):
- * - absent, empty or `legacy-only`: the Worker's own legacy check, exactly as before. No verifier
- *   is built, no key set is fetched and no new header is read;
- * - `legacy-and-sts`: a request with the STS bearer header (default `Authorization`) needs a
- *   valid STS token; one without it runs the legacy check;
- * - `sts-only`: only an STS token; the legacy secret is never read;
- * - `disabled`: every request is refused.
- * Any other value refuses every request with 500, never a default. A request that carries both the
- * legacy and STS bearer headers is refused in the STS modes, and a refused STS token is never
- * retried as legacy. Rollback is a redeploy with the value set back to `legacy-only`.
- */
-export const INTERNAL_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-] as const;
-export type InternalCredentialAcceptMode = (typeof INTERNAL_CREDENTIAL_ACCEPT_MODES)[number];
-
-/** The credentials one accept mode admits: its legacy check and its STS verifier. */
-export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
-
-const ACCEPTANCE: Readonly<Record<InternalCredentialAcceptMode, InternalCredentialAcceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-};
-
-const InternalCredentialAcceptModeSchema = z.enum(INTERNAL_CREDENTIAL_ACCEPT_MODES);
-
-export type InternalCredentialAcceptanceOptions = {
-  /**
-   * This deployment is the production one. Production requires STS without a selector: every
-   * value but `disabled` reads `sts-only`, so a stale selector can never re-admit a shared secret.
-   */
-  production?: boolean;
-};
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function internalCredentialAcceptance(
-  mode: string | undefined,
-  options: InternalCredentialAcceptanceOptions = {}
-): InternalCredentialAcceptance | null {
-  const configured = mode === undefined || mode === '' ? 'legacy-only' : mode;
-  const parsed = InternalCredentialAcceptModeSchema.safeParse(configured);
-  if (!parsed.success) return null;
-  // Production requires STS without a selector; only an explicit disable still refuses everything.
-  if (options.production === true && parsed.data !== 'disabled') return ACCEPTANCE['sts-only'];
-  return ACCEPTANCE[parsed.data];
-}
-
-/**
  * RFC 9728 protected-resource metadata path of a resource at the origin root; a receiver with a
  * `resourcePath` appends it. Every STS 401 challenge names the receiver's own metadata URL.
  */
@@ -83,17 +27,15 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /**
  * The receiver's deployment settings, read only from the Worker's own configuration:
- * - `INTERNAL_CREDENTIAL_ACCEPT` (default `legacy-only`);
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
  *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=development`).
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
- * The STS settings are read only in an STS mode; missing or invalid, an STS request gets 500.
+ * Missing or invalid, an STS request gets 500.
  */
 export type InternalReceiverEnv = {
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_ISSUER?: string;
   STS_RESOURCE_ORIGIN?: string;
@@ -114,11 +56,11 @@ export type InternalRouteContract = {
    * `workloads`.
    */
   localWorkloads?: readonly string[];
-  /** The header the legacy check reads, so a request carrying both is refused. Required by `admit()`. */
+  /** Optional legacy header name: when set, a request carrying both credentials is refused. */
   legacyHeader?: string;
 };
 
-/** A route `admit()` may receive: its mixed-credential guard needs the legacy header's name. */
+/** A route with a legacy header name for the mixed-credential guard. */
 export type LegacyInternalRouteContract = InternalRouteContract & { legacyHeader: string };
 
 /** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
@@ -157,20 +99,11 @@ export type InternalServiceReceiverConfig = {
   resourceOrigins?: Readonly<Partial<Record<StsEnvironment, string>>>;
   /** The loopback origin of a local run; used with `resourceOrigins` and the loopback issuer. */
   localOrigin?: string;
-  /**
-   * True on the production deployment. It pins the receiver to STS: `disabled` still refuses every
-   * request, and every other selector value reads `sts-only` for both admission and metadata.
-   */
-  production?: (env: InternalReceiverEnv) => boolean;
   /** Scopes to advertise beside the routes', such as a callback scope another guard checks. */
   extraScopes?: readonly string[];
 };
 
-/** Runs the Worker's legacy check, unchanged: null admits, a response refuses. */
-export type LegacyCheck = () => Promise<Response | null>;
-
 type ReceiverConfigurationFailure =
-  | 'accept_mode'
   | 'sts_environment'
   | 'resource_origin'
   | 'sts_issuer';
@@ -178,7 +111,6 @@ type ReceiverConfigurationFailure =
 export type InternalServiceRefusalReason =
   | FailureReason
   | ReceiverConfigurationFailure
-  | 'receiver_disabled'
   | 'mixed_credentials'
   | 'workload_not_allowed';
 
@@ -440,17 +372,6 @@ function observeRefusal(
 }
 
 export type InternalServiceReceiver = {
-  /**
-   * Admits one request to `route`: null admits it, a response refuses it. Reads only the
-   * request's headers, never its body.
-   */
-  admit: (
-    request: Request,
-    env: InternalReceiverEnv,
-    route: LegacyInternalRouteContract,
-    legacy: LegacyCheck,
-    options: AdmitOptions
-  ) => Promise<Response | null>;
   /** Admits only scoped STS service tokens, without a legacy check or selector. */
   admitSts: (
     request: Request,
@@ -458,14 +379,6 @@ export type InternalServiceReceiver = {
     route: InternalRouteContract,
     options: AdmitOptions
   ) => Promise<Response | null>;
-  /**
-   * `GET` of `metadataPath`: the metadata the STS challenge names, only while the receiver admits
-   * STS and its STS settings are valid; otherwise null (the Worker's 404).
-   */
-  protectedResourceMetadata: (
-    env: InternalReceiverEnv,
-    options?: MetadataOptions
-  ) => Response | null;
   /** Metadata for a strict receiver; returns null only for invalid STS configuration. */
   stsProtectedResourceMetadata: (
     env: InternalReceiverEnv,
@@ -626,31 +539,5 @@ export function createInternalServiceReceiver(
     metadataPath,
     admitSts,
     stsProtectedResourceMetadata,
-
-    async admit(request, env, route, legacy, options) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-        production: config.production?.(env) ?? false,
-      });
-      if (acceptance === null) return misconfigured('accept_mode', options);
-      // The default: exactly the legacy path. No verifier, key set or new header read.
-      if (acceptance.legacy && !acceptance.sts) return legacy();
-      if (!acceptance.legacy && !acceptance.sts) {
-        return observeRefusal(
-          options,
-          Response.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE }),
-          'receiver_disabled'
-        );
-      }
-      // The STS bearer and the shared secret each have their own header.
-      if (acceptance.legacy && !request.headers.has(authorizationHeader)) return legacy();
-      return admitSts(request, env, route, options);
-    },
-
-    protectedResourceMetadata(env, options) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-        production: config.production?.(env) ?? false,
-      });
-      return acceptance?.sts === true ? stsProtectedResourceMetadata(env, options) : null;
-    },
   };
 }

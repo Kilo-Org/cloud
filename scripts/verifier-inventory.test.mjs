@@ -488,7 +488,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 2 },
     pins: [
       'export function createInternalServiceReceiver(',
-      'INTERNAL_CREDENTIAL_ACCEPT_MODES',
       "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
     ],
   },

@@ -72,13 +72,8 @@ or `legacy` keeps the bearer, `dual` also accepts the token, `sts` accepts only 
 
 ### Cloud agent dispatch health monitor
 
-Vercel production requires a `web:dispatch-health.read` STS token from the `web-health-check`
-Worker. The endpoint never reads the shared secret in production.
-
-Outside production, `CLOUD_AGENT_DISPATCH_HEALTH_SECRET` is the server-only credential for
-`GET /api/cloud-agent/dispatch-health`. [SECRET] Send it as `Authorization: Bearer <configured value>`.
-An unset or empty value disables access. For local monitor development, generate a separate value
-with `openssl rand -base64 32`; ordinary local startup does not require this credential.
+`GET /api/cloud-agent/dispatch-health` requires a `web:dispatch-health.read` STS token from the
+`web-health-check` Worker in every environment. No shared secret is configured or read.
 
 ### Model health monitor
 
@@ -441,7 +436,6 @@ admission responses within the same slot and deadline.
 - `SECURITY_SYNC_WORKER_URL`, `SECURITY_AUTO_ANALYSIS_WORKER_URL`, `SESSION_SYNC_WORKER_URL` - the web app's senders to these Workers always send STS in Vercel production (no sender switch remains), so each must name its Worker's exact origin there, with or without one trailing slash: `https://security-sync.kilosessions.ai`, `https://security-auto-analysis.kilosessions.ai` and `https://session-sync.kiloapps.io`. [SERVER]
 - `SESSION_INGEST_WORKER_URL` - URL for the session ingest worker. In Vercel production the STS sender requires `https://ingest.kilosessions.ai`, with or without one trailing slash. [SERVER]
 - Session Ingest Worker: the scoped `session-ingest:sessions.delete-personal` bearer is always admitted beside the legacy credentials. It deletes only the caller's own personal subtree. To stop new scoped deletes, disable issuance first and wait for already-admitted deletes and pending erase work to finish. Retire the legacy bearer path only after every caller issues scoped credentials. **Do not retire the legacy bearer path in production** until organization sessions, workspace-managed fallbacks, and non-interactive DELETE callers have their own authorized path. The account-erasure credential must not be used for those callers. A committed delete with unfinished storage cleanup returns success with `cleanup: 'pending'`; cleanup resumes automatically. [SERVER]
-- `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH` - Web sender selector for active reads, rename notifications, and `POST /api/workspaces/notify`. Confirmed Vercel production always sends route-scoped STS proof beside the user credential and does not follow redirects. Outside production, unset, empty, or `legacy` sends the user credential alone; `sts` is for local development against a loopback Worker. [SERVER]
 - Session Ingest requires route-scoped Web STS proof and separate user proof in production. Local development accepts the user proof alone and can also verify STS proof with its loopback issuer.
 - `NOTIFICATIONS_WORKER_URL` - URL for the push-notifications worker internal dispatch endpoint. [SERVER]
 - `AUTO_ROUTING_DECISION_SECRET` - HMAC secret the AI gateway uses to verify `x-kilo-auto-decision` custom router decisions signed by the auto-routing worker (ADR 0005). Must match the worker's `AUTO_ROUTING_DECISION_SECRET` Secrets Store binding. When unset, the gateway answers requests that carry the header with HTTP 503. `[SECRET]`

@@ -32,6 +32,32 @@ function createMockIdempotencyStub(isDuplicate = false) {
   };
 }
 
+function createMockStsBinding() {
+  return {
+    getBundle: vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'cloudflare-gmail-push',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-28T00:00:00.000Z',
+      secrets: {},
+      missing: ['INTERNAL_API_SECRET'],
+    })),
+    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: `minted-${scope}`,
+        jti: 'jti-gmail-push',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })),
+  };
+}
+
 function createMockEnv(
   kiloclawFetch: ReturnType<typeof vi.fn>,
   idempotencyStub = createMockIdempotencyStub()
@@ -39,16 +65,16 @@ function createMockEnv(
   const queueSend = vi.fn().mockResolvedValue(undefined);
   const idFromName = vi.fn().mockReturnValue('do-id');
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     KILOCLAW: { fetch: kiloclawFetch } as unknown as Fetcher,
     OIDC_AUDIENCE_BASE: 'https://kiloclaw-gmail.kiloapps.io',
-    INTERNAL_API_SECRET: { get: () => Promise.resolve('test-internal-secret') },
+    STS: createMockStsBinding(),
     GMAIL_PUSH_QUEUE: { send: queueSend } as unknown as Queue<GmailPushQueueMessage>,
     IDEMPOTENCY: {
       idFromName,
       get: vi.fn().mockReturnValue(idempotencyStub),
     },
-    // Local development reads the Secrets Store binding above.
-    WORKER_ENV: 'development',
+    WORKER_ENV: 'production',
   } as unknown as AppEnv;
   return { env, queueSend, idFromName };
 }
@@ -230,11 +256,9 @@ describe('handleQueue', () => {
 
     try {
       await statusDispatched;
-      // Let pending credential and fetch continuations run while status has not resolved.
-      for (let i = 0; i < 10 && !paths.includes('/api/platform/gateway-token'); i++) {
-        await Promise.resolve();
-      }
-      expect(paths).toContain('/api/platform/gateway-token');
+      await vi.waitFor(() => {
+        expect(paths).toContain('/api/platform/gateway-token');
+      });
     } finally {
       resolveStatus(
         new Response(
@@ -380,7 +404,7 @@ describe('handleQueue', () => {
   });
 
   it('aborts a stalled controller request after the timeout and retries with backoff', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const kiloclawFetch = mockKiloclawResponses(
       {
         flyAppName: 'test-app',
@@ -391,9 +415,11 @@ describe('handleQueue', () => {
       'gw-token-xyz'
     );
     const { env, queueSend } = createMockEnv(kiloclawFetch);
+    const fetchStarted = Promise.withResolvers<void>();
     globalThis.fetch = vi.fn(
       (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
+          fetchStarted.resolve();
           if (!init?.signal) {
             reject(new Error('missing abort signal'));
             return;
@@ -411,7 +437,9 @@ describe('handleQueue', () => {
     });
 
     const pending = handleQueue(createBatch([msg]), env);
-    await vi.advanceTimersByTimeAsync(0);
+    // Flush the STS client's mint batch window so the KiloClaw lookups reach the controller fetch.
+    await vi.advanceTimersByTimeAsync(100);
+    await fetchStarted.promise;
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;
 
@@ -672,8 +700,8 @@ describe('handleQueue', () => {
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
-    expect(ctx.waitUntil).toHaveBeenCalledOnce();
-    const [reporting] = ctx.waitUntil.mock.calls[0] as [Promise<void>];
+    expect(ctx.waitUntil).toHaveBeenCalled();
+    const scheduled = ctx.waitUntil.mock.calls.map(([p]: [Promise<void>]) => p);
     await historyStarted;
     const historyIdCall = kiloclawFetch.mock.calls.find((call: [Request]) =>
       new URL(call[0].url).pathname.includes('gmail-history-id')
@@ -681,7 +709,7 @@ describe('handleQueue', () => {
     expect(historyIdCall).toBeDefined();
 
     resolveHistory(new Response('ok', { status: 200 }));
-    await reporting;
+    await Promise.all(scheduled);
 
     const body = JSON.parse(await historyIdCall![0].text()) as {
       userId: string;
@@ -725,8 +753,8 @@ describe('handleQueue', () => {
 
     await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
-    expect(ctx.waitUntil).toHaveBeenCalledOnce();
-    await ctx.waitUntil.mock.calls[0][0];
+    expect(ctx.waitUntil).toHaveBeenCalled();
+    await Promise.all(ctx.waitUntil.mock.calls.map(([p]: [Promise<void>]) => p));
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
@@ -1041,9 +1069,8 @@ describe('handleQueue', () => {
     /**
      * Production's `WORKER_ENV` on `env`, a broker whose bundle refuses `INTERNAL_API_SECRET`
      * (any secret read rejects, so a delivered call proves the sender minted), a minter that
-     * issues or denies, and a legacy binding that must stay unread. The leftover sender switch
-     * points at the shared secret, to show production ignores it. A fresh binding per env keeps
-     * the token client's per-binding cache from leaking between cases.
+     * issues or denies, and a legacy binding that must stay unread. A fresh binding per env
+     * keeps the token client's per-binding cache from leaking between cases.
      */
     function useSts(env: AppEnv, answer: 'issue' | 'deny' | 'unavailable' = 'issue') {
       const getBundle = vi.fn(async () => ({
@@ -1085,7 +1112,6 @@ describe('handleQueue', () => {
       Object.assign(env, {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'production',
-        KILOCLAW_PLATFORM_AUTH: 'legacy',
         STS: { getBundle, mintTokens },
         INTERNAL_API_SECRET: { get: legacyGet },
       });
@@ -1269,7 +1295,41 @@ describe('handleQueue', () => {
       }
     );
 
-    it.each([undefined, 'staging', 'sts'])(
+    it('also sends per-route STS bearers in development without reading the internal secret', async () => {
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
+      const { env } = createMockEnv(kiloclawFetch);
+      const sts = useSts(env);
+      Object.assign(env, { WORKER_ENV: 'development' });
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      const calls = kiloclawFetch.mock.calls as unknown as [Request][];
+      expect(calls.map(([req]) => req.headers.get('authorization'))).toEqual([
+        'Bearer minted-kiloclaw:platform.status.read',
+        'Bearer minted-kiloclaw:platform.gateway-token.read',
+      ]);
+      for (const [req] of calls) {
+        expect(req.headers.get('x-internal-api-key')).toBeNull();
+      }
+      expect(sts.getBundle).not.toHaveBeenCalled();
+      expect(sts.legacyGet).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, '', 'staging', 'sts', 'Production'])(
       'keeps the backoff retry without any read or lookup under WORKER_ENV %j',
       async environment => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1279,7 +1339,6 @@ describe('handleQueue', () => {
         Object.assign(env, {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           WORKER_ENV: environment,
-          KILOCLAW_PLATFORM_AUTH: 'sts',
         });
         globalThis.fetch = vi.fn();
         const msg = createMockMessage({

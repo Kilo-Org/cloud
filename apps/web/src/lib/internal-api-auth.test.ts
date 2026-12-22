@@ -4,8 +4,8 @@ import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-tran
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   authorizeInternalApiRequest,
-  authorizeInternalRouteRequest,
   authorizeInternalServiceRequest,
+  authorizeInternalStsOnlyRequest,
 } from './internal-api-auth';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -124,12 +124,13 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   });
 });
 
-describe('KiloClaw receivers outside production', () => {
+describe('STS-only receivers refuse legacy credentials outside production', () => {
   it.each([
+    'dispatch_health',
     'kiloclaw_billing_side_effects',
     'kiloclaw_instance_ready',
     'kiloclaw_scheduled_action_side_effects',
-  ] as const)('%s keeps the internal API secret in previews', async edge => {
+  ] as const)('%s rejects the legacy secret in previews without reading it', async edge => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'preview',
@@ -137,9 +138,12 @@ describe('KiloClaw receivers outside production', () => {
     });
     try {
       const req = request({ 'x-internal-secret': DELIVERED });
-      await expect(authorizeInternalRouteRequest(req, edge, edge)).resolves.toEqual({
-        credential: 'legacy',
-      });
+      const refusal = await authorizeInternalStsOnlyRequest(req, edge, edge);
+      if (!(refusal instanceof Response)) {
+        throw new Error(`expected ${edge} to refuse the legacy credential`);
+      }
+      expect(refusal.status).toBe(503);
+      expect(readSts).not.toHaveBeenCalled();
     } finally {
       env.restore();
     }

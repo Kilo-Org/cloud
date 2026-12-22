@@ -129,6 +129,20 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: () => 'test-token',
 }));
 
+jest.mock('@/lib/session-ingest-web-request', () => ({
+  assertSessionIngestWebDestination: () => {},
+  sessionIngestWebRequest: async (path: string) => ({
+    url: `https://session-ingest.test${path}`,
+    init: {
+      headers: {
+        Authorization: 'Bearer test-token',
+        'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+      },
+      redirect: 'error' as const,
+    },
+  }),
+}));
+
 const workerAnswer = () => ({ ok: true, json: async () => ({ sessions: liveSessions }) });
 const mockFetchWithinBudget = jest.fn(async (_url: string, _init?: RequestInit, _deps?: object) =>
   workerAnswer()

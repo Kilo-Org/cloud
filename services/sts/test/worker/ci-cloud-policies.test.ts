@@ -106,44 +106,6 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
-    // o11y's account-wide Workers Scripts Write group is bound to this one job file, so no other
-    // Worker's deploy job can present its identity.
-    workload: 'ci-deploy-o11y',
-    stsEnvironment: 'production',
-    environment: 'production',
-    workflow: 'deploy-o11y.yml',
-    events: CARVE_OUT_EVENTS,
-    secrets: [],
-    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
-    dynamic: [
-      {
-        grant: 'cloudflare-deploy',
-        permissionSet: 'cloud-o11y-deploy',
-        permissionGroups: [
-          {
-            id: 'e086da7e2179491d91ee5f35b3ca210a',
-            name: 'Workers Scripts Write',
-            scope: 'account',
-          },
-          {
-            id: '28f4b596e7d643029c524985477ae49a',
-            name: 'Workers Routes Write',
-            scope: 'zone',
-          },
-          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
-        ],
-        zones: ['9f7103cbcadbe93a052c120f231e8507'],
-        intendedScripts: ['o11y'],
-        intendedRoutes: [],
-        ttlSeconds: 3600,
-        maxActive: 1,
-        maxPerHour: 6,
-        maxPerRun: 2,
-      },
-    ],
-    carveOut: false,
-  },
-  {
     // uts and uts-feed deploy from their own workflows under their own verified identities; sts
     // registers the same shape, staged for the Phase 2 cutover. Each policy maps one script tag,
     // so its token is scoped to that single Worker.

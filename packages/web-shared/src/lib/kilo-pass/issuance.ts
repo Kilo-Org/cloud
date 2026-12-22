@@ -511,10 +511,11 @@ export async function issueBaseCreditsForIssuance(
       }
     }
     if (!foundExplicitTopUp) {
+      let resolvedFromAudit: 'legacy' | 'one_year' | null = null;
       let termTimestamp = termCredit.issuanceCreatedAt;
       if (termCredit.stripeInvoiceId) {
         const [handledAudit] = await tx
-          .select({ createdAt: kilo_pass_audit_log.created_at })
+          .select({ payload: kilo_pass_audit_log.payload_json })
           .from(kilo_pass_audit_log)
           .where(
             and(
@@ -526,12 +527,16 @@ export async function issueBaseCreditsForIssuance(
           )
           .orderBy(asc(kilo_pass_audit_log.created_at))
           .limit(1);
-        if (handledAudit?.createdAt) {
-          termTimestamp = handledAudit.createdAt;
+        const payload = handledAudit?.payload;
+        if (payload?.paidCreditTerms === 'one_year' || payload?.paidCreditTerms === 'legacy') {
+          resolvedFromAudit = payload.paidCreditTerms;
+        } else if (typeof payload?.purchasedAt === 'string') {
+          termTimestamp = payload.purchasedAt;
         }
       }
       inheritedTermPolicy =
-        getPaidCreditTerms('pass', termTimestamp) === 'one_year' ? 'one_year' : 'legacy';
+        resolvedFromAudit ??
+        (getPaidCreditTerms('pass', termTimestamp) === 'one_year' ? 'one_year' : 'legacy');
     }
   }
 

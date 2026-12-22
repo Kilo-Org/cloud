@@ -977,31 +977,6 @@ export async function handleKiloPassInvoicePaid(params: {
             })
           : null;
 
-      // Emit order: blocked early-return → subscription upsert (row lock) →
-      // hasHandledKiloPassInvoicePaid check → append this run's Success row →
-      // commit → emit via after().
-      shouldTrackPurchase = !(await hasHandledKiloPassInvoicePaid(tx, invoice.id));
-
-      await appendKiloPassAuditLog(tx, {
-        action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
-        result: KiloPassAuditLogResult.Success,
-        kiloUserId,
-        kiloPassSubscriptionId,
-        stripeEventId: eventId,
-        stripeInvoiceId: invoice.id,
-        stripeSubscriptionId: subscription.id,
-        relatedMonthlyIssuanceId: issuanceHeader.issuanceId,
-        payload: {
-          issueMonth,
-          tier,
-          cadence,
-          ...(priceMetadata ? { priceId: priceMetadata.priceId } : {}),
-          issuanceHeaderWasCreated: issuanceHeader.wasCreated,
-          ...(positiveSettlementReason ? { positiveSettlementReason } : {}),
-          ...(initialWelcomePromoEligibilityReason ? { initialWelcomePromoEligibilityReason } : {}),
-        },
-      });
-
       // Base credits are determined by the tier's monthly price, not the invoice amount.
       // This ensures credits are consistent regardless of tax, discounts, or proration.
       //
@@ -1022,6 +997,33 @@ export async function handleKiloPassInvoicePaid(params: {
               : ('legacy' as const)
             : getPaidCreditTerms('pass', purchasedAt),
       };
+
+      // Emit order: blocked early-return → subscription upsert (row lock) →
+      // hasHandledKiloPassInvoicePaid check → append this run's Success row →
+      // commit → emit via after().
+      shouldTrackPurchase = !(await hasHandledKiloPassInvoicePaid(tx, invoice.id));
+
+      await appendKiloPassAuditLog(tx, {
+        action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+        result: KiloPassAuditLogResult.Success,
+        kiloUserId,
+        kiloPassSubscriptionId,
+        stripeEventId: eventId,
+        stripeInvoiceId: invoice.id,
+        stripeSubscriptionId: subscription.id,
+        relatedMonthlyIssuanceId: issuanceHeader.issuanceId,
+        payload: {
+          issueMonth,
+          tier,
+          cadence,
+          purchasedAt: purchasedAt.toISOString(),
+          paidCreditTerms: basePaidCredit.terms,
+          ...(priceMetadata ? { priceId: priceMetadata.priceId } : {}),
+          issuanceHeaderWasCreated: issuanceHeader.wasCreated,
+          ...(positiveSettlementReason ? { positiveSettlementReason } : {}),
+          ...(initialWelcomePromoEligibilityReason ? { initialWelcomePromoEligibilityReason } : {}),
+        },
+      });
 
       const baseCreditsResult = await issueBaseCreditsForIssuance(tx, {
         issuanceId: issuanceHeader.issuanceId,

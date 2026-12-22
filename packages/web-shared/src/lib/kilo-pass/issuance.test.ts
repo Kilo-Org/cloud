@@ -659,6 +659,81 @@ test('promoted Oct 28 post-cutoff cron header without top-up row grants one_year
     });
     expect(month2Credit?.paid_credit_policy).toBe('legacy');
   });
+
+  // Case 3: Upgrade invoice created just before cutoff (11:30Z) but webhook processed after cutoff (13:00Z).
+  // Audit payload's purchasedAt/paidCreditTerms must keep Months 2-12 on legacy rather than webhook arrival time.
+  const userBoundary = await insertTestUser({
+    total_microdollars_acquired: 0,
+    microdollars_used: 0,
+  });
+  const { subscriptionId: subBoundary } = await createTestSubscription({
+    kiloUserId: userBoundary.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-27T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const boundaryInvoiceId = `in_boundary_${crypto.randomUUID()}`;
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await tx
+      .update(kilo_pass_issuances)
+      .set({ created_at: '2026-10-27T11:30:00.000Z' })
+      .where(eq(kilo_pass_issuances.id, raced.issuanceId));
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subBoundary,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userBoundary.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subBoundary}:2026-10-01`,
+      description: 'Raced boundary cron Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-27T00:00:00.000Z', terms: 'legacy' },
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: boundaryInvoiceId,
+    });
+    await tx.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: userBoundary.id,
+      kilo_pass_subscription_id: subBoundary,
+      stripe_invoice_id: boundaryInvoiceId,
+      related_monthly_issuance_id: raced.issuanceId,
+      created_at: '2026-10-27T13:00:00.000Z',
+      payload_json: {
+        purchasedAt: '2026-10-27T11:30:00.000Z',
+        paidCreditTerms: 'legacy',
+      },
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subBoundary,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userBoundary.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subBoundary}:2026-11-01`,
+      description: 'Month 2 after pre-cutoff boundary invoice',
+      issuedAt: '2026-11-27T11:30:00.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('legacy');
+  });
 });
 
 test('bonus issuance creates expiry and correct baseline microdollars_used', async () => {

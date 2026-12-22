@@ -1,5 +1,6 @@
 import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_CASE_ADMIT_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -360,12 +361,14 @@ describe('the admin routes', () => {
     );
     expect(response.status).toBe(200);
     const text = await response.text();
-    expect(JSON.parse(text)).toEqual({
+    const metadata = JSON.parse(text);
+    expect(metadata).toEqual({
       resource: 'https://auto-routing-benchmark.kiloapps.io',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
+    expect(metadata.resource).toBe(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN);
     expect(text).not.toContain(secret);
     expect(secretReads()).toBe(0);
   });

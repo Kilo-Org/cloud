@@ -1,3 +1,7 @@
+import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+} from '@kilocode/auto-routing-contracts';
 import { isLoopbackHostname } from '../loopback-host';
 
 /**
@@ -28,14 +32,14 @@ export type AutoRoutingSenderRoute =
   | 'benchmarkAdminWrite';
 
 /**
- * Each receiver's production origin, its `RESOURCE_ORIGINS`
+ * Each receiver's production origin, shared with its `RESOURCE_ORIGINS`
  * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
  * place either app's sender sends a production STS token. In development the sender only talks
  * to the local Worker on loopback, whose dev-stack port carries the worktree's offset.
  */
 const RECEIVER_PRODUCTION_ORIGINS = {
-  'auto-routing': 'https://auto-routing.kiloapps.io',
-  'auto-routing-benchmark': 'https://auto-routing-benchmark.kiloapps.io',
+  'auto-routing': AUTO_ROUTING_PRODUCTION_ORIGIN,
+  'auto-routing-benchmark': AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
 } as const;
 
 /** The STS environments the receivers serve. */

@@ -10,6 +10,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
   BENCHMARK_ALIAS_PROMOTION_PATH,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
   CUSTOM_ROUTER_EPOCH_PATH,
@@ -36,6 +38,7 @@ import type {
   PaidBenchmarkWorkerRequest,
   UpdateAutoRoutingModeRequest,
 } from '@kilocode/auto-routing-contracts';
+import { isAutoRoutingReceiverOrigin } from './auto-routing-sender';
 import type {
   AutoRoutingCredential,
   AutoRoutingSender,
@@ -429,6 +432,34 @@ describe('the clients without a token', () => {
       spent.reason
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('validates production destinations against the shared origin constants', () => {
+    expect(AUTO_ROUTING_PRODUCTION_ORIGIN).toBe('https://auto-routing.kiloapps.io');
+    expect(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN).toBe(
+      'https://auto-routing-benchmark.kiloapps.io'
+    );
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'decide',
+        new URL('https://auto-routing.kiloapps.io/decide'),
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'benchmarkAdminRead',
+        new URL('https://auto-routing-benchmark.kiloapps.io/admin/config'),
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'benchmarkAdminRead',
+        new URL('https://auto-routing.kiloapps.io/admin/config'),
+        'production'
+      )
+    ).toBe(false);
   });
 
   it('leaves the decide worker uncalled and reports a failure reason once', async () => {

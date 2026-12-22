@@ -16,7 +16,7 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 ## App (apps/web)
 
-STS-backed secrets live in Infisical under the service's workload folder and are read through STS only when the target environment grants the name, the runtime enrolls it, and the reader uses STS; a credential that has not been migrated stays in its existing source. Non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
+Infisical is the sole source of truth for all secrets: store them in Infisical Cloud EU under the service's workload folder (or `/shared`) and deliver them through STS or an Infisical Secret Sync. This repository is the sole source of truth for all non-secret environment variables: declare them in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`), validated by `@kilocode/env-config` and reconciled to remote platforms by `.github/workflows/reconcile-env-vars.yml`. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
 
 ### Personal access tokens and organization bot keys
 

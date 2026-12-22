@@ -2,7 +2,7 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import { and, eq, exists, isNull } from 'drizzle-orm';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
@@ -11,14 +11,12 @@ import {
   listBitbucketRepositories,
 } from './repository-cache';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
-import { BitbucketRepositorySchema } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import {
-  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketCachedRepositoryListResultSchema,
   CachedBitbucketRepositoryListSchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 
 function ownerCondition(owner: Owner) {
   return owner.type === 'user'
@@ -282,21 +280,8 @@ export async function refreshBitbucketOAuthRepositories(input: {
   });
 }
 
-export const BitbucketOrganizationRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-      syncedAt: z.iso.datetime(),
-    })
-    .strict(),
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.workspace_selection_required,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
-]);
+export const BitbucketOrganizationRepositoryListResultSchema =
+  BitbucketCachedRepositoryListResultSchema;
 
 export type BitbucketOrganizationRepositoryListResult = z.infer<
   typeof BitbucketOrganizationRepositoryListResultSchema

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME =
@@ -36,6 +37,65 @@ export type CachedBitbucketRepository = z.infer<typeof CachedBitbucketRepository
 export const CachedBitbucketRepositoryListSchema = z
   .array(CachedBitbucketRepositorySchema)
   .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+/**
+ * The API shape of one Bitbucket repository returned by the token service and
+ * surfaced through web listings. Every web reader validates against this schema.
+ */
+export const BitbucketRepositorySchema = z
+  .object({
+    id: z.uuid(),
+    workspaceUuid: z.uuid(),
+    name: z.string().min(1),
+    fullName: z.string().min(3),
+    private: z.boolean(),
+    defaultBranch: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
+
+export const BitbucketRepositoryListSchema = z
+  .array(BitbucketRepositorySchema)
+  .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+/** Provider repository-list answer with every status arm the token service may emit. */
+export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      repositories: BitbucketRepositoryListSchema,
+    })
+    .strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+]);
+
+export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
+
+/** Cached/organization repository-list answer carrying the cache sync timestamp. */
+export const BitbucketCachedRepositoryListResultSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      repositories: BitbucketRepositoryListSchema,
+      syncedAt: z.iso.datetime(),
+    })
+    .strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.workspace_selection_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
+]);
+
+export type BitbucketCachedRepositoryListResult = z.infer<
+  typeof BitbucketCachedRepositoryListResultSchema
+>;
 
 /** Metadata keys written to `platform_integrations.metadata` for a bound workspace grant. */
 export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';

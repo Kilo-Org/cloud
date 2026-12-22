@@ -2,8 +2,12 @@ import 'server-only';
 
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
+import {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
@@ -28,33 +32,12 @@ import {
 
 export type { BitbucketCodeReviewWorkspaceIdentity };
 
-export const BitbucketRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    workspaceUuid: z.uuid(),
-    name: z.string().min(1),
-    fullName: z.string().min(3),
-    private: z.boolean(),
-    defaultBranch: z.string().min(1).optional(),
-  })
-  .strict();
-
-export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-    })
-    .strict(),
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
-  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
-]);
-
-export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
-export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
+export {
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
+};
 
 /**
  * A listing answer with its provenance: `refusal` is true only when the UTS arm refused the call

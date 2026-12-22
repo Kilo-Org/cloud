@@ -2804,7 +2804,7 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('keeps the parent review and attempt queued when the refusal transaction rolls back', async () => {
+  it('releases the parent review back to pending when the refusal transaction rolls back', async () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
@@ -2846,11 +2846,11 @@ describe('tryDispatchPendingReviews', () => {
     }
 
     // The refusal transaction rolled back both tables, and the batch handler
-    // did not retry a separate failure write. The queued claim stays in place
-    // for stale-queued recovery.
+    // did not retry a separate failure write. It released the claim back to
+    // pending so the next reservation runs the late-review head check again.
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'queued',
-      dispatchReservationId: expect.any(String),
+      status: 'pending',
+      dispatchReservationId: null,
       terminalReason: null,
     });
     const [attempt] = await db
@@ -2872,6 +2872,63 @@ describe('tryDispatchPendingReviews', () => {
         platform: 'github',
         reviewId: review.id,
         reason: 'connection_refused',
+      },
+    ]);
+  });
+
+  it('releases a billing refusal back to pending when its persistence transaction rolls back', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(0);
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_attempt_insert() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt insert rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_attempt_insert
+        BEFORE INSERT ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_attempt_insert()
+      `);
+      await tryDispatchPendingReviews({ ...owner, userId: testUser.id });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_attempt_insert ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_insert()`);
+    }
+
+    // The billing refusal transaction rolled back both tables. The claim was
+    // released back to pending instead of staying queued for stale-queued
+    // recovery, which skips the late-review head check.
+    expect(await getStoredReview(review.id)).toMatchObject({
+      status: 'pending',
+      dispatchReservationId: null,
+      terminalReason: null,
+    });
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'insufficient_credits',
       },
     ]);
   });

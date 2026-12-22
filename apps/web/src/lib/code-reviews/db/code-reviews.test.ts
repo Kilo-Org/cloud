@@ -2520,6 +2520,36 @@ describe('findPreviousCompletedReview', () => {
     );
   });
 
+  it('does not overwrite a legacy interrupted attempt from a late callback', async () => {
+    const reviewId = await createReview('sha-legacy-interrupted-callback');
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'interrupted',
+      sessionId: 'agent_legacy_interrupted',
+      errorMessage: 'legacy interrupted attempt',
+      terminalReason: 'interrupted',
+    });
+
+    const result = await updateCodeReviewAttemptForCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent_legacy_interrupted',
+      completedAt: new Date('2026-03-04T05:06:07.000Z'),
+    });
+
+    expect(result.id).toBe(attempt.id);
+    expect(result.status).toBe('interrupted');
+
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt).toMatchObject({
+      status: 'interrupted',
+      error_message: 'legacy interrupted attempt',
+      terminal_reason: 'interrupted',
+    });
+    expect(storedAttempt?.completed_at).toBeNull();
+  });
+
   it('does not reopen a cancelled attempt when a running callback matches its session', async () => {
     const reviewId = await createReview('sha-running-callback-cancelled');
     const attempt = await createCodeReviewAttempt({
@@ -3745,32 +3775,36 @@ describe('failCodeReviewAttemptAndParentForMissingPublication', () => {
     expect(review?.status).toBe('running');
   });
 
-  it('returns terminal without mutation when the latest attempt is already terminal', async () => {
-    const { reviewId, attemptId } = await createReviewAndAttempt();
-    await db
-      .update(cloud_agent_code_review_attempts)
-      .set({ status: 'failed' })
-      .where(eq(cloud_agent_code_review_attempts.id, attemptId));
+  it.each(['failed', 'interrupted'])(
+    'returns terminal without mutation when the latest attempt is already %s',
+    async terminalStatus => {
+      const { reviewId, attemptId } = await createReviewAndAttempt();
+      await db
+        .update(cloud_agent_code_review_attempts)
+        .set({ status: terminalStatus })
+        .where(eq(cloud_agent_code_review_attempts.id, attemptId));
 
-    await expect(
-      failCodeReviewAttemptAndParentForMissingPublication({
-        codeReviewId: reviewId,
-        attemptId,
-        errorMessage: SENTENCE,
-      })
-    ).resolves.toBe('terminal');
+      await expect(
+        failCodeReviewAttemptAndParentForMissingPublication({
+          codeReviewId: reviewId,
+          attemptId,
+          errorMessage: SENTENCE,
+        })
+      ).resolves.toBe('terminal');
 
-    const [review] = await db
-      .select({ status: cloud_agent_code_reviews.status })
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, reviewId));
-    expect(review?.status).toBe('running');
+      const [review] = await db
+        .select({ status: cloud_agent_code_reviews.status })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, reviewId));
+      expect(review?.status).toBe('running');
 
-    const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
-      where: eq(cloud_agent_code_review_attempts.id, attemptId),
-    });
-    expect(attempt?.publication_status).toBeNull();
-  });
+      const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+        where: eq(cloud_agent_code_review_attempts.id, attemptId),
+      });
+      expect(attempt?.status).toBe(terminalStatus);
+      expect(attempt?.publication_status).toBeNull();
+    }
+  );
 
   it('rolls the parent CAS back when the guarded publication write matches no row', async () => {
     const { reviewId, attemptId } = await createReviewAndAttempt();
@@ -3972,6 +4006,37 @@ describe('code review status writes', () => {
       error_message: 'gateway refused',
     });
     expect(storedActive?.completed_at).not.toBeNull();
+  });
+
+  it('leaves a legacy interrupted attempt untouched when the parent terminalizes', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const legacy = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'interrupted',
+      errorMessage: 'legacy interrupted attempt',
+      terminalReason: 'interrupted',
+    });
+    const active = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminal(reviewId, 'cancelled', {
+        errorMessage: 'Cancelled by user',
+        terminalReason: 'user_cancelled',
+      })
+    ).resolves.toBe(true);
+
+    const attempts = await readAttempts(reviewId);
+    expect(attempts.find(attempt => attempt.id === legacy.id)).toMatchObject({
+      status: 'interrupted',
+      error_message: 'legacy interrupted attempt',
+      terminal_reason: 'interrupted',
+      session_id: null,
+      cli_session_id: null,
+    });
+    expect(attempts.find(attempt => attempt.id === active.id)).toMatchObject({
+      status: 'cancelled',
+      terminal_reason: 'user_cancelled',
+    });
   });
 
   it('rolls back the parent status write when terminalizing attempts fails', async () => {

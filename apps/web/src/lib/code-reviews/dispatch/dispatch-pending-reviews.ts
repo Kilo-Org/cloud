@@ -562,8 +562,28 @@ export async function tryDispatchPendingReviews(
 
         if (persistenceFailure) {
           // The refusal transaction rolled back both the review and its
-          // attempts. Do not issue a second failure write: the unchanged
-          // queued row keeps its claim for stale-queued recovery.
+          // attempts. Do not issue a second failure write. Release the still-
+          // held claim so the row returns to `pending` and its next reservation
+          // runs the late-review head check again; a row left `queued` would
+          // be recovered by stale-queued recovery, which skips that check.
+          try {
+            await releaseQueuedReviewClaim(
+              reservation.review.id,
+              reservation.dispatchReservationId
+            );
+          } catch (releaseError) {
+            errorExceptInTest(
+              '[tryDispatchPendingReviews] Failed to release dispatch refusal reservation',
+              {
+                reviewId: reservation.review.id,
+                releaseError,
+              }
+            );
+            captureException(releaseError, {
+              tags: { operation: 'release-dispatch-refusal-review-reservation' },
+              extra: { reviewId: reservation.review.id, owner },
+            });
+          }
           errorExceptInTest('[tryDispatchPendingReviews] Failed to persist dispatch refusal', {
             reviewId: reservation.review.id,
             error,
@@ -764,8 +784,22 @@ async function failReviewForBillingRefusal(
       tags: { operation: `dispatch-review-${refusal.reason}` },
       extra: { reviewId: review.id },
     });
-    // The transaction rolled back without touching either table. Keep the
-    // queued claim for stale-queued recovery.
+    // The transaction rolled back without touching either table. Release the
+    // still-held claim so the row returns to `pending` and its next reservation
+    // runs the late-review head check again; a row left `queued` would be
+    // recovered by stale-queued recovery, which skips that check.
+    try {
+      await releaseQueuedReviewClaim(review.id, dispatchReservationId);
+    } catch (releaseError) {
+      errorExceptInTest('[dispatchReview] Failed to release review claim after refusal rollback', {
+        reviewId: review.id,
+        releaseError,
+      });
+      captureException(releaseError, {
+        tags: { operation: `dispatch-review-${refusal.reason}-release` },
+        extra: { reviewId: review.id },
+      });
+    }
     return;
   }
 

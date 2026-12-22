@@ -21,7 +21,6 @@ import {
   count,
   ne,
   inArray,
-  notInArray,
   sql,
   gte,
   lte,
@@ -63,9 +62,9 @@ import {
   activeCodeReviewWorkCondition,
   reconsiderableCodeReviewWorkCondition,
   FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS,
+  isNonTerminalCodeReviewStatus,
   isTerminalCodeReviewStatus,
   NON_TERMINAL_CODE_REVIEW_STATUSES,
-  TERMINAL_CODE_REVIEW_STATUSES,
   MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER,
   MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER,
   MAX_CONCURRENT_CODE_REVIEWS_PER_ORG,
@@ -243,7 +242,7 @@ async function updateAttemptUnlessTerminal(
     .where(
       and(
         eq(cloud_agent_code_review_attempts.id, attemptId),
-        notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+        inArray(cloud_agent_code_review_attempts.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
       )
     )
     .returning();
@@ -1112,12 +1111,12 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
     const shouldUpdateLatestPending =
       // Cancellation terminalizes the review's non-terminal attempts, so a session match
       // from a redelivered callback must not reopen one of those rows either.
-      (!isTerminalCodeReviewStatus(latestAttempt.status) && sessionMatches) ||
+      (isNonTerminalCodeReviewStatus(latestAttempt.status) && sessionMatches) ||
       (!latestAttemptIsRetry &&
         (latestAttempt.status === 'pending' ||
           (!latestAttempt.session_id &&
             !latestAttempt.cli_session_id &&
-            !isTerminalCodeReviewStatus(latestAttempt.status))));
+            isNonTerminalCodeReviewStatus(latestAttempt.status))));
 
     if (shouldUpdateLatestPending) {
       return await updateAttemptUnlessTerminal(latestAttempt.id, {
@@ -1326,7 +1325,7 @@ export async function ensureCurrentCodeReviewAttemptFromReview(
       // its own) a non-terminal attempt is reconciled to it. A terminal attempt is
       // history and never rewritten; a running attempt under a running review is not
       // touched.
-      !isTerminalCodeReviewStatus(attempt.status) &&
+      isNonTerminalCodeReviewStatus(attempt.status) &&
       (attempt.status === 'pending'
         ? freshReview.session_id || freshReview.cli_session_id || freshReview.status !== 'pending'
         : isTerminalCodeReviewStatus(freshReview.status))
@@ -1598,7 +1597,7 @@ export async function failCodeReviewAttemptAndParentForMissingPublication(params
       if (!attempt || attempt.id !== params.attemptId) {
         return 'stale' as const;
       }
-      if (isTerminalCodeReviewStatus(attempt.status)) {
+      if (!isNonTerminalCodeReviewStatus(attempt.status)) {
         return 'terminal' as const;
       }
       if (
@@ -1655,7 +1654,7 @@ export async function failCodeReviewAttemptAndParentForMissingPublication(params
             isNull(cloud_agent_code_review_attempts.publication_status),
             // Do not overwrite an attempt another writer terminalized after the
             // re-read; a matched-nothing write rolls the parent CAS back below.
-            notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+            inArray(cloud_agent_code_review_attempts.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
           )
         )
         .returning({ id: cloud_agent_code_review_attempts.id });
@@ -1797,7 +1796,7 @@ async function terminalizeNonTerminalAttemptsInTransaction(
     .where(
       and(
         eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId),
-        notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+        inArray(cloud_agent_code_review_attempts.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
       )
     )
     .returning({ id: cloud_agent_code_review_attempts.id });

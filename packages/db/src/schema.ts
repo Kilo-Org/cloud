@@ -14149,10 +14149,10 @@ export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferIns
  * block, or recovery revoke) before or alongside the best-effort immediate
  * close; the cron drainer then retries unconfirmed closes until `delivered`
  * or `failed` after the attempt cap. `device_session_id` is null for
- * user-wide closes. The partial unique index dedupes active retries per
+ * user-wide closes. The partial unique index dedupes pending rows per
  * `(receiver, kilo_user_id, coalesce(device_session_id, zero uuid))`, so a
  * repeated revocation never stacks duplicate pending rows, while a fresh
- * enqueue after a terminal row is allowed. `last_error` stores only a fixed
+ * close can be queued behind an in-flight `sending` row. `last_error` stores only a fixed
  * reason enum from `device-session-realtime-outbox.ts`, never an upstream
  * response body.
  */
@@ -14175,13 +14175,14 @@ export const device_session_realtime_closes = pgTable(
     delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
-    uniqueIndex('UQ_device_session_realtime_closes_active_close')
+    uniqueIndex('UQ_device_session_realtime_closes_pending_close')
       .on(
         table.receiver,
         table.kilo_user_id,
         sql`coalesce(${table.device_session_id}, '00000000-0000-0000-0000-000000000000'::uuid)`
       )
-      .where(sql`${table.status} IN ('pending', 'sending')`),
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('IDX_device_session_realtime_closes_status_next_attempt_at').on(
       table.status,
       table.next_attempt_at

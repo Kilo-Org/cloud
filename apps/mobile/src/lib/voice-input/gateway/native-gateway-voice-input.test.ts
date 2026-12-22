@@ -4,6 +4,8 @@ import { setAudioModeAsync } from 'expo-audio';
 import * as SecureStore from 'expo-secure-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ProtectedDataUnavailableError } from '@/lib/protected-data';
+
 import {
   gatewayVoiceInputNative,
   resolveGatewayTranscriptionModelId,
@@ -21,9 +23,6 @@ vi.mock('expo-file-system', () => ({
       this.uri = uri;
     }
   },
-}));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(async (): Promise<string | null> => 'token-1'),
 }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (): Promise<string | null> => null),
@@ -50,6 +49,12 @@ const transcriptionModels = vi.hoisted(() => ({
 vi.mock('@/lib/hooks/use-transcription-models', () => ({
   fetchTranscriptionModels: transcriptionModels.fetchTranscriptionModels,
   useTranscriptionModels: vi.fn(),
+}));
+const gatewayAuth = vi.hoisted(() => ({
+  gatewayAccessToken: vi.fn<() => Promise<string>>(),
+}));
+vi.mock('@/lib/auth/uts-api', () => ({
+  gatewayAccessToken: gatewayAuth.gatewayAccessToken,
 }));
 
 const platformMock = vi.hoisted(() => ({ OS: 'ios' as string }));
@@ -307,5 +312,52 @@ describe('resolveGatewayTranscriptionModelId', () => {
 
     await expect(resolveGatewayTranscriptionModelId()).resolves.toBeNull();
     expect(writeTranscriptionModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('gatewayVoiceInputNative auth token', () => {
+  beforeEach(() => {
+    recorderBox.calls.length = 0;
+    recorderBox.instances.length = 0;
+    storedModel.current = { id: 'stored-model', name: 'Stored Model' };
+    vi.mocked(SecureStore.getItemAsync).mockResolvedValue(null);
+    gatewayAuth.gatewayAccessToken.mockReset();
+  });
+
+  afterEach(() => {
+    gatewayVoiceInputNative.abort();
+  });
+
+  it('reports a locked keychain as a retryable client error instead of prompting sign-in', async () => {
+    gatewayAuth.gatewayAccessToken.mockRejectedValueOnce(new ProtectedDataUnavailableError());
+    let started = false;
+    const events: { event: string; payload: unknown }[] = [];
+    const offStart = gatewayVoiceInputNative.addListener('start', () => {
+      started = true;
+    });
+    const offError = gatewayVoiceInputNative.addListener('error', payload => {
+      events.push({ event: 'error', payload });
+    });
+    const offEnd = gatewayVoiceInputNative.addListener('end', payload => {
+      events.push({ event: 'end', payload });
+    });
+
+    try {
+      gatewayVoiceInputNative.start(START_OPTIONS);
+      await vi.waitFor(() => {
+        expect(started).toBe(true);
+      });
+      gatewayVoiceInputNative.stop();
+      await vi.waitFor(() => {
+        expect(events.map(entry => entry.event)).toEqual(['error', 'end']);
+      });
+
+      expect(gatewayAuth.gatewayAccessToken).toHaveBeenCalledTimes(1);
+      expect(events[0]?.payload).toMatchObject({ error: 'client' });
+    } finally {
+      offStart.remove();
+      offError.remove();
+      offEnd.remove();
+    }
   });
 });

@@ -101,6 +101,86 @@ describe('stack proxy user-data env contract artifacts', () => {
     );
   });
 
+  it('tracks escaped quotes, braces, and backslashes while rewriting array Fn::Sub UserData', () => {
+    const driftedTemplate = `{
+  "Resources": {
+    "EarlierInstance": {
+      "Properties": {
+        "Note": "escaped \\" quote } brace and \\\\",
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": [
+              "keep-me \\" } \\\\",
+              { "Keep": "yes \\" } \\\\" }
+            ]
+          }
+        }
+      }
+    },
+    "ProxyInstance": {
+      "Properties": {
+        "Note": "sibling \\" } brace and \\\\",
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": [
+              "stale \\" } \\\\",
+              {
+                "ResolvedEgressAllocationId": { "Ref": "EgressAllocationId" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}`;
+    const synced = syncTemplateSource(driftedTemplate);
+    expect(synced).not.toBe(driftedTemplate);
+    expect(synced).toContain('"Note": "escaped \\" quote } brace and \\\\"');
+    expect(synced).toContain('"Note": "sibling \\" } brace and \\\\"');
+    expect(synced).toContain('"keep-me \\" } \\\\"');
+    const parsed = JSON.parse(synced);
+    expect(parsed.Resources.EarlierInstance.Properties.Note).toBe('escaped " quote } brace and \\');
+    expect(parsed.Resources.EarlierInstance.Properties.UserData['Fn::Base64']['Fn::Sub'][0]).toBe(
+      'keep-me " } \\'
+    );
+    expect(parsed.Resources.ProxyInstance.Properties.Note).toBe('sibling " } brace and \\');
+    expect(parsed.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'][0]).toBe(
+      renderTemplateUserData()
+    );
+    expect(syncTemplateSource(synced)).toBe(synced);
+  });
+
+  it('tracks escaped quotes, braces, and backslashes while rewriting direct-string Fn::Sub UserData', () => {
+    const template = `{
+  "Resources": {
+    "EarlierInstance": {
+      "Properties": {
+        "Note": "earlier \\" } \\\\"
+      }
+    },
+    "ProxyInstance": {
+      "Properties": {
+        "Note": "sibling \\" } \\\\",
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "stale \\" } \\\\"
+          }
+        }
+      }
+    }
+  }
+}`;
+    const synced = syncTemplateSource(template);
+    const parsed = JSON.parse(synced);
+    expect(parsed.Resources.EarlierInstance.Properties.Note).toBe('earlier " } \\');
+    expect(parsed.Resources.ProxyInstance.Properties.Note).toBe('sibling " } \\');
+    expect(parsed.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub']).toBe(
+      renderTemplateUserData()
+    );
+    expect(syncTemplateSource(synced)).toBe(synced);
+  });
+
   it('throws when ProxyInstance is absent or lacks UserData', () => {
     const withEarlierUserData = `{
   "Resources": {

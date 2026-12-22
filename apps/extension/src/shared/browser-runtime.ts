@@ -2064,9 +2064,17 @@ export const createBrowserRuntime = ({
     stopDownloadPageWatch(tabId);
 
     let stopped = false;
-    let sawUpdate = false;
-    const apply = (url: string | undefined): void => {
-      if (stopped || url === undefined || url === '' || url === 'about:blank') {
+    // Every lookup and update takes a sequence: only the latest one may write the page, so an older lookup that
+    // Resolves after a newer URL was applied cannot restore the stale page.
+    let latestSequence = 0;
+    const apply = (url: string | undefined, sequence: number): void => {
+      if (
+        stopped ||
+        sequence !== latestSequence ||
+        url === undefined ||
+        url === '' ||
+        url === 'about:blank'
+      ) {
         return;
       }
 
@@ -2086,7 +2094,7 @@ export const createBrowserRuntime = ({
       tabDownloadRegistrations.set(tabId, { ...current, page: url });
       downloadHold.tab({ page: url, session, step: current.step, tabId });
     };
-    const read = (initial: boolean): void => {
+    const read = (): void => {
       if (stopped) {
         return;
       }
@@ -2098,20 +2106,20 @@ export const createBrowserRuntime = ({
           return;
         }
 
-        if (info instanceof Promise) {
+        const sequence = ++latestSequence;
+
+        if ('then' in info) {
           void (async (): Promise<void> => {
             try {
               const tab = await info;
 
-              if (!stopped && !(initial && sawUpdate)) {
-                apply(tab?.url);
-              }
+              apply(tab?.url, sequence);
             } catch {
               // The page url is an enrichment; the tab stays registered without it.
             }
           })();
-        } else if (!(initial && sawUpdate)) {
-          apply(info.url);
+        } else {
+          apply(info.url, sequence);
         }
       } catch {
         // The page url is an enrichment; the tab stays registered without it.
@@ -2123,18 +2131,17 @@ export const createBrowserRuntime = ({
         return;
       }
 
-      sawUpdate = true;
       const url = [changeInfo.url, tab?.url].find(
         candidate => candidate !== undefined && candidate !== '' && candidate !== 'about:blank'
       );
 
       if (url !== undefined) {
-        apply(url);
+        apply(url, ++latestSequence);
         return;
       }
 
       if (changeInfo.status === 'complete' || changeInfo.url !== undefined) {
-        read(false);
+        read();
       }
     };
 
@@ -2143,7 +2150,7 @@ export const createBrowserRuntime = ({
       stopped = true;
       updated?.removeListener(listener);
     });
-    read(true);
+    read();
   };
 
   /**
@@ -2408,7 +2415,7 @@ export const createBrowserRuntime = ({
     [binding.session, binding.toolName, binding.argumentHash, String(binding.tabId)].join('|');
 
   /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
-  const rememberStepTab = (step: DownloadStep, openedTabId: number): void => {
+  const rememberStepTab = (step: DownloadStep): void => {
     if (step.toolName !== 'browser_tabs') {
       return;
     }
@@ -2421,7 +2428,8 @@ export const createBrowserRuntime = ({
       }
     }
 
-    stepTabs.set(stepTabKey(step), { since: at, tabId: openedTabId });
+    // The step's own tab is the one it opened, and the token issued for this step binds the same id.
+    stepTabs.set(stepTabKey(step), { since: at, tabId: step.tabId });
 
     // Bounded: only a token that is about to be redeemed can still read one, and an expired entry is memory.
     while (stepTabs.size > STEP_TAB_LIMIT) {
@@ -3342,6 +3350,35 @@ export const createBrowserRuntime = ({
           current.stop();
           tabDownloadWatches.delete(tabId);
         }
+
+        return;
+      }
+
+      const current = tabDownloadWatches.get(tabId);
+      const stillLive =
+        current?.stop === stop &&
+        !closedSessions.has(session) &&
+        tabDownloadRegistrations.get(tabId)?.session === session;
+
+      if (stillLive) {
+        return;
+      }
+
+      if (current?.stop === stop) {
+        current.stop();
+        tabDownloadWatches.delete(tabId);
+      } else if (current !== undefined) {
+        // A newer watch on the tab owns the shared attachment; leave it alone.
+        return;
+      }
+
+      // The watch ended while the attach was in flight: release the attachment unless another call still owns it.
+      if (
+        sessions.get(tabId) === tabSession &&
+        !activeCallSessions.has(tabId) &&
+        !inFlight.has(tabId)
+      ) {
+        await tabSession.releaseAttachment();
       }
     })();
   };
@@ -3373,7 +3410,12 @@ export const createBrowserRuntime = ({
       base = fallbackStep;
     }
 
-    const step = base === undefined ? undefined : { ...base, tabId };
+    // A `browser_tabs new` step's tab is the one it opened, so an inherited copy keeps that id: its approved repeat
+    // Remembers the opener and redeems the token against the same tab. Other steps move to the tab they now run on.
+    const step =
+      base === undefined
+        ? undefined
+        : { ...base, tabId: base.toolName === 'browser_tabs' ? base.tabId : tabId };
 
     if (step === undefined) {
       tabDownloadSteps.delete(tabId);
@@ -4206,8 +4248,7 @@ export const createBrowserRuntime = ({
       readonly scope?: 'exact' | 'page';
       /** The file was announced where nothing could hold it: the text names the permission that would. */
       readonly unguarded?: boolean;
-    },
-    runTabId: number
+    }
   ): BrowserToolRunOutcome => {
     const { step } = file;
     const { keptFiles, origin } = context;
@@ -4247,7 +4288,7 @@ export const createBrowserRuntime = ({
     // The tab this step opened, for the one repeat its token buys: sending `browser_tabs new` again would open
     // A second tab and download the file twice instead of receiving the one the human approved.
     if (step !== undefined) {
-      rememberStepTab(step, runTabId);
+      rememberStepTab(step);
     }
 
     return needsPermissionOutcome([{ class: 'sensitive', origin, reason }], {
@@ -4282,8 +4323,8 @@ export const createBrowserRuntime = ({
     const step = started?.step;
 
     // A `browser_tabs new` step opened its tab before the file landed: the approved repeat navigates that tab.
-    if (step !== undefined && started !== undefined) {
-      rememberStepTab(step, started.tabId);
+    if (step !== undefined) {
+      rememberStepTab(step);
     }
 
     const origin = step?.origin ?? '';
@@ -5687,15 +5728,11 @@ export const createBrowserRuntime = ({
           const [firstUnguarded] = unguarded;
 
           if (firstUnguarded !== undefined) {
-            return downloadRefusal(
-              firstUnguarded,
-              {
-                keptFiles: unguarded.map(file => file.filename),
-                origin: preflight?.ok ? preflight.origin : '',
-                unguarded: true,
-              },
-              runTabId
-            );
+            return downloadRefusal(firstUnguarded, {
+              keptFiles: unguarded.map(file => file.filename),
+              origin: preflight?.ok ? preflight.origin : '',
+              unguarded: true,
+            });
           }
         }
 
@@ -5759,8 +5796,7 @@ export const createBrowserRuntime = ({
               {
                 keptFiles: [],
                 origin: preflight?.ok ? preflight.origin : '',
-              },
-              runTabId
+              }
             );
           }
 
@@ -5774,16 +5810,12 @@ export const createBrowserRuntime = ({
             const own = ownDownloadOf(ownLate, stepDocuments);
 
             if (own !== undefined) {
-              return downloadRefusal(
-                own.file,
-                {
-                  ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
-                  keptFiles,
-                  origin: preflight?.ok ? preflight.origin : '',
-                  scope: own.scope,
-                },
-                runTabId
-              );
+              return downloadRefusal(own.file, {
+                ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
+                keptFiles,
+                origin: preflight?.ok ? preflight.origin : '',
+                scope: own.scope,
+              });
             }
           }
         } else if (agentContext !== undefined && stoppedFiles + settlement.kept.length === 0) {
@@ -5826,7 +5858,7 @@ export const createBrowserRuntime = ({
           // A second tab and download the file twice instead of receiving the one the human approved. The step ran
           // On the tab it opened, whether the transport opened it or this runtime did.
           if (downloadStep !== undefined) {
-            rememberStepTab(downloadStep, runTabId);
+            rememberStepTab(downloadStep);
           }
 
           // The click already ran and the download was cancelled. `afterAction` tells the CLI not to replay it.

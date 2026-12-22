@@ -1640,6 +1640,37 @@ describe('browser tool session', () => {
     );
   });
 
+  it('releases a background attachment after the call using it finishes, and reattaches later', async () => {
+    const commandGate = createGate();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Runtime.evaluate', wait: commandGate.wait },
+    });
+
+    await session.attach();
+
+    const sending = session.send('Runtime.evaluate', {});
+
+    await flushPendingWork();
+
+    // A background watch releases while the call is still in flight: the attachment stays until the call settles.
+    await session.releaseAttachment();
+
+    expect(session.isAttached()).toBe(true);
+    expect(debuggerApi.detachCalls).toStrictEqual([]);
+
+    commandGate.release();
+    await sending;
+    await session.releaseAttachment();
+
+    expect(session.isAttached()).toBe(false);
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+
+    await session.send('Runtime.evaluate', {});
+
+    expect(session.isAttached()).toBe(true);
+    expect(debuggerApi.attachCalls).toStrictEqual([7, 7]);
+  });
+
   it('does not report attached when the debugger detaches while attach is in flight', async () => {
     const enableGate = createGate();
     const { debuggerApi, session } = createSession({

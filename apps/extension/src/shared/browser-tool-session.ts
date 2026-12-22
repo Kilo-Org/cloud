@@ -489,6 +489,12 @@ export interface BrowserToolSession {
    */
   readonly attach: () => Promise<void>;
   /**
+   * Releases the debugger attachment when no call is using the session, for a
+   * background watch that ended after its own attach resolved. A running call
+   * keeps its attachment. Idempotent.
+   */
+  readonly releaseAttachment: () => Promise<void>;
+  /**
    * A caller-scoped view of this tab session. It shares the tab's one
    * attachment, console/network buffers and dialogs, but its ref registry is
    * private: a full snapshot from one caller never invalidates another
@@ -1594,6 +1600,18 @@ export const createBrowserToolSession = ({
   let screencastOwner: number | undefined = undefined;
   let screencastAttempt = 0;
   let attachPromise: Promise<void> | undefined = undefined;
+  let releasePromise: Promise<void> | undefined = undefined;
+  // Operations currently using this session: a background attach release must leave the attachment alone while one runs.
+  let activeOperations = 0;
+  const trackOperation = async <Result>(task: () => Promise<Result>): Promise<Result> => {
+    activeOperations += 1;
+
+    try {
+      return await task();
+    } finally {
+      activeOperations -= 1;
+    }
+  };
   // Bumped by every Debugger.detach for this tab, so an attach in flight can tell that the debugger it just acquired is gone.
   let detachCount = 0;
   let documentNodeId: number | undefined = undefined;
@@ -2455,6 +2473,16 @@ export const createBrowserToolSession = ({
       throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
     }
 
+    const pendingRelease = releasePromise;
+
+    if (pendingRelease !== undefined) {
+      await pendingRelease;
+    }
+
+    if (disposed) {
+      throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
+    }
+
     if (attached) {
       return;
     }
@@ -2472,6 +2500,27 @@ export const createBrowserToolSession = ({
     }
 
     attachPromise = undefined;
+  };
+
+  const releaseAttachment = async (): Promise<void> => {
+    if (disposed || !attached || activeOperations > 0 || attachPromise !== undefined) {
+      return;
+    }
+
+    attached = false;
+    focusEmulated = false;
+    clearState();
+    emitPageLoad({ kind: 'detached' });
+    const detaching = detachQuietly();
+    releasePromise = detaching;
+
+    try {
+      await detaching;
+    } finally {
+      if (releasePromise === detaching) {
+        releasePromise = undefined;
+      }
+    }
   };
 
   /**
@@ -4122,6 +4171,21 @@ export const createBrowserToolSession = ({
         }
       : undefined;
   const isolatedProbeMember = isolatedProbe === undefined ? {} : { isolatedProbe };
+  const trackedAttach: BrowserToolSession['attach'] = () => trackOperation(attach);
+  const trackedCaptureViewportImage: BrowserToolSession['captureViewportImage'] = (
+    format,
+    options,
+    guard
+  ) => trackOperation(() => captureViewportImage(format, options, guard));
+  const trackedEvaluateInTab: BrowserToolSession['evaluateInTab'] = (code, timeoutMs) =>
+    trackOperation(() => evaluateInTab(code, timeoutMs));
+  const trackedResolveTarget = (
+    targetText: string,
+    refs: ReadonlyMap<string, BrowserToolRefEntry>
+  ): Promise<BrowserToolResolvedTarget | undefined> =>
+    trackOperation(() => resolveTarget(targetText, refs));
+  const trackedSend: BrowserToolSession['send'] = (method, params, sessionId) =>
+    trackOperation(() => send(method, params, sessionId));
 
   const createCallerView = (
     callerKey: string,
@@ -4135,19 +4199,19 @@ export const createBrowserToolSession = ({
     };
 
     return {
-      attach,
+      attach: trackedAttach,
       backend,
       ...isolatedProbeMember,
       bindCaller: nextKey => createCallerView(nextKey, callerRefs(nextKey), guard),
       callTool: (toolName, args, scope) => {
         throwIfCancelled();
 
-        return runCallTool(toolName, args ?? {}, { callerKey, refs, scope });
+        return trackOperation(() => runCallTool(toolName, args ?? {}, { callerKey, refs, scope }));
       },
       captureViewportImage: (format, options, callGuard) => {
         throwIfCancelled();
         // The capture checks the same guard before each command it sends, so a take-over mid-capture stops it.
-        return captureViewportImage(format, options, callGuard ?? guard);
+        return trackedCaptureViewportImage(format, options, callGuard ?? guard);
       },
       childFrames: () => new Map(childFrames),
       consoleMessages: () => [...consoleBuffer],
@@ -4165,7 +4229,7 @@ export const createBrowserToolSession = ({
         focusedFrames.delete(key);
       },
       downloads: () => [...downloadBuffer],
-      evaluateInTab,
+      evaluateInTab: trackedEvaluateInTab,
       getToolUnavailableError,
       isAttached: () => attached,
       networkRequests: () => [...networkById.values()],
@@ -4175,13 +4239,14 @@ export const createBrowserToolSession = ({
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
+      releaseAttachment,
       resolveTarget: targetText => {
         throwIfCancelled();
-        return resolveTarget(targetText, refs);
+        return trackedResolveTarget(targetText, refs);
       },
       send: (method, params, sessionId) => {
         throwIfCancelled();
-        return send(method, params, sessionId);
+        return trackedSend(method, params, sessionId);
       },
       takeDialog,
       takeDownloads,
@@ -4203,17 +4268,19 @@ export const createBrowserToolSession = ({
   }
 
   return {
-    attach,
+    attach: trackedAttach,
     backend,
     ...isolatedProbeMember,
     bindCaller: (callerKey, guard) => createCallerView(callerKey, callerRefs(callerKey), guard),
     callTool: (toolName, args, scope) =>
-      runCallTool(toolName, args ?? {}, {
-        callerKey: UNBOUND_CALLER_KEY,
-        refs: defaultRefs,
-        scope,
-      }),
-    captureViewportImage,
+      trackOperation(() =>
+        runCallTool(toolName, args ?? {}, {
+          callerKey: UNBOUND_CALLER_KEY,
+          refs: defaultRefs,
+          scope,
+        })
+      ),
+    captureViewportImage: trackedCaptureViewportImage,
     childFrames: () => new Map(childFrames),
     consoleMessages: () => [...consoleBuffer],
     discoverWebMcpTools,
@@ -4224,7 +4291,7 @@ export const createBrowserToolSession = ({
       focusedFrames.delete(callerKey);
     },
     downloads: () => [...downloadBuffer],
-    evaluateInTab,
+    evaluateInTab: trackedEvaluateInTab,
     getToolUnavailableError,
     isAttached: () => attached,
     networkRequests: () => [...networkById.values()],
@@ -4234,8 +4301,9 @@ export const createBrowserToolSession = ({
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },
-    resolveTarget: targetText => resolveTarget(targetText, defaultRefs),
-    send,
+    releaseAttachment,
+    resolveTarget: targetText => trackedResolveTarget(targetText, defaultRefs),
+    send: trackedSend,
     takeDialog,
     takeDownloads,
     viewportState,

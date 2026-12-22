@@ -562,6 +562,7 @@ const createHarness = async (
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
+    readonly wrapDebuggerApi?: (api: ChromeDebuggerApi) => ChromeDebuggerApi;
   } = {}
 ) => {
   const cdp = createFakeCdp();
@@ -580,7 +581,7 @@ const createHarness = async (
     downloadsApi = () => fallbackDownloads.api;
   }
   const runtime = createBrowserRuntime({
-    debuggerApi: cdp.api,
+    debuggerApi: options.wrapDebuggerApi?.(cdp.api) ?? cdp.api,
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
     ...(options.downloadHold === undefined ? {} : { downloadHold: options.downloadHold }),
     leases,
@@ -10313,6 +10314,403 @@ describe('the download hold on a real call', () => {
     }
   );
 
+  it('keeps a newer popup page when an earlier lookup resolves late', async () => {
+    const downloads = createFakeDownloads();
+    const { hold, reports } = holdOver(downloads);
+    const popupId = 88;
+    const stalePage = `${MAIN_ORIGIN}/stale-popup`;
+    const freshPage = `${MAIN_ORIGIN}/fresh-popup`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const { promise: staleInfo, resolve: resolveStaleInfo } =
+      Promise.withResolvers<BrowserTabInfo>();
+    let popupLookups = 0;
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    const updatedListeners: UpdatedListener[] = [];
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== popupId) {
+          return { id: TAB_ID, title: 'Example', url: dashboard };
+        }
+
+        popupLookups += 1;
+
+        return popupLookups === 1 ? { id: popupId, title: 'Popup', url: 'about:blank' } : staleInfo;
+      },
+      onUpdated: {
+        addListener: listener => {
+          updatedListeners.push(listener);
+        },
+        removeListener: () => {
+          updatedListeners.length = 0;
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    await runtime.noteTabCreated(popupId, TAB_ID);
+
+    // A completion event starts a lookup that will answer with the stale page.
+    for (const listener of updatedListeners) {
+      listener(popupId, { status: 'complete' }, {});
+    }
+
+    expect(popupLookups).toBe(2);
+
+    // The document then reports its newer url before that lookup answers.
+    for (const listener of updatedListeners) {
+      listener(popupId, { url: freshPage }, { url: freshPage });
+    }
+
+    resolveStaleInfo({ id: popupId, title: 'Popup', url: stalePage });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    hold.handle(
+      {
+        id: 87,
+        referrer: freshPage,
+        url: `${MAIN_ORIGIN}/fresh-report.txt`,
+      },
+      () => {}
+    );
+
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([87]);
+      expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
+        'browser_click'
+      );
+    });
+  });
+
+  it('keeps a pending popup page lookup across an update with no page url', async () => {
+    const downloads = createFakeDownloads();
+    const { hold, reports } = holdOver(downloads);
+    const popupId = 88;
+    const popupPage = `${MAIN_ORIGIN}/popup`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const { promise: pendingInfo, resolve: resolvePendingInfo } =
+      Promise.withResolvers<BrowserTabInfo>();
+    let popupLookups = 0;
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    const updatedListeners: UpdatedListener[] = [];
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== popupId) {
+          return { id: TAB_ID, title: 'Example', url: dashboard };
+        }
+
+        popupLookups += 1;
+
+        return popupLookups === 1
+          ? { id: popupId, title: 'Popup', url: 'about:blank' }
+          : pendingInfo;
+      },
+      onUpdated: {
+        addListener: listener => {
+          updatedListeners.push(listener);
+        },
+        removeListener: () => {
+          updatedListeners.length = 0;
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    await runtime.noteTabCreated(popupId, TAB_ID);
+
+    for (const listener of updatedListeners) {
+      listener(popupId, { status: 'complete' }, {});
+    }
+
+    expect(popupLookups).toBe(2);
+
+    // A loading update carries no page url: it must not discard the lookup already in flight.
+    for (const listener of updatedListeners) {
+      listener(popupId, { status: 'loading' }, {});
+    }
+
+    expect(popupLookups).toBe(2);
+
+    resolvePendingInfo({ id: popupId, title: 'Popup', url: popupPage });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    hold.handle(
+      {
+        id: 90,
+        referrer: popupPage,
+        url: `${MAIN_ORIGIN}/popup-report.txt`,
+      },
+      () => {}
+    );
+
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([90]);
+      expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
+        'browser_click'
+      );
+    });
+  });
+
+  it('accepts a thenable popup page lookup', async () => {
+    const downloads = createFakeDownloads();
+    const { hold: baseHold } = holdOver(downloads);
+    const registrations: { readonly page: string; readonly tabId: number }[] = [];
+    const hold: DownloadHold = {
+      ...baseHold,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push({ page: input.page, tabId: input.tabId });
+        }
+
+        baseHold.tab(input);
+      },
+    };
+    const popupId = 88;
+    const popupPage = `${MAIN_ORIGIN}/popup`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const popupTab = { id: popupId, title: 'Popup', url: popupPage };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== popupId) {
+          return { id: TAB_ID, title: 'Example', url: dashboard };
+        }
+
+        /* eslint-disable unicorn/no-thenable, typescript/no-unsafe-type-assertion -- exercises a promise-like tabs.get answer that is not an instanceof Promise */
+        const thenableTab = {
+          then: (resolve: (value: BrowserTabInfo) => void) => {
+            resolve(popupTab);
+          },
+        } as unknown as Promise<BrowserTabInfo>;
+        /* eslint-enable unicorn/no-thenable, typescript/no-unsafe-type-assertion */
+
+        return thenableTab;
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    await runtime.noteTabCreated(popupId, TAB_ID);
+    await vi.waitFor(() => {
+      expect(registrations).toContainEqual({ page: popupPage, tabId: popupId });
+    });
+
+    hold.handle(
+      {
+        id: 89,
+        referrer: popupPage,
+        url: `${MAIN_ORIGIN}/popup-report.txt`,
+      },
+      () => {}
+    );
+
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([89]);
+    });
+  });
+
+  it('keeps a browser_tabs new refusal redeemable when the file lands on a popup it opened', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const openedListeners: ((tab: {
+      readonly id?: number;
+      readonly openerTabId?: number;
+    }) => void)[] = [];
+    const created: Record<string, unknown>[] = [];
+    const newTab = TAB_ID + 6;
+    const popupId = 88;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const popupPage = `${MAIN_ORIGIN}/popup`;
+    const url = `${MAIN_ORIGIN}/report.txt`;
+    let repeat = false;
+    const tabsApi = {
+      create: (
+        properties: {
+          readonly active?: boolean;
+          readonly url?: string;
+          readonly windowId?: number;
+        } = {}
+      ) => {
+        created.push({ ...properties });
+
+        for (const listener of openedListeners) {
+          listener({ id: newTab, openerTabId: TAB_ID });
+        }
+
+        return { id: newTab, title: '', url: properties.url ?? 'about:blank' };
+      },
+      get: (tabId: number) => {
+        if (tabId === newTab) {
+          return { id: newTab, title: '', url };
+        }
+
+        if (tabId === popupId) {
+          return { id: popupId, title: 'Popup', url: popupPage };
+        }
+
+        return { id: TAB_ID, title: 'Example', url: dashboard };
+      },
+      onCreated: {
+        addListener: (
+          listener: (tab: { readonly id?: number; readonly openerTabId?: number }) => void
+        ) => {
+          openedListeners.push(listener);
+        },
+        removeListener: (
+          listener: (tab: { readonly id?: number; readonly openerTabId?: number }) => void
+        ) => {
+          const index = openedListeners.indexOf(listener);
+
+          if (index !== -1) {
+            openedListeners.splice(index, 1);
+          }
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    cdp.setHandlers({
+      'Page.navigate': (_params, target) => {
+        if (target?.tabId === newTab) {
+          if (repeat) {
+            hold.handle({ id: 72, referrer: popupPage, url }, () => {});
+          } else {
+            for (const listener of openedListeners) {
+              listener({ id: popupId, openerTabId: newTab });
+            }
+
+            hold.handle({ id: 71, referrer: popupPage, url }, () => {});
+          }
+        }
+
+        return { frameId: 'main' };
+      },
+    });
+
+    const openTab = (sensitive: readonly string[]) =>
+      runtime.runTool({
+        agent: {
+          authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }],
+          sensitive: [...sensitive],
+        },
+        arguments: { action: 'new', url },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_tabs',
+      });
+
+    const guarded = await openTab([]);
+
+    if (guarded.kind !== 'needs_permission') {
+      throw new Error(`expected a refusal, got ${JSON.stringify(guarded)}`);
+    }
+
+    expect(downloads.cancelled).toStrictEqual([71]);
+    const token = expectStepToken(guarded);
+
+    repeat = true;
+
+    const approved = await openTab([token]);
+
+    // The approval was redeemed on the tab the step opened, not spent on a second tab.
+    expect(created).toHaveLength(1);
+    expect(approved.kind).toBe('result');
+    expect(cdp.sent().findLast(command => command.method === 'Page.navigate')?.tabId).toBe(newTab);
+  });
+
+  it('releases a popup attachment when its session ends while attach is still in flight', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const popupId = 88;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const attachStarted = Promise.withResolvers<void>();
+    const finishAttach = Promise.withResolvers<void>();
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({
+        id: tabId,
+        title: tabId === popupId ? 'Popup' : 'Example',
+        url: tabId === popupId ? `${MAIN_ORIGIN}/popup` : dashboard,
+      }),
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabsApi,
+      wrapDebuggerApi: api => ({
+        ...api,
+        attach: async (target, version) => {
+          if (target.tabId === popupId) {
+            attachStarted.resolve();
+            await finishAttach.promise;
+          }
+
+          await api.attach(target, version);
+        },
+      }),
+    });
+
+    const created = runtime.noteTabCreated(popupId, TAB_ID);
+
+    await attachStarted.promise;
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    finishAttach.resolve();
+    await created;
+
+    await vi.waitFor(() => {
+      expect(cdp.attachedTabs()).not.toContain(popupId);
+    });
+    expect(cdp.detachedTabs()).toContain(popupId);
+  });
+
   it('tracks popup tabs opened during a held call without claiming unrelated user tabs', async () => {
     const downloads = createFakeDownloads();
     const base = createDownloadHold({
@@ -10412,13 +10810,22 @@ describe('the download hold on a real call', () => {
     const dashboard = `${MAIN_ORIGIN}/dashboard`;
     const { promise: popupInfo, resolve: resolvePopupInfo } =
       Promise.withResolvers<BrowserTabInfo>();
+    let popupLookups = 0;
     const openedListeners: ((tab: {
       readonly id?: number;
       readonly openerTabId?: number;
     }) => void)[] = [];
     const tabsApi: BrowserTabsApi = {
-      get: tabId =>
-        tabId === popupId ? popupInfo : { id: TAB_ID, title: 'Example', url: dashboard },
+      get: tabId => {
+        if (tabId !== popupId) {
+          return { id: TAB_ID, title: 'Example', url: dashboard };
+        }
+
+        popupLookups += 1;
+
+        // Only the first lookup is the pending one: a replacement watch would get a blank page and miss the file.
+        return popupLookups === 1 ? popupInfo : { id: popupId, title: 'Popup', url: 'about:blank' };
+      },
       onCreated: {
         addListener: listener => {
           openedListeners.push(listener);
@@ -10465,7 +10872,9 @@ describe('the download hold on a real call', () => {
       toolName: 'browser_click',
     });
 
-    // The lookup started before the call's own listener repeated the registration for the same tab.
+    // The lookup started before the call's own listener repeated the registration for the same tab, and the repeat
+    // Must keep that lookup rather than start a second one.
+    expect(popupLookups).toBe(1);
     resolvePopupInfo({ id: popupId, title: 'Popup', url: popupPage });
     await vi.waitFor(() => {
       expect(cdp.attachedTabs()).toContain(popupId);

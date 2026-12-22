@@ -67,6 +67,10 @@ const capabilityRows = vi.hoisted(
       { inputModalities: Set<string>; contextLength: number | null; isActive: boolean | null }
     >()
 );
+const capabilityLookup = vi.hoisted(() => ({
+  error: null as Error | null,
+  calls: 0,
+}));
 const dbRows = vi.hoisted(() => ({
   user: [] as unknown[],
   organization: [] as unknown[],
@@ -99,7 +103,11 @@ vi.mock('./model-classifier', async importOriginal => ({
 
 vi.mock('./model-capabilities', async importOriginal => ({
   ...(await importOriginal<typeof ModelCapabilitiesModule>()),
-  getModelCapabilities: async () => new Map(capabilityRows),
+  getModelCapabilities: async () => {
+    capabilityLookup.calls += 1;
+    if (capabilityLookup.error) throw capabilityLookup.error;
+    return new Map(capabilityRows);
+  },
 }));
 
 vi.mock('./classifier-config', async importOriginal => ({
@@ -532,6 +540,8 @@ beforeEach(() => {
   platformModes.clear();
   getPlatformMode.mockClear();
   customTable = rankedTable;
+  capabilityLookup.error = null;
+  capabilityLookup.calls = 0;
   capabilityRows.clear();
   capabilityRows.set(SONNET, {
     inputModalities: new Set(['text', 'image']),
@@ -1505,6 +1515,56 @@ describe('public custom router decide', () => {
     const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody());
     expect(res.status).toBe(422);
     expect(await errorCode(res)).toBe('custom_router_unavailable');
+  });
+
+  it('fails retryably when capability lookup fails for a gateway entry', async () => {
+    findCustomRouter.mockResolvedValue(customRouter({ entries: [sonnet] }));
+    capabilityLookup.error = new Error('db down');
+    classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
+    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody());
+    expect(res.status).toBe(500);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(await errorResponse(res)).toEqual({
+      error: {
+        code: 'internal_error',
+        message: 'Model capabilities are temporarily unavailable',
+      },
+    });
+    expect(capabilityLookup.calls).toBe(1);
+  });
+
+  it('serves a client-only pool without requiring a gateway capability lookup', async () => {
+    findCustomRouter.mockResolvedValue(
+      customRouter({ entries: [ollama], defaultEntryKey: 'client:ollama/qwen3:32b' })
+    );
+    capabilityLookup.error = new Error('db down');
+    classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
+    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
+    expect(decision).toMatchObject({ model: 'client:ollama/qwen3:32b', fallback: true });
+    expect(capabilityLookup.calls).toBe(0);
+  });
+
+  it('serves a direct-BYOK-only pool without requiring a gateway capability lookup', async () => {
+    const byokModel = 'synthetic/private-model';
+    const byokEntry: CustomRouterEntry = { kind: 'gateway', model: byokModel };
+    findCustomRouter.mockResolvedValue(
+      customRouter({ entries: [byokEntry], defaultEntryKey: `gateway:${byokModel}` })
+    );
+    customTable = table({
+      [ROUTE]: [
+        { model: byokModel, accuracy: 0.9, avgCostUsd: 0, meetsThreshold: true, variant: null },
+      ],
+    });
+    capabilityLookup.error = new Error('db down');
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
+    );
+    expect(decision).toMatchObject({
+      model: byokModel,
+      entry: { kind: 'gateway', model: byokModel },
+      fallback: false,
+    });
+    expect(capabilityLookup.calls).toBe(0);
   });
 
   it('falls back past an inactive entry', async () => {

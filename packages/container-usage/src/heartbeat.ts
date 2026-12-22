@@ -4,6 +4,7 @@ import type {
   BudgetVerdict,
   HeartbeatAck,
   RecordAck,
+  StopDetails,
 } from './contracts';
 import {
   ContainerUsageAdmissionError,
@@ -62,19 +63,10 @@ export type BillingHeartbeatDependencies = {
 export type BillingHeartbeatController = {
   scheduleHeartbeat: () => Promise<void>;
   billingHeartbeatTick: (generation?: string) => Promise<void>;
-  recordStop: (
-    params: {
-      reason: 'exit' | 'runtime_signal' | 'activity_expired';
-      exitCode?: number;
-    },
-    usageEndedAtMs?: number
-  ) => Promise<RecordAck | undefined>;
+  recordStop: (params: StopDetails, usageEndedAtMs?: number) => Promise<RecordAck | undefined>;
   cancelHeartbeat: () => void;
   persistStop: (
-    params: {
-      reason: 'exit' | 'runtime_signal' | 'activity_expired';
-      exitCode?: number;
-    },
+    params: StopDetails,
     usageEndedAtMs?: number
   ) => Promise<BillingContext | undefined>;
 };

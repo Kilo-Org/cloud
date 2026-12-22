@@ -138,6 +138,34 @@ test('rejects a signed SHA-512 mismatch even after checking the same URL and SHA
   assert.deepEqual(writes, []);
 });
 
+test('rejects a signed manifest with an extra field as untrusted', async () => {
+  const { io, current, request, writes } = fixture();
+  const manifest = JSON.parse(current[0]);
+  manifest.extra = true;
+  current[0] = JSON.stringify(manifest);
+  await assert.rejects(release(io, request), /untrusted manifest/);
+  assert.deepEqual(writes, []);
+});
+
+test('rejects a signed HTTP manifest even when the URL owns the artifact digest', async () => {
+  const { io, current, request, writes } = fixture();
+  io.url = sha => 'http://example.com/proxy/' + sha + '/stack-proxy.mjs';
+  const sha256 = digest(request.bytes);
+  const unsigned = {
+    format: 1,
+    version: 'previous-http',
+    url: io.url(sha256),
+    sha256,
+    keyId: 'fixture',
+  };
+  current[0] = JSON.stringify({
+    ...unsigned,
+    signature: io.sign(canonicalProxyReleasePayload(unsigned)),
+  });
+  await assert.rejects(release(io, request), /untrusted manifest/);
+  assert.deepEqual(writes, []);
+});
+
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {
   const { io, request } = fixture();
   const checks = new Map();

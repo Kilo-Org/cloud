@@ -18,17 +18,19 @@ import { z } from 'zod';
 import {
   awsStackProxyEnvFilePathSchema,
   awsStackProxyEnvKeySchemas,
-  awsStackProxyVersionSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
 import {
   MAX_RELEASE_BYTES,
+  parseProxyReleaseManifest,
   verifyProxyReleaseDigests,
   verifyProxyReleaseSignature,
+  type ReleaseKeySet,
 } from './proxy-release.js';
 
 export { canonicalProxyReleasePayload, verifyProxyReleaseSignature } from './proxy-release.js';
+export type { ProxyReleaseManifest, ReleaseKeySet } from './proxy-release.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,36 +38,20 @@ export const DEFAULT_STATE_DIR = '/var/lib/kilo-proxy';
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
 export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
-const releaseFields = {
-  version: awsStackProxyVersionSchema,
-  url: z.url(),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  keyId: keyIdSchema,
-};
-const ed25519Signature = z.string().min(1).max(1024);
 
-export const proxyReleaseManifestSchema = z
-  .discriminatedUnion('format', [
-    z.strictObject({ ...releaseFields, format: z.literal(1), signature: ed25519Signature }),
-    z.strictObject({
-      ...releaseFields,
-      format: z.literal(2),
-      sha512: z.string().regex(/^[a-f0-9]{128}$/),
-      mlDsa87Signature: z.string().length(6172), // 4627 bytes encoded as base64
-      ed25519: z.strictObject({ keyId: keyIdSchema, signature: ed25519Signature }).optional(),
-    }),
-  ])
-  .refine(
-    value => {
-      const parsed = new URL(value.url);
-      return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
-    },
-    { message: 'Release URL must be an HTTPS URL without embedded credentials' }
-  );
-export type ProxyReleaseManifest = z.infer<typeof proxyReleaseManifestSchema>;
+export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {
+  try {
+    return parseProxyReleaseManifest(value);
+  } catch (error) {
+    ctx.addIssue({
+      code: 'custom',
+      message: error instanceof Error ? error.message : 'Invalid proxy release manifest',
+    });
+    return z.NEVER;
+  }
+});
 
 export const releaseKeySetSchema = z.record(keyIdSchema, z.string().min(1));
-export type ReleaseKeySet = z.infer<typeof releaseKeySetSchema>;
 
 export type ProxyUpdateResult =
   | { status: 'baked' }

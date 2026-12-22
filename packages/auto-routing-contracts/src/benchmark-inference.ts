@@ -17,6 +17,8 @@ export const BENCHMARK_CASE_CAPABILITY_SCOPE = 'auto-routing-benchmark:case-infe
 export const BENCHMARK_CASE_TTL_MS = 15 * 60_000;
 export const BENCHMARK_CASE_CLOCK_SKEW_MS = 5_000;
 export const BENCHMARK_CASE_MAX_ENCODED_LENGTH = 4096;
+/** One case request body cap shared by the worker, runner, gateway, and container proxy. */
+export const BENCHMARK_CASE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 /** Purpose separation for the Worker→gateway assignment credential (never a user token). */
 export const BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE = 'auto-routing-benchmark:gateway-assignment';
 

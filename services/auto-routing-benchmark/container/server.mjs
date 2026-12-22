@@ -73,14 +73,81 @@ const CHILD_ENV_ALLOWLIST = [
   'PWD',
 ];
 
+const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
+
+// The proxy is dependency-free, so BenchRunnerContainer injects the canonical wire contract
+// values from @kilocode/auto-routing-contracts. Missing or malformed configuration fails
+// closed: no inference route is accepted and no stop is trusted.
+const WIRE_CONTRACT = parseWireContract();
+
+function parseHeaderNameEnv(name) {
+  const value = process.env[name];
+  return typeof value === 'string' && PROXY_HEADER_NAME.test(value) ? value : null;
+}
+
+function parseStringListEnv(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    if (!parsed.every(item => typeof item === 'string' && item.length > 0)) return null;
+    if (new Set(parsed).size !== parsed.length) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parsePositiveIntegerEnv(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseWireContract() {
+  const caseInferencePath = process.env.KILO_BENCHMARK_CASE_INFERENCE_PATH;
+  const inferenceApis = parseStringListEnv('KILO_BENCHMARK_INFERENCE_APIS');
+  const admissionHeader = parseHeaderNameEnv('KILO_BENCHMARK_ADMISSION_HEADER');
+  const modelRequestIdHeader = parseHeaderNameEnv('KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER');
+  const caseStopHeader = parseHeaderNameEnv('KILO_BENCHMARK_CASE_STOP_HEADER');
+  const stopReasons = parseStringListEnv('KILO_BENCHMARK_CASE_STOP_REASONS');
+  const bodyMaxBytes = parsePositiveIntegerEnv('KILO_BENCHMARK_CASE_BODY_MAX_BYTES');
+  if (
+    typeof caseInferencePath !== 'string' ||
+    !caseInferencePath.startsWith('/') ||
+    caseInferencePath.length < 2 ||
+    /[?#]/.test(caseInferencePath) ||
+    inferenceApis === null ||
+    admissionHeader === null ||
+    modelRequestIdHeader === null ||
+    caseStopHeader === null ||
+    stopReasons === null ||
+    bodyMaxBytes === null
+  ) {
+    return null;
+  }
+  const gatewayApis = new Map();
+  for (const api of inferenceApis) {
+    if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(api)) return null;
+    gatewayApis.set(`/api/gateway/v1/${api}`, api);
+  }
+  return {
+    caseInferencePath,
+    gatewayApis,
+    admissionHeader,
+    modelRequestIdHeader,
+    caseStopHeader,
+    stopReasons: new Set(stopReasons),
+    bodyMaxBytes,
+  };
+}
+
 // The only paths the CLI sends for inference, mapped to the worker's case-inference api.
 // The CLI's paths are fixed literals, so the proxy can hold an exact table instead of
 // pattern-matching; anything not listed is refused locally.
-const INFERENCE_GATEWAY_API = new Map([
-  ['/api/gateway/v1/chat/completions', 'chat/completions'],
-  ['/api/gateway/v1/responses', 'responses'],
-  ['/api/gateway/v1/messages', 'messages'],
-]);
+const INFERENCE_GATEWAY_API = WIRE_CONTRACT?.gatewayApis ?? new Map();
 // Exact catalog read routes established from the pinned CLI capture and the worker's
 // catalog client: `GET /api/openrouter/models` (platform-models.ts) and the CLI's
 // `/api/gateway/v1/models`. Nothing else is a setup call this runner needs.
@@ -118,14 +185,12 @@ function parseCaseCapabilityWindowMs() {
   const value = Number(raw);
   return Number.isSafeInteger(value) ? value : null;
 }
-// The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
-// packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
-// literal is repeated here with the exact same spelling; the worker rejects anything that
-// is not a UUID.
-const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
+// The contract constants are injected by BenchRunnerContainer; the worker rejects anything
+// that is not UUID-shaped for the request id.
+const MODEL_REQUEST_ID_HEADER = WIRE_CONTRACT?.modelRequestIdHeader ?? null;
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
-const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+const CASE_STOP_HEADER = WIRE_CONTRACT?.caseStopHeader ?? null;
 // The case-result capability headers. The bearer token is signed over the execution claim in
 // the second header; both are sent on the callback, never logged, and verified by the Worker
 // before it reads the callback body or queries D1.
@@ -135,20 +200,8 @@ const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
 const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
-const ADMISSION_HEADER = 'x-kilo-benchmark-admission';
-const CASE_STOP_REASONS = new Set([
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // case_limit_exceeded: a per-case inference limit ended this generation.
-  'case_limit_exceeded',
-  // infra_unavailable: Worker could not verify billing/gateway before any provider call.
-  // model_permanently_failed: the pair is terminally failed. Both are the shared names.
-  'infra_unavailable',
-  'server_misconfigured',
-  'model_permanently_failed',
-]);
+const ADMISSION_HEADER = WIRE_CONTRACT?.admissionHeader ?? null;
+const CASE_STOP_REASONS = WIRE_CONTRACT?.stopReasons ?? new Set();
 const PROXY_DROPPED_HEADERS = new Set([
   'authorization',
   'x-api-key',
@@ -169,20 +222,19 @@ const PROXY_DROPPED_HEADERS = new Set([
   'expect',
   'x-kilo-benchmark-case',
   // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
+  ...(MODEL_REQUEST_ID_HEADER === null ? [] : [MODEL_REQUEST_ID_HEADER]),
   // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
+  ...(CASE_STOP_HEADER === null ? [] : [CASE_STOP_HEADER]),
+  ...(ADMISSION_HEADER === null ? [] : [ADMISSION_HEADER]),
 ]);
 // Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
 // credentials; no legitimate CLI protocol header uses them.
 const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
-const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
+const PROXY_BODY_CAP_BYTES = WIRE_CONTRACT?.bodyMaxBytes ?? 0;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
 // Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
 const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
-const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
   'cache-control',
@@ -245,8 +297,8 @@ function forwardResponseHeaders(upstream) {
   return headers;
 }
 
-function proxyTargetPath(requestUrl, api) {
-  return `/case-inference/${api}`;
+function proxyTargetPath(api) {
+  return `${WIRE_CONTRACT.caseInferencePath}/${api}`;
 }
 
 function revokeCaseProxy(proxy, reason) {
@@ -260,10 +312,11 @@ function revokeCaseProxy(proxy, reason) {
 // A Worker refusal may name why it stopped the case. An admitted upstream reply never may,
 // even if a provider echoes the header, so only a refusal's marker is trusted.
 function trustedStop(response) {
-  const admission = response.headers.get(ADMISSION_HEADER);
+  if (WIRE_CONTRACT === null) return null;
+  const admission = response.headers.get(WIRE_CONTRACT.admissionHeader);
   if (admission !== null && admission !== 'refused') return null;
-  const reason = response.headers.get(CASE_STOP_HEADER);
-  return CASE_STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
+  const reason = response.headers.get(WIRE_CONTRACT.caseStopHeader);
+  return WIRE_CONTRACT.stopReasons.has(reason) ? { reason, status: response.status } : null;
 }
 
 function recordTrustedStop(proxy, response) {
@@ -367,7 +420,7 @@ async function proxyRequest(req, res, proxy) {
     }
     const target =
       api !== undefined
-        ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
+        ? new URL(proxyTargetPath(api), proxy.url)
         : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
     // One id per outbound model request, minted here and sent once: a CLI-supplied value is
     // stripped above, and the Worker requires a UUID for its one-time admission. Each route
@@ -542,6 +595,7 @@ async function startDebugProxy(debug) {
 // The signed invocation carries the start of the paid generation; the capability window is
 // a fixed 15 minutes from it, never an unsigned field the caller supplies.
 function proxyGrantExpired(proxy) {
+  if (WIRE_CONTRACT === null) return true;
   const invocation = decodeCaseInvocation(proxy.invocation);
   if (invocation === null) return true;
   if (CASE_CAPABILITY_WINDOW_MS === null) return true;

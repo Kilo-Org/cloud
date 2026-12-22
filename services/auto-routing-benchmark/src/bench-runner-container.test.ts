@@ -1,5 +1,14 @@
 import { Container } from '@cloudflare/containers';
-import { BENCHMARK_CASE_TTL_MS } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
+  BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+} from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
@@ -22,11 +31,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('injects the canonical case TTL on creation and after a state reset', async () => {
+it('injects the canonical wire contract on creation and after a state reset', async () => {
   const storage = fakeStorage();
   const container = createContainer({ storage });
-  const ttl = String(BENCHMARK_CASE_TTL_MS);
-  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  const expected = {
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_CASE_INFERENCE_PATH: BENCHMARK_CASE_INFERENCE_PATH,
+    KILO_BENCHMARK_INFERENCE_APIS: JSON.stringify(BENCHMARK_INFERENCE_APIS),
+    KILO_BENCHMARK_ADMISSION_HEADER: BENCHMARK_ADMISSION_HEADER,
+    KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+    KILO_BENCHMARK_CASE_STOP_HEADER: BENCHMARK_CASE_STOP_HEADER,
+    KILO_BENCHMARK_CASE_STOP_REASONS: JSON.stringify(BENCHMARK_CASE_STOP_REASONS),
+    KILO_BENCHMARK_CASE_BODY_MAX_BYTES: String(BENCHMARK_CASE_BODY_MAX_BYTES),
+  };
+  expect(container.envVars).toMatchObject(expected);
 
   await storage.put(
     'container-isolation-scope',
@@ -36,7 +54,7 @@ it('injects the canonical case TTL on creation and after a state reset', async (
     new Request('http://container/admin/destroy', { method: 'POST' })
   );
   expect(destroyed.status).toBe(200);
-  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  expect(container.envVars).toMatchObject(expected);
 });
 
 it('relays the caller cancellation of a case through a signal of its own', async () => {

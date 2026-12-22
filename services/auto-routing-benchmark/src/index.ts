@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { routePath } from 'hono/route';
 import {
   AUTO_ROUTERS,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
   type AutoRouter,
   type ProductionAutoMetrics,
 } from '@kilocode/auto-routing-contracts';
@@ -217,7 +218,7 @@ function d1DriverCode(error: unknown): string | null {
 
 export const app = new Hono<HonoEnv>();
 
-const CASE_RESULT_BODY_MAX_BYTES = 8 * 1024 * 1024;
+const CASE_RESULT_BODY_MAX_BYTES = BENCHMARK_CASE_BODY_MAX_BYTES;
 
 function claimMatchesResultBody(claim: BenchmarkCaseResultClaim, body: unknown): boolean {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;

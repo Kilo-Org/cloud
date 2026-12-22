@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import * as z from 'zod';
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
@@ -969,7 +970,7 @@ export const PROBE_GATEWAY_ENDPOINTS = BENCHMARK_INFERENCE_APIS;
 export type ProbeGatewayEndpoint = BenchmarkInferenceApi;
 
 const PROBE_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
-export const PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const PROBE_BODY_MAX_BYTES = BENCHMARK_CASE_BODY_MAX_BYTES;
 // One path segment in the organization catalog route, never a traversal or an encoding.
 const SAFE_ORGANIZATION_ID = /^[A-Za-z0-9._-]+$/;
 

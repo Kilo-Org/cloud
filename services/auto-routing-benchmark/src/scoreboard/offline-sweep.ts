@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import {
+  AutoRouterSchema,
   BenchmarkPairSchema,
   benchmarkPairKey,
   taxonomyRouteKey,
@@ -95,7 +96,7 @@ export async function runOfflineSweep(
   }
   const reps = z.coerce.number().int().positive().parse(values.reps);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const agenticConcurrency = z.coerce
     .number()
     .int()

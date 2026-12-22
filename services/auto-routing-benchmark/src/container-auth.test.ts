@@ -3,11 +3,13 @@ import type { ServerOptions } from 'node:http';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
   DEFAULT_BENCHMARK_ORG_ID,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -246,10 +248,21 @@ function expectNoKeyWindow(body: unknown) {
   }
 }
 
+function stubContainerWireContract(): void {
+  vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv('KILO_BENCHMARK_CASE_INFERENCE_PATH', BENCHMARK_CASE_INFERENCE_PATH);
+  vi.stubEnv('KILO_BENCHMARK_INFERENCE_APIS', JSON.stringify(BENCHMARK_INFERENCE_APIS));
+  vi.stubEnv('KILO_BENCHMARK_ADMISSION_HEADER', BENCHMARK_ADMISSION_HEADER);
+  vi.stubEnv('KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', BENCHMARK_MODEL_REQUEST_ID_HEADER);
+  vi.stubEnv('KILO_BENCHMARK_CASE_STOP_HEADER', BENCHMARK_CASE_STOP_HEADER);
+  vi.stubEnv('KILO_BENCHMARK_CASE_STOP_REASONS', JSON.stringify(BENCHMARK_CASE_STOP_REASONS));
+  vi.stubEnv('KILO_BENCHMARK_CASE_BODY_MAX_BYTES', String(BENCHMARK_CASE_BODY_MAX_BYTES));
+}
+
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
-  vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  stubContainerWireContract();
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
@@ -1997,6 +2010,26 @@ it.each(['', 'not-a-number', '0', '-1'])(
     await running.done;
   }
 );
+
+it('fails closed when the injected wire contract is missing or malformed', async () => {
+  vi.stubEnv('KILO_BENCHMARK_CASE_STOP_REASONS', 'not-json');
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
 
 it('marks inferenceAttempted on proxied inference responses and callbacks', async () => {
   const fetch = vi.fn(async (url: unknown, _init: RequestInit) =>

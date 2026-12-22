@@ -24,6 +24,7 @@ import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-cre
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
@@ -86,7 +87,7 @@ export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type Benchmark
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
 
 /** Request bodies are JSON; a larger body is not a benchmark case prompt. */
-export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const CASE_INFERENCE_BODY_MAX_BYTES = BENCHMARK_CASE_BODY_MAX_BYTES;
 
 /** Most output (or thinking) tokens one case request may ask a provider to generate. */
 export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = 128_000;

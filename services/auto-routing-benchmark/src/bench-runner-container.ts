@@ -1,7 +1,12 @@
 import { Container } from '@cloudflare/containers';
 import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_BODY_MAX_BYTES,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_INFERENCE_APIS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BenchmarkInferenceApiSchema,
 } from '@kilocode/auto-routing-contracts';
@@ -9,7 +14,6 @@ import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import {
-  BENCHMARK_CASE_STOP_HEADER,
   CONTAINER_NOT_REACHED_PREFIX,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
@@ -29,11 +33,31 @@ import {
   type PaidCaseGeneration,
 } from './cli-runner';
 
+// The container proxy is dependency-free and cannot import the contracts package, so its
+// wire vocabulary is injected from the canonical contract values on the `envVars` below.
+const CONTAINER_WIRE_CONTRACT_ENV = {
+  KILO_BENCHMARK_CASE_INFERENCE_PATH: BENCHMARK_CASE_INFERENCE_PATH,
+  KILO_BENCHMARK_INFERENCE_APIS: JSON.stringify(BENCHMARK_INFERENCE_APIS),
+  KILO_BENCHMARK_ADMISSION_HEADER: BENCHMARK_ADMISSION_HEADER,
+  KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+  KILO_BENCHMARK_CASE_STOP_HEADER: BENCHMARK_CASE_STOP_HEADER,
+  KILO_BENCHMARK_CASE_STOP_REASONS: JSON.stringify(BENCHMARK_CASE_STOP_REASONS),
+  KILO_BENCHMARK_CASE_BODY_MAX_BYTES: String(BENCHMARK_CASE_BODY_MAX_BYTES),
+} as const;
+
+function containerEnvVars(kiloCliApiUrl: string): Record<string, string> {
+  return {
+    KILO_CLI_API_URL: kiloCliApiUrl,
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    ...CONTAINER_WIRE_CONTRACT_ENV,
+  };
+}
+
 // A cancel outlives a Durable Object restart: the tombstone lives in object storage, so a
 // late `/run` or `/probe` for that generation is refused even after the object is rebuilt.
 const CANCELLED_GENERATION_TTL_MS = 15 * 60_000;
 const CANCELLED_STORAGE_PREFIX = 'cancelled-generation:';
-const PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+const PROBE_RESPONSE_MAX_BYTES = BENCHMARK_CASE_BODY_MAX_BYTES;
 // The caller's own timeout is shorter, so a live caller classifies its timeout itself; this
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
@@ -153,10 +177,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
-  envVars: Record<string, string> = {
-    KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
-    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
-  };
+  envVars: Record<string, string> = containerEnvVars(this.env.KILO_CLI_API_URL);
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
@@ -524,10 +545,7 @@ export class BenchRunnerContainer extends Container<Env> {
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
     for (const release of [...this.activeResponseStreams]) release();
-    this.envVars = {
-      KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
-      KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
-    };
+    this.envVars = containerEnvVars(this.env.KILO_CLI_API_URL);
     await Promise.all([
       this.serializeWorkDeadlineTransaction(async () => {
         this.containerWorkDeadlines.clear();

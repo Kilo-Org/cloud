@@ -3,6 +3,19 @@ import { createHash, createHmac, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const client = {
+    set: jest.fn(async () => 'OK'),
+    multi: jest.fn(() => {
+      const chain = {
+        set: () => chain,
+        exec: async () => ['OK', 'OK'],
+      };
+      return chain;
+    }),
+  };
+  return { getRedisClient: async () => client };
+});
 jest.mock('next/headers', () => ({
   headers: async () => {
     const headers = new Headers({

@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
   }
 
   const { email, callbackUrl } = validation.data;
-  const turnstileResult = await verifyTurnstileJWT('magic-link');
+  const turnstileResult = await verifyTurnstileJWT('magic-link', 'auth');
   if (!turnstileResult.success) {
     return turnstileResult.response;
   }

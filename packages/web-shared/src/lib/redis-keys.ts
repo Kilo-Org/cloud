@@ -144,3 +144,10 @@ export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
 export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'
 );
+
+/**
+ * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
+ * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.
+ */
+export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery' | 'auth') =>
+  redisKey(`turnstile:used:v1:${guid}:${scope}`);

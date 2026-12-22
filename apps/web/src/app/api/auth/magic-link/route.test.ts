@@ -99,7 +99,7 @@ describe('POST /api/auth/magic-link', () => {
       message: 'Magic link sent to your email',
     });
 
-    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('magic-link');
+    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('magic-link', 'auth');
     expect(mockCheckRateLimit).toHaveBeenCalledWith('magic-link-email', {
       headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: expect.stringMatching(/^magic-link-email:[A-Za-z0-9_-]+$/),

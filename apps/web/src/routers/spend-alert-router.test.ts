@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -271,6 +272,47 @@ describe('spendAlertRouter', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
     expect(preferences).toEqual([]);
+  });
+
+  it('normalizes organizationId UUID casing so saves upsert and reads hit one canonical row', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+    const canonicalId = organization.id.toLowerCase();
+    const upperId = canonicalId.toUpperCase();
+    const mixedId = canonicalId
+      .split('')
+      .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char))
+      .join('');
+
+    expect(mixedId).not.toBe(canonicalId);
+    expect(mixedId).not.toBe(upperId);
+
+    await caller.spendAlerts.save({
+      organizationId: canonicalId,
+      enabled: true,
+      rules: [{ ...VALID_RULES[0], threshold: 400 }, VALID_RULES[1]],
+    });
+    await caller.spendAlerts.save({
+      organizationId: upperId,
+      enabled: true,
+      rules: [{ ...VALID_RULES[0], threshold: 500 }, VALID_RULES[1]],
+    });
+    await caller.spendAlerts.save({
+      organizationId: mixedId,
+      enabled: true,
+      rules: [{ ...VALID_RULES[0], threshold: 600 }, VALID_RULES[1]],
+    });
+
+    const rows = await db
+      .select({ scope_key: spend_alert_settings.scope_key })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.organization_id, organization.id));
+    expect(rows).toEqual([{ scope_key: `org:${canonicalId}` }]);
+
+    const fetched = await caller.spendAlerts.get({ organizationId: upperId });
+    expect(fetched.enabled).toBe(true);
+    expect(fetched.rules?.find(rule => rule.kind === 'threshold')).toMatchObject({
+      threshold: 600,
+    });
   });
 
   it('preserves a viewer’s notification opt-out when saving push rules', async () => {

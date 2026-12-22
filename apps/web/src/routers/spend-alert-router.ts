@@ -92,11 +92,11 @@ function kindCount(
 }
 
 const GetInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 
 const SaveInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
   enabled: z.boolean(),
   rules: SpendAlertRulesInputSchema,
 });

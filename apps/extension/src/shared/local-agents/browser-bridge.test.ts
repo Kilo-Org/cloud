@@ -508,7 +508,7 @@ describe('local agent browser bridge', () => {
     // Exact token redeems it — so the assertion is about redemption, not about a canned outcome.
     const tokens = createStepTokenStore({});
     const binding = {
-      argumentHash: await hashStepTokenArguments({
+      argumentHash: hashStepTokenArguments({
         action: 'new',
         url: 'https://app.example.com/report.txt',
       }),

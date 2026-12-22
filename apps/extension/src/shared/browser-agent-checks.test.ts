@@ -320,43 +320,48 @@ describe('argument hashing', () => {
   });
 
   it('canonicalizes arguments deterministically regardless of key order', () => {
-    expect(canonicalizeBrowserToolArguments({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe(
-      '{"a":[2,{"c":4,"d":3}],"b":1}'
+    // eslint-disable-next-line sort-keys -- key order is the point: canonicalization must ignore it
+    const unordered = { beta: 1, alpha: [2, { delta: 3, gamma: 4 }] };
+    const expected = '{"alpha":[2,{"delta":3,"gamma":4}],"beta":1}';
+
+    expect(canonicalizeBrowserToolArguments(unordered)).toBe(expected);
+    // eslint-disable-next-line sort-keys -- key order is reversed on purpose
+    expect(canonicalizeBrowserToolArguments({ alpha: [2, { gamma: 4, delta: 3 }], beta: 1 })).toBe(
+      expected
     );
-    expect(canonicalizeBrowserToolArguments({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe(
-      canonicalizeBrowserToolArguments({
-        a: [2, { c: 4, d: 3 }],
-        b: 1,
-      })
-    );
-    expect(canonicalizeBrowserToolArguments({ a: undefined })).toBe('{"a":null}');
-    expect(canonicalizeBrowserToolArguments(undefined)).toBe('null');
+    expect(canonicalizeBrowserToolArguments({ alpha: undefined })).toBe('{"alpha":null}');
+    const absent: unknown = undefined;
+    expect(canonicalizeBrowserToolArguments(absent)).toBe('null');
   });
 
-  it('hashes step token arguments with SHA-256 and separates FNV-1a collisions', async () => {
-    const benign = { target: 'e12', text: '5tzlaaaa' };
-    const colliding = { target: 'e12', text: 'k3apaaaa' };
+  it('binds step tokens to the SHA-256 digest of canonical arguments', async () => {
+    const firstArgs = { target: 'e12', text: '5tzlaaaa' };
+    const secondArgs = { target: 'e12', text: 'k3apaaaa' };
 
-    expect(hashBrowserToolArguments(benign)).toBe(hashBrowserToolArguments(colliding));
+    // The legacy correlation hash agrees; the digest bound by the token must not.
+    expect(hashBrowserToolArguments(firstArgs)).toBe(hashBrowserToolArguments(secondArgs));
 
-    const benignDigest = await hashStepTokenArguments(benign);
-    const collidingDigest = await hashStepTokenArguments(colliding);
+    const firstDigest = hashStepTokenArguments(firstArgs);
+    const secondDigest = hashStepTokenArguments(secondArgs);
 
-    expect(benignDigest).toMatch(/^[0-9a-f]{64}$/u);
-    expect(collidingDigest).toMatch(/^[0-9a-f]{64}$/u);
-    expect(benignDigest).not.toBe(collidingDigest);
-    expect(await hashStepTokenArguments({ first: 1, second: [2] })).toBe(
-      await hashStepTokenArguments(reversedArgumentKeys())
+    for (const digest of [firstDigest, secondDigest]) {
+      expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+    }
+    expect(firstDigest).not.toBe(secondDigest);
+    expect(hashStepTokenArguments({ first: 1, second: [2] })).toBe(
+      hashStepTokenArguments(reversedArgumentKeys())
     );
 
     const sample = { note: 'naïve ☃', path: ['/tmp/a', '/tmp/b'] };
-    const canonical = canonicalizeBrowserToolArguments(sample);
+    const canonicalSample = canonicalizeBrowserToolArguments(sample);
     const reference = Array.from(
-      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))),
+      new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalSample))
+      ),
       byte => byte.toString(16).padStart(2, '0')
     ).join('');
 
-    expect(await hashStepTokenArguments(sample)).toBe(reference);
+    expect(hashStepTokenArguments(sample)).toBe(reference);
   });
 });
 

@@ -4665,7 +4665,7 @@ export const createBrowserRuntime = ({
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
-        const stepHash = await hashStepTokenArguments(stepArgumentsRecord);
+        const stepHash = hashStepTokenArguments(stepArgumentsRecord);
         // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
         const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
         const issueSensitiveToken = (

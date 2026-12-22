@@ -1091,7 +1091,7 @@ const evaluateResolvedPreflight = async (
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);
   const sensitiveStep = { ...sensitive, origin: sensitiveOrigin };
   const binding: StepTokenBinding = {
-    argumentHash: await hashStepTokenArguments(input.args),
+    argumentHash: hashStepTokenArguments(input.args),
     // The refusal reports the element that probed sensitive; the runtime issues the token for that element, so the retry must bind exactly it.
     element: sensitive.element,
     origin: sensitiveOrigin,

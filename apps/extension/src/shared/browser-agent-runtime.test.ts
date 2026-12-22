@@ -9674,7 +9674,7 @@ describe('the download hold on a real call', () => {
     const downloads = createFakeDownloads();
     const { hold: real } = holdOver(downloads);
     const step = {
-      argumentHash: await hashStepTokenArguments({ target: '#pay' }),
+      argumentHash: hashStepTokenArguments({ target: '#pay' }),
       description: "click on '#pay'",
       noun: 'click',
       origin: MAIN_ORIGIN,

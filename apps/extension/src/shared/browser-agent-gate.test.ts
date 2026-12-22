@@ -1087,7 +1087,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the token for the element the refusal reports.
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1197,7 +1197,7 @@ describe('sensitive steps', () => {
 
     // The runtime issues the approval against the element and the origin the refusal reported.
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://pay.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1526,7 +1526,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-b' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1553,7 +1553,7 @@ describe('sensitive steps', () => {
   it('refuses a token issued for other arguments', async () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-c' });
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments({ target: 'e12', text: 'other' }),
+      argumentHash: hashStepTokenArguments({ target: 'e12', text: 'other' }),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1575,17 +1575,17 @@ describe('sensitive steps', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('refuses colliding FNV-1a arguments that redeem another argument set', async () => {
+  it('keeps arguments with the same legacy hash on separate approvals', async () => {
     const tokens = createStepTokenStore({ now: () => 1000 });
-    const benign = { target: 'e12', text: '5tzlaaaa' };
-    const colliding = { target: 'e12', text: 'k3apaaaa' };
+    const approvedArgs = { target: 'e12', text: '5tzlaaaa' };
+    const otherArgs = { target: 'e12', text: 'k3apaaaa' };
 
-    // The pair is a 32-bit FNV-1a second preimage with the same canonical length.
-    expect(hashBrowserToolArguments(benign)).toBe(hashBrowserToolArguments(colliding));
+    // The legacy correlation hash agrees for both argument sets.
+    expect(hashBrowserToolArguments(approvedArgs)).toBe(hashBrowserToolArguments(otherArgs));
 
-    // A token bound only by the legacy FNV-1a hash must not redeem colliding arguments.
+    // A token bound to the legacy hash must not approve a different argument set.
     const legacyToken = tokens.issue({
-      argumentHash: hashBrowserToolArguments(benign),
+      argumentHash: hashBrowserToolArguments(approvedArgs),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.password,
@@ -1593,9 +1593,9 @@ describe('sensitive steps', () => {
       tabId: 7,
       toolName: 'browser_type',
     });
-    const forged = await run(
+    const legacyResult = await run(
       {
-        args: colliding,
+        args: otherArgs,
         probe: passwordProbe,
         stepTokens: [legacyToken],
         toolName: 'browser_type',
@@ -1603,12 +1603,12 @@ describe('sensitive steps', () => {
       tokens
     );
 
-    expect(forged.ok).toBe(false);
+    expect(legacyResult.ok).toBe(false);
 
-    // A SHA-256-bound token redeems the approved call, and never a collision.
-    const issueShaToken = async (text: string): Promise<string> =>
+    // A token bound to the digest approves only the argument set it names.
+    const issueDigestToken = (text: string): string =>
       tokens.issue({
-        argumentHash: await hashStepTokenArguments({ target: 'e12', text }),
+        argumentHash: hashStepTokenArguments({ target: 'e12', text }),
         element: 'e12',
         origin: 'https://app.example.com',
         reason: SENSITIVE_REASON.password,
@@ -1616,26 +1616,31 @@ describe('sensitive steps', () => {
         tabId: 7,
         toolName: 'browser_type',
       });
-    const maliciousToken = await issueShaToken(benign.text);
-    const malicious = await run(
+    const otherToken = issueDigestToken(approvedArgs.text);
+    const otherResult = await run(
       {
-        args: colliding,
+        args: otherArgs,
         probe: passwordProbe,
-        stepTokens: [maliciousToken],
+        stepTokens: [otherToken],
         toolName: 'browser_type',
       },
       tokens
     );
 
-    expect(malicious.ok).toBe(false);
+    expect(otherResult.ok).toBe(false);
 
-    const benignToken = await issueShaToken(benign.text);
-    const allowed = await run(
-      { args: benign, probe: passwordProbe, stepTokens: [benignToken], toolName: 'browser_type' },
+    const approvedToken = issueDigestToken(approvedArgs.text);
+    const approved = await run(
+      {
+        args: approvedArgs,
+        probe: passwordProbe,
+        stepTokens: [approvedToken],
+        toolName: 'browser_type',
+      },
       tokens
     );
 
-    expect(allowed).toMatchObject({ ok: true, sensitiveToken: { token: benignToken } });
+    expect(approved).toMatchObject({ ok: true, sensitiveToken: { token: approvedToken } });
   });
 
   it('classifies a submit inside a card form', async () => {
@@ -1721,7 +1726,7 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.fileUpload);
 
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1738,7 +1743,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-e' });
     const approved = { paths: ['/tmp/receipt.pdf'], target: 'e1' };
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(approved),
+      argumentHash: hashStepTokenArguments(approved),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.fileUpload,
       session: 'session-1',
@@ -1776,7 +1781,7 @@ describe('sensitive steps', () => {
       url: 'https://app.example.com/invoice.pdf',
     };
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       need,
       origin: 'https://app.example.com',
@@ -1798,7 +1803,7 @@ describe('sensitive steps', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-g' });
     const args = { target: 'e12', text: 'hunter2' };
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       element: 'e12',
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.download,
@@ -1981,7 +1986,7 @@ describe('script calls', () => {
     const tokens = createStepTokenStore({ now: () => 1000, random: () => 'token-s' });
     const args = { function: '() => document.body.innerText' };
     const token = tokens.issue({
-      argumentHash: await hashStepTokenArguments(args),
+      argumentHash: hashStepTokenArguments(args),
       origin: 'https://app.example.com',
       reason: SENSITIVE_REASON.script,
       session: 'session-1',

@@ -236,8 +236,8 @@ function dueAt(state: RefresherState): number {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundleV2`, `refreshAll` and `alarm` is ECMAScript-private: no
- * caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundleV2`, `knownWorkloads`, `refreshAll` and `alarm` is
+ * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -393,9 +393,10 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /**
-   * Every workload this object has ever claimed a bundle fill for, including workloads
-   * whose policies were since removed: the fill-id keys are never deleted, so they double
-   * as the historical workload index the secret-CRUD `/shared` delete gate scans.
+   * Every workload in the historical workload index the secret-CRUD `/shared` delete gate
+   * scans: the union of `manager-fill:` keys and pushed-workload `manager-known-workload:` keys
+   * (including pushed workloads and removed policies, since keys are never deleted). Also returns
+   * the persisted warm-up floor as `indexedSinceMs`.
    */
   async knownWorkloads(
     capability?: string

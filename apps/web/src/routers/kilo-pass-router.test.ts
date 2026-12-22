@@ -6002,8 +6002,10 @@ describe('kiloPassRouter', () => {
         amountUsd: 30,
         kind: KiloPassIssuanceItemKind.Base,
         description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
-        expiryDate: '2027-12-11T09:00:00.000Z',
       });
+      expect(new Date(result.entries[0]?.expiryDate ?? '').toISOString()).toBe(
+        '2027-12-11T09:00:00.000Z'
+      );
       expect(result.entries[1]).toMatchObject({
         amountUsd: 19,
         kind: KiloPassIssuanceItemKind.Base,

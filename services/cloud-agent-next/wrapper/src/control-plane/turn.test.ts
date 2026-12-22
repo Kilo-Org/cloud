@@ -8259,7 +8259,7 @@ describe('Code Review startup catalog recovery', () => {
       manager.registerRoute(spec);
       manager.submit(SESSION_ID, promptPayload('m1'));
       const deadline = Date.now() + 5_000;
-      while (restarts === 0 && Date.now() < deadline) await Bun.sleep(10);
+      while ((restarts === 0 || promptPosts === 0) && Date.now() < deadline) await Bun.sleep(10);
       await settle();
 
       expect(restarts).toBe(1);

@@ -1710,6 +1710,7 @@ test('workspace-tests installs the workspace closure plus the root project', () 
     'kiloclaw-controller...',
     '@kilocode/app-shared...',
     '@kilocode/worker-utils...',
+    'cloudflare-internal-read-proxy...',
     'notifications...',
     'cloudflare-security-auto-analysis...',
     'web...',
@@ -1732,6 +1733,11 @@ test('workspace-tests installs the workspace closure plus the root project', () 
     install.run,
     /@kilocode\/uts-contracts\|@kilocode\/worker-uts-auth\)[\s\S]*?--filter '@kilocode\/app-shared\.\.\.'[\s\S]*?;;/,
     'uts-contracts and worker-uts-auth must install app-shared'
+  );
+  assert.match(
+    install.run,
+    /cloudflare-o11y\)[\s\S]*?--filter 'cloudflare-internal-read-proxy\.\.\.'[\s\S]*?;;/,
+    'cloudflare-o11y must install cloudflare-internal-read-proxy for replay-client tests'
   );
 });
 

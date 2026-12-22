@@ -1672,11 +1672,15 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
-      # No --with-deps: the runner image already ships the Chromium system
-      # libraries, and the apt-get behind --with-deps can hang until the job
-      # timeout when the fleet's apt egress degrades.
+      # Skip apt-get when the runner image already ships Chromium system libs
+      # (x86 images); install bounded deps when missing (ARM64 images lack
+      # libatk-1.0.so.0).
       - name: Install Playwright Chromium
-        run: pnpm --filter web exec playwright install chromium
+        run: |
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null; then
+            timeout 180 pnpm --filter web exec playwright install-deps chromium
+          fi
+          pnpm --filter web exec playwright install chromium
 
       - name: Check the diagram host page in a browser
         run: pnpm --filter web run test:mobile-mermaid
@@ -2184,12 +2188,13 @@ jobs:
       # closures: auto-routing reads auto-routing-benchmark; the review,
       # git-token, github-app, scim and session-sync suites read the STS test
       # fixture; kiloclaw runs the controller workspace's Vitest files;
-      # kilo-mcp reads worker-utils; session-ingest reads the
-      # notifications and security-auto-analysis sources; uts-contracts and
-      # worker-uts-auth import app-shared/organizations; UTS reads the web
-      # and STS sources; uts-feed reads UTS; and STS's repo suites import the secrets
-      # modules of the other services. Widen a case when a suite starts
-      # reading a workspace outside its closure.
+      # kilo-mcp reads worker-utils; o11y reads internal-read-proxy;
+      # session-ingest reads the notifications and security-auto-analysis
+      # sources; uts-contracts and worker-uts-auth import
+      # app-shared/organizations; UTS reads the web and STS sources; uts-feed
+      # reads UTS; and STS's repo suites import the secrets modules of the
+      # other services. Widen a case when a suite starts reading a workspace
+      # outside its closure.
       #
       # The extension row installs and tests only in the merge queue, which
       # extension-ci.yml does not enter: on a pull request and a main push that
@@ -2216,6 +2221,9 @@ jobs:
               ;;
             kilo-mcp)
               args+=(--filter '@kilocode/worker-utils...')
+              ;;
+            cloudflare-o11y)
+              args+=(--filter 'cloudflare-internal-read-proxy...')
               ;;
             cloudflare-session-ingest)
               args+=(

@@ -1,15 +1,15 @@
 /**
  * Dev-only locked-keychain fixture. `kiloapp:///dev/locked-keychain/lock`
- * marks protected data unavailable and drops the in-memory token owner, the
- * state a process that starts on a locked iOS device has before its first
- * unlock; `.../unlock` restores availability and leaves the owner cold, so the
- * next request performs the cold read. iOS supplies the availability from the
- * `KiloProtectedData` native module; Android has no such module, so this
- * harness calls the same setter that module feeds. The only entry point is
- * `+native-intent.tsx`, behind `__DEV__`.
+ * marks protected data unavailable, which drops the in-memory UTS grant through
+ * the same protected-data transition the iOS lock reports, the state a process
+ * that starts on a locked device has before its first unlock; `.../unlock`
+ * restores availability and leaves the grant cold, so the next request performs
+ * the cold read. iOS supplies the availability from the `KiloProtectedData`
+ * native module; Android has no such module, so this harness calls the same
+ * setter that module feeds. The only entry point is `+native-intent.tsx`,
+ * behind `__DEV__`.
  */
 
-import { clearActiveToken } from '@/lib/auth/token-owner';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 
 const FIXTURE_PATH = /(?:^|\/)dev\/locked-keychain\/([\w-]+)\/?(?:[?#].*)?$/;
@@ -31,12 +31,11 @@ export function handleLockedKeychainFixturePath(path: string): boolean {
     return false;
   }
   if (name === LOCK) {
-    clearActiveToken();
     setProtectedDataAvailable(false);
-    log('locked, token owner cleared');
+    log('locked, active grant cleared');
   } else if (name === UNLOCK) {
     setProtectedDataAvailable(true);
-    log('unlocked, token owner still cold');
+    log('unlocked, active grant still cold');
   } else {
     log(`unknown fixture ${name}`);
   }

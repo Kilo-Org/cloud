@@ -12,6 +12,7 @@ import {
   storedWorkflowMetadataIndexSchema,
   agentWorkflowSettingsSchema,
 } from './agent-workflows';
+import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
@@ -20,23 +21,19 @@ import type {
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
 
-export const AGENT_WORKFLOWS_STORAGE_KEY = 'local:kiloAgentWorkflows';
-export const AGENT_WORKFLOWS_INDEX_STORAGE_KEY = 'local:kiloAgentWorkflowsIndex';
-export const AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY = 'local:kiloAgentWorkflowsIndexRevision';
-export const PENDING_WORKFLOW_SAVE_STORAGE_KEY = 'local:kiloPendingWorkflowSave';
-export const WORKFLOW_SETTINGS_STORAGE_KEY = 'local:kiloWorkflowSettings';
+export const AGENT_WORKFLOWS_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentWorkflows;
+export const AGENT_WORKFLOWS_INDEX_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowsIndex;
+export const AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY =
+  ACCOUNT_STORE_KEYS.agentWorkflowsIndexRevision;
+export const PENDING_WORKFLOW_SAVE_STORAGE_KEY = ACCOUNT_STORE_KEYS.pendingWorkflowSave;
+export const WORKFLOW_SETTINGS_STORAGE_KEY = ACCOUNT_STORE_KEYS.workflowSettings;
 
 export const AGENT_WORKFLOWS_CACHE_TTL_MS = 30_000;
 export const AGENT_WORKFLOWS_CACHE_MAX_SIZE = 16;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
-type AgentWorkflowsStorageKey =
-  | typeof AGENT_WORKFLOWS_STORAGE_KEY
-  | typeof AGENT_WORKFLOWS_INDEX_STORAGE_KEY
-  | typeof AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY
-  | typeof PENDING_WORKFLOW_SAVE_STORAGE_KEY
-  | typeof WORKFLOW_SETTINGS_STORAGE_KEY;
+type AgentWorkflowsStorageKey = `local:${string}`;
 
 export interface AgentWorkflowsStorageArea {
   getItem(key: AgentWorkflowsStorageKey): MaybePromise<unknown>;
@@ -161,6 +158,7 @@ const parseMetadataIndex = (value: unknown): StoredWorkflowMetadataIndex | undef
 
 interface WorkflowCacheEntry {
   generation: number;
+  accountGeneration: number;
   expiresAt: number;
   watchable: boolean;
   unwatch: (() => void) | undefined;
@@ -206,14 +204,20 @@ const subscribeToChanges = (
     return;
   }
 
+  const watchedGeneration = accountScopeGeneration();
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   const unwatchers: (() => void)[] = [];
   const onExternalChange = (): void => {
+    if (accountScopeGeneration() !== watchedGeneration) {
+      return;
+    }
     invalidateEntry(entry);
   };
 
   try {
-    unwatchers.push(storageArea.watch(AGENT_WORKFLOWS_STORAGE_KEY, onExternalChange));
-    unwatchers.push(storageArea.watch(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, onExternalChange));
+    unwatchers.push(storageArea.watch(workflowsKey, onExternalChange));
+    unwatchers.push(storageArea.watch(indexKey, onExternalChange));
     entry.watchable = true;
     entry.unwatch = () => {
       for (const unwatch of unwatchers) {
@@ -229,10 +233,27 @@ const subscribeToChanges = (
   }
 };
 
+const syncEntryAccountScope = (
+  storageArea: AgentWorkflowsStorageArea,
+  entry: WorkflowCacheEntry
+): void => {
+  const currentGeneration = accountScopeGeneration();
+  if (entry.accountGeneration === currentGeneration) {
+    return;
+  }
+  entry.unwatch?.();
+  entry.unwatch = undefined;
+  entry.watchable = false;
+  entry.accountGeneration = currentGeneration;
+  invalidateEntry(entry);
+  subscribeToChanges(storageArea, entry);
+};
+
 const getCacheEntry = (storageArea: AgentWorkflowsStorageArea): WorkflowCacheEntry => {
   let entry = cacheEntries.get(storageArea);
   if (entry === undefined) {
     entry = {
+      accountGeneration: accountScopeGeneration(),
       expiresAt: 0,
       generation: ++generationCounter,
       metadata: undefined,
@@ -246,6 +267,7 @@ const getCacheEntry = (storageArea: AgentWorkflowsStorageArea): WorkflowCacheEnt
     }
     subscribeToChanges(storageArea, entry);
   } else {
+    syncEntryAccountScope(storageArea, entry);
     // Refresh LRU position.
     cacheEntries.delete(storageArea);
     cacheEntries.set(storageArea, entry);
@@ -264,7 +286,10 @@ const isEntryCurrent = (
   storageArea: AgentWorkflowsStorageArea,
   entry: WorkflowCacheEntry,
   generation: number
-): boolean => cacheEntries.get(storageArea) === entry && entry.generation === generation;
+): boolean =>
+  cacheEntries.get(storageArea) === entry &&
+  entry.generation === generation &&
+  entry.accountGeneration === accountScopeGeneration();
 
 export const invalidateAgentWorkflowsCache = (storageArea?: AgentWorkflowsStorageArea): void => {
   if (storageArea !== undefined) {
@@ -289,8 +314,13 @@ const loadWorkflowsWithEntry = async (
     return entry.workflows.value;
   }
 
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const accountGeneration = accountScopeGeneration();
   const { generation } = entry;
-  const raw = await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY);
+  const raw = await storageArea.getItem(workflowsKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return [];
+  }
   const value =
     fresh && entry.workflows !== undefined && entry.workflows.raw === raw
       ? entry.workflows.value
@@ -320,17 +350,25 @@ export const loadAgentWorkflowMetadata = async (
     return entry.metadata.value;
   }
 
+  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const accountGeneration = accountScopeGeneration();
   const { generation } = entry;
-  const indexRaw = await storageArea.getItem(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  const indexRaw = await storageArea.getItem(indexKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return [];
+  }
   const indexed = parseMetadataIndex(indexRaw);
   if (indexed !== undefined) {
     let revisionMatches = false;
     try {
-      revisionMatches =
-        (await storageArea.getItem(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)) ===
-        indexed.revision;
+      revisionMatches = (await storageArea.getItem(revisionKey)) === indexed.revision;
     } catch {
       revisionMatches = false;
+    }
+    if (accountScopeGeneration() !== accountGeneration) {
+      return [];
     }
 
     if (revisionMatches) {
@@ -351,7 +389,10 @@ export const loadAgentWorkflowMetadata = async (
   }
 
   // Missing, malformed, or stale index: transparently fall back to the canonical store.
-  const canonicalRaw = await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY);
+  const canonicalRaw = await storageArea.getItem(workflowsKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return [];
+  }
   const workflows =
     fresh && entry.workflows !== undefined && entry.workflows.raw === canonicalRaw
       ? entry.workflows.value
@@ -377,7 +418,12 @@ export const loadAgentWorkflowById = async (
     return entry.workflows.value.find(workflow => workflow.id === id);
   }
 
-  const raw = await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY);
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const accountGeneration = accountScopeGeneration();
+  const raw = await storageArea.getItem(workflowsKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
   if (fresh && entry.workflows !== undefined && entry.workflows.raw === raw) {
     return entry.workflows.value.find(workflow => workflow.id === id);
   }
@@ -475,12 +521,30 @@ const areWorkflowListsEqual = (
     return other !== undefined && areWorkflowsEqual(workflow, other);
   });
 
+interface WorkflowWriteScope {
+  readonly generation: number;
+  readonly workflowsKey: `local:${string}`;
+  readonly indexKey: `local:${string}`;
+  readonly revisionKey: `local:${string}`;
+}
+
+const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
+  generation: accountScopeGeneration(),
+  workflowsKey: scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY),
+  indexKey: scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY),
+  revisionKey: scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY),
+});
+
+const isScopeCurrent = (scope: WorkflowWriteScope): boolean =>
+  accountScopeGeneration() === scope.generation;
+
 const isCanonicalPersisted = async (
   storageArea: AgentWorkflowsStorageArea,
+  workflowsKey: `local:${string}`,
   workflows: readonly AgentWorkflow[]
 ): Promise<boolean> => {
   try {
-    const raw = await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY);
+    const raw = await storageArea.getItem(workflowsKey);
     return areWorkflowListsEqual(normalizeAgentWorkflows(raw), workflows);
   } catch {
     return false;
@@ -494,12 +558,21 @@ const isCanonicalPersisted = async (
  */
 const detachStaleIndex = async (
   storageArea: AgentWorkflowsStorageArea,
+  scope: WorkflowWriteScope,
   revision: string
-): Promise<void> => {
+): Promise<boolean> => {
+  if (!isScopeCurrent(scope)) {
+    return false;
+  }
   try {
-    await storageArea.removeItem(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+    await storageArea.removeItem(scope.indexKey);
+    return isScopeCurrent(scope);
   } catch {
-    await storageArea.setItem(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, revision);
+    if (!isScopeCurrent(scope)) {
+      return false;
+    }
+    await storageArea.setItem(scope.revisionKey, revision);
+    return isScopeCurrent(scope);
   }
 };
 
@@ -532,9 +605,13 @@ const cacheWrittenWorkflows = (
 const writeWorkflowStore = async (
   storageArea: AgentWorkflowsStorageArea,
   workflows: AgentWorkflow[],
-  previousWorkflows?: readonly AgentWorkflow[]
+  previousWorkflows?: readonly AgentWorkflow[],
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   await enqueueWrite(storageArea, async () => {
+    if (!isScopeCurrent(scope)) {
+      return;
+    }
     const entry = getCacheEntry(storageArea);
     invalidateEntry(entry);
     const { generation } = entry;
@@ -548,19 +625,32 @@ const writeWorkflowStore = async (
     const writeChangesCanonical =
       previousWorkflows !== undefined && !areWorkflowListsEqual(previousWorkflows, workflows);
     const canonicalPersistedByThisWrite = async (): Promise<boolean> =>
-      writeChangesCanonical && (await isCanonicalPersisted(storageArea, workflows));
+      writeChangesCanonical &&
+      (await isCanonicalPersisted(storageArea, scope.workflowsKey, workflows));
 
-    await detachStaleIndex(storageArea, revision);
+    if (!(await detachStaleIndex(storageArea, scope, revision))) {
+      return;
+    }
 
     if (storageArea.setItems !== undefined) {
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
       try {
         await storageArea.setItems([
-          { key: AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, value: revision },
-          { key: AGENT_WORKFLOWS_STORAGE_KEY, value: workflows },
-          { key: AGENT_WORKFLOWS_INDEX_STORAGE_KEY, value: indexValue },
+          { key: scope.revisionKey, value: revision },
+          { key: scope.workflowsKey, value: workflows },
+          { key: scope.indexKey, value: indexValue },
         ]);
       } catch (error) {
-        if (await canonicalPersistedByThisWrite()) {
+        if (!isScopeCurrent(scope)) {
+          return;
+        }
+        const canonicalPersisted = await canonicalPersistedByThisWrite();
+        if (!isScopeCurrent(scope)) {
+          return;
+        }
+        if (canonicalPersisted) {
           // A partial batch persisted canonical storage; the derived index failure is non-fatal.
           cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
           return;
@@ -570,34 +660,50 @@ const writeWorkflowStore = async (
         // Persist canonical and its revision marker without the index so the save still succeeds.
         try {
           await storageArea.setItems([
-            { key: AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, value: revision },
-            { key: AGENT_WORKFLOWS_STORAGE_KEY, value: workflows },
+            { key: scope.revisionKey, value: revision },
+            { key: scope.workflowsKey, value: workflows },
           ]);
         } catch {
+          if (!isScopeCurrent(scope)) {
+            return;
+          }
           if (!(await canonicalPersistedByThisWrite())) {
-            invalidateCachedEntry(storageArea);
+            if (isScopeCurrent(scope)) {
+              invalidateCachedEntry(storageArea);
+            }
             throw error;
           }
         }
-        cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
+        if (isScopeCurrent(scope)) {
+          cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
+        }
         return;
       }
 
-      cacheWrittenWorkflows(storageArea, { entry, generation, indexValue, metadata, workflows });
+      if (isScopeCurrent(scope)) {
+        cacheWrittenWorkflows(storageArea, { entry, generation, indexValue, metadata, workflows });
+      }
       return;
     }
 
     // Without an atomic batch, canonical and the derived index cannot be kept consistent across contexts.
     // Write canonical only; detachStaleIndex above already removed or invalidated any older index.
     // Readers therefore fall back to canonical storage.
+    if (!isScopeCurrent(scope)) {
+      return;
+    }
     try {
-      await storageArea.setItem(AGENT_WORKFLOWS_STORAGE_KEY, workflows);
+      await storageArea.setItem(scope.workflowsKey, workflows);
     } catch (error) {
-      invalidateCachedEntry(storageArea);
+      if (isScopeCurrent(scope)) {
+        invalidateCachedEntry(storageArea);
+      }
       throw error;
     }
 
-    cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
+    if (isScopeCurrent(scope)) {
+      cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
+    }
   });
 };
 
@@ -613,6 +719,7 @@ export const addAgentWorkflow = async (
   input: AgentWorkflowInput
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
+  const scope = captureWorkflowWriteScope();
   const workflows = await loadAgentWorkflows(storageArea);
 
   if (workflows.length >= MAX_WORKFLOW_COUNT) {
@@ -637,7 +744,7 @@ export const addAgentWorkflow = async (
   };
 
   const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
-  await writeWorkflowStore(storageArea, [...workflows, workflow], workflows);
+  await writeWorkflowStore(storageArea, [...workflows, workflow], workflows, scope);
   return workflow;
 };
 
@@ -646,6 +753,7 @@ export const updateAgentWorkflow = async (
   id: string,
   updates: Partial<AgentWorkflowInput>
 ): Promise<AgentWorkflow> => {
+  const scope = captureWorkflowWriteScope();
   const workflows = await loadAgentWorkflows(storageArea);
   const existing = workflows.find(workflow => workflow.id === id);
   if (existing === undefined) {
@@ -683,7 +791,7 @@ export const updateAgentWorkflow = async (
 
   const validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
   const replaced = workflows.map(workflow => (workflow.id === id ? validated : workflow));
-  await writeWorkflowStore(storageArea, replaced, workflows);
+  await writeWorkflowStore(storageArea, replaced, workflows, scope);
   return validated;
 };
 
@@ -691,6 +799,7 @@ export const deleteAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
   id: string
 ): Promise<AgentWorkflow | undefined> => {
+  const scope = captureWorkflowWriteScope();
   const workflows = await loadAgentWorkflows(storageArea);
   const deleted = workflows.find(workflow => workflow.id === id);
   if (deleted === undefined) {
@@ -700,7 +809,8 @@ export const deleteAgentWorkflow = async (
   await writeWorkflowStore(
     storageArea,
     workflows.filter(workflow => workflow.id !== id),
-    workflows
+    workflows,
+    scope
   );
   return deleted;
 };
@@ -710,20 +820,26 @@ export const savePendingWorkflowDraft = async (
   draft: PendingAgentWorkflowDraft
 ): Promise<void> => {
   const parsed = toPendingDraft(pendingAgentWorkflowDraftSchema.parse(draft));
-  await storageArea.setItem(PENDING_WORKFLOW_SAVE_STORAGE_KEY, parsed);
+  const key = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+  await storageArea.setItem(key, parsed);
 };
 
 export const loadPendingWorkflowDraft = async (
   storageArea: AgentWorkflowsStorageArea
 ): Promise<PendingAgentWorkflowDraft | undefined> => {
-  const value = await storageArea.getItem(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+  const key = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const value = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return undefined;
+  }
   if (value === null || value === undefined) {
     return undefined;
   }
 
   const parsed = pendingAgentWorkflowDraftSchema.safeParse(value);
   if (!parsed.success) {
-    await storageArea.removeItem(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+    await storageArea.removeItem(key);
     return undefined;
   }
 
@@ -733,13 +849,19 @@ export const loadPendingWorkflowDraft = async (
 export const clearPendingWorkflowDraft = async (
   storageArea: AgentWorkflowsStorageArea
 ): Promise<void> => {
-  await storageArea.removeItem(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+  const key = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+  await storageArea.removeItem(key);
 };
 
 export const loadWorkflowSettings = async (
   storageArea: AgentWorkflowsStorageArea
 ): Promise<AgentWorkflowSettings> => {
-  const value = await storageArea.getItem(WORKFLOW_SETTINGS_STORAGE_KEY);
+  const key = scopedStoreKey(WORKFLOW_SETTINGS_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const value = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return DEFAULT_WORKFLOW_SETTINGS;
+  }
   if (value === null || value === undefined) {
     return DEFAULT_WORKFLOW_SETTINGS;
   }
@@ -757,5 +879,6 @@ export const saveWorkflowSettings = async (
   settings: AgentWorkflowSettings
 ): Promise<void> => {
   const parsed = agentWorkflowSettingsSchema.parse(settings);
-  await storageArea.setItem(WORKFLOW_SETTINGS_STORAGE_KEY, parsed);
+  const key = scopedStoreKey(WORKFLOW_SETTINGS_STORAGE_KEY);
+  await storageArea.setItem(key, parsed);
 };

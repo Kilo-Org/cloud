@@ -3,6 +3,14 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
   errorExceptInTest: jest.fn(),
 }));
+jest.mock('./eligibility', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  const actual = jest.requireActual<typeof import('./eligibility')>('./eligibility');
+  return {
+    ...actual,
+    internalBotAccountIssue: jest.fn(actual.internalBotAccountIssue),
+  };
+});
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
@@ -29,6 +37,7 @@ import {
   getBotUserStatusesForOrgs,
   InternalBotUnusableError,
 } from './bot-user-service';
+import { internalBotAccountIssue } from './eligibility';
 import { generateBotUserId } from './types';
 
 async function membershipsOf(userId: string) {
@@ -119,6 +128,7 @@ function errorMessages(): string[] {
 beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
   jest.mocked(errorExceptInTest).mockClear();
+  jest.mocked(internalBotAccountIssue).mockClear();
 });
 
 describe('ensureInternalBotUser', () => {
@@ -315,6 +325,7 @@ describe('ensureInternalBotUser', () => {
     // case fails only on the condition it names.
     await insertTestUser({
       id: `bot-internal-${slug}`,
+      google_user_email: `${slug}-internal-bot@kilocode.internal`,
       api_token_pepper: 'a'.repeat(64),
       ...overrides,
     });
@@ -327,6 +338,53 @@ describe('ensureInternalBotUser', () => {
     await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
     await expect(attempt).rejects.toThrow(reason);
     expect(await membershipsOf(`bot-internal-${slug}`)).toHaveLength(0);
+  });
+
+  it('uses the shared eligibility order when a row violates several internal bot rules', async () => {
+    const org = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    await insertTestUser({
+      id: `bot-internal-${slug}`,
+      google_user_email: `${slug}-internal-bot@kilocode.internal`,
+      is_bot: false,
+      blocked_at: '2026-10-01T00:00:00.000Z',
+      api_token_pepper: '',
+    });
+
+    const attempt = ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
+    await expect(attempt).rejects.toThrow(/is not a bot/);
+    expect(await membershipsOf(`bot-internal-${slug}`)).toHaveLength(0);
+  });
+
+  it('refuses creation when the shared eligibility rule reports an issue', async () => {
+    const org = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const botId = `bot-internal-${slug}`;
+    const { user } = await ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, botId));
+
+    jest.mocked(internalBotAccountIssue).mockReturnValueOnce('blocked');
+
+    const attempt = ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
+    await expect(attempt).rejects.toThrow(`Bot user ${user.id} is blocked`);
+    expect(internalBotAccountIssue).toHaveBeenCalledWith(expect.objectContaining({ id: botId }));
+    expect(await membershipsOf(botId)).toHaveLength(0);
   });
 
   it('creates exactly one user and one membership under concurrent calls', async () => {

@@ -680,6 +680,7 @@ function validate(workflow) {
   const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
   assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
   for (const item of bumpJob.steps) {
     assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);

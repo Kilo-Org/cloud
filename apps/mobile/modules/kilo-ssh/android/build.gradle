@@ -11,6 +11,7 @@ android {
   defaultConfig {
     versionCode 1
     versionName project.version
+    consumerProguardFiles 'consumer-rules.pro'
   }
 }
 

@@ -31,7 +31,7 @@ Pod::Spec.new do |s|
   # The Rust core ships as a static-library xcframework. CocoaPods reads this
   # path at pod install and silently drops the bundle when it is absent, so
   # scripts/build-native.sh must run before pod install: `pnpm ios` and the
-  # eas-build-post-install hook both do. The iOS job of mobile-native-build.yml
+  # eas-build-pre-install hook both do. The iOS job of mobile-native-build.yml
   # runs it before its prebuild too.
   #
   # No file pattern may reach into Frameworks/: an exclude_files entry that

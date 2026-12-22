@@ -5,6 +5,7 @@ import {
   device_sessions,
   kilocode_users,
   organization_memberships,
+  organization_service_accounts,
   organizations,
 } from '@kilocode/db/schema';
 import type { SignKiloTokenExtra } from '@kilocode/worker-utils/kilo-token';
@@ -47,6 +48,9 @@ beforeAll(() => {
 afterAll(async () => {
   if (!client) return;
   if (users.length) {
+    await client.db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.kilo_user_id, users));
     await client.db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.kilo_user_id, users));
@@ -187,6 +191,38 @@ describe('credential exchange against the account database', () => {
       type: 'organization',
       id: org,
     });
+  });
+
+  it('admits an active service account and rejects a suspended one for an organization tenant', async () => {
+    const active = await account({ is_bot: true });
+    const activeOrg = await organization(active.id);
+    await client.db.insert(organization_service_accounts).values({
+      organization_id: activeOrg,
+      kilo_user_id: active.id,
+      name: 'Active service account',
+      status: 'active',
+    });
+    const activeResponse = await exchange(request(await legacy(active), activeOrg), env);
+    expect(activeResponse.status).toBe(200);
+    expect(exchangeResponseSchema.parse(await activeResponse.json()).tenant).toEqual({
+      type: 'organization',
+      id: activeOrg,
+    });
+
+    const suspended = await account({ is_bot: true });
+    const suspendedOrg = await organization(suspended.id);
+    await client.db.insert(organization_service_accounts).values({
+      organization_id: suspendedOrg,
+      kilo_user_id: suspended.id,
+      name: 'Suspended service account',
+      status: 'suspended',
+    });
+    expect(await code(await exchange(request(await legacy(suspended), suspendedOrg), env))).toEqual(
+      {
+        status: 403,
+        code: 'organization_access_denied',
+      }
+    );
   });
 
   it('accepts a live device session and rejects it after revocation', async () => {

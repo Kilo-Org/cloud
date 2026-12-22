@@ -74,6 +74,13 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       role text NOT NULL
     );
+    CREATE TABLE organization_service_accounts (
+      id uuid PRIMARY KEY,
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
+    );
     CREATE TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,

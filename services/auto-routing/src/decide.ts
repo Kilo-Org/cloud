@@ -408,13 +408,19 @@ async function loadPlatformRouting(
       ? new Map<string, ModelCapabilities>()
       : (async () => {
           const startedAt = performance.now();
-          const result = await getModelCapabilities(c.env, {
-            router,
-            routingTable: routingTablePromise,
-            waitUntil: promise => c.executionCtx.waitUntil(promise),
-          });
-          if (timings) timings.capabilitiesMs = performance.now() - startedAt;
-          return result;
+          try {
+            return await getModelCapabilities(c.env, {
+              router,
+              routingTable: routingTablePromise,
+              waitUntil: promise => c.executionCtx.waitUntil(promise),
+            });
+          } catch {
+            // Platform auto-routing treats an unavailable capability lookup as no capability data,
+            // preserving its existing fail-closed modality fallback.
+            return new Map<string, ModelCapabilities>();
+          } finally {
+            if (timings) timings.capabilitiesMs = performance.now() - startedAt;
+          }
         })(),
   ]);
   return {

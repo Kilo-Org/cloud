@@ -110,6 +110,15 @@ export function stepUpDialogDescription(requirement: StepUpRequirement): string 
       const prompt = 'Confirm it is you with your passkey to continue.';
       const binding = requirement.binding;
       if (!binding || requirement.purpose === 'session') return prompt;
+      // This switch binds a digest of the submitted settings, not an entity an admin can identify.
+      if (
+        binding.surface === 'trpc' &&
+        binding.route === 'admin.usageBackfill.setEnabled' &&
+        binding.method.toLowerCase() === 'mutation' &&
+        binding.targetKind === 'none'
+      ) {
+        return 'Use your passkey to confirm this change to the usage backfill.';
+      }
       return `${prompt} ${stepUpOperationSentence(binding)}`;
     }
   }

@@ -1831,6 +1831,68 @@ describe('browser_network_requests', () => {
     expect(text).toContain('1. GET https://example.com/');
     expect(text).toContain('2. GET https://example.com/embed');
   });
+
+  it('withholds unattributed network requests when a cross-origin frame is withheld', async () => {
+    const { session } = createSession({
+      frameTree: {
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'pay',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+      requestsSinceLoad: [
+        networkRequest('pay-request', {
+          frameId: 'pay',
+          resourceType: 'XHR',
+          url: 'https://pay.example.com/charge',
+        }),
+        networkRequest('unattributed', {
+          resourceType: 'XHR',
+          url: 'https://pay.example.com/leak',
+        }),
+        networkRequest('readable', {
+          frameId: 'main',
+          resourceType: 'XHR',
+          url: 'https://app.example.com/api',
+        }),
+      ],
+    });
+    const agentScope = { readableOrigins: ['https://app.example.com'] };
+
+    const listed = await runReadBrowserTool('browser_network_requests', {}, session, {
+      agentScope,
+    });
+    const listText = String(listed.ok ? listed.value : '');
+
+    expect(listText).toContain('https://app.example.com/api');
+    expect(listText).not.toContain('pay.example.com');
+
+    const byIndex = await runReadBrowserTool('browser_network_request', { index: 1 }, session, {
+      agentScope,
+    });
+    expect(String(byIndex.ok ? byIndex.value : '')).toContain('https://app.example.com/api');
+
+    const byRequestId = await runReadBrowserTool(
+      'browser_network_request',
+      { requestId: 'unattributed' },
+      session,
+      { agentScope }
+    );
+    expect(byRequestId.ok).toBe(false);
+  });
 });
 
 describe('browser_network_request', () => {

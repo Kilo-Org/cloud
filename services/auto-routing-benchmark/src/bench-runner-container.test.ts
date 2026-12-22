@@ -23,26 +23,33 @@ afterEach(() => {
 });
 
 it('injects the canonical case TTL and wire values on creation and after a state reset', async () => {
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
   const storage = fakeStorage();
   const container = createContainer({ storage });
-  const canonicalEnv = {
+  const expectedEnv = {
+    KILO_CLI_API_URL: 'https://api.test',
     KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
     KILO_BENCHMARK_CASE_INFERENCE_PATH: '/case-inference',
     KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: 'x-kilo-benchmark-model-request-id',
     KILO_BENCHMARK_CASE_STOP_HEADER: 'x-kilo-benchmark-stop',
     KILO_BENCHMARK_ADMISSION_HEADER: 'x-kilo-benchmark-admission',
   };
-  expect(container.envVars).toMatchObject(canonicalEnv);
+  expect(container.envVars).toEqual(expectedEnv);
 
   await storage.put(
     'container-isolation-scope',
     containerScopeKey({ runId: 'run-1', model: 'vendor/model', variant: 'high' })
   );
+  const forwarded = await container.fetch(paidRunRequest());
+  await forwarded.text();
+  expect(container.envVars.KILO_BENCHMARK_CONTROL_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+
   const destroyed = await container.fetch(
     new Request('http://container/admin/destroy', { method: 'POST' })
   );
   expect(destroyed.status).toBe(200);
-  expect(container.envVars).toMatchObject(canonicalEnv);
+  expect(container.envVars).toEqual(expectedEnv);
+  expect(container.envVars).not.toHaveProperty('KILO_BENCHMARK_CONTROL_TOKEN');
 });
 
 it('relays the caller cancellation of a case through a signal of its own', async () => {

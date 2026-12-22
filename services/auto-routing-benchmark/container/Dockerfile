@@ -12,7 +12,12 @@ ARG BENCH_UID=10001
 ARG BENCH_GID=10001
 ENV KILO_DISABLE_AUTOUPDATE=1 \
   KILO_BENCHMARK_CHILD_UID=${BENCH_UID} \
-  KILO_BENCHMARK_CHILD_GID=${BENCH_GID}
+  KILO_BENCHMARK_CHILD_GID=${BENCH_GID} \
+  KILO_BENCHMARK_CASE_TTL_MS=900000 \
+  KILO_BENCHMARK_CASE_INFERENCE_PATH=/case-inference \
+  KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER=x-kilo-benchmark-model-request-id \
+  KILO_BENCHMARK_CASE_STOP_HEADER=x-kilo-benchmark-stop \
+  KILO_BENCHMARK_ADMISSION_HEADER=x-kilo-benchmark-admission
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 g++ make \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \

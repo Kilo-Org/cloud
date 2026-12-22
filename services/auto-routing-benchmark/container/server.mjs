@@ -153,8 +153,8 @@ function parseHeaderNameEnv(name) {
 
 function parsePathEnv(name) {
   const raw = process.env[name];
-  if (typeof raw !== 'string' || !/^\/[a-z0-9/_-]*$/.test(raw)) {
-    throw new Error(`${name} must be a rooted path`);
+  if (typeof raw !== 'string' || !/^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/.test(raw)) {
+    throw new Error(`${name} must be a rooted path of non-empty segments`);
   }
   return raw;
 }

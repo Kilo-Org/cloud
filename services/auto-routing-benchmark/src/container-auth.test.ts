@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import type { ServerOptions } from 'node:http';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import {
@@ -151,6 +152,15 @@ type ContainerResponse = {
 
 const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 const CONTROL_TOKEN = 'test-control-token';
+// `workers-types` shadows the Node URL type, so take the path as a string.
+const DOCKERFILE_PATH = decodeURIComponent(
+  new URL('../container/Dockerfile', import.meta.url).pathname
+);
+
+function dockerfileEnvValue(source: string, name: string): string | undefined {
+  const match = source.match(new RegExp(`(?:^|\\s)${name}=([^\\s\\\\]+)`));
+  return match?.[1];
+}
 
 function request(
   url: string,
@@ -303,9 +313,27 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it('ships the canonical benchmark wire defaults for standalone container runs', () => {
+  const dockerfile = readFileSync(DOCKERFILE_PATH, 'utf8');
+  const expected = {
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_CASE_INFERENCE_PATH: BENCHMARK_CASE_INFERENCE_PATH,
+    KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+    KILO_BENCHMARK_CASE_STOP_HEADER: BENCHMARK_CASE_STOP_HEADER,
+    KILO_BENCHMARK_ADMISSION_HEADER: BENCHMARK_ADMISSION_HEADER,
+  };
+  for (const [name, value] of Object.entries(expected)) {
+    expect(dockerfileEnvValue(dockerfile, name)).toBe(value);
+  }
+});
+
 it.each([
   ['KILO_BENCHMARK_CASE_INFERENCE_PATH', ''],
   ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '/bad path'],
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '/'],
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '//chat'],
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '/case-inference/'],
+  ['KILO_BENCHMARK_CASE_INFERENCE_PATH', '/case-inference//chat'],
   ['KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', ''],
   ['KILO_BENCHMARK_MODEL_REQUEST_ID_HEADER', 'Bad_Header'],
   ['KILO_BENCHMARK_CASE_STOP_HEADER', ''],

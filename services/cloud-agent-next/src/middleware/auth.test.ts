@@ -41,9 +41,11 @@ vi.mock('../validate-kilo-token.js', async () => {
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
 }));
 
 const verifyServiceToken = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
@@ -98,6 +100,7 @@ const fixture = utsFixture;
 
 beforeEach(() => {
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
 });
 
 describe('authMiddleware', () => {
@@ -498,9 +501,11 @@ describe('UTS session-reader admission', () => {
   it('refuses a hosted CLI organization token whose sso_org does not match, admits a match and legacy', async () => {
     const organization = '11111111-1111-4111-8111-111111111111';
     const headers = { 'x-kilocode-organizationid': organization };
-    admitsInteractiveOrganizationCredential.mockImplementation(
+    readInteractiveOrganizationAccess.mockImplementation(
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+          ? 'admitted'
+          : 'sso_required'
     );
     const mintOrganization = (ssoOrg?: string) =>
       mint({
@@ -516,11 +521,12 @@ describe('UTS session-reader admission', () => {
     });
     expect(mismatched.response.status).toBe(403);
     expect(mismatched.internalToken).toBeUndefined();
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
       ssoOrganizationId: 'org_other',
+      kiloUserId: 'current-app-user',
     });
 
     const matching = await request(await mintOrganization('org_target'), {
@@ -528,11 +534,12 @@ describe('UTS session-reader admission', () => {
       headers,
     });
     expect(matching.response.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
       ssoOrganizationId: 'org_target',
+      kiloUserId: 'current-app-user',
     });
 
     const legacy = await request(await mintOrganization(), {
@@ -540,10 +547,11 @@ describe('UTS session-reader admission', () => {
       headers,
     });
     expect(legacy.response.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
+      kiloUserId: 'current-app-user',
     });
   });
 

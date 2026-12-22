@@ -35,6 +35,18 @@ const context: TRPCContext = {
 };
 const startRouter = router(createSessionStartHandlers());
 
+type CredentialScope = Pick<
+  TRPCContext,
+  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId'
+>;
+const organizationId = '123e4567-e89b-12d3-a456-426614174000';
+const credentialScopes: [string, CredentialScope][] = [
+  ['hosted organization tenant', { hostedTenant: { organizationId } }],
+  ['hosted personal tenant', { hostedTenant: { organizationId: null } }],
+  ['legacy organization token', { legacyTokenOrganizationId: organizationId }],
+  ['UTS session reader organization', { utsSessionReaderOrganizationId: organizationId }],
+];
+
 describe('unified start handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -53,6 +65,57 @@ describe('unified start handler', () => {
     });
     expect(startNewSession).toHaveBeenCalledOnce();
     expect(createSessionWithLedger).not.toHaveBeenCalled();
+  });
+
+  it.each(credentialScopes)(
+    'forwards %s credential scope to ledger registration',
+    async (_name, scope) => {
+      await startRouter.createCaller({ ...context, ...scope }).start({
+        ...input,
+        operationKey,
+      });
+
+      expect(createSessionWithLedger).toHaveBeenCalledOnce();
+      expect(createSessionWithLedger.mock.calls[0]?.[1]).toEqual(expect.objectContaining(scope));
+      expect(startNewSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(credentialScopes)(
+    'forwards %s credential scope to direct registration',
+    async (_name, scope) => {
+      await startRouter.createCaller({ ...context, ...scope }).start(input);
+
+      expect(startNewSession).toHaveBeenCalledOnce();
+      expect(startNewSession.mock.calls[0]?.[1]).toEqual(expect.objectContaining(scope));
+      expect(createSessionWithLedger).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not leak credential scope fields on unbound registrations', async () => {
+    const unboundContext = { ...context };
+
+    await startRouter.createCaller(unboundContext).start({ ...input, operationKey });
+    expect(createSessionWithLedger.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        hostedTenant: undefined,
+        legacyTokenOrganizationId: undefined,
+        utsSessionReaderOrganizationId: undefined,
+      })
+    );
+
+    createSessionWithLedger.mockClear();
+    await startRouter.createCaller(unboundContext).start(input);
+    expect(startNewSession.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        hostedTenant: undefined,
+        legacyTokenOrganizationId: undefined,
+        utsSessionReaderOrganizationId: undefined,
+      })
+    );
+    expect(unboundContext).not.toHaveProperty('hostedTenant');
+    expect(unboundContext).not.toHaveProperty('legacyTokenOrganizationId');
+    expect(unboundContext).not.toHaveProperty('utsSessionReaderOrganizationId');
   });
 
   it.each(['cloud-agent', 'cloud-agent-web', 'desktop', 'cli', 'vscode', undefined])(

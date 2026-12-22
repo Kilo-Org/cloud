@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 
@@ -7,6 +7,7 @@ import {
   bindWithinDeadline,
   clearHostedRefusal,
   createHostedLeaseCoordinator,
+  HOSTED_LEASE_BIND_MS,
   readHostedRefusal,
   recordHostedRefusal,
   SESSION_SYNC_HOSTED_REFUSAL_KEY,
@@ -14,6 +15,7 @@ import {
   uploadLeaseFromBind,
   uploadLeaseOwner,
   type HostedLeaseAdvanceOutcome,
+  type HostedLeaseDecision,
   type SessionSyncLeaseBindResult,
 } from './session-sync-hosted-lease';
 
@@ -23,6 +25,10 @@ const W2 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-2' };
 
 beforeEach(() => {
   vi.mocked(logControlDiagnostic).mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function refusalStorage() {
@@ -39,6 +45,46 @@ function refusalStorage() {
       },
     },
   };
+}
+
+function resilienceFixture(
+  advance: (call: {
+    allocationID: string;
+    wrapperInstanceID: string;
+    expectedEpoch: number | null;
+    transitionId: string;
+    signal: AbortSignal;
+    timeoutMs: number;
+  }) => Promise<HostedLeaseAdvanceOutcome>
+) {
+  const values = new Map<string, unknown>();
+  const coordinator = createHostedLeaseCoordinator({
+    key: KEY,
+    storage: {
+      get: <T>(key: string) => values.get(key) as T | undefined,
+      put: (key: string, value: unknown) => {
+        values.set(key, structuredClone(value));
+      },
+    },
+    transitionId: async (allocationID, wrapperInstanceID) =>
+      `transition:${allocationID}:${wrapperInstanceID}`,
+    advance,
+  });
+  return { coordinator, values };
+}
+
+/** Deterministic seeded 429/502 burst order from a fixed local stub. */
+function seededStatusBurst(seed: number): ['429' | '502', '429' | '502'] {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+  if (random() < 0.5) return ['429', '502'];
+  return ['502', '429'];
 }
 
 function fixture(input?: {
@@ -348,6 +394,424 @@ describe('upload lease bind decision', () => {
     expect(
       uploadLeaseFromBind({ verified, result: { kind: 'unavailable' }, leaseConfigured: false })
     ).toEqual({ kind: 'omit' });
+  });
+});
+
+describe('hosted lease resilience under injected faults', () => {
+  it('coalesces concurrent binds during a seeded 429/502 burst and recovers on the first attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      const burst = seededStatusBurst(0x5eed1101);
+      expect(new Set(burst)).toEqual(new Set(['429', '502']));
+      const observed: Array<{
+        expectedEpoch: number | null;
+        signal: AbortSignal;
+        timeoutMs: number;
+      }> = [];
+      let calls = 0;
+      const { coordinator, values } = resilienceFixture(async call => {
+        observed.push({
+          expectedEpoch: call.expectedEpoch,
+          signal: call.signal,
+          timeoutMs: call.timeoutMs,
+        });
+        const fault = burst[calls];
+        calls += 1;
+        if (fault === '429') {
+          return { ok: false, kind: 'unavailable', code: '429:rate_limited' };
+        }
+        if (fault === '502') {
+          return { ok: false, kind: 'unavailable', code: '502:bad_gateway' };
+        }
+        return { ok: true, producerEpoch: 1 };
+      });
+      const refusal = (status: '429' | '502') =>
+        status === '429'
+          ? { kind: 'unavailable' as const, code: '429:rate_limited' }
+          : { kind: 'unavailable' as const, code: '502:bad_gateway' };
+
+      const firstBatch = Promise.all([
+        coordinator.bind({ ...W1, incarnationSeq: 1 }),
+        coordinator.bind({ ...W1, incarnationSeq: 1 }),
+        coordinator.bind({ ...W1, incarnationSeq: 1 }),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(1);
+      await expect(firstBatch).resolves.toEqual([
+        refusal(burst[0]),
+        refusal(burst[0]),
+        refusal(burst[0]),
+      ]);
+
+      const retryBatch = Promise.all([
+        coordinator.bind({ ...W1, incarnationSeq: 1 }),
+        coordinator.bind({ ...W1, incarnationSeq: 1 }),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(2);
+      await expect(retryBatch).resolves.toEqual([refusal(burst[1]), refusal(burst[1])]);
+
+      const recovered = coordinator.bind({ ...W1, incarnationSeq: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(recovered).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      expect(calls).toBe(3);
+      expect(observed).toHaveLength(3);
+      expect(observed.every(call => call.signal instanceof AbortSignal)).toBe(true);
+      expect(
+        observed.every(call => call.timeoutMs > 0 && call.timeoutMs <= HOSTED_LEASE_BIND_MS)
+      ).toBe(true);
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 1, incarnationSeq: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts timed-out waiters, aborts the attempt signal, and starts fresh once a stall clears', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const calls: Array<{ signal: AbortSignal; timeoutMs: number }> = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push({ signal: call.signal, timeoutMs: call.timeoutMs });
+        if (calls.length === 1) return stalled.promise;
+        return { ok: true, producerEpoch: 2 };
+      });
+
+      const results: HostedLeaseDecision[] = [];
+      void coordinator.bind({ ...W1, incarnationSeq: 1 }).then(decision => results.push(decision));
+      void coordinator.bind({ ...W1, incarnationSeq: 1 }).then(decision => results.push(decision));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.signal.aborted).toBe(false);
+      expect(calls[0]?.timeoutMs).toBe(HOSTED_LEASE_BIND_MS);
+
+      await vi.advanceTimersByTimeAsync(HOSTED_LEASE_BIND_MS - 1);
+      expect(results).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(results).toEqual([
+        { kind: 'unavailable', code: 'timeout' },
+        { kind: 'unavailable', code: 'timeout' },
+      ]);
+      expect(calls[0]?.signal.aborted).toBe(true);
+      expect(calls).toHaveLength(1);
+
+      // The non-abortable backend is still stalled; the next bind must not queue behind it.
+      let recoveredDecision: HostedLeaseDecision | undefined;
+      void coordinator.bind({ ...W1, incarnationSeq: 1 }).then(decision => {
+        recoveredDecision = decision;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recoveredDecision).toEqual({ kind: 'bound', producerEpoch: 2 });
+      expect(calls).toHaveLength(2);
+
+      // The late response from the timed-out older attempt cannot regress the committed epoch.
+      stalled.resolve({ ok: true, producerEpoch: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 2, incarnationSeq: 1 });
+      expect(calls).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts an expired pending incarnation so it never executes after a stalled attempt clears', async () => {
+    vi.useFakeTimers();
+    try {
+      const activeStall = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const calls: Array<{
+        allocationID: string;
+        wrapperInstanceID: string;
+        expectedEpoch: number | null;
+      }> = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push({
+          allocationID: call.allocationID,
+          wrapperInstanceID: call.wrapperInstanceID,
+          expectedEpoch: call.expectedEpoch,
+        });
+        if (calls.length === 1) return activeStall.promise;
+        return { ok: true, producerEpoch: 2 };
+      });
+
+      const w1 = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(1);
+      let w2Decision: HostedLeaseDecision | undefined;
+      void coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 3_000 }).then(decision => {
+        w2Decision = decision;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(w2Decision).toEqual({ kind: 'unavailable', code: 'timeout' });
+      expect(calls).toHaveLength(1);
+
+      activeStall.resolve({ ok: true, producerEpoch: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(w1).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      expect(calls).toHaveLength(1);
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 1, incarnationSeq: 1 });
+
+      const recovered = coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 3_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(recovered).resolves.toEqual({ kind: 'bound', producerEpoch: 2 });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toMatchObject({
+        allocationID: W2.allocationID,
+        wrapperInstanceID: W2.wrapperInstanceID,
+        expectedEpoch: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('supersedes an older pending incarnation and fences older callers immediately', async () => {
+    vi.useFakeTimers();
+    try {
+      const activeStall = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const W3 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-3' };
+      const calls: Array<{ wrapperInstanceID: string; expectedEpoch: number | null }> = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push({
+          wrapperInstanceID: call.wrapperInstanceID,
+          expectedEpoch: call.expectedEpoch,
+        });
+        if (calls.length === 1) return activeStall.promise;
+        return { ok: true, producerEpoch: calls.length };
+      });
+
+      const w1 = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      let pending2Decision: HostedLeaseDecision | undefined;
+      void coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 10_000 }).then(decision => {
+        pending2Decision = decision;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(1);
+
+      const pending3 = coordinator.bind({ ...W3, incarnationSeq: 3 }, { timeoutMs: 10_000 });
+      let olderDecision: HostedLeaseDecision | undefined;
+      void coordinator.bind({ ...W1, incarnationSeq: 1 }).then(decision => {
+        olderDecision = decision;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      // An older pending incarnation is superseded and an older caller is refused without I/O.
+      expect(pending2Decision).toEqual({ kind: 'stale_incarnation' });
+      expect(olderDecision).toEqual({ kind: 'stale_incarnation' });
+      expect(calls).toHaveLength(1);
+
+      activeStall.resolve({ ok: true, producerEpoch: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(w1).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      await expect(pending3).resolves.toEqual({ kind: 'bound', producerEpoch: 2 });
+      expect(calls.map(call => call.wrapperInstanceID)).toEqual(['wrapper-1', 'wrapper-3']);
+      expect(calls[1]?.expectedEpoch).toBe(1);
+      expect(values.get(KEY)).toMatchObject({ ...W3, producerEpoch: 2, incarnationSeq: 3 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels one waiter on abort without aborting an attempt that still has a live waiter', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const signals: AbortSignal[] = [];
+      const { coordinator } = resilienceFixture(async call => {
+        signals.push(call.signal);
+        return stalled.promise;
+      });
+
+      const controller = new AbortController();
+      let cancelledDecision: HostedLeaseDecision | undefined;
+      void coordinator
+        .bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000, signal: controller.signal })
+        .then(decision => {
+          cancelledDecision = decision;
+        });
+      const live = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals).toHaveLength(1);
+
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancelledDecision).toEqual({ kind: 'unavailable', code: 'timeout' });
+      expect(signals[0]?.aborted).toBe(false);
+
+      stalled.resolve({ ok: true, producerEpoch: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(live).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences a replay of a committed older binding while a newer incarnation is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const w2Stall = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const calls: string[] = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push(call.wrapperInstanceID);
+        if (call.wrapperInstanceID === W1.wrapperInstanceID) {
+          return { ok: true, producerEpoch: 1 };
+        }
+        return w2Stall.promise;
+      });
+
+      await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+        kind: 'bound',
+        producerEpoch: 1,
+      });
+      const w2 = coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([W1.wrapperInstanceID, W2.wrapperInstanceID]);
+
+      // Storage still holds W1's committed binding, but W2 is now the active incarnation.
+      await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+        kind: 'stale_incarnation',
+      });
+
+      w2Stall.resolve({ ok: true, producerEpoch: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(w2).resolves.toEqual({ kind: 'bound', producerEpoch: 2 });
+      expect(values.get(KEY)).toMatchObject({ ...W2, producerEpoch: 2, incarnationSeq: 2 });
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds each coalesced waiter by its own deadline when the backend settles late', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const { coordinator, values } = resilienceFixture(async () => stalled.promise);
+      const long = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      const short = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 1_000 });
+
+      // Move the clock past only the short waiter's deadline without firing its timer.
+      vi.setSystemTime(Date.now() + 1_001);
+      stalled.resolve({ ok: true, producerEpoch: 1 });
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+
+      await expect(short).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+      await expect(long).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 1, incarnationSeq: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds an expired waiter even when the coalesced backend rejects late', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const { coordinator } = resilienceFixture(async () => stalled.promise);
+      const long = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      const short = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 1_000 });
+
+      vi.setSystemTime(Date.now() + 1_001);
+      stalled.reject(new Error('backend failed'));
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+
+      await expect(short).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+      await expect(long).rejects.toThrow('backend failed');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles an older live bind as stale when a newer timed-out attempt commits first', async () => {
+    vi.useFakeTimers();
+    try {
+      const newer = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const older = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const calls: string[] = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push(call.wrapperInstanceID);
+        return call.wrapperInstanceID === W2.wrapperInstanceID ? newer.promise : older.promise;
+      });
+
+      const timedOut = coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([W2.wrapperInstanceID]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(timedOut).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+      expect(values.size).toBe(0);
+
+      // Storage is empty, so the older incarnation starts a fresh live attempt.
+      const live = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([W2.wrapperInstanceID, W1.wrapperInstanceID]);
+
+      // The newer timed-out attempt resolves late and commits its watermark first.
+      newer.resolve({ ok: true, producerEpoch: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(values.get(KEY)).toMatchObject({ ...W2, producerEpoch: 2, incarnationSeq: 2 });
+
+      // The older live attempt cannot write over the newer watermark and must not report bound.
+      older.resolve({ ok: true, producerEpoch: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(live).resolves.toEqual({ kind: 'stale_incarnation' });
+      expect(values.get(KEY)).toMatchObject({ ...W2, producerEpoch: 2, incarnationSeq: 2 });
+      expect(calls).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles an older live not_hosted bind as stale when a newer watermark already committed', async () => {
+    vi.useFakeTimers();
+    try {
+      const newer = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const older = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const { coordinator, values } = resilienceFixture(async call =>
+        call.wrapperInstanceID === W2.wrapperInstanceID ? newer.promise : older.promise
+      );
+      const notHosted = {
+        ok: false as const,
+        kind: 'not_hosted' as const,
+        code: '200:session_type_conflict',
+      };
+
+      const timedOut = coordinator.bind({ ...W2, incarnationSeq: 2 }, { timeoutMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(timedOut).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+
+      const live = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The late newer refusal records the monotonic incarnation watermark first.
+      newer.resolve(notHosted);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(values.get(KEY)).toMatchObject({
+        ...W2,
+        producerEpoch: null,
+        incarnationSeq: 2,
+      });
+
+      older.resolve(notHosted);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(live).resolves.toEqual({ kind: 'stale_incarnation' });
+      expect(values.get(KEY)).toMatchObject({
+        ...W2,
+        producerEpoch: null,
+        incarnationSeq: 2,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

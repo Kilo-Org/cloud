@@ -6,6 +6,7 @@ import {
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { leaseAuthority } from '../../src/exchange/personal-runtime-authority';
 import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { familyOrgAuthorityIsCurrent } from '../../src/grants/third-party-refresh';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -239,8 +240,76 @@ describe('delegated exchange statements', () => {
     expect(queries).toHaveLength(3);
     expect(queries.some(isLock)).toBe(false);
     expect(isGrantSelect(queries[0])).toBe(true);
+    expect(queries[0].text).toContain('uts.authority_holds');
+    expect(queries[0].text).toContain('uts.subject_operations');
+    expect(queries[0].params).toContain(input.accountId);
     expect(isRevocations(queries[1])).toBe(true);
     expect(isAudit(queries[2])).toBe(true);
+  });
+
+  it('skips duplicate fence probes when the caller already fenced the subject', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, {
+        subjectLocked: true,
+        authorityFenced: true,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(3);
+    expect(queries.some(isLock)).toBe(false);
+    expect(isGrantSelect(queries[0])).toBe(true);
+    expect(queries[0].text).not.toContain('uts.authority_holds');
+    expect(queries[0].text).not.toContain('uts.subject_operations');
+    expect(isRevocations(queries[1])).toBe(true);
+    expect(isAudit(queries[2])).toBe(true);
+  });
+
+  it('locks and fences a lease subject that differs from the bound subject', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(
+        db,
+        { ...input, accountId: 'oauth/other-user' },
+        authority,
+        undefined,
+        undefined,
+        { subjectLocked: false, authorityFenced: false }
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(4);
+    expect(isLock(queries[0])).toBe(true);
+    expect(queries[0].params).toContain('oauth/other-user');
+    expect(isGrantSelect(queries[1])).toBe(true);
+    expect(queries[1].text).toContain('uts.authority_holds');
+    expect(queries[1].text).toContain('uts.subject_operations');
+    expect(queries[1].params).toContain('oauth/other-user');
+    expect(isRevocations(queries[2])).toBe(true);
+    expect(isAudit(queries[3])).toBe(true);
+  });
+
+  it('runs lease authority checks in one fresh-snapshot statement after the row lock', async () => {
+    const { db, queries } = database(() => [{ active: true }]);
+    await expect(
+      leaseAuthority(
+        db,
+        input.accountId,
+        input.subjectIssuedAt.toISOString(),
+        input.subjectKid,
+        '2026-12-17T00:05:00.000Z'
+      )
+    ).resolves.toBe(true);
+    expect(queries).toHaveLength(1);
+    const statement = queries[0].text;
+    expect(statement).toContain('clock_timestamp()');
+    expect(statement).toContain('runtime_delegation_revoked_keys');
+    expect(statement).toContain("= 'kid'");
+    expect(statement).toContain("= 'subject'");
+    expect(statement).toContain('accounts');
+    expect(statement).toContain('revoked_before');
   });
 
   it('does not probe organization fences on a personal exchange', async () => {

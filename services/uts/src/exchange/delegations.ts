@@ -16,6 +16,7 @@ import {
   deviceSessions,
   refreshGrants,
   revocations,
+  runtimeDelegationPepperGenerations as peppers,
   runtimeDelegations as leases,
 } from '../db/schema';
 import { resolvePersonalGrantSso, type PersonalDomainSsoMode } from '../grants/personal-sso';
@@ -30,7 +31,12 @@ import {
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { assertAuthorityFence } from '../subjects/selected-sso';
+import {
+  assertAuthorityFence,
+  authorityAnswerVersion,
+  authorityFenceSql,
+  orgAuthorityUnavailable,
+} from '../subjects/selected-sso';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -190,9 +196,17 @@ export function runtimeDelegations(
           // lock-order cycle. Holding the shared subject lock while waiting for nothing
           // else makes the two serialize.
           await lockSubjectShared(tx, binding.accountId);
-          await assertAuthorityFence(tx, binding.accountId, authority, { subjectLocked: true });
-          const generation = await lockRuntimePepper(tx, environment);
-          if (generation === null) return null;
+          const [pepperRow] = await tx
+            .select({
+              generation: peppers.generation,
+              fenced: authorityFenceSql(binding.accountId, authorityAnswerVersion(authority)),
+            })
+            .from(peppers)
+            .where(eq(peppers.environment, environment))
+            .for('share');
+          if (pepperRow === undefined) return null;
+          if (pepperRow.fenced) orgAuthorityUnavailable();
+          const generation = pepperRow.generation;
           const issued = issuedAt.toISOString();
           const [lease] = await tx
             .select({
@@ -222,20 +236,17 @@ export function runtimeDelegations(
                 gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
               )
             )
-            .for('update');
-          if (
-            lease === undefined ||
-            lease.lifetimeSeconds < 1 ||
-            !(await leaseAuthority(
+            .for('share');
+          if (lease === undefined || lease.lifetimeSeconds < 1) return null;
+          if (generation !== pepper.generation) {
+            const active = await leaseAuthority(
               tx,
               lease.accountId,
               lease.subjectIssuedAt,
               lease.subjectKid,
               lease.deadline
-            ))
-          )
-            return null;
-          if (generation !== pepper.generation) {
+            );
+            if (!active) return null;
             const current = await grantAuthority(tx, lease);
             return current?.live &&
               current.scopeHeld &&
@@ -244,6 +255,7 @@ export function runtimeDelegations(
               : null;
           }
           if (!lease.tagMatches) return null;
+          const sameSubject = lease.accountId === binding.accountId;
           const issuance = await exchangeDelegated(
             tx,
             {
@@ -256,7 +268,18 @@ export function runtimeDelegations(
             authority,
             sessionSso,
             personal,
-            { subjectLocked: lease.accountId === binding.accountId }
+            {
+              subjectLocked: sameSubject,
+              authorityFenced: sameSubject,
+              postLockRevocationCheck: async revocationTx =>
+                !(await leaseAuthority(
+                  revocationTx,
+                  lease.accountId,
+                  lease.subjectIssuedAt,
+                  lease.subjectKid,
+                  lease.deadline
+                )),
+            }
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

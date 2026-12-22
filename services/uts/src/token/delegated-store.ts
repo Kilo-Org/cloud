@@ -48,13 +48,17 @@ const account = accounts;
 const grantRow = alias(refreshGrants, 'grant_row');
 const familyRow = alias(thirdPartyGrantFamilies, 'family');
 
-function authorityHeldSql(input: DelegatedExchangeInput) {
-  if (input.orgId === null) return sql<boolean>`false`;
+function authorityHeldSql(input: DelegatedExchangeInput, authorityFenced: boolean) {
+  if (authorityFenced || input.orgId === null) return sql<boolean>`false`;
   return preparedHoldSql(input.accountId);
 }
 
-function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthorityAnswer | null) {
-  if (input.orgId === null) return sql<boolean>`false`;
+function versionFencedSql(
+  input: DelegatedExchangeInput,
+  authority: OrgAuthorityAnswer | null,
+  authorityFenced: boolean
+) {
+  if (authorityFenced || input.orgId === null) return sql<boolean>`false`;
   return authorityVersionFenceSql(input.accountId, authorityAnswerVersion(authority));
 }
 
@@ -79,7 +83,8 @@ async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise
 async function firstParty(
   tx: UtsDb,
   input: DelegatedExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  authorityFenced: boolean
 ) {
   // Lock only the grant row exclusively for the rest of the transaction: a concurrent
   // revocation of this grant cannot commit between this read and the token audit/mint below,
@@ -95,8 +100,8 @@ async function firstParty(
       scopes: grantRow.allowedScopes,
       connection: grantRow.selectedSsoConnection,
       organization: grantRow.selectedSsoOrganization,
-      authorityHeld: authorityHeldSql(input),
-      versionFenced: versionFencedSql(input, authority),
+      authorityHeld: authorityHeldSql(input, authorityFenced),
+      versionFenced: versionFencedSql(input, authority, authorityFenced),
     })
     .from(grantRow)
     .innerJoin(deviceSessions, eq(deviceSessions.id, grantRow.deviceSessionId))
@@ -115,7 +120,8 @@ async function firstParty(
 async function thirdParty(
   tx: UtsDb,
   input: DelegatedExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  authorityFenced: boolean
 ) {
   const client = thirdPartyClients;
   const consent = thirdPartyConsents;
@@ -130,8 +136,8 @@ async function thirdParty(
       browserSessionId: familyRow.selectedSsoBrowserSessionId,
       connection: familyRow.selectedSsoConnection,
       organization: familyRow.selectedSsoOrganization,
-      authorityHeld: authorityHeldSql(input),
-      versionFenced: versionFencedSql(input, authority),
+      authorityHeld: authorityHeldSql(input, authorityFenced),
+      versionFenced: versionFencedSql(input, authority, authorityFenced),
     })
     .from(familyRow)
     .innerJoin(consent, eq(consent.id, familyRow.consentId))
@@ -168,7 +174,11 @@ export async function exchangeDelegated(
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
-  options: { subjectLocked?: boolean } = {}
+  options: {
+    subjectLocked?: boolean;
+    authorityFenced?: boolean;
+    postLockRevocationCheck?: (tx: UtsDb) => Promise<boolean>;
+  } = {}
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
   // The shared subject lock comes before every grant/family row lock below: membership
@@ -209,9 +219,10 @@ export async function exchangeDelegated(
         systemCode: undefined,
       });
     }
+    const authorityFenced = options.authorityFenced === true;
     grantState = await (clientKind === 'third_party'
-      ? thirdParty(tx, input, authority)
-      : firstParty(tx, input, authority));
+      ? thirdParty(tx, input, authority, authorityFenced)
+      : firstParty(tx, input, authority, authorityFenced));
     if (input.orgId !== null && grantState?.live) {
       // Every organization-bound exchange re-checks the organization's live authority: a membership
       // refuses the exchange for every client, not only the extension. A pre-read that found no
@@ -262,7 +273,10 @@ export async function exchangeDelegated(
         // The revocation check is its own statement after the row lock: a locking SELECT fixes
         // its snapshot before waiting on the row lock, so revocations committed while waiting
         // (kid revocations take no subject advisory lock) are only visible to a fresh statement.
-        if (await subjectRevoked(tx, input)) refusal = 'invalid_grant';
+        const revoked = options.postLockRevocationCheck
+          ? await options.postLockRevocationCheck(tx)
+          : await subjectRevoked(tx, input);
+        if (revoked) refusal = 'invalid_grant';
         else if (
           !grantState.held ||
           !grantState.consented ||

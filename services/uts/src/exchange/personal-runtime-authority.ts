@@ -49,6 +49,8 @@ export async function leaseAuthority(
   } = await tx.execute<{ active: boolean }>(sql`
     select ${deadline}::timestamptz > clock_timestamp()
       and not exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
+      and not exists (select 1 from ${revocations} where ${revocations.kind} = 'kid'
+        and ${revocations.subjectId} = ${kid})
       and not exists (select 1 from ${accounts} where ${accounts.id} = ${accountId}
         and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
       and not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'

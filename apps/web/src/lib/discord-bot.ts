@@ -3,7 +3,6 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   type CloudAgentNextClient,
-  type PrepareSessionInput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -45,6 +44,7 @@ import {
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
 import { discordBotConsentUrl } from '@/lib/discord-bot/discord-bot-consent';
+import { z } from 'zod';
 
 // Version string for API requests
 const DISCORD_BOT_VERSION = '5.0.0';
@@ -119,6 +119,15 @@ Your prompt to the agent should usually include:
 - Don't fabricate links (including PR URLs).
 - If you can't proceed (missing repo, missing details, permissions), say what's missing and what you need next.`;
 
+const SPAWN_CLOUD_AGENT_GITHUB_REPO_PATTERN = /^[-a-zA-Z0-9_.]+\/[-a-zA-Z0-9_.]+$/;
+const SPAWN_CLOUD_AGENT_MODES = ['architect', 'code', 'ask', 'debug', 'orchestrator'] as const;
+const SPAWN_CLOUD_AGENT_ARGS_SCHEMA = z.object({
+  githubRepo: z.string().regex(SPAWN_CLOUD_AGENT_GITHUB_REPO_PATTERN),
+  prompt: z.string(),
+  mode: z.enum(SPAWN_CLOUD_AGENT_MODES).default('code'),
+});
+type SpawnCloudAgentArgs = z.infer<typeof SPAWN_CLOUD_AGENT_ARGS_SCHEMA>;
+
 /**
  * Tool definition for spawning Cloud Agent sessions
  */
@@ -134,7 +143,7 @@ const SPAWN_CLOUD_AGENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         githubRepo: {
           type: 'string',
           description: 'The GitHub repository in owner/repo format (e.g., "facebook/react")',
-          pattern: '^[-a-zA-Z0-9_.]+/[-a-zA-Z0-9_.]+$',
+          pattern: SPAWN_CLOUD_AGENT_GITHUB_REPO_PATTERN.source,
         },
         prompt: {
           type: 'string',
@@ -143,7 +152,7 @@ const SPAWN_CLOUD_AGENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
         mode: {
           type: 'string',
-          enum: ['architect', 'code', 'ask', 'debug', 'orchestrator'],
+          enum: [...SPAWN_CLOUD_AGENT_MODES],
           description:
             'The agent mode: "code" for making changes, "architect" for design tasks, "ask" for questions, "debug" for troubleshooting, "orchestrator" for complex multi-step tasks',
           default: 'code',
@@ -177,7 +186,7 @@ Built for ${requesterPart} by [Kilo for Discord](https://kilo.ai)`;
  * Spawn a Cloud Agent session
  */
 async function spawnCloudAgentSession(
-  args: { githubRepo: string; prompt: string; mode?: string },
+  args: SpawnCloudAgentArgs,
   owner: Owner,
   model: string,
   ticketUserId: string,
@@ -289,7 +298,7 @@ async function spawnCloudAgentSession(
     prepareInput: {
       githubRepo: repository.full_name,
       prompt: promptWithSignature,
-      mode: (args.mode as PrepareSessionInput['mode']) || 'code',
+      mode: args.mode,
       model,
       githubToken,
       kilocodeOrganizationId,
@@ -460,7 +469,16 @@ export async function processDiscordBotMessage(
         return { content: `Error executing tool: Unknown tool ${toolCall.function.name}` };
       }
 
-      const args = JSON.parse(toolCall.function.arguments);
+      let args: SpawnCloudAgentArgs;
+      try {
+        args = SPAWN_CLOUD_AGENT_ARGS_SCHEMA.parse(JSON.parse(toolCall.function.arguments));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          content: `Error executing tool: Invalid arguments for spawn_cloud_agent: ${message}`,
+        };
+      }
+
       const toolResult = await spawnCloudAgentSession(
         args,
         owner,

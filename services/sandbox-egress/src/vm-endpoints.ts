@@ -196,10 +196,13 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
-  /** Telemetry hook invoked during expand rollout when /launch or /stopped arrives from port >= 1024. */
+  /** Predicate deciding whether a TCP source port is privileged (1..1023); injectable for unprivileged test runners. */
+  isPrivilegedPort?: (port: number | undefined) => boolean;
+  /** Telemetry hook invoked when /launch or /stopped is rejected due to an unprivileged source port (>= 1024). */
   onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
 }) {
   const now = input.now ?? (() => performance.now());
+  const isPrivilegedPort = input.isPrivilegedPort ?? isPrivilegedSourcePort;
   const onUnprivilegedPort =
     input.onUnprivilegedPort ??
     (({ path, grant }) => {
@@ -257,10 +260,9 @@ export function createVmEndpointServer(input: {
       try {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+        if (!isPrivilegedPort(request.socket.remotePort)) {
           onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+          return new Response(null, { status: 403 });
         }
         return await input.launch(grant, signal);
       } finally {
@@ -276,10 +278,9 @@ export function createVmEndpointServer(input: {
       try {
         const retryAfter = stoppedRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
+        if (!isPrivilegedPort(request.socket.remotePort)) {
           onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+          return new Response(null, { status: 403 });
         }
         await input.stopped(grant, signal);
         return new Response(null, { status: 204 });

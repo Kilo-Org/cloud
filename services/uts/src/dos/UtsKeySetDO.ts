@@ -8,6 +8,9 @@ import {
   readStoredFeedKeys,
   readStoredSignerKeys,
   signerKeysAnswer,
+  storedSignerEntries,
+  withStoredOidcKeys,
+  type HeldSignerKeys,
   type SignerKeysCache,
 } from '../signer-keys';
 import { dataCenter } from './data-center';
@@ -21,6 +24,11 @@ const HELD_KEYS_KEY = 'held-keys';
  * release reads and a rollback of the mint Worker restores its held signer keys.
  */
 const HELD_FEED_KEYS_KEY = 'held-feed-keys';
+/**
+ * KV storage key prefix of each signer's held `ES384` OIDC keys, beside its `held-keys` entry for
+ * the same rollback reason. Every entry holds one signer's few keys, far under the value limit.
+ */
+const HELD_OIDC_KEYS_KEY = 'held-oidc-keys';
 
 /**
  * A refused shard (wrong name or jurisdiction) answers every call with `misconfigured`: a deploy
@@ -41,8 +49,8 @@ type Phase =
  * 2 feed objects normally see at most 2 reads per 5 seconds, whatever the number of feed
  * isolates (design 3); a failed call first moves an isolate to the peer cohort shard, and only
  * a peer failure spills it to shards 2-7, which the hourly cron keeps warm in rotation. The
- * shard keeps the 5-second combined copy in memory and every
- * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
+ * shard keeps the 5-second combined copy in memory and every object's held keys in memory and in
+ * its storage, the signers under `held-keys` (their OIDC keys under `held-oidc-keys`) and the feed
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
  * answers a failing object's last good keys until 24 hours after the read they came from, so a
  * cold feed isolate never builds a key set without them. Workers RPC exposes every public method
@@ -71,8 +79,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
           { length: cache.held.signers.length },
           (_, index) => `${HELD_KEYS_KEY}:${index}`
         );
-        const [slotMap, legacySigners, storedFeeds] = await Promise.all([
+        const oidcSlotKeys = slotKeys.map((_, index) => `${HELD_OIDC_KEYS_KEY}:${index}`);
+        const [slotMap, oidcSlotMap, legacySigners, storedFeeds] = await Promise.all([
           ctx.storage.get(slotKeys),
+          ctx.storage.get(oidcSlotKeys),
           ctx.storage.get(HELD_KEYS_KEY),
           ctx.storage.get(HELD_FEED_KEYS_KEY),
         ]);
@@ -83,8 +93,12 @@ export class UtsKeySetDO extends DurableObject<Env> {
         // read that refreshes a read time still stores. One kind's invalid or absent blob
         // never discards the other kind.
         if (storedSigners !== undefined) {
-          const parsed = readStoredSignerKeys(storedSigners);
-          if (parsed !== null) {
+          const tokenKeys = readStoredSignerKeys(storedSigners);
+          if (tokenKeys !== null) {
+            const parsed = withStoredOidcKeys(
+              tokenKeys,
+              oidcSlotKeys.map(key => oidcSlotMap.get(key))
+            );
             cache.held.signers = parsed;
             const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
             if (persisted.length > 0) {
@@ -171,13 +185,13 @@ export class UtsKeySetDO extends DurableObject<Env> {
       // signer-first write order are exact.
       const writes: Promise<void>[] = [];
       if (signersToWrite) {
-        writes.push(
-          this.ctx.storage.put(
-            Object.fromEntries(
-              cache.held.signers.map((entry, index) => [`${HELD_KEYS_KEY}:${index}`, entry])
-            )
-          )
-        );
+        const entries: Record<string, HeldSignerKeys | null> = {};
+        for (const [index, entry] of cache.held.signers.entries()) {
+          const { token, oidc } = storedSignerEntries(entry);
+          entries[`${HELD_KEYS_KEY}:${index}`] = token;
+          entries[`${HELD_OIDC_KEYS_KEY}:${index}`] = oidc;
+        }
+        writes.push(this.ctx.storage.put(entries));
       }
       if (feedsToWrite) writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, cache.held.feeds));
       await Promise.all(writes);

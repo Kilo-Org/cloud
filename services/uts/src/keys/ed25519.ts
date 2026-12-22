@@ -1,4 +1,10 @@
-import { feedKid, tokenKid, UtsPublicJwkSchema, type UtsPublicJwk } from '@kilocode/uts-contracts';
+import {
+  feedKid,
+  oidcKid,
+  tokenKid,
+  UtsPublicJwkSchema,
+  type UtsPublicJwk,
+} from '@kilocode/uts-contracts';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK } from 'jose';
 import { z } from 'zod';
 
@@ -16,15 +22,35 @@ const MlDsa87PrivateJwkSchema = z.strictObject({
   priv: z.string().min(1),
 });
 
+const Es384PrivateJwkSchema = z.strictObject({
+  kty: z.literal('EC'),
+  crv: z.literal('P-384'),
+  x: z.string().min(1),
+  y: z.string().min(1),
+  d: z.string().min(1),
+});
+
 export const PrivateJwkSchema = z.discriminatedUnion('kty', [
   Ed25519PrivateJwkSchema,
   MlDsa87PrivateJwkSchema,
+  Es384PrivateJwkSchema,
 ]);
 export type PrivateJwk = z.infer<typeof PrivateJwkSchema>;
 
-/** The JWS algorithms a UTS token signing key may carry, from the canonical public JWK schema. */
-export const UTS_SIGNING_ALGS = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
+/** The JWS algorithms an access-token (`uts-token-`) signing key may carry; never `ES384`. */
+export const UTS_SIGNING_ALGS = ['ML-DSA-87', 'EdDSA'] as const;
 export type UtsSigningAlg = (typeof UTS_SIGNING_ALGS)[number];
+
+/**
+ * The JWS algorithms an ID or Logout Token may carry: `ML-DSA-87` by default, `ES384` (CNSA 1.0)
+ * for a client whose metadata asks for it, and `EdDSA` while the last such keys drain.
+ */
+export const UTS_ID_TOKEN_SIGNING_ALGS = ['ML-DSA-87', 'ES384', 'EdDSA'] as const;
+export type IdTokenSigningAlg = (typeof UTS_ID_TOKEN_SIGNING_ALGS)[number];
+
+export function isIdTokenSigningAlg(alg: unknown): alg is IdTokenSigningAlg {
+  return typeof alg === 'string' && (UTS_ID_TOKEN_SIGNING_ALGS as readonly string[]).includes(alg);
+}
 
 export function isUtsSigningAlg(alg: unknown): alg is UtsSigningAlg {
   return typeof alg === 'string' && (UTS_SIGNING_ALGS as readonly string[]).includes(alg);
@@ -67,8 +93,20 @@ export async function generateFeedKey(feed: number): Promise<KeyMaterial> {
   return await generateKey(thumbprint => feedKid(feed, thumbprint));
 }
 
+/** An `ES384` key for one signer object's OIDC tokens (`uts-oidc-<signer>-<thumbprint>`). */
+export async function generateEs384OidcKey(signer: number): Promise<KeyMaterial> {
+  const pair = await generateKeyPair('ES384', { extractable: true });
+  const privateJwk = Es384PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
+  const { kty, crv, x, y } = privateJwk;
+  const kid = oidcKid(signer, await calculateJwkThumbprint({ kty, crv, x, y }));
+  const publicJwk = UtsPublicJwkSchema.parse({ kty, crv, x, y, kid, alg: 'ES384', use: 'sig' });
+  return { kid, publicJwk, privateJwk };
+}
+
+const ALG_BY_KEY_TYPE = { AKP: 'ML-DSA-87', EC: 'ES384', OKP: 'EdDSA' } as const;
+
 export async function importSigningKey(privateJwk: PrivateJwk): Promise<CryptoKey> {
-  const alg = privateJwk.kty === 'AKP' ? 'ML-DSA-87' : 'EdDSA';
+  const alg = ALG_BY_KEY_TYPE[privateJwk.kty];
   const key = await importJWK(privateJwk, alg, { extractable: false });
   if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
   return key;

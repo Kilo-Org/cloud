@@ -72,6 +72,10 @@ Each object:
   on the id, so it also holds when an alarm starts the object. A refused object answers every call
   with `misconfigured`, a deploy error that no retry fixes;
 - publishes the public halves under `uts-token-<signer>-<RFC 7638 thumbprint>`;
+- keeps a second, separate set of `ES384` keys (KV record `oidc-es384-state`), published under
+  `uts-oidc-<signer>-<RFC 7638 thumbprint>` and rotated on the same schedule. They sign only the ID
+  and Logout Tokens of a client whose metadata document names
+  `id_token_signed_response_alg: ES384`; every other token is signed with a token key;
 - signs with `sign(claims)`: a compact JWS with header `alg: EdDSA`, `typ: at+jwt`, `kid`. It refuses
   a claim set with another issuer or environment, an `iat` more than 60 seconds from now, an `exp`
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.

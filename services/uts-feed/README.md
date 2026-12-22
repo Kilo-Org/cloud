@@ -78,7 +78,9 @@ rotation, the key that retired (54 keys right after every object rotates togethe
     answer give `500 server_error`.
 - Token keys carry `kid`s that start `uts-token-`, feed keys `uts-feed-<0|1>-`, in the same `keys`
   array. A verifier selects token keys by `UTS_TOKEN_KID_PREFIX` and feed keys by
-  `UTS_FEED_KID_PREFIX`, and never accepts a feed key for a token. Each feed object's keys follow
+  `UTS_FEED_KID_PREFIX`, and never accepts a feed key for a token. The signers' `ES384` keys carry
+  `kid`s that start `uts-oidc-`; they verify only ID and Logout Tokens of relying parties that asked
+  for `ES384`, never an access token. Each feed object's keys follow
   the signer rules above: held separately, served up to 24 hours after their last good read.
 
 ## Revocation feed

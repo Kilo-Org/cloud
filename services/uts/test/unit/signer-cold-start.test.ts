@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Env } from '../../src/env';
-import { generateSigningKey } from '../../src/keys/ed25519';
+import { generateEs384OidcKey, generateSigningKey } from '../../src/keys/ed25519';
 import {
   bootstrapState,
   FORGOTTEN_KIDS_KEY,
   nextChangeAt,
+  OIDC_ES384_STATE_KEY,
+  OidcEs384StateSchema,
   SignerStateSchema,
   storedSignerState,
   type SignerState,
@@ -25,6 +27,8 @@ const { UtsSignerDO } = await import('../../src/dos/UtsSignerDO');
 
 const STATE_KEY = 'signer-state';
 const SIGNER_ID = 'production:signer:00';
+/** Every stored record a cold start reads, in its one read. */
+const STORED_KEYS = [STATE_KEY, FORGOTTEN_KIDS_KEY, OIDC_ES384_STATE_KEY];
 
 function objectId(name: string) {
   return {
@@ -37,6 +41,8 @@ function objectId(name: string) {
 
 class FakeStorage {
   readonly data = new Map<string, unknown>();
+  /** The synchronous store of signing receipts, which the alarm prunes; always empty here. */
+  readonly kv = { list: () => [] };
   alarm: number | null = null;
   readonly getArgs: string[][] = [];
   readonly setAlarms: number[] = [];
@@ -141,6 +147,15 @@ function stateAt(now: number): Promise<SignerState> {
   return bootstrapState(0, now, () => generateSigningKey(0));
 }
 
+/** Stores `state` with an OIDC key state of the same age beside it. */
+async function seed(storage: FakeStorage, state: SignerState): Promise<void> {
+  storage.data.set(STATE_KEY, storedSignerState(state));
+  storage.data.set(
+    OIDC_ES384_STATE_KEY,
+    await bootstrapState(0, state.current.activatedAt, () => generateEs384OidcKey(0))
+  );
+}
+
 let errors: MockInstance<typeof console.error>;
 let logs: MockInstance<typeof console.log>;
 let fetchMock: MockInstance<typeof fetch>;
@@ -166,13 +181,13 @@ describe('UtsSignerDO cold start', () => {
     const state = await stateAt(now);
     const due = nextChangeAt(state);
     const storage = new FakeStorage();
-    storage.data.set(STATE_KEY, storedSignerState(state));
+    await seed(storage, state);
     storage.data.set(FORGOTTEN_KIDS_KEY, [{ kid: 'old-kid', until: due + 1_000 }]);
     storage.alarm = due;
 
     await start(storage);
 
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.alarmSawPendingKeyRead).toEqual([true]);
     expect(storage.setAlarms).toEqual([]);
@@ -187,12 +202,12 @@ describe('UtsSignerDO cold start', () => {
     const state = await stateAt(now);
     const due = nextChangeAt(state);
     const storage = new FakeStorage();
-    storage.data.set(STATE_KEY, storedSignerState(state));
+    await seed(storage, state);
     storage.alarm = existing;
 
     await start(storage);
 
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.alarmSawPendingKeyRead).toEqual([true]);
     expect(storage.setAlarms).toEqual([due]);
@@ -207,12 +222,12 @@ describe('UtsSignerDO cold start', () => {
       next: { ...seeded.next, activatesAt: now - 1_000 },
     };
     const storage = new FakeStorage();
-    storage.data.set(STATE_KEY, storedSignerState(dueState));
+    await seed(storage, dueState);
     storage.alarm = 1_234;
 
     await start(storage);
 
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.alarmSawPendingKeyRead).toEqual([true]);
     expect(storage.setAlarms).toEqual([]);
@@ -229,7 +244,7 @@ describe('UtsSignerDO cold start', () => {
 
     await start(storage);
 
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.alarmSawPendingKeyRead).toEqual([true]);
     const stored = SignerStateSchema.parse(storage.data.get(STATE_KEY));
@@ -239,11 +254,82 @@ describe('UtsSignerDO cold start', () => {
     expect(storage.alarm).toBe(storage.txnSetAlarms[0]);
   });
 
+  it('adds OIDC keys to an object of an earlier release without changing its token keys', async () => {
+    const state = await stateAt(Date.now());
+    const storage = new FakeStorage();
+    storage.data.set(STATE_KEY, storedSignerState(state));
+    storage.alarm = nextChangeAt(state);
+
+    await start(storage);
+
+    // An earlier release parses this record strictly after a rollback.
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    const oidc = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+    expect(oidc.signer).toBe(0);
+    for (const key of [oidc.current, oidc.next]) {
+      expect(key.kid).toMatch(/^uts-oidc-00-/);
+      expect(key.publicJwk.alg).toBe('ES384');
+    }
+    expect(storage.alarm).toBe(nextChangeAt(state));
+
+    // The next start keeps them.
+    await start(storage);
+    expect(storage.data.get(OIDC_ES384_STATE_KEY)).toEqual(oidc);
+  });
+
+  it('wakes for the OIDC keys when they change before the token keys, and rotates only them', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    const oidc = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+    const earlier = now + 60_000;
+    storage.data.set(OIDC_ES384_STATE_KEY, {
+      ...oidc,
+      next: { ...oidc.next, activatesAt: earlier },
+    });
+    storage.alarm = nextChangeAt(state);
+
+    const instance = await start(storage);
+    expect(storage.alarm).toBe(earlier);
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(earlier);
+    try {
+      await instance.alarm();
+    } finally {
+      clock.mockRestore();
+    }
+    const rotated = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
+    expect(rotated.current.kid).toBe(oidc.next.kid);
+    expect(rotated.next.kid).toMatch(/^uts-oidc-00-/);
+    expect(rotated.retired.map(key => key.kid)).toEqual([oidc.current.kid]);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(storage.alarm).toBe(rotated.retired[0]?.publishedUntil);
+  });
+
+  it('replaces an OIDC state that cannot parse and keeps the token keys', async () => {
+    const state = await stateAt(Date.now());
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.data.set(OIDC_ES384_STATE_KEY, { not: 'a key state' });
+    storage.alarm = nextChangeAt(state);
+
+    await start(storage);
+
+    expect(OidcEs384StateSchema.safeParse(storage.data.get(OIDC_ES384_STATE_KEY)).success).toBe(
+      true
+    );
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(errors).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts.signer.oidc_state_invalid', signer: 0 })
+    );
+  });
+
   it('refuses stored state owned by another object', async () => {
     const now = Date.now();
     const state = await stateAt(now);
     const storage = new FakeStorage();
-    storage.data.set(STATE_KEY, storedSignerState(state));
+    await seed(storage, state);
     storage.alarm = nextChangeAt(state);
 
     const instance = await start(storage, 'production:signer:01');
@@ -252,7 +338,7 @@ describe('UtsSignerDO cold start', () => {
       status: 'misconfigured',
       reason: "stored state names signer 0, but this is not that signer's production object",
     });
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.setAlarms).toEqual([]);
   });
@@ -264,7 +350,7 @@ describe('UtsSignerDO cold start', () => {
     const now = Date.now();
     const state = await stateAt(now);
     const storage = new FakeStorage();
-    storage.data.set(STATE_KEY, storedSignerState(state));
+    await seed(storage, state);
     storage.data.set(key, value);
     storage.alarm = nextChangeAt(state);
 
@@ -274,7 +360,7 @@ describe('UtsSignerDO cold start', () => {
       status: 'misconfigured',
       reason: 'load failed',
     });
-    expect(storage.getArgs).toEqual([[STATE_KEY, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.setAlarms).toEqual([]);
   });

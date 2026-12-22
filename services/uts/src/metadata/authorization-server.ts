@@ -25,7 +25,7 @@ import {
 import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
 import { SignableIdTokenClaimsSchema } from '../keys/claims';
-import { UTS_SIGNING_ALGS } from '../keys/ed25519';
+import { UTS_ID_TOKEN_SIGNING_ALGS } from '../keys/ed25519';
 import { SUPPORTED_ALGS } from '../oidc-exchange/verify-jwt';
 import type { OAuthService } from '../oauth/routes';
 
@@ -153,11 +153,12 @@ export function authorizationServerMetadata(
 /**
  * OIDC Discovery 1.0 metadata at `/.well-known/openid-configuration`: the RFC 8414 document plus
  * the OpenID Provider members. ID tokens are signed with the same signer keys as access tokens
- * (`ML-DSA-87` and `EdDSA`), subjects are the public account id, and the claims are those of the
- * strict ID-token claim schema. UTS takes no request objects and no `claims` parameter;
- * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
- * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless
- * (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
+ * (`ML-DSA-87`, and `EdDSA` while its last keys drain), or with a separate `ES384` key for a client
+ * whose metadata document names `id_token_signed_response_alg: ES384`. Subjects are the public
+ * account id, and the claims are those of the strict ID-token claim schema. UTS takes no request
+ * objects and no `claims` parameter; `request_uri_parameter_supported` defaults to true when
+ * omitted, so all three are published as false. A `request_uri` from the pushed authorization
+ * request endpoint is accepted regardless (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
  * `create` included (Initiating User Registration via OpenID Connect 1.0 section 4.2).
  * `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts). Back-Channel
  * Logout 1.0 (`backchannel_logout_supported` / `backchannel_logout_session_supported`) is served:
@@ -173,7 +174,7 @@ export function openIdProviderMetadata(
     ...authorizationServerMetadata(config, oauth, served),
     userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
     subject_types_supported: ['public'],
-    id_token_signing_alg_values_supported: [...UTS_SIGNING_ALGS],
+    id_token_signing_alg_values_supported: [...UTS_ID_TOKEN_SIGNING_ALGS],
     claims_supported: Object.keys(SignableIdTokenClaimsSchema.shape),
     request_parameter_supported: false,
     request_uri_parameter_supported: false,

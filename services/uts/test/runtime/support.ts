@@ -139,7 +139,7 @@ export async function resetKeySetShards(): Promise<void> {
 /** One `signerKeys()` call through `binding`, validated and then disposed as the feed Worker does. */
 export async function readSignerKeys(
   binding: SignerKeysBinding = env.FEED_MINT,
-  request: SignerKeysRequest = { feeds: true }
+  request: SignerKeysRequest = { feeds: true, oidcAlgs: true }
 ): Promise<SignerKeysRead> {
   return withRpcResult(await binding.signerKeys(request), raw => SignerKeysReadSchema.parse(raw));
 }

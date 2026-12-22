@@ -39,9 +39,12 @@ import {
   handleUserinfo,
 } from '../../src/oauth/userinfo';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
+import { signInHandoff } from '../../src/signin/handoff';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
+import { randomCredential } from '../../src/token/credentials';
 import { idTokenSignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
+import { fakeSignIn } from './signin-support';
 import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
 
@@ -170,10 +173,17 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
 /**
  * `scope=openid email kilo-gateway:inference&nonce=n1` through `/authorize` and `/token`, with a
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
- * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
+ * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`;
+ * `signedResponseAlg` is what the store read from the client's metadata document.
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    signedResponseAlg?: 'ES384';
+  } = {}
+) {
+  const { amr = ['passkey'], tokenConfig = config, signedResponseAlg } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -190,7 +200,11 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
         amr: [...amr],
         scopes: [KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE],
         tokenIds: [crypto.randomUUID(), crypto.randomUUID()],
-        oidc: { nonce: storedNonce, email: { address: EMAIL, verified: true } },
+        oidc: {
+          nonce: storedNonce,
+          email: { address: EMAIL, verified: true },
+          ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
+        },
       }),
       refreshExpiresAt: new Date(Date.now() + 600_000),
     }),
@@ -290,7 +304,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['EdDSA', 'ML-DSA-87'],
+      id_token_signing_alg_values_supported: ['ML-DSA-87', 'ES384', 'EdDSA'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
@@ -371,9 +385,10 @@ describe('OIDC authorization code flow', () => {
     expect(issued.nonce).toBe('n1');
 
     // OIDC Core 3.1.3.3: the top-level token is the one `/userinfo` takes.
-    expect(body.scope).toBe(UTS_OPENID_EMAIL_SCOPE);
+    // The response names it by the wire words the client sent; the token keeps the UTS scope.
+    expect(body.scope).toBe('openid email');
     expect(body.issued_tokens.map(token => token.scope)).toEqual([
-      UTS_OPENID_EMAIL_SCOPE,
+      'openid email',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
     expect(body.access_token).toBe(body.issued_tokens[0]?.access_token);
@@ -430,6 +445,83 @@ describe('OIDC authorization code flow', () => {
       await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
     );
     expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
+  });
+
+  it('signs the ID Token with ES384 and a SHA-384 at_hash for a client that opted in, and logs it', async () => {
+    const logs = vi.spyOn(console, 'log');
+    try {
+      const { body } = await oidcSignIn({ signedResponseAlg: 'ES384' });
+      const idToken = body.id_token ?? '';
+      const header = decodeProtectedHeader(idToken);
+      expect(header).toMatchObject({ alg: 'ES384', typ: 'JWT' });
+      expect(header.kid).toMatch(/^uts-oidc-\d{2}-/);
+      const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+        issuer: ISSUER,
+        audience: CLIENT_ID,
+        typ: 'JWT',
+        algorithms: ['ES384'],
+      });
+      // OIDC Core 3.1.3.6: the leftmost 192 bits of the SHA-384 hash.
+      const digest = new Uint8Array(
+        await crypto.subtle.digest('SHA-384', new TextEncoder().encode(body.access_token))
+      );
+      expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 24)).toString('base64url'));
+      expect(payload.nonce).toBe('n1');
+      // Only the ID Token changes: every access token keeps the token key.
+      for (const token of body.issued_tokens) {
+        const tokenHeader = decodeProtectedHeader(token.access_token);
+        expect(tokenHeader.alg).toBe('ML-DSA-87');
+        expect(tokenHeader.kid).toMatch(/^uts-token-/);
+      }
+      const legacyLines = () =>
+        logs.mock.calls.filter(([line]) => String(line).includes('uts.oidc.legacy_alg_used'));
+      expect(legacyLines()).toEqual([
+        [
+          JSON.stringify({
+            event: 'uts.oidc.legacy_alg_used',
+            tokenKind: 'id_token',
+            alg: 'ES384',
+            clientId: CLIENT_ID,
+          }),
+        ],
+      ]);
+      logs.mockClear();
+      await oidcSignIn();
+      expect(legacyLines()).toEqual([]);
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  it('ignores the standard OIDC scopes UTS does not serve beside openid, and only there', async () => {
+    const authorizeScope = async (scope: string) => {
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const response = await call(
+        new Request(await authorizeUrl({ scope })),
+        oauthDeps(grants.access, { clients: cimdClients, handoff: approving(new Date()) })
+      );
+      const issued = grants.calls[0]?.input as IssueCodeInput | undefined;
+      return response.status === 302 ? issued?.scopes : await errorOf(response);
+    };
+    expect(await authorizeScope('openid profile email')).toEqual([UTS_OPENID_EMAIL_SCOPE]);
+    expect(await authorizeScope('openid offline_access')).toEqual([UTS_OPENID_SCOPE]);
+    expect(await authorizeScope(`address phone ${KILO_GATEWAY_INFERENCE_SCOPE} openid`)).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      UTS_OPENID_SCOPE,
+    ]);
+    for (const scope of [
+      'profile',
+      `offline_access ${KILO_GATEWAY_INFERENCE_SCOPE}`,
+      'profile email',
+      'openid groups',
+      `openid ${UTS_OPENID_EMAIL_SCOPE}`,
+      'openid profile uts:not-a-scope',
+      'openid profile profile',
+    ]) {
+      expect(await authorizeScope(scope), scope).toBe('invalid_scope');
+    }
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {
@@ -884,6 +976,111 @@ describe('OIDC authorization code flow', () => {
       })
     );
     expect(locationOf(recent).searchParams.get('code')).not.toBeNull();
+  });
+
+  it('completes max_age=10 after one fresh sign-in, however long the consent page is read', async () => {
+    const t0 = Date.now();
+    const url = await authorizeUrl({ scope: 'openid', max_age: '10' });
+    const sessionCookie = `__Host-uts_session=${randomCredential()}`;
+    let authTime = new Date(t0 - 60_000);
+    const store = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: ACCOUNT,
+        amr: ['passkey'],
+        authTime,
+      }),
+    });
+    const consentPage = 'consent page';
+    // The sign-in pages' own hand-off decides freshness; the consent step approves its POST.
+    const handoff = signInHandoff(store.deps, async (request, _pending, session) =>
+      request.method === 'POST'
+        ? {
+            status: 'approved',
+            approval: {
+              clientKind: 'third_party',
+              accountId: session.accountId,
+              browserSessionId: null,
+              authTime: session.authTime,
+              amr: session.amr,
+              orgId: null,
+              consentId: CONSENT_ID,
+            },
+          }
+        : { status: 'interaction', response: new Response(consentPage) }
+    );
+    const at = async (offsetMs: number, method: 'GET' | 'POST', cookies: string[]) => {
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + offsetMs);
+      try {
+        return await call(
+          new Request(url, {
+            method,
+            headers: {
+              Cookie: [sessionCookie, ...cookies].join('; '),
+              ...(method === 'POST'
+                ? { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' }
+                : {}),
+            },
+            ...(method === 'POST' ? { body: 'decision=approve' } : {}),
+          }),
+          withReauthKey(oauthDeps(grants.access, { clients: cimdClients, handoff }))
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    };
+
+    // The minute-old session is stale: the sign-in page, with the sealed stamp.
+    const stale = await at(0, 'GET', []);
+    expect(stale.status).toBe(200);
+    expect(await stale.text()).not.toBe(consentPage);
+    const stamp = stale.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+
+    // The stamp alone proves nothing: the same old session signs in again.
+    expect(await (await at(1_000, 'GET', [stamp])).text()).not.toBe(consentPage);
+
+    authTime = new Date(t0 + 5_000);
+    expect(await (await at(6_000, 'GET', [stamp])).text()).toBe(consentPage);
+    const approved = await at(65_000, 'POST', [stamp]);
+    expect(locationOf(approved).searchParams.get('code')).not.toBeNull();
+    expect(approved.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+
+    // Without the stamp the sign-in is only a minute-old one.
+    const unstamped = await at(65_000, 'POST', []);
+    expect(unstamped.status).toBe(200);
+    expect(unstamped.headers.get('Location')).toBeNull();
+  });
+
+  it('keeps a session within max_age usable when the stamp of the same request is newer', async () => {
+    const url = await authorizeUrl({
+      scope: 'openid',
+      max_age: '3600',
+      acr_values: UTS_ACR_AAL2,
+    });
+    const shown = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting() })
+      )
+    );
+    const stamp = shown.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const approved = await call(
+      new Request(url, { headers: { Cookie: stamp } }),
+      withReauthKey(
+        oauthDeps(grants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() - 600_000)),
+        })
+      )
+    );
+    expect(locationOf(approved).searchParams.get('code')).not.toBeNull();
   });
 
   it('rejects unsupported response_mode with HTTP 400 directly and accepts response_mode=query', async () => {

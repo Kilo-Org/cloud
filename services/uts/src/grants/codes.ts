@@ -40,6 +40,7 @@ import {
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { signedResponseAlgOfDocument } from '../third-party/metadata';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -58,7 +59,13 @@ import {
   roleAllowsScopes,
   selectTokenScopes,
 } from './refresh-queries';
-import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
+import type {
+  ExchangeCodeInput,
+  ExchangeResult,
+  IssueCodeInput,
+  IssueCodeResult,
+  Minted,
+} from './store';
 import {
   createThirdPartyFamily,
   createThirdPartyRefresh,
@@ -549,8 +556,7 @@ export async function exchangeCode(
   // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
   // here leaves nothing written.
   const oidcScope = chosen.scopes.find(isOidcScope);
-  let oidc: { nonce: string | null; email: { address: string; verified: boolean } | null } | null =
-    null;
+  let oidc: NonNullable<Minted['oidc']> | null = null;
   if (oidcScope !== undefined) {
     if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
     let email: { address: string; verified: boolean } | null = null;
@@ -628,6 +634,7 @@ export async function exchangeCode(
       .select({
         id: consent.id,
         refreshToken: allowsRefreshGrant,
+        document: client.document,
       })
       .from(consent)
       .innerJoin(client, eq(client.clientId, consent.clientId))
@@ -649,6 +656,8 @@ export async function exchangeCode(
     if (!(await consumeFreshCode(tx, key, grantId))) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
+    const signedResponseAlg = signedResponseAlgOfDocument(activeConsent.document);
+    if (oidc !== null && signedResponseAlg !== undefined) oidc = { ...oidc, signedResponseAlg };
     const hasSelectedSso =
       code.browserSessionId !== null &&
       code.selectedSsoConnection !== null &&

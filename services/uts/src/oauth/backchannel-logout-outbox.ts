@@ -2,7 +2,10 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
-import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import {
+  backchannelLogoutUriOfDocument,
+  signedResponseAlgOfDocument,
+} from '../third-party/metadata';
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import {
   type BackchannelLogoutOutcome,
@@ -46,6 +49,8 @@ export type ClaimedBackchannelLogout = {
   clientActive?: boolean;
   /** Current validated `backchannel_logout_uri` from the client's cached document, if active. */
   currentLogoutUri?: string | null;
+  /** `ES384` when the client's cached document asks for it now. */
+  signedResponseAlg?: 'ES384';
 };
 
 export type SettleBackchannelLogoutResult =
@@ -284,6 +289,7 @@ export async function claimDueBackchannelLogouts(
     const currentLogoutUri = clientActive
       ? backchannelLogoutUriOfDocument(row.client_document)
       : null;
+    const signedResponseAlg = signedResponseAlgOfDocument(row.client_document);
     return {
       id: row.id,
       claimId,
@@ -295,6 +301,7 @@ export async function claimDueBackchannelLogouts(
       createdAt: new Date(row.created_at),
       clientActive,
       currentLogoutUri,
+      ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
     };
   });
 }
@@ -542,6 +549,9 @@ export async function sweepBackchannelLogouts(
                 subject: row.subject,
                 sid: row.sid,
                 backchannelLogoutUri: row.backchannelLogoutUri,
+                ...(row.signedResponseAlg === undefined
+                  ? {}
+                  : { signedResponseAlg: row.signedResponseAlg }),
               },
               {
                 config: deps.config,

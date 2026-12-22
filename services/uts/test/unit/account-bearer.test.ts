@@ -3,6 +3,7 @@ import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UtsPublicJwkSchema,
+  oidcKid,
   tokenKid,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
@@ -15,6 +16,7 @@ import {
   type AccessTokenKeys,
 } from '../../src/account/bearer';
 import type { UtsConfig } from '../../src/env';
+import { generateEs384OidcKey, importSigningKey } from '../../src/keys/ed25519';
 
 vi.mock('jose', async importOriginal => {
   const actual = await importOriginal<typeof import('jose')>();
@@ -45,6 +47,40 @@ function unsignedToken(kid: string, alg: 'EdDSA' | 'ML-DSA-87'): string {
 function keysFor(kid: string, key: UtsPublicJwk): AccessTokenKeys {
   return async wanted => (wanted === kid ? { status: 'found', key } : { status: 'unknown' });
 }
+
+describe('verifyUtsAccessToken and ES384 OIDC keys', () => {
+  it('refuses a well-signed access token under an ES384 OIDC key, before any key read', async () => {
+    const material = await generateEs384OidcKey(0);
+    const sign = async (kid: string) =>
+      await new SignJWT({
+        sub: 'oauth/user-1',
+        client_id: 'kilo-cli',
+        jti: crypto.randomUUID(),
+        scope: 'uts:pats.manage',
+        sid: crypto.randomUUID(),
+        env: 'production',
+      })
+        .setProtectedHeader({ alg: 'ES384', typ: 'at+jwt', kid })
+        .setIssuer(config.endpoints.issuer)
+        .setAudience(UTS_ACCOUNT_AUDIENCE)
+        .setIssuedAt(NOW)
+        .setExpirationTime(NOW + 600)
+        .sign(await importSigningKey(material.privateJwk));
+    const keys = vi.fn<AccessTokenKeys>(async () => ({
+      status: 'found',
+      key: material.publicJwk,
+    }));
+    const thumbprint = material.kid.slice(-43);
+    expect(material.kid).toBe(oidcKid(0, thumbprint));
+    // Its own kid, and a token kid claimed for the same key.
+    for (const kid of [material.kid, tokenKid(0, thumbprint)]) {
+      expect(
+        await verifyUtsAccessToken(await sign(kid), config, keys, UTS_ACCOUNT_AUDIENCE, NOW)
+      ).toEqual({ status: 'invalid' });
+    }
+    expect(keys).not.toHaveBeenCalled();
+  });
+});
 
 describe('verifyUtsAccessToken key import errors', () => {
   it('classifies only an AKP NotSupportedError DOMException as unsupported import', () => {

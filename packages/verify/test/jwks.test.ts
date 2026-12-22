@@ -910,6 +910,29 @@ describe('key-set validation', () => {
     expect([...keys.feedKeys.keys()]).toEqual([feed.kid]);
   });
 
+  it('never takes an ES384 key for an access-token or feed key, under any kid', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const oidc = await exportJWK((await generateKeyPair('ES384')).publicKey);
+    const es384 = (kid: string) => ({ ...oidc, kid, alg: 'ES384', use: 'sig' });
+    const thumbprint = 'A'.repeat(43);
+    const keys = await importKeySet(
+      {
+        keys: [
+          token.jwk,
+          feed.jwk,
+          es384(`uts-oidc-00-${thumbprint}`),
+          es384(`uts-token-00-${thumbprint}`),
+          es384(`uts-feed-0-${thumbprint}`),
+        ],
+      },
+      'uts'
+    );
+    expect([...keys.tokenKeys.keys()]).toEqual([token.kid]);
+    expect([...keys.feedKeys.keys()]).toEqual([feed.kid]);
+    expect([...keys.unsupportedKids]).toEqual([]);
+  });
+
   it.each([
     ['a duplicate kid', (k: Record<string, unknown>) => ({ keys: [k, k] })],
     ['a body without keys', () => ({})],

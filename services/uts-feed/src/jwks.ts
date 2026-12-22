@@ -139,14 +139,15 @@ type MintRead =
  * Reads every signer's and both feed objects' keys from the mint Worker's `SignerKeys`
  * entrypoint over the service binding. A call that has not answered after the read guard is a
  * failed read; its result, if it still lands while this context lives, is disposed. Feed keys
- * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
+ * carry `uts-feed-` kids, token keys `uts-token-` kids, and the `ES384` keys of relying parties that
+ * opted in `uts-oidc-` kids, in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promise<MintRead> {
   if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const timed = await timedRpcCall(
     () =>
       callWithFeedRpcProof(config, { entrypoint: 'SignerKeys', method: 'jwks' }, (...auth) =>
-        mint.signerKeys({ feeds: true }, ...auth)
+        mint.signerKeys({ feeds: true, oidcAlgs: true }, ...auth)
       ),
     SignerKeysReadSchema,
     KEY_SET_READ_GUARD_MS,

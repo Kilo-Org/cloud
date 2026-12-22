@@ -1,7 +1,7 @@
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import type { UtsConfig } from '../env';
 import { backchannelLogoutUrlProblem } from '../third-party/metadata';
-import { type LogoutTokenSignerAccess, logoutTokenClaims } from '../token/mint';
+import { type LogoutTokenSignerAccess, logLegacyAlgUsed, logoutTokenClaims } from '../token/mint';
 
 /**
  * OIDC Back-Channel Logout 1.0 (OP side, section 2.5): signs and delivers short-lived Logout
@@ -18,6 +18,8 @@ export type BackchannelLogoutTarget = {
   subject: string;
   sid: string;
   backchannelLogoutUri: string;
+  /** The client document asks for `ES384` tokens (`id_token_signed_response_alg`). */
+  signedResponseAlg?: 'ES384';
 };
 
 export type BackchannelLogoutDispatchDeps = {
@@ -55,10 +57,12 @@ export async function sendBackchannelLogout(
   if (claims === null) {
     return { clientId: target.clientId, status: 'refused', reason: 'invalid_claims' };
   }
-  const signed = await deps.signLogoutToken(claims);
+  const alg = target.signedResponseAlg;
+  const signed = await deps.signLogoutToken(claims, alg === undefined ? undefined : { alg });
   if (signed.status !== 'signed') {
     return { clientId: target.clientId, status: 'failed', reason: signed.status };
   }
+  if (alg !== undefined) logLegacyAlgUsed('logout_token', target.clientId);
   const fetcher = deps.fetchImpl ?? fetch;
   try {
     const response = await withTimeoutSignal(BACKCHANNEL_LOGOUT_TIMEOUT_MS, signal =>

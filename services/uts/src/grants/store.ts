@@ -183,6 +183,8 @@ export type Minted = {
     nonce: string | null;
     email: { address: string; verified: boolean } | null;
     sid?: string;
+    /** The client document asks for `ES384` ID Tokens (`id_token_signed_response_alg`). */
+    signedResponseAlg?: 'ES384';
   };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token

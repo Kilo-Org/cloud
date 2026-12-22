@@ -18,17 +18,20 @@ import {
   UTS_TOKEN_TYPE,
   type SignableClaims,
 } from '../keys/claims';
-import { generateSigningKey, importSigningKey } from '../keys/ed25519';
+import { generateEs384OidcKey, generateSigningKey, importSigningKey } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
   FORGOTTEN_KIDS_KEY,
   ForgottenKidsSchema,
   nextChangeAt,
+  OIDC_ES384_STATE_KEY,
+  OidcEs384StateSchema,
   publishedKeys,
   removeKey,
   SignerStateSchema,
   storedSignerState,
+  type Advanced,
   type KidRemoval,
   type SignerKeyEvent,
   type SignerState,
@@ -148,13 +151,22 @@ export type RemoveKidResult =
   | SigningUnavailable
   | Misconfigured;
 
+/**
+ * Relying-party signing options. Without `alg` the token is signed under the signer's current token
+ * key (`ML-DSA-87`); `ES384` signs under its separate OIDC key, for a client that opted in.
+ */
+export type RelyingPartySignOptions = { alg?: 'ES384' };
+
 type Loaded = { state: SignerState; signingKey: CryptoKey };
+
+/** Both key states of a signer: its token keys, and its `ES384` keys for OIDC opt-in clients. */
+type KeyRings = Loaded & { oidc: Loaded };
 
 /** Loading runs once per start, before any call; a refused object never creates keys. */
 type Phase =
   | { status: 'loading' }
   | { status: 'refused'; reason: string }
-  | ({ status: 'ready' } & Loaded);
+  | ({ status: 'ready' } & KeyRings);
 
 type Settled = Exclude<Phase, { status: 'loading' }>;
 
@@ -162,6 +174,30 @@ type Step<R> = (
   state: SignerState,
   now: number
 ) => Promise<{ state: SignerState; events: SignerKeyEvent[]; result: R }>;
+
+/** When either key state next changes on its own: the object's one alarm wakes for the earlier. */
+function wakeAt(state: SignerState, oidc: SignerState): number {
+  return Math.min(nextChangeAt(state), nextChangeAt(oidc));
+}
+
+/** Applies the due changes of the token keys; a new next key is an `ML-DSA-87` token key. */
+function advanceTokenKeys(state: SignerState, now: number): Promise<Advanced> {
+  return advance(state, now, () => generateSigningKey(state.signer));
+}
+
+/** Applies the due changes of the OIDC keys; a new next key is an `ES384` OIDC key. */
+function advanceOidcKeys(state: SignerState, now: number): Promise<Advanced> {
+  return advance(state, now, () => generateEs384OidcKey(state.signer));
+}
+
+/** The signing key of `state`'s current key, imported only when `held` signs under another. */
+async function loadedOf(state: SignerState, held: Loaded | null): Promise<Loaded> {
+  const signingKey =
+    held?.state.current.kid === state.current.kid
+      ? held.signingKey
+      : await importSigningKey(state.current.privateJwk);
+  return { state, signingKey };
+}
 
 const KidSchema = z.string().min(1);
 
@@ -183,8 +219,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 }
 
 /**
- * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
- * in its own storage. Workers RPC exposes every public method of the class, so the only public
+ * One of the 16 UTS token signers (design 5.7). It generates its own keys and keeps them in its own
+ * storage: token keys, and separate `ES384` keys that sign only ID and Logout Tokens of clients that
+ * opted in to `ES384`. Workers RPC exposes every public method of the class, so the only public
  * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
  * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
  * RPC.
@@ -254,7 +291,11 @@ export class UtsSignerDO extends DurableObject<Env> {
     const phase = await this.#current(cached ? 'cached' : 'confirm');
     if (!cached) this.#alarmConfirmedAt = Date.now();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    return { status: 'ok', signer: phase.state.signer, keys: publishedKeys(phase.state) };
+    return {
+      status: 'ok',
+      signer: phase.state.signer,
+      keys: [...publishedKeys(phase.state), ...publishedKeys(phase.oidc.state)],
+    };
   }
 
   /**
@@ -293,30 +334,38 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * Signs one OIDC ID token with the current key: compact JWS, header `alg` (`ML-DSA-87` or
-   * `EdDSA`), `typ: JWT`, `kid`. The claim set must name this environment's issuer, be issued now,
-   * and expire within 10 minutes. Access-token claim sets never pass here, and ID-token claim sets
-   * never pass `sign`.
+   * `EdDSA`, or `ES384` under the OIDC key when `options` asks for it), `typ: JWT`, `kid`. The claim
+   * set must name this environment's issuer, be issued now, and expire within 10 minutes.
+   * Access-token claim sets never pass here, and ID-token claim sets never pass `sign`.
    */
-  async signIdToken(claims: unknown, auth?: string): Promise<SignResult> {
-    return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth);
+  async signIdToken(
+    claims: unknown,
+    auth?: string,
+    options?: RelyingPartySignOptions
+  ): Promise<SignResult> {
+    return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth, options);
   }
 
   /**
    * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg`
-   * (`ML-DSA-87` or `EdDSA`), `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this
-   * environment's
-   * issuer, be issued now, and expire within 2 minutes. No access-token or ID-token claim set
-   * passes here (a Logout Token carries `events` and never `nonce`), and a Logout Token claim set
-   * passes neither `sign` nor `signIdToken`.
+   * (as `signIdToken`), `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this
+   * environment's issuer, be issued now, and expire within 2 minutes. No access-token or ID-token
+   * claim set passes here (a Logout Token carries `events` and never `nonce`), and a Logout Token
+   * claim set passes neither `sign` nor `signIdToken`.
    */
-  async signLogoutToken(claims: unknown, auth?: string): Promise<SignResult> {
-    return await this.#signRelyingPartyToken(LOGOUT_TOKEN, claims, auth);
+  async signLogoutToken(
+    claims: unknown,
+    auth?: string,
+    options?: RelyingPartySignOptions
+  ): Promise<SignResult> {
+    return await this.#signRelyingPartyToken(LOGOUT_TOKEN, claims, auth, options);
   }
 
   async #signRelyingPartyToken<Claims extends RelyingPartyClaims>(
     kind: RelyingPartyTokenKind<Claims>,
     claims: unknown,
-    auth: string | undefined
+    auth: string | undefined,
+    options: RelyingPartySignOptions | undefined
   ): Promise<SignResult> {
     const denied = await this.#authorize(kind.method, auth);
     if (denied !== null) return denied;
@@ -324,10 +373,11 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    const kid = phase.state.current.kid;
+    const { state, signingKey } = options?.alg === 'ES384' ? phase.oidc : phase;
+    const { kid, publicJwk } = state.current;
     const token = await new SignJWT(admission.claims)
-      .setProtectedHeader({ alg: phase.state.current.publicJwk.alg, typ: kind.typ, kid })
-      .sign(phase.signingKey);
+      .setProtectedHeader({ alg: publicJwk.alg, typ: kind.typ, kid })
+      .sign(signingKey);
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
   }
 
@@ -431,14 +481,13 @@ export class UtsSignerDO extends DurableObject<Env> {
   ): T | SigningUnavailable | Promise<T | SigningUnavailable> {
     const check = (): T | SigningUnavailable => {
       const phase = this.#settled();
-      if (
-        phase.status === 'ready' &&
-        (phase.state.current.kid === kid ||
-          phase.state.retired.some(key => key.kid === kid && key.publishedUntil > Date.now()))
-      ) {
-        return finish();
-      }
-      return { status: 'unavailable' };
+      if (phase.status === 'refused') return { status: 'unavailable' };
+      const published = [phase.state, phase.oidc.state].some(
+        state =>
+          state.current.kid === kid ||
+          state.retired.some(key => key.kid === kid && key.publishedUntil > Date.now())
+      );
+      return published ? finish() : { status: 'unavailable' };
     };
     return this.#keys.busy ? this.#keys.run(async () => check()) : check();
   }
@@ -543,17 +592,18 @@ export class UtsSignerDO extends DurableObject<Env> {
   async #current(mode: 'cached' | 'confirm' = 'cached'): Promise<Settled> {
     const phase = this.#settled();
     if (phase.status === 'refused') return phase;
-    const due = nextChangeAt(phase.state);
+    const due = wakeAt(phase.state, phase.oidc.state);
     if (!this.#keys.busy && mode === 'cached' && this.#alarmAt === due && due > Date.now()) {
       return phase;
     }
     return await this.#keys.run(async () => {
       const current = this.#settled();
       if (current.status === 'refused') return current;
-      if (nextChangeAt(current.state) <= Date.now()) {
+      const at = wakeAt(current.state, current.oidc.state);
+      if (at <= Date.now()) {
         await this.#advance(mode);
       } else {
-        await this.#scheduleAlarm(current.state, mode);
+        await this.#scheduleAlarm(at, mode);
       }
       return this.#settled();
     });
@@ -561,10 +611,7 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   async #advance(mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
     await this.#transition(
-      async (state, now) => ({
-        ...(await advance(state, now, () => generateSigningKey(state.signer))),
-        result: undefined,
-      }),
+      async (state, now) => ({ ...(await advanceTokenKeys(state, now)), result: undefined }),
       mode
     );
   }
@@ -572,7 +619,7 @@ export class UtsSignerDO extends DurableObject<Env> {
   async #load(): Promise<void> {
     const now = Date.now();
     const [values, alarm] = await Promise.all([
-      this.ctx.storage.get([STATE_KEY, FORGOTTEN_KIDS_KEY]),
+      this.ctx.storage.get([STATE_KEY, FORGOTTEN_KIDS_KEY, OIDC_ES384_STATE_KEY]),
       this.ctx.storage.getAlarm(),
     ]);
     const stored = values.get(STATE_KEY);
@@ -585,7 +632,7 @@ export class UtsSignerDO extends DurableObject<Env> {
         this.#refuse(owner.reason);
         return;
       }
-      await this.#scheduleAlarm(await this.#advanceStored(state, now), 'cached', alarm);
+      await this.#advanceStored(state, values.get(OIDC_ES384_STATE_KEY), now, alarm);
       return;
     }
     const id = signerOfObjectId(this.#config, this.ctx.id);
@@ -601,19 +648,48 @@ export class UtsSignerDO extends DurableObject<Env> {
     this.#phase = { status: 'refused', reason };
   }
 
-  async #advanceStored(stored: SignerState, now: number): Promise<SignerState> {
-    const { state, events } = await advance(stored, now, () => generateSigningKey(stored.signer));
-    if (state !== stored) {
-      await this.#commit(state);
+  async #advanceStored(
+    stored: SignerState,
+    storedOidc: unknown,
+    now: number,
+    alarm: number | null
+  ): Promise<void> {
+    const heldOidc = this.#parseOidcState(storedOidc, stored.signer);
+    const [token, oidc] = await Promise.all([
+      advanceTokenKeys(stored, now),
+      heldOidc === null ? this.#bootstrapOidc(stored.signer, now) : advanceOidcKeys(heldOidc, now),
+    ]);
+    if (token.state !== stored || oidc.state !== heldOidc) {
+      await this.#commit(token.state, oidc.state);
     } else {
-      this.#phase = {
-        status: 'ready',
-        state,
-        signingKey: await importSigningKey(state.current.privateJwk),
-      };
+      const [loaded, loadedOidc] = await Promise.all([
+        loadedOf(token.state, null),
+        loadedOf(oidc.state, null),
+      ]);
+      this.#phase = { status: 'ready', ...loaded, oidc: loadedOidc };
+      await this.#scheduleAlarm(wakeAt(token.state, oidc.state), 'cached', alarm);
     }
-    logEvents(events);
-    return state;
+    logEvents([...token.events, ...oidc.events]);
+  }
+
+  /**
+   * The stored `ES384` OIDC state, or null when there is none to use: a signer of an earlier
+   * release has none. A record that does not parse is replaced rather than refused, so it never
+   * stops the token keys; ID Tokens it signed live 10 minutes at most.
+   */
+  #parseOidcState(stored: unknown, signer: number): SignerState | null {
+    if (stored === undefined) return null;
+    const parsed = OidcEs384StateSchema.safeParse(stored);
+    if (parsed.success && parsed.data.signer === signer) return parsed.data;
+    console.error(JSON.stringify({ event: 'uts.signer.oidc_state_invalid', signer }));
+    return null;
+  }
+
+  async #bootstrapOidc(signer: number, now: number): Promise<Advanced> {
+    return {
+      state: await bootstrapState(signer, now, () => generateEs384OidcKey(signer)),
+      events: [],
+    };
   }
 
   /**
@@ -621,52 +697,57 @@ export class UtsSignerDO extends DurableObject<Env> {
    * line records where it landed, which never changes (design 5.7 proof run).
    */
   async #bootstrap(signer: number, now: number): Promise<void> {
-    const state = await bootstrapState(signer, now, () => generateSigningKey(signer));
-    await this.#commit(state);
-    this.ctx.waitUntil(this.#logBootstrap(state));
+    const [state, oidc] = await Promise.all([
+      bootstrapState(signer, now, () => generateSigningKey(signer)),
+      this.#bootstrapOidc(signer, now),
+    ]);
+    await this.#commit(state, oidc.state);
+    this.ctx.waitUntil(this.#logBootstrap(state, oidc.state));
   }
 
-  async #logBootstrap(state: SignerState): Promise<void> {
+  async #logBootstrap(state: SignerState, oidc: SignerState): Promise<void> {
     console.log(
       JSON.stringify({
         event: 'uts.signer.bootstrapped',
         signer: state.signer,
         jurisdiction: this.#config.jurisdiction,
         colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
-        kids: publishedKeys(state).map(key => key.kid),
+        kids: [...publishedKeys(state), ...publishedKeys(oidc)].map(key => key.kid),
       })
     );
   }
 
   /** Persist first, cache second: memory never holds a state storage does not. */
-  async #commit(state: SignerState): Promise<void> {
-    const previous = this.#phase;
-    const signingKey =
-      previous.status === 'ready' && previous.state.current.kid === state.current.kid
-        ? previous.signingKey
-        : await importSigningKey(state.current.privateJwk);
-    const at = nextChangeAt(state);
+  async #commit(state: SignerState, oidcState: SignerState): Promise<void> {
+    const held = this.#phase.status === 'ready' ? this.#phase : null;
+    const [loaded, oidc] = await Promise.all([
+      loadedOf(state, held),
+      loadedOf(oidcState, held?.oidc ?? null),
+    ]);
+    const at = wakeAt(state, oidcState);
     await this.ctx.storage.transaction(async txn => {
-      await txn.put(STATE_KEY, storedSignerState(state));
-      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
-      else await txn.delete(FORGOTTEN_KIDS_KEY);
+      if (state !== held?.state) {
+        await txn.put(STATE_KEY, storedSignerState(state));
+        if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+        else await txn.delete(FORGOTTEN_KIDS_KEY);
+      }
+      if (oidcState !== held?.oidc.state) await txn.put(OIDC_ES384_STATE_KEY, oidcState);
       if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
     });
     this.#alarmAt = at;
     this.#alarmConfirmedAt = Date.now();
-    this.#phase = { status: 'ready', state, signingKey };
+    this.#phase = { status: 'ready', ...loaded, oidc };
   }
 
   /**
-   * Stores the alarm for the next change. `cached` trusts the alarm this instance has already
-   * confirmed; `confirm` reads storage even then.
+   * Stores the alarm for the next change, due at `at`. `cached` trusts the alarm this instance has
+   * already confirmed; `confirm` reads storage even then.
    */
   async #scheduleAlarm(
-    state: SignerState,
+    at: number,
     mode: 'cached' | 'confirm' = 'cached',
     knownAlarm?: number | null
   ): Promise<void> {
-    const at = nextChangeAt(state);
     if (mode === 'cached' && this.#alarmAt === at) return;
     const alarm = knownAlarm === undefined ? await this.ctx.storage.getAlarm() : knownAlarm;
     if (alarm !== at) await this.ctx.storage.setAlarm(at);
@@ -674,14 +755,22 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (mode === 'confirm') this.#alarmConfirmedAt = Date.now();
   }
 
-  /** Called with the key lock held so neither the state nor its alarm can be overwritten. */
+  /**
+   * Runs `step` on the token keys and applies the OIDC keys' due changes with it, in one commit.
+   * Called with the key lock held so neither state nor the alarm can be overwritten.
+   */
   async #transition<R>(step: Step<R>, mode: 'cached' | 'confirm' = 'cached'): Promise<R> {
     const phase = this.#settled();
     if (phase.status === 'refused') throw new Error(phase.reason);
-    const { state, events, result } = await step(phase.state, Date.now());
-    if (state !== phase.state) await this.#commit(state);
-    else await this.#scheduleAlarm(state, mode);
-    logEvents(events);
+    const now = Date.now();
+    const { state, events, result } = await step(phase.state, now);
+    const oidc = await advanceOidcKeys(phase.oidc.state, now);
+    if (state !== phase.state || oidc.state !== phase.oidc.state) {
+      await this.#commit(state, oidc.state);
+    } else {
+      await this.#scheduleAlarm(wakeAt(state, oidc.state), mode);
+    }
+    logEvents([...events, ...oidc.events]);
     return result;
   }
 }

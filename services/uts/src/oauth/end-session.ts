@@ -39,7 +39,8 @@ import { type Params, paramsOf, readForm } from './params';
  * The return is checked before anything else and fails closed: `post_logout_redirect_uri` needs a
  * client, named by `client_id` or by the `aud` of a verified `id_token_hint` (both must agree when
  * both are sent; a hint under a retired signer key cannot be verified and counts as absent), and
- * must be one of the redirect URIs that client registered, checked exactly as
+ * must be one of the `post_logout_redirect_uris` a third-party client's document names (its
+ * `redirect_uris` when it names none), or of another client's redirect URIs, checked exactly as
  * the authorization endpoint checks `redirect_uri`. Any other value is refused with a page and
  * never followed, so the endpoint is no open redirector.
  *
@@ -107,10 +108,10 @@ function retryLater(status: 503 | 429, retryAfterSeconds: number): Response {
 }
 
 /**
- * Whether `uri` is a redirect URI `clientId` registered: the web client's per-environment list, a
- * first-party client's redirect rule, or a third-party client's Client ID Metadata Document (a
- * pre-registered id takes its loopback callback only). A client that cannot be resolved now is a
- * retryable page.
+ * Whether `clientId` registered `uri` as a return: the web client's per-environment list, a
+ * first-party client's redirect rule, or a third-party client's Client ID Metadata Document
+ * (`post_logout_redirect_uris`, else `redirect_uris`; a pre-registered id takes its loopback
+ * callback only). A client that cannot be resolved now is a retryable page.
  */
 async function registeredReturn(
   request: Request,
@@ -138,7 +139,10 @@ async function registeredReturn(
     case 'client':
       return isPreregisteredThirdPartyClientId(clientId)
         ? isPreregisteredThirdPartyRedirect(uri)
-        : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
+        : matchesRegisteredThirdPartyRedirect(
+            resolved.client.postLogoutRedirectUris ?? resolved.client.redirectUris,
+            uri
+          );
   }
 }
 

@@ -3,6 +3,7 @@ import {
   encodeBase64Url,
   feedKid,
   feedListHash,
+  oidcKid,
   tokenKid,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
@@ -166,11 +167,11 @@ async function xsOf(response: Response, signer: number): Promise<string[]> {
   const prefix = `uts-token-${String(signer).padStart(2, '0')}-`;
   return (await keysOf(response))
     .filter(key => key.kid.startsWith(prefix))
-    .map(key => (key.kty === 'OKP' ? key.x : key.pub));
+    .map(key => (key.kty === 'AKP' ? key.pub : key.x));
 }
 
 const xs = (signer: number, generation: number) =>
-  signerEntry(signer, generation, T0).keys.map(key => (key.kty === 'OKP' ? key.x : key.pub));
+  signerEntry(signer, generation, T0).keys.map(key => (key.kty === 'AKP' ? key.pub : key.x));
 
 /**
  * `Age` from the newest keys, the oldest keys' age beside it, and the cache limits. `max-age` is
@@ -226,10 +227,33 @@ describe('key set endpoint', () => {
     ]);
   });
 
-  it("asks the mint Worker for the feed objects' keys, which a mint Worker of the previous release leaves out", async () => {
+  it("asks the mint Worker for the feed objects' and the OIDC keys, which a mint Worker of an earlier release leaves out", async () => {
     const mint = mintBinding(async () => okAnswer());
     expect((await get(mint, T0)).status).toBe(200);
-    expect(mint.requests).toEqual([{ feeds: true }]);
+    expect(mint.requests).toEqual([{ feeds: true, oidcAlgs: true }]);
+  });
+
+  it("publishes a signer's ES384 OIDC keys beside its token keys", async () => {
+    const oidc = {
+      kty: 'EC' as const,
+      crv: 'P-384' as const,
+      x: 'X'.repeat(64),
+      y: 'Y'.repeat(64),
+      kid: oidcKid(3, base64Url32(3)),
+      alg: 'ES384' as const,
+      use: 'sig' as const,
+    };
+    const signers = allSigners(0, T0);
+    const entry = signerEntry(3, 0, T0);
+    signers[3] = { ...entry, keys: [...entry.keys, oidc] };
+    const response = await get(
+      mintBinding(async () => answered(signers)),
+      T0
+    );
+    expect(response.status).toBe(200);
+    const keys = await keysOf(response);
+    expect(keys).toHaveLength(37);
+    expect(keys.filter(key => key.kty === 'EC')).toEqual([oidc]);
   });
 
   it('answers 404 to other paths and 405 to other methods without a read', async () => {

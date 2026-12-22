@@ -1,10 +1,11 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
   mintFeedRpcProof,
-  signerOfTokenKid,
+  signerOfPublicJwk,
   UTS_ENDPOINTS,
   UTS_SIGNER_COUNT,
   withRpcResult,
+  type SignerKeysRequest,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -65,6 +66,22 @@ describe('SignerKeys entrypoint reads', () => {
     const asked = await readSignerKeys(env.FEED_MINT, { feeds: true });
     if (asked.status !== 'answered') throw new Error(`answered ${asked.status}`);
     expect(asked.answer.feeds).toHaveLength(2);
+  });
+
+  it('leaves the ES384 OIDC keys out unless asked, so a feed Worker of the previous release accepts the answer', async () => {
+    const keyTypes = async (request: SignerKeysRequest) => {
+      const read = await readSignerKeys(env.FEED_MINT, request);
+      if (read.status !== 'answered') throw new Error(`answered ${read.status}`);
+      return read.answer.signers.map(entry =>
+        entry.status === 'ok' ? entry.keys.map(key => key.kty) : entry.status
+      );
+    };
+    const tokenKeysOnly = Array.from({ length: UTS_SIGNER_COUNT }, () => ['AKP', 'AKP']);
+    expect(await keyTypes({ feeds: true })).toEqual(tokenKeysOnly);
+    expect(await keyTypes({ feeds: true, oidcAlgs: false })).toEqual(tokenKeysOnly);
+    expect(await keyTypes({ feeds: true, oidcAlgs: true })).toEqual(
+      tokenKeysOnly.map(types => [...types, 'EC', 'EC'])
+    );
   });
 
   it('disposes an RPC result that fails validation', async () => {
@@ -224,15 +241,16 @@ describe('SignerKeys entrypoint reads', () => {
     for (const times of readTimes.values()) expect(times.size).toBeLessThanOrEqual(allowed);
   });
 
-  it('builds a key set of 32 keys: the current and next key of all 16 signers', async () => {
+  it('builds a key set of 64 keys: the current and next token and OIDC key of all 16 signers', async () => {
     const { keys } = await keySet();
-    expect(keys).toHaveLength(32);
+    expect(keys).toHaveLength(64);
     const perSigner = new Map<number | null, number>();
     for (const key of keys) {
-      const signer = signerOfTokenKid(key.kid);
+      const signer = signerOfPublicJwk(key);
       perSigner.set(signer, (perSigner.get(signer) ?? 0) + 1);
     }
-    expect([...perSigner.values()]).toEqual(Array.from({ length: UTS_SIGNER_COUNT }, () => 2));
+    expect([...perSigner.values()]).toEqual(Array.from({ length: UTS_SIGNER_COUNT }, () => 4));
+    expect(keys.filter(key => key.kty === 'EC')).toHaveLength(32);
   });
 
   it('refuses another caller and a binding without props, and the internet gets 404 for the old route path', async () => {
@@ -279,6 +297,7 @@ describe('SignerKeys entrypoint reads', () => {
     const before = await feedAnswer();
     const held = before.signers[9];
     if (held?.status !== 'ok') throw new Error('signer 9 has no keys');
+    expect(held.keys.filter(key => key.kty === 'EC')).toHaveLength(2);
     // Signer 9's object now holds signer 3's state, so it refuses to load: every read of it fails.
     const borrowed = await runInDurableObject(getSignerStub(env, config, 3), (_instance, object) =>
       object.storage.get('signer-state')

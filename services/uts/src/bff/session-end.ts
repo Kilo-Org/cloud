@@ -22,7 +22,10 @@ import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
   type BackchannelLogoutTarget,
 } from '../oauth/backchannel-logout-dispatch';
-import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import {
+  backchannelLogoutUriOfDocument,
+  signedResponseAlgOfDocument,
+} from '../third-party/metadata';
 import { type FeedEntry, StoredFeedEntrySchema } from '../revocation/entries';
 import {
   feedEntriesOfTransaction,
@@ -444,11 +447,13 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     if (uri === null) continue;
     allRevokeIds.push(row.sid);
     if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      const signedResponseAlg = signedResponseAlgOfDocument(row.document);
       targets.push({
         clientId: row.clientId,
         subject: row.subject,
         sid: row.sid,
         backchannelLogoutUri: uri,
+        ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
       });
     } else {
       truncated = true;

@@ -1223,10 +1223,62 @@ it('counts bearer-only grants only while their access credentials can still affe
   });
 });
 
+it('reads the ID Token algorithm from the client document, and narrows openid email to openid on refresh', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const exchange = async (alg: 'ES384' | 'ML-DSA-87' | undefined) => {
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example OIDC client',
+        redirect_uris: ['https://client.example.com/callback'],
+        id_token_signed_response_alg: alg,
+      },
+      etag: null,
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: ['uts:openid.email'],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    const input = await consentCode(accountId, clientId, consent.consentId, {
+      audiences: ['uts'],
+      scopes: ['uts:openid.email'],
+    });
+    const result = await grants.exchangeCode(input);
+    if (result.outcome !== 'issued') throw new Error(`answered ${result.outcome}`);
+    return { clientId, input, oidc: result.oidc };
+  };
+  const optedIn = await exchange('ES384');
+  expect(optedIn.oidc?.signedResponseAlg).toBe('ES384');
+  expect((await exchange('ML-DSA-87')).oidc).not.toHaveProperty('signedResponseAlg');
+  expect((await exchange(undefined)).oidc).not.toHaveProperty('signedResponseAlg');
+
+  const rotated = sha256(token());
+  expect(
+    await grants.refreshThirdParty({
+      environment,
+      clientId: optedIn.clientId,
+      tokenHash: optedIn.input.refreshTokenHash,
+      newTokenHash: rotated,
+      scopes: ['uts:openid'],
+      resources: null,
+    })
+  ).toMatchObject({ outcome: 'issued', scopes: ['uts:openid'] });
+});
+
 async function consentCode(
   accountId: string,
   clientId: string,
-  consentId: string
+  consentId: string,
+  granted = { audiences: ['kilo-mcp'], scopes: [SCOPE] }
 ): Promise<ExchangeCodeInput> {
   const code = token();
   const verifier = token();
@@ -1239,8 +1291,7 @@ async function consentCode(
       accountId,
       browserSessionId: null,
       redirectUri: 'https://client.example.com/callback',
-      audiences: ['kilo-mcp'],
-      scopes: [SCOPE],
+      ...granted,
       orgId: null,
       codeChallenge: challenge,
       authTime: new Date(),

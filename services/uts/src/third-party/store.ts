@@ -45,13 +45,15 @@ import {
 } from '../subjects/selected-sso';
 import { checkOrgConsentSso, grantConsent, withdrawConsent } from './consent-store';
 import { CACHE_MIN, CACHE_MAX } from './limits';
-import type { ClientMetadata } from './metadata';
+import { type ClientMetadata, postLogoutRedirectUrisOfDocument } from './metadata';
 
 /** A cached third-party client that may authorize. */
 export type ThirdPartyClientRecord = {
   clientId: string;
   name: string;
   redirectUris: string[];
+  /** Where `/logout` may return; absent when the document names none (`redirectUris` then count). */
+  postLogoutRedirectUris?: string[];
   authorizationCode: boolean;
   deviceGrant: boolean;
 };
@@ -307,6 +309,7 @@ const clientFields = {
   status: thirdPartyClients.status,
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
+  postLogoutRedirectUris: sql<unknown>`${thirdPartyClients.document} -> 'post_logout_redirect_uris'`,
   etag: thirdPartyClients.etag,
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
@@ -378,18 +381,22 @@ function cachedClient(
     'status' | 'redirectUris' | 'etag' | 'fetchedAt' | 'cacheSeconds'
   > & {
     name: string;
+    /** The document's `post_logout_redirect_uris` as stored. */
+    postLogoutRedirectUris: unknown;
     fresh: boolean;
     authorizationCode: boolean;
     deviceGrant: boolean;
   }
 ): CachedClient {
   if (row.status === 'blocked') return { status: 'blocked' };
+  const postLogoutRedirectUris = postLogoutRedirectUrisOfDocument(row.postLogoutRedirectUris);
   return {
     status: 'active',
     record: {
       clientId,
       name: row.name,
       redirectUris: row.redirectUris,
+      ...(postLogoutRedirectUris === undefined ? {} : { postLogoutRedirectUris }),
       authorizationCode: row.authorizationCode,
       deviceGrant: row.deviceGrant,
     },
@@ -519,6 +526,7 @@ function identityStoreThirdPartyWithRunner(
             status: 'active',
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
+            postLogoutRedirectUris: metadata.post_logout_redirect_uris,
             authorizationCode:
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,

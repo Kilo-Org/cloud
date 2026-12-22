@@ -7,6 +7,7 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
+  signerOfOidcKid,
   signerOfTokenKid,
   type SignerKeysRead,
   type UtsAccessTokenClaims,
@@ -146,6 +147,18 @@ export type KeyCopyOptions = {
 /** One read of the signer keys a key-set shard holds. */
 export type KeySetRead = () => Promise<SignerKeysRead>;
 
+/** The non-secret parameters that tell one public key from another. */
+function publicMaterialOf(jwk: UtsPublicJwk): string {
+  switch (jwk.kty) {
+    case 'OKP':
+      return jwk.x;
+    case 'AKP':
+      return jwk.pub;
+    case 'EC':
+      return `${jwk.x}.${jwk.y}`;
+  }
+}
+
 /**
  * The key with `kid` from the key-set shard this isolate reads (the shard the `SignerKeys`
  * entrypoint uses), through the isolate's copy: an account request makes a Durable Object call
@@ -172,15 +185,15 @@ export function cachedAccessTokenKeys(
     readAts?: readonly (number | null)[]
   ): KeyLookup => {
     const key = keys.find(candidate => candidate.kid === kid);
+    // An ID Token hint under an `ES384` OIDC kid resolves here too, through the same signer.
+    const signer = signerOfTokenKid(kid) ?? signerOfOidcKid(kid);
     if (key !== undefined) {
-      const signer = signerOfTokenKid(kid);
       const signerReadAt = signer === null ? null : (readAts?.[signer] ?? null);
       if (signerReadAt !== null && Date.now() - signerReadAt >= UTS_SIGNER_KEYS_HOLD_MS) {
         return { status: 'unavailable' };
       }
       return { status: 'found', key };
     }
-    const signer = signerOfTokenKid(kid);
     return signer !== null && unavailableSigners.includes(signer)
       ? { status: 'unavailable' }
       : { status: 'unknown' };
@@ -310,7 +323,7 @@ const importedKeyCache = new Map<string, CryptoKey>();
 const IMPORTED_KEY_CACHE_MAX = 128;
 
 export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
-  const cacheKey = `${kid}:${jwk.kty === 'OKP' ? jwk.x : jwk.pub}`;
+  const cacheKey = `${kid}:${publicMaterialOf(jwk)}`;
   const cached = importedKeyCache.get(cacheKey);
   if (cached !== undefined) return cached;
   const imported = await importJWK(jwk, jwk.alg);

@@ -117,8 +117,9 @@ const ClientAudienceSchema = z
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
  * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
  * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is 32 base64url-encoded octets: the left half of SHAKE256 (64-byte
- * output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token Hash Algorithms, table 1).
+ * `SignableClaimsSchema`. `at_hash` is the base64url left half of the signing algorithm's hash: 32
+ * octets of SHAKE256 (64-byte output) for `ML-DSA-87` or of SHA-512 for `EdDSA` (OpenID Connect
+ * Token Hash Algorithms, table 1), 24 octets of SHA-384 for `ES384` (OIDC Core 3.1.3.6).
  * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
  * only IANA-registered RFC 8176 values and is absent when no registered value applies.
  */
@@ -141,7 +142,7 @@ export const SignableIdTokenClaimsSchema = z
       .max(512)
       .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
       .optional(),
-    at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    at_hash: z.string().regex(/^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{32})$/),
     /** OIDC Back-Channel Logout 1.0 §3: session identifier matching Logout Token `sid`. */
     sid: z.string().min(1).max(255).optional(),
     email: z.string().min(1).optional(),

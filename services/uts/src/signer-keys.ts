@@ -1,6 +1,8 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  Es384PublicJwkSchema,
   feedOfFeedKid,
+  signerOfPublicJwk,
   signerOfTokenKid,
   UTS_FEED_COUNT,
   UTS_KEY_SET_COPY_MS,
@@ -110,6 +112,51 @@ export const StoredSignerKeysSchema = z
       ),
     'every kid must be a token kid of its signer'
   );
+
+/**
+ * One signer's held `ES384` OIDC keys, stored beside its `held-keys` entry and not in it: every
+ * earlier release refuses a `held-keys` entry that lists one.
+ */
+const StoredOidcKeysSchema = z.strictObject({
+  keys: z.array(Es384PublicJwkSchema).min(1),
+  readAt: z.number().int().positive(),
+});
+
+/** Splits one signer's held keys into its `held-keys` entry and its OIDC-key entry. */
+export function storedSignerEntries(entry: HeldSignerKeys | null): {
+  token: HeldSignerKeys | null;
+  oidc: HeldSignerKeys | null;
+} {
+  if (entry === null) return { token: null, oidc: null };
+  const { keys, readAt } = entry;
+  const oidcKeys = keys.filter(key => key.kty === 'EC');
+  return {
+    token: { keys: keys.filter(key => key.kty !== 'EC'), readAt },
+    oidc: oidcKeys.length === 0 ? null : { keys: oidcKeys, readAt },
+  };
+}
+
+/**
+ * `signers` with the stored OIDC keys of each signer added back. OIDC keys of another read than the
+ * token keys beside them, or that do not parse, are left out: the next good read brings them.
+ */
+export function withStoredOidcKeys(
+  signers: ReadonlyArray<HeldSignerKeys | null>,
+  storedOidc: readonly unknown[]
+): ReadonlyArray<HeldSignerKeys | null> {
+  return signers.map((entry, signer) => {
+    if (entry === null) return null;
+    const oidc = StoredOidcKeysSchema.safeParse(storedOidc[signer]);
+    if (
+      !oidc.success ||
+      oidc.data.readAt !== entry.readAt ||
+      oidc.data.keys.some(key => signerOfPublicJwk(key) !== signer)
+    ) {
+      return entry;
+    }
+    return { keys: [...entry.keys, ...oidc.data.keys], readAt: entry.readAt };
+  });
+}
 
 /** The held feed keys, stored under their own `held-feed-keys` entry in the same format. */
 export const StoredFeedKeysSchema = z
@@ -522,8 +569,9 @@ export async function readThroughIsolateShard(
  * One signer-keys read for the binding whose props are `props`, answered by key-set shard
  * `shard`. It answers only the feed Worker of the mint Worker's own environment. Any
  * other caller, or a binding without props, gets `refused` without a shard call. The feed objects'
- * keys go only to a caller whose request asks for them (`SignerKeysRequest`); a request that is
- * missing or not valid gets the signer keys alone, the answer every feed Worker release accepts.
+ * keys and the signers' `ES384` OIDC keys each go only to a caller whose request asks for them
+ * (`SignerKeysRequest`); a request that is missing or not valid gets the token keys alone, the
+ * answer every feed Worker release accepts.
  */
 export async function signerKeysRead(
   env: Env,
@@ -541,8 +589,9 @@ export async function signerKeysRead(
     auth
   );
   if (admission.status === 'refused') return { status: 'refused' };
+  const asked = SignerKeysRequestSchema.safeParse(request).data;
+  const wantsFeeds = asked?.feeds === true;
   if (admission.status === 'unavailable') {
-    const wantsFeeds = SignerKeysRequestSchema.safeParse(request).data?.feeds === true;
     return {
       status: 'answered',
       answer: {
@@ -562,19 +611,22 @@ export async function signerKeysRead(
     };
   }
   const read = await readKeySetShard(env, config, shard);
-  if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
-    return read;
-  }
+  if (read.status !== 'answered') return read;
+  const { feeds, signers, ...rest } = read.answer;
   return {
     status: 'answered',
     answer: {
-      signers: read.answer.signers,
-      ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
-      ...(read.answer.incompleteSigners === undefined
-        ? {}
-        : { incompleteSigners: read.answer.incompleteSigners }),
+      ...rest,
+      signers: asked?.oidcAlgs === true ? signers : signers.map(withoutOidcKeys),
+      ...(wantsFeeds && feeds !== undefined ? { feeds } : {}),
     },
   };
+}
+
+function withoutOidcKeys(entry: SignerKeysEntry): SignerKeysEntry {
+  return entry.status === 'ok'
+    ? { ...entry, keys: entry.keys.filter(key => key.kty !== 'EC') }
+    : entry;
 }
 
 /**

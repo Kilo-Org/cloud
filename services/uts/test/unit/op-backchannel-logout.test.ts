@@ -1,6 +1,6 @@
 import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { SignJWT, decodeJwt, decodeProtectedHeader, generateKeyPair } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
   dispatchBackchannelLogouts,
@@ -10,6 +10,7 @@ import {
   ClientMetadataSchema,
   backchannelLogoutUriOfDocument,
 } from '../../src/third-party/metadata';
+import type { LogoutTokenSignerAccess } from '../../src/token/mint';
 
 const ISSUER = 'https://uts.kiloapps.io';
 const CLIENT_ID = 'https://rp.example.com/client.json';
@@ -60,6 +61,56 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       });
       expect(parsed.success).toBe(true);
       expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: badUri })).toBeNull();
+    }
+  });
+
+  it('asks for ES384 only for a client that opted in, and logs each such token once signed', async () => {
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const target = {
+        clientId: CLIENT_ID,
+        subject: 'user-1',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+      };
+      const signLogoutToken = vi.fn<LogoutTokenSignerAccess>(async () => ({
+        status: 'signed',
+        token: 'eyJ.e30.sig',
+      }));
+      const deps = {
+        config,
+        signLogoutToken,
+        fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+      };
+      await sendBackchannelLogout(target, deps);
+      expect(signLogoutToken.mock.lastCall?.[1]).toBeUndefined();
+      expect(logs).not.toHaveBeenCalled();
+
+      const optedIn = { ...target, signedResponseAlg: 'ES384' as const };
+      expect(await sendBackchannelLogout(optedIn, deps)).toMatchObject({ status: 'sent' });
+      expect(signLogoutToken.mock.lastCall?.[1]).toEqual({ alg: 'ES384' });
+      expect(logs.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            event: 'uts.oidc.legacy_alg_used',
+            tokenKind: 'logout_token',
+            alg: 'ES384',
+            clientId: CLIENT_ID,
+          }),
+        ],
+      ]);
+
+      // No token was signed, so nothing is logged and the outbox can retry.
+      logs.mockClear();
+      signLogoutToken.mockResolvedValueOnce({ status: 'unavailable' });
+      expect(await sendBackchannelLogout(optedIn, deps)).toEqual({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'unavailable',
+      });
+      expect(logs).not.toHaveBeenCalled();
+    } finally {
+      logs.mockRestore();
     }
   });
 

@@ -144,7 +144,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 const MAX_NONCE_LENGTH = 512;
 
 /**
- * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age=0` or an
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age` or an
  * `acr_values` step-up stays usable.
  */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
@@ -1079,7 +1079,7 @@ async function authorize(
   let clearOidcReauth = false;
   let resolvedReauthFreshAfterMs: number | null = null;
   /**
-   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age=0` and `acr_values`
+   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age` and `acr_values`
    * step-up: a sealed cookie bound to this client, challenge and purpose, or a fresh stamp sealed
    * into a cookie attached to an interaction response. A combined request reads and seals once.
    */
@@ -1174,8 +1174,17 @@ async function authorize(
         oidcFreshAfterMs = freshAfter;
       }
     }
-    if (maxAge !== null && maxAge > 0) {
-      oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
+    // A login already demanded at the stamp is newer than any `max_age` cutoff of that moment.
+    if (!wantsLogin && maxAge !== null) {
+      oidcFreshAfterMs = Math.max(0, nowMs - maxAge * 1000);
+      if (!promptNone && pushed === null && deps.sealKey?.status === 'on') {
+        // The cutoff moves on while the user reads the consent page, so a sign-in newer than the
+        // sealed stamp of this request's first page counts too. The earlier of the two decides: a
+        // session still within `max_age` never signs in again because of the stamp.
+        const freshAfter = await reauthFreshAfterMs(nowMs, OIDC_REAUTH_PURPOSE);
+        if (freshAfter instanceof Response) return freshAfter;
+        oidcFreshAfterMs = Math.min(oidcFreshAfterMs, freshAfter);
+      }
     }
     oidc = {
       promptNone,

@@ -123,6 +123,15 @@ export function storedSignerState(state: SignerState): StoredSignerState {
   };
 }
 
+/**
+ * KV key of a signer's `ES384` OIDC key state. It is a record of its own, so `signer-state` keeps
+ * the shape every earlier release parses and a rollback only stops using this one.
+ */
+export const OIDC_ES384_STATE_KEY = 'oidc-es384-state';
+
+/** The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. */
+export const OidcEs384StateSchema = SignerStateSchema.extend({ forgotten: ForgottenKidsSchema });
+
 export type GenerateKey = () => Promise<KeyMaterial>;
 
 /**

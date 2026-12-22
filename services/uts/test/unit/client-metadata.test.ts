@@ -9,6 +9,8 @@ import {
   fetchClientMetadata,
   isAllowedThirdPartyRedirect,
   matchesRegisteredThirdPartyRedirect,
+  postLogoutRedirectUrisOfDocument,
+  signedResponseAlgOfDocument,
 } from '../../src/third-party/metadata';
 
 /** Client ID Metadata Documents: the URL guards, the redirect rule and the fetch checks. */
@@ -393,6 +395,44 @@ describe('metadata fetch', () => {
     ).toMatchObject({ kind: 'document' });
   });
 
+  it.each([
+    ['ML-DSA-87', undefined],
+    ['ES384', 'ES384'],
+    [undefined, undefined],
+  ])('accepts id_token_signed_response_alg %s', async (alg, signed) => {
+    const outcome = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(json(document({ id_token_signed_response_alg: alg }))).fetcher
+    );
+    if (outcome.kind !== 'document') throw new Error('expected a document');
+    expect(outcome.metadata.id_token_signed_response_alg).toBe(alg);
+    expect(signedResponseAlgOfDocument(outcome.metadata)).toBe(signed);
+  });
+
+  it('keeps the default algorithm for a stored document that names another or none', () => {
+    for (const stored of [null, 'ES384', {}, { id_token_signed_response_alg: 'RS256' }]) {
+      expect(signedResponseAlgOfDocument(stored)).toBeUndefined();
+    }
+  });
+
+  it('keeps the post-logout redirect URIs a document names, and tells none from an empty list', async () => {
+    const uris = ['https://client.example.com/signed-out', 'http://127.0.0.1/signed-out'];
+    const outcome = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(json(document({ post_logout_redirect_uris: uris }))).fetcher
+    );
+    if (outcome.kind !== 'document') throw new Error('expected a document');
+    expect(outcome.metadata.post_logout_redirect_uris).toEqual(uris);
+    expect(postLogoutRedirectUrisOfDocument(uris)).toEqual(uris);
+    expect(postLogoutRedirectUrisOfDocument([])).toEqual([]);
+    expect(postLogoutRedirectUrisOfDocument(null)).toBeUndefined();
+    // A document stored before UTS checked the member registers nothing by an unsafe value.
+    expect(postLogoutRedirectUrisOfDocument([...uris, 'javascript:alert(1)'])).toEqual([]);
+    expect(postLogoutRedirectUrisOfDocument('https://client.example.com/')).toEqual([]);
+  });
+
   it('accepts a published key set of public keys', async () => {
     const jwks = { keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'synthetic-public-x', kid: 'k1' }] };
     expect(
@@ -433,6 +473,21 @@ describe('metadata fetch', () => {
       json(document({ redirect_uris: ['javascript:alert(1)'] })),
       'document does not validate',
     ],
+    ...['RS256', 'HS256', 'none', 'EdDSA', ''].map((alg): [string, Response, string] => [
+      `ID Tokens signed with "${alg}"`,
+      json(document({ id_token_signed_response_alg: alg })),
+      'document does not validate',
+    ]),
+    ...[
+      ['javascript:alert(1)'],
+      ['http://client.example.com/signed-out'],
+      ['https://client.example.com/signed-out#x'],
+      'https://client.example.com/signed-out',
+    ].map((uris): [string, Response, string] => [
+      `the post-logout redirect URIs ${JSON.stringify(uris)}`,
+      json(document({ post_logout_redirect_uris: uris })),
+      'document does not validate',
+    ]),
     [
       'a confidential client',
       json(document({ token_endpoint_auth_method: 'client_secret_basic' })),

@@ -306,6 +306,16 @@ const SHARED_SECRET_AUTH_METHODS = new Set([
  */
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
+/** The redirect URIs a document registers, for the authorization response or after a logout. */
+const RegisteredRedirectUrisSchema = z
+  .array(
+    z
+      .string()
+      .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
+      .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
+  )
+  .max(limits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT);
+
 /**
  * The members UTS reads. Other members are allowed and kept (a reader ignores what it does not
  * know). A document for a confidential client is refused: UTS serves third-party clients as public
@@ -321,15 +331,18 @@ export const ClientMetadataSchema = z
   .looseObject({
     client_id: z.string(),
     client_name: ClientNameSchema,
-    redirect_uris: z
-      .array(
-        z
-          .string()
-          .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
-          .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
-      )
-      .max(limits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT)
-      .default([]),
+    redirect_uris: RegisteredRedirectUrisSchema.default([]),
+    /**
+     * OIDC RP-Initiated Logout 1.0 section 3.1: where `/logout` may return. A document without it
+     * returns to its `redirect_uris`.
+     */
+    post_logout_redirect_uris: RegisteredRedirectUrisSchema.optional(),
+    /**
+     * OIDC Dynamic Client Registration 1.0 section 2: the algorithm of the client's ID and Logout
+     * Tokens. UTS signs with `ML-DSA-87` unless the document asks for `ES384`; any other algorithm
+     * is refused, since the client would refuse every token UTS signs.
+     */
+    id_token_signed_response_alg: z.enum(['ML-DSA-87', 'ES384']).optional(),
     token_endpoint_auth_method: z.string().optional(),
     token_endpoint_auth_methods_supported: z
       .array(z.string())
@@ -435,6 +448,25 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
   }
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
   return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
+}
+
+const Es384ClientSchema = z.looseObject({ id_token_signed_response_alg: z.literal('ES384') });
+
+/**
+ * `ES384` when a stored client metadata document asks for it, else undefined: the default algorithm.
+ * A document stored before UTS checked the member can name another one, which keeps the default.
+ */
+export function signedResponseAlgOfDocument(document: unknown): 'ES384' | undefined {
+  return Es384ClientSchema.safeParse(document).data?.id_token_signed_response_alg;
+}
+
+/**
+ * The `post_logout_redirect_uris` of a stored client metadata document, or undefined when it names
+ * none. A stored value that does not validate registers no return at all.
+ */
+export function postLogoutRedirectUrisOfDocument(value: unknown): string[] | undefined {
+  if (value === null || value === undefined) return undefined;
+  return RegisteredRedirectUrisSchema.safeParse(value).data ?? [];
 }
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */

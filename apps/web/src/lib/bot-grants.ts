@@ -213,8 +213,11 @@ type BotGrantRow = Pick<
 
 const BOT_GRANT_REVOKE_BATCH_SIZE = 20;
 const BOT_GRANT_REVOKE_MAX_BATCHES = 100;
+const BOT_GRANT_REVOKE_BUDGET_MS = 60_000;
 
-async function deleteCascadeDeletedGrant(row: BotGrantRow, cutoff: string): Promise<void> {
+type RevocationOutcome = 'revoked' | 'deferred' | 'unavailable';
+
+async function deleteCascadeDeletedGrant(row: BotGrantRow, cutoff: string): Promise<boolean> {
   // A deleted account cascades UTS grants and nulls both actor columns on the local tombstone.
   // An acknowledged deleted authority version also means UTS already cascaded the author's grants.
   const [deleted] = await db
@@ -244,7 +247,7 @@ async function deleteCascadeDeletedGrant(row: BotGrantRow, cutoff: string): Prom
       )
     )
     .returning({ grant_id: platform_bot_grants.grant_id });
-  if (deleted) return;
+  if (deleted) return true;
   // A rollback can make the route itself return 404 without revoking the grant. Keep the row and
   // move it past this run's cutoff so it does not head-of-line block other tenants' revocations.
   await db
@@ -253,6 +256,7 @@ async function deleteCascadeDeletedGrant(row: BotGrantRow, cutoff: string): Prom
     .where(
       and(eq(platform_bot_grants.grant_id, row.grant_id), isNotNull(platform_bot_grants.revoked_at))
     );
+  return false;
 }
 
 async function flushRevocations(
@@ -263,7 +267,7 @@ async function flushRevocations(
 ): Promise<'continue' | 'stop'> {
   if (rows.length === 0) return 'continue';
   const results = await Promise.allSettled(
-    rows.map(async row => {
+    rows.map(async (row): Promise<RevocationOutcome> => {
       try {
         const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
           method: 'POST',
@@ -286,21 +290,25 @@ async function flushRevocations(
                 isNotNull(platform_bot_grants.revoked_at)
               )
             );
-          return true;
+          return 'revoked';
         }
         if (response.status === 404) {
-          await deleteCascadeDeletedGrant(row, cutoff);
-          return true;
+          return (await deleteCascadeDeletedGrant(row, cutoff)) ? 'revoked' : 'deferred';
         }
-        return false;
+        return 'unavailable';
       } catch {
-        return false;
+        return 'unavailable';
       }
     })
   );
-  const unavailable = results.some(result => result.status === 'rejected' || !result.value);
+  let unavailable = false;
+  let allUnavailable = true;
+  for (const result of results) {
+    const outcome: RevocationOutcome = result.status === 'fulfilled' ? result.value : 'unavailable';
+    if (outcome !== 'revoked') unavailable = true;
+    if (outcome !== 'unavailable') allUnavailable = false;
+  }
   if (unavailable) console.warn('bot_grant_revoke_unavailable');
-  const allUnavailable = results.every(result => result.status === 'rejected' || !result.value);
   return allUnavailable ? 'stop' : 'continue';
 }
 
@@ -533,17 +541,6 @@ export async function flushPendingBotGrantRevocations(): Promise<void> {
   const deployment = await webStsDeployment();
   if (!environment || !deployment || !matchesUtsEnvironment(deployment, environment)) return;
 
-  let token: string;
-  try {
-    token = await stsServiceTokenFrom(deployment.issuer, {
-      audience: 'uts',
-      scope: UTS_WORK_GRANT_REVOKE_SCOPE,
-    });
-  } catch {
-    console.warn('bot_grant_revoke_unavailable');
-    return;
-  }
-
   const { rows: clock } = await db.execute<{ cutoff: string }>(
     sql`SELECT clock_timestamp()::text AS cutoff`
   );
@@ -551,8 +548,11 @@ export async function flushPendingBotGrantRevocations(): Promise<void> {
   if (!cutoff) return;
 
   const issuer = UTS_ENDPOINTS[environment].issuer;
+  const deadline = Date.now() + BOT_GRANT_REVOKE_BUDGET_MS;
+  let token: string | undefined;
   let cursor: { revoked_at: string; grant_id: string } | null = null;
   for (let batch = 0; batch < BOT_GRANT_REVOKE_MAX_BATCHES; batch += 1) {
+    if (Date.now() >= deadline) break;
     const rows = await db
       .select({
         grant_id: platform_bot_grants.grant_id,
@@ -573,10 +573,21 @@ export async function flushPendingBotGrantRevocations(): Promise<void> {
       .orderBy(platform_bot_grants.revoked_at, platform_bot_grants.grant_id)
       .limit(BOT_GRANT_REVOKE_BATCH_SIZE);
     if (rows.length === 0) break;
+    if (token === undefined) {
+      try {
+        token = await stsServiceTokenFrom(deployment.issuer, {
+          audience: 'uts',
+          scope: UTS_WORK_GRANT_REVOKE_SCOPE,
+        });
+      } catch {
+        console.warn('bot_grant_revoke_unavailable');
+        return;
+      }
+    }
     if ((await flushRevocations(issuer, token, cutoff, rows)) === 'stop') break;
     if (rows.length < BOT_GRANT_REVOKE_BATCH_SIZE) break;
-    const last = rows[rows.length - 1]!;
-    if (last.revoked_at === null) break;
+    const last = rows.at(-1);
+    if (!last || last.revoked_at === null) break;
     cursor = { revoked_at: last.revoked_at, grant_id: last.grant_id };
   }
 }

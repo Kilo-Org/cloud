@@ -24,6 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as WebBrowserAuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   enrollBotGrant,
   flushPendingBotGrantRevocations,
@@ -106,6 +107,7 @@ function browserSessionSetup(): BrowserSessionSetup {
 }
 
 beforeEach(async () => {
+  jest.mocked(stsServiceTokenFrom).mockClear();
   mockCreateWorkflowGrant.mockReset();
   mockCreateWorkflowGrant.mockResolvedValue({ kind: 'ok', value: randomUUID() });
   jest.mocked(existingBrowserSessionSetup).mockReturnValue(browserSessionSetup());
@@ -169,7 +171,7 @@ function stubRevocationFetch(respond: (grantId: string) => Promise<Response> | R
 
 function revokedGrantValues(
   grantId: string,
-  overrides: Partial<typeof platform_bot_grants.$inferInsert>
+  overrides: Partial<typeof platform_bot_grants.$inferInsert> = {}
 ) {
   return {
     grant_id: grantId,
@@ -573,7 +575,7 @@ it('reconciles cascade-deleted 404 revocations and defers non-cascaded 404 rows'
 });
 
 it('paginates past deferred 404 rows and flushes newer revocations', async () => {
-  const olderIds = Array.from({ length: 20 }, () => randomUUID());
+  const olderIds: string[] = Array.from({ length: 20 }, () => randomUUID());
   const newer = randomUUID();
   await db.insert(platform_bot_grants).values([
     ...olderIds.map((grantId, index) =>
@@ -588,15 +590,20 @@ it('paginates past deferred 404 rows and flushes newer revocations', async () =>
     }),
   ]);
   const requested: string[] = [];
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  let warnings: unknown[][] = [];
   const fetchSpy = stubRevocationFetch(grantId => {
     requested.push(grantId);
     return new Response(null, { status: olderIds.includes(grantId) ? 404 : 204 });
   });
   try {
     await flushPendingBotGrantRevocations();
+    warnings = warnSpy.mock.calls;
   } finally {
     fetchSpy.mockRestore();
+    warnSpy.mockRestore();
   }
+  expect(warnings).toContainEqual(['bot_grant_revoke_unavailable']);
   expect(requested).toHaveLength(21);
   expect(requested.filter(grantId => olderIds.includes(grantId))).toHaveLength(20);
   const rows = await db
@@ -604,6 +611,53 @@ it('paginates past deferred 404 rows and flushes newer revocations', async () =>
     .from(platform_bot_grants)
     .where(inArray(platform_bot_grants.grant_id, [...olderIds, newer]));
   expect(rows.map(row => row.grant_id).sort()).toEqual([...olderIds].sort());
+});
+
+it('does not acquire a service token when no grants are pending', async () => {
+  const fetchSpy = stubRevocationFetch(() => new Response(null, { status: 204 }));
+  try {
+    await flushPendingBotGrantRevocations();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+  expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('stops paginating when the sweep budget is exhausted', async () => {
+  const olderIds = Array.from({ length: 20 }, () => randomUUID());
+  const newer = randomUUID();
+  await db.insert(platform_bot_grants).values([
+    ...olderIds.map((grantId, index) =>
+      revokedGrantValues(grantId, {
+        kilo_user_id: member,
+        revoked_at: new Date(Date.now() - (10 * 60 - index) * 1_000).toISOString(),
+      })
+    ),
+    revokedGrantValues(newer, {
+      kilo_user_id: owner,
+      revoked_at: new Date(Date.now() - 60_000).toISOString(),
+    }),
+  ]);
+  const realNow = Date.now.bind(Date);
+  let advance = 0;
+  const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + advance);
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const requested: string[] = [];
+  const fetchSpy = stubRevocationFetch(grantId => {
+    requested.push(grantId);
+    advance = 120_000;
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await flushPendingBotGrantRevocations();
+  } finally {
+    fetchSpy.mockRestore();
+    warnSpy.mockRestore();
+    nowSpy.mockRestore();
+  }
+  expect(requested).toHaveLength(20);
+  expect(requested).not.toContain(newer);
 });
 
 it('stops pagination and preserves rows when UTS is unavailable', async () => {

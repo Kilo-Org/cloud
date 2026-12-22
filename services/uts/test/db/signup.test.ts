@@ -95,6 +95,7 @@ async function oauthPending(subject: string, email: string, vercelJa4?: string) 
     imageUrl: 'https://example.test/avatar.png',
     ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
   });
+  if (started === null) throw new Error('expected a pending sign-up');
   return { ...started, cookieHash: sha256(started.secret) };
 }
 
@@ -113,6 +114,7 @@ async function emailPending(email: string) {
     name: null,
     imageUrl: null,
   });
+  if (started === null) throw new Error('expected a pending sign-up');
   return { ...started, cookieHash: sha256(started.secret) };
 }
 

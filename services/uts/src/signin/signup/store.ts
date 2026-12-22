@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
+import { loggedOutUpstream } from '../providers/backchannel-logout-markers';
 import {
   type SsoDecision,
   bytes,
@@ -44,12 +45,26 @@ function signUpMethod(value: string): SignUpMethod {
  * Starts a pending sign-up: one row carrying the proven identity the card will create an account
  * for, one admission id (the Web user id the create will make), and the hash of the browser's
  * binder secret. The row lives 10 minutes; the cookie and the row are the only proof of the
- * identity, so a POST cannot choose whose account it creates.
+ * identity, so a POST cannot choose whose account it creates. Null when OpenAI logged this sign-in
+ * out before it could be parked; an OpenAI sign-up needs a transaction, which holds that answer.
  */
 export async function beginSignUp(
   tx: UtsDb,
   input: BeginSignUpInput
-): Promise<{ id: string; secret: string }> {
+): Promise<{ id: string; secret: string } | null> {
+  if (
+    input.provider === 'openai' &&
+    input.providerIssuer != null &&
+    input.clientId !== null &&
+    (await loggedOutUpstream(tx, {
+      issuer: input.providerIssuer,
+      clientId: input.clientId,
+      subject: input.subject,
+      sid: input.providerSid ?? null,
+      startedAt: input.flowStartedAt,
+    }))
+  )
+    return null;
   const secret = randomCredential();
   // Only the app-owned columns: the database's `created_at` keeps its default, and no statement
   // may name it or `consumed_at`, which the app role cannot insert.

@@ -66,7 +66,14 @@ export type VerifiedLogoutToken = {
 export type LogoutTokenVerification =
   | { ok: true; token: VerifiedLogoutToken }
   | { ok: false; kind: 'invalid'; reason: string }
-  | { ok: false; kind: 'unavailable'; reason: 'jwks_unavailable' | 'jwks_refresh_cooldown' };
+  | { ok: false; kind: 'unavailable'; reason: 'jwks_unavailable' }
+  | {
+      ok: false;
+      kind: 'unavailable';
+      reason: 'jwks_refresh_cooldown';
+      /** Seconds until an unknown `kid` can force the next refresh, 1 to 30. */
+      retryAfterSeconds: number;
+    };
 
 export type BackchannelLogoutResult =
   | { outcome: 'replayed'; feedEntries: FeedEntry[] }
@@ -90,6 +97,8 @@ export type JwksLoadResult = {
   keys: readonly JWK[];
   /** True when the key set was freshly fetched during this call (not served from cooldown cache). */
   refreshed: boolean;
+  /** Seconds left of the cooldown that suppressed a forced refresh. */
+  retryAfterSeconds?: number;
 };
 
 export type BackchannelLogoutJwksLoader = (
@@ -263,7 +272,11 @@ export async function readConfiguredJwks(
   if (forceRefresh) {
     const lastForced = lastForceRefreshAt.get(jwksUrl);
     if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
-      return { keys: cached?.keys ?? [], refreshed: false };
+      return {
+        keys: cached?.keys ?? [],
+        refreshed: false,
+        retryAfterSeconds: Math.ceil((lastForced + JWKS_REFRESH_COOLDOWN_MS - now) / 1000),
+      };
     }
     lastForceRefreshAt.set(jwksUrl, now);
   }
@@ -375,7 +388,14 @@ export async function verifyLogoutToken(
     if (!loaded.refreshed) {
       // Forced refresh was suppressed by cooldown; answer 503 so OpenAI retries after cooldown
       // instead of permanently dropping a rotated-key notification with 400.
-      return { ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' };
+      const cooldownSeconds = JWKS_REFRESH_COOLDOWN_MS / 1000;
+      const left = loaded.retryAfterSeconds ?? cooldownSeconds;
+      return {
+        ok: false,
+        kind: 'unavailable',
+        reason: 'jwks_refresh_cooldown',
+        retryAfterSeconds: Math.min(Math.max(left, 1), cooldownSeconds),
+      };
     }
     attempt = await verifyWithKeys(loaded.keys);
   }
@@ -464,9 +484,9 @@ function invalidRequest(): Response {
   return jsonResponse({ error: 'invalid_request' }, 400);
 }
 
-function unavailable(): Response {
+function unavailable(retryAfterSeconds: number = RETRY_AFTER_SECONDS): Response {
   return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-    'Retry-After': String(RETRY_AFTER_SECONDS),
+    'Retry-After': String(retryAfterSeconds),
   });
 }
 
@@ -523,8 +543,9 @@ async function receiveLogoutToken(
     if (verification.kind === 'unavailable') {
       // The reason is the outcome, so a forged `kid` never reads as a JWKS outage.
       log({ outcome: verification.reason });
-      if (verification.reason === 'jwks_refresh_cooldown') chargeRefusal();
-      return unavailable();
+      if (verification.reason === 'jwks_unavailable') return unavailable();
+      chargeRefusal();
+      return unavailable(verification.retryAfterSeconds);
     }
     log({ outcome: 'rejected', reason: verification.reason });
     return invalidRequest();

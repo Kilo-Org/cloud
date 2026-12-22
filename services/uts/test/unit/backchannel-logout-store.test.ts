@@ -413,6 +413,10 @@ describe('backchannel logout session revocation', () => {
 
     await applyBackchannelLogout(tx, 'development', token(claims));
 
+    // The marker comes first: a sign-up parked after it was written sees it.
+    const marked = state.statements.findIndex(statement =>
+      statement.params?.some(param => typeof param === 'string' && param.startsWith('uts:bcl-'))
+    );
     // A sign-up completion locks its parked row, then the account: the reverse order deadlocks.
     const consumed = state.statements.findIndex(
       statement => statement.kind === 'update' && statement.table === 'sign_in_pending_signups'
@@ -421,7 +425,8 @@ describe('backchannel logout session revocation', () => {
       statement => statement.kind === 'select' && statement.table === 'sign_in_methods'
     );
     expect(state.statements[consumed]?.setColumns).toEqual(['consumedAt']);
-    expect(consumed).toBeGreaterThan(-1);
+    expect(marked).toBeGreaterThan(-1);
+    expect(consumed).toBeGreaterThan(marked);
     expect(accountRead).toBeGreaterThan(consumed);
   });
 

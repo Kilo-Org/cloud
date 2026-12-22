@@ -807,6 +807,56 @@ describe('offering the card from a finished sign-in', () => {
     });
   });
 
+  it('asks for a new sign-in when OpenAI logged the session out during the callback', async () => {
+    const state = 'S'.repeat(43);
+    const cookieName = flowCookieName(await sha256(state));
+    const createdAt = '2026-12-22 10:00:00.123456+00';
+    const readFlow = readFlowFor(webReturnTo());
+    const { methods, calls } = methodsWith(
+      {
+        readFlow: async () => ({ ...(await readFlow()), createdAt }),
+        localSignInOwner: async () => undefined,
+        beginSignUp: async () => null,
+      },
+      {
+        resolve: async () => ({ outcome: 'missing' }),
+        create: async () => ({ outcome: 'retry' }),
+        turnstile: async () => 'passed',
+      }
+    );
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/openai/callback`, {
+        headers: { Cookie: `${cookieName}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'openai',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'openai-subject',
+          issuer: 'https://auth.openai.com',
+          email: 'person@example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+          profile: { clientId: 'openai-client' },
+        },
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('Start the sign-in again.');
+    const cookies = response.headers.get('Set-Cookie') ?? '';
+    expect(cookies).toContain(`${cookieName}=; Path=/; Max-Age=0`);
+    expect(cookies).not.toContain('__Host-uts_signup_');
+    // The store needs the issuer even without a `sid`, to find a user logout.
+    expect(calls.find(call => call.method === 'beginSignUp')?.input).toMatchObject({
+      provider: 'openai',
+      providerIssuer: 'https://auth.openai.com',
+      flowStartedAt: createdAt,
+    });
+  });
+
   it.each([
     { provider: 'google' as const, readFails: false },
     { provider: 'apple' as const, readFails: false },

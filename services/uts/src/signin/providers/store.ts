@@ -406,8 +406,11 @@ export type BeginSignUpInput = {
   name: string | null;
   imageUrl: string | null;
   vercelJa4?: string;
+  /** The verified token issuer; the row stores it only beside a `providerSid`. */
   providerIssuer?: string | null;
   providerSid?: string | null;
+  /** When the provider flow started (`readFlow`), to compare with a later user logout. */
+  flowStartedAt?: string;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -462,6 +465,8 @@ export type ProviderSignInStore = {
     connection: string | null;
     organization: string | null;
     appOrganizationId: string | null;
+    /** The database time the flow started; optional so minimal test stand-ins still work. */
+    createdAt?: string;
   } | null>;
   /**
    * Counts one provider code exchange of the live flow, before its callback spends the provider's
@@ -524,7 +529,8 @@ export type ProviderSignInStore = {
     input: ResolvedEmailSignIn
   ): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
-  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string }>;
+  /** Null when the provider logged this sign-in out while its callback ran. */
+  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string } | null>;
   readSignUp(id: string, cookieHash: Uint8Array): Promise<PendingSignUp | null>;
   /** Ends a pending sign-up after a terminal create refusal, so its binder cannot replay it. */
   consumeSignUp(id: string, cookieHash: Uint8Array): Promise<void>;
@@ -864,7 +870,11 @@ export function identityStoreProviderSignIn(
       );
     },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
-    beginSignUp: input => store.drizzle(db => beginSignUp(db, input)),
+    // Only OpenAI's sign-up has more than one statement: it checks for a logout under a lock.
+    beginSignUp: input =>
+      input.provider === 'openai'
+        ? store.transaction(tx => beginSignUp(tx, input))
+        : store.drizzle(db => beginSignUp(db, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
     consumeSignUp: (id, cookieHash) => store.drizzle(db => consumeSignUp(db, id, cookieHash)),
     completeSignUp: async input => {

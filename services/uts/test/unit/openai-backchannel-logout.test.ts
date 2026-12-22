@@ -298,7 +298,12 @@ describe('verifyLogoutToken', () => {
       jwks: loader,
       nowSeconds: () => NOW,
     });
-    expect(secondMiss).toEqual({ ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' });
+    expect(secondMiss).toEqual({
+      ok: false,
+      kind: 'unavailable',
+      reason: 'jwks_refresh_cooldown',
+      retryAfterSeconds: expect.any(Number),
+    });
     expect(fetchCount).toBe(2);
 
     const { deps } = makeDeps({ jwks: loader });
@@ -510,7 +515,7 @@ describe('readConfiguredJwks', () => {
 
     // Second forced refresh within cooldown returns cached keys with refreshed: false.
     const forced2 = await readConfiguredJwks(JWKS_URL, true, fetcher);
-    expect(forced2).toEqual({ keys: [primaryJwk], refreshed: false });
+    expect(forced2).toMatchObject({ keys: [primaryJwk], refreshed: false });
     expect(fetches).toBe(2);
   });
 
@@ -734,6 +739,44 @@ describe('refusal limit of forged tokens', () => {
     expect((await handleOpenAiBackchannelLogout(post(genuine, '203.0.113.8'), deps)).status).toBe(
       200
     );
+  });
+
+  it('asks an unknown kid to wait out the rest of the refresh cooldown', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const { deps } = makeDeps({
+      jwks: (url, force) =>
+        readConfiguredJwks(url, force, async () => Response.json({ keys: [primaryJwk] })),
+    });
+    const unknown = await signLogoutToken({}, { kid: 'openai-k2', key: rotatedPrivateKey });
+    const send = () => handleOpenAiBackchannelLogout(post(unknown, '203.0.113.11'), deps);
+    // The cold fetch, then the forced refresh that starts the cooldown.
+    expect((await send()).status).toBe(400);
+    expect((await send()).status).toBe(400);
+
+    for (const [elapsed, wait] of [
+      [0, '30'],
+      [11_500, '19'],
+      [18_400, '1'],
+    ] as const) {
+      clock += elapsed;
+      const response = await send();
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe(wait);
+    }
+    // After the wait it named, the refresh runs again.
+    clock += 1_000;
+    expect((await send()).status).toBe(400);
+  });
+
+  it('names the whole cooldown when the key loader does not know what is left', async () => {
+    const token = await signLogoutToken({}, { kid: 'openai-k2', key: rotatedPrivateKey });
+    const result = await verifyLogoutToken(token, config, {
+      jwks: async () => ({ keys: [primaryJwk], refreshed: false }),
+      nowSeconds: () => NOW,
+    });
+    expect(result).toMatchObject({ reason: 'jwks_refresh_cooldown', retryAfterSeconds: 30 });
   });
 
   it('never charges a rotated key whose forced refresh failed', async () => {

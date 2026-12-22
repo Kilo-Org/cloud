@@ -2063,12 +2063,15 @@ with `sub` and no `sid` ends every browser session, device session, and active t
 family of the matching OpenAI account(s), denies all approved device codes (`status = 'denied'`),
 deletes issued first-party native authorization codes, ends active session-ingest runtime parents
 and sandbox grants, and advances the account's subject revocation cutoff. Both kinds of token also
-consume the matching unfinished OpenAI sign-ups, so their create card cannot start a session. Valid
+consume the matching unfinished OpenAI sign-ups, so their create card cannot start a session, and
+leave a 15-minute marker beside the receipts: a callback still running for that `sid`, or for a flow
+of that `sub` started before the logout, gets no create card and asks for a new sign-in. Valid
 tokens answer `200` (`Cache-Control: no-store`); invalid requests, including a bad signature under a
 known `kid`, answer `400` without diagnostics; JWKS, store, or feed outages answer `503` with
 `Retry-After`. An unknown `kid` refreshes the JWKS at most once per 30 seconds; inside that cooldown
-it answers `503` with `Retry-After` and logs `jwks_refresh_cooldown`, not `jwks_unavailable`. The
-`400`s and the cooldown `503`s share one limit of 30 refusals/minute per anonymized IP per isolate.
+it answers `503` with the cooldown's remaining seconds in `Retry-After` and logs
+`jwks_refresh_cooldown`, not `jwks_unavailable`. The `400`s and the cooldown `503`s share one limit
+of 30 refusals/minute per anonymized IP per isolate.
 
 ## Shared Signals receiver (SSF 1.0, CAEP 1.0)
 

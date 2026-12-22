@@ -696,9 +696,14 @@ export function redirectWithCookies(location: string, cookies: readonly string[]
 
 /**
  * The card a pending sign-up shows: its id in the page URL and the binder secret in a
- * `__Host-` cookie the card's POST presents. The id alone names nothing.
+ * `__Host-` cookie the card's POST presents. The id alone names nothing. A sign-in the provider
+ * logged out meanwhile (null) has no card: the page asks for a new sign-in and links to `back`.
  */
-export function signUpRedirect(pending: { id: string; secret: string }): Response {
+export function signUpRedirect(
+  pending: { id: string; secret: string } | null,
+  back: string | null
+): Response {
+  if (pending === null) return refusalPage('invalid_state', back);
   const query = new URLSearchParams({ id: pending.id }).toString();
   return redirectWithCookies(`${UTS_SIGNUP_PATH}?${query}`, [
     signUpCookie(pending.id, pending.secret),
@@ -1718,12 +1723,20 @@ export async function finishFlow(
                 name: profile.name ?? null,
                 imageUrl: profile.imageUrl ?? null,
                 ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
-                ...(proved.issuer !== undefined && proved.sid !== undefined
-                  ? { providerIssuer: proved.issuer, providerSid: proved.sid }
-                  : {}),
+                ...(proved.issuer === undefined ? {} : { providerIssuer: proved.issuer }),
+                ...(proved.sid === undefined ? {} : { providerSid: proved.sid }),
+                ...(flow.createdAt === undefined ? {} : { flowStartedAt: flow.createdAt }),
               })
             );
-            return withCleared(signUpRedirect(pending));
+            if (pending === null)
+              await logSignInOutcome(
+                request,
+                'flow',
+                provider,
+                'logged_out',
+                methods.clientGeoHashKey
+              );
+            return withCleared(signUpRedirect(pending, await pageBack(storedReturnTo)));
           }
           return withCleared(
             lazyImportRefusal(

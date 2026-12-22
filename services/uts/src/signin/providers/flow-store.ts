@@ -383,6 +383,7 @@ export async function readFlow(
       connection: f.workosConnectionId,
       organization: f.workosOrganizationId,
       appOrganizationId: f.appOrganizationId,
+      createdAt: f.createdAt,
     })
     .from(f)
     .where(liveFlow(state, binder, provider));

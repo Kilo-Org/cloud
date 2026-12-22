@@ -6,6 +6,7 @@ import {
   updateFactoryConfigurationInputSchema,
 } from '@/lib/factory/configurations';
 import {
+  factoryBrowserWriteRefusal,
   factoryErrorResponse,
   factoryHeadNotAllowed,
   factoryJsonResponse,
@@ -51,6 +52,9 @@ export async function PATCH(
 ): Promise<Response> {
   const admission = await admitFactoryApiRequest(request);
   if (!admission.allowed) return admission.response;
+
+  const writeRefusal = factoryBrowserWriteRefusal(request, admission.credential);
+  if (writeRefusal) return writeRefusal;
 
   const configurationId = ConfigurationId.safeParse((await params).configurationId);
   if (!configurationId.success) return factoryErrorResponse(404, 'not_found');

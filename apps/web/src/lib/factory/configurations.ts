@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import { assertFactoryContentReady, publishFactoryContent, stageFactoryContent } from './content';
+import {
+  assertFactoryContentReady,
+  discardPendingFactoryContent,
+  publishFactoryContent,
+  stageFactoryContentBatch,
+} from './content';
 import type { FactoryBlobStore } from './blob-store';
 import type { FactoryDatabase } from './database';
 import {
@@ -223,54 +228,61 @@ export async function createFactoryConfiguration(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const promptContentId = await stageFactoryContent(
-    db,
-    store,
-    input.ownerId,
-    FACTORY_STARTER_PROMPT
-  );
+  const [promptContentId] = await stageFactoryContentBatch(db, store, input.ownerId, [
+    FACTORY_STARTER_PROMPT,
+  ]);
+  if (!promptContentId) throw new Error('Factory starter prompt was not staged');
 
-  return runFactoryIdempotentWrite({
-    db,
-    ownerId: input.ownerId,
-    scope,
-    key: input.idempotencyKey,
-    request,
-    responseSchema: factoryConfigurationSummarySchema,
-    storedResponseSchema: factoryConfigurationSummarySchema,
-    write: async tx => {
-      const configurationId = randomUUID();
-      const revisionId = randomUUID();
-      await publishFactoryContent(tx, input.ownerId, promptContentId);
-      const [configuration] = await tx
-        .insert(configurations)
-        .values({
-          id: configurationId,
-          ownerId: input.ownerId,
+  try {
+    const result = await runFactoryIdempotentWrite({
+      db,
+      ownerId: input.ownerId,
+      scope,
+      key: input.idempotencyKey,
+      request,
+      responseSchema: factoryConfigurationSummarySchema,
+      storedResponseSchema: factoryConfigurationSummarySchema,
+      write: async tx => {
+        const configurationId = randomUUID();
+        const revisionId = randomUUID();
+        await publishFactoryContent(tx, input.ownerId, promptContentId);
+        const [configuration] = await tx
+          .insert(configurations)
+          .values({
+            id: configurationId,
+            ownerId: input.ownerId,
+            version: 1,
+            currentRevisionId: revisionId,
+          })
+          .returning(summaryColumns);
+        if (!configuration) throw new Error('Factory configuration was not created');
+        await tx.insert(configurationRevisions).values({
+          id: revisionId,
+          configurationId,
           version: 1,
-          currentRevisionId: revisionId,
-        })
-        .returning(summaryColumns);
-      if (!configuration) throw new Error('Factory configuration was not created');
-      await tx.insert(configurationRevisions).values({
-        id: revisionId,
-        configurationId,
-        version: 1,
-        promptContentId,
-      });
-      await appendFactoryJournalEntry(tx, {
-        ownerId: input.ownerId,
-        actor: { kind: 'user', userId: input.ownerId },
-        action: 'create_configuration',
-        target: `configuration:${configurationId}`,
-        outcome: 'accepted',
-        configurationId,
-        revisionId,
-        version: 1,
-      });
-      return toSummary(configuration);
-    },
-  });
+          promptContentId,
+        });
+        await appendFactoryJournalEntry(tx, {
+          ownerId: input.ownerId,
+          actor: { kind: 'user', userId: input.ownerId },
+          action: 'create_configuration',
+          target: `configuration:${configurationId}`,
+          outcome: 'accepted',
+          configurationId,
+          revisionId,
+          version: 1,
+        });
+        return toSummary(configuration);
+      },
+    });
+    if (result.status !== 'applied') {
+      await discardPendingFactoryContent(db, store, input.ownerId, [promptContentId]);
+    }
+    return result;
+  } catch (error) {
+    await discardPendingFactoryContent(db, store, input.ownerId, [promptContentId]);
+    throw error;
+  }
 }
 
 async function loadConfigurationForEdit(
@@ -348,27 +360,41 @@ export async function reviseFactoryConfiguration(
     ...(normalizedSkills !== undefined ? { skills: normalizedSkills } : {}),
   };
   const scope = 'configurations.revise';
-  const preflight = await checkFactoryIdempotentWrite({
+  const idempotency = {
     db,
     ownerId: input.ownerId,
     scope,
     key: input.idempotencyKey,
     request,
     storedResponseSchema: factoryConfigurationSummarySchema,
-  });
+  };
+  const preflight = await checkFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
   const current = await loadConfigurationForEdit(db, input.ownerId, input.configurationId);
   if (!current) return { status: 'not_found' };
-  if (current.version !== input.expectedVersion) return { status: 'stale_version' };
+  if (current.version !== input.expectedVersion) {
+    const recheck = await checkFactoryIdempotentWrite(idempotency);
+    if (recheck.status === 'replayed') return recheck;
+    if (recheck.status === 'conflict') return recheck;
+    return { status: 'stale_version' };
+  }
 
+  const textsToStage = [
+    ...(input.prompt !== undefined ? [input.prompt] : []),
+    ...(normalizedSkills ?? []).map(skill => skill.text),
+  ];
+  const stagedIds = await stageFactoryContentBatch(db, store, input.ownerId, textsToStage);
   const newContentIds: string[] = [];
   const reusedContentIds: string[] = [];
+  let stagedOffset = 0;
   let promptContentId = current.currentRevision.promptContentId;
   if (input.prompt !== undefined) {
-    promptContentId = await stageFactoryContent(db, store, input.ownerId, input.prompt);
-    newContentIds.push(promptContentId);
+    const stagedPromptContentId = stagedIds[stagedOffset++];
+    if (!stagedPromptContentId) throw new Error('Factory prompt was not staged');
+    promptContentId = stagedPromptContentId;
+    newContentIds.push(stagedPromptContentId);
   } else {
     reusedContentIds.push(promptContentId);
   }
@@ -377,7 +403,8 @@ export async function reviseFactoryConfiguration(
   if (normalizedSkills !== undefined) {
     skillContentRows = [];
     for (const skill of normalizedSkills) {
-      const contentId = await stageFactoryContent(db, store, input.ownerId, skill.text);
+      const contentId = stagedIds[stagedOffset++];
+      if (!contentId) throw new Error('Factory skill was not staged');
       newContentIds.push(contentId);
       skillContentRows.push({ name: skill.name, contentId });
     }
@@ -387,14 +414,9 @@ export async function reviseFactoryConfiguration(
   }
 
   try {
-    return await runFactoryIdempotentWrite({
-      db,
-      ownerId: input.ownerId,
-      scope,
-      key: input.idempotencyKey,
-      request,
+    const result = await runFactoryIdempotentWrite({
+      ...idempotency,
       responseSchema: factoryConfigurationSummarySchema,
-      storedResponseSchema: factoryConfigurationSummarySchema,
       write: async tx => {
         const nextVersion = input.expectedVersion + 1;
         const revisionId = randomUUID();
@@ -449,7 +471,12 @@ export async function reviseFactoryConfiguration(
         return toSummary(updated);
       },
     });
+    if (result.status !== 'applied') {
+      await discardPendingFactoryContent(db, store, input.ownerId, newContentIds);
+    }
+    return result;
   } catch (error) {
+    await discardPendingFactoryContent(db, store, input.ownerId, newContentIds);
     if (error instanceof FactoryConfigurationStaleError) return { status: 'stale_version' };
     throw error;
   }

@@ -10,17 +10,95 @@ export class FactoryContentUnavailableError extends Error {
   }
 }
 
+async function insertPendingFactoryContentVersion(
+  db: FactoryDatabase,
+  ownerId: string
+): Promise<{ id: string; objectKey: string }> {
+  const id = randomUUID();
+  const objectKey = `content/${id}`;
+  await db.insert(contentVersions).values({ id, ownerId, objectKey });
+  return { id, objectKey };
+}
+
 export async function stageFactoryContent(
   db: FactoryDatabase,
   store: FactoryBlobStore,
   ownerId: string,
   text: string
 ): Promise<string> {
-  const id = randomUUID();
-  const objectKey = `content/${id}`;
-  await db.insert(contentVersions).values({ id, ownerId, objectKey });
+  const { id, objectKey } = await insertPendingFactoryContentVersion(db, ownerId);
   await store.put(objectKey, text);
   return id;
+}
+
+export async function stageFactoryContentBatch(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  ownerId: string,
+  texts: readonly string[]
+): Promise<string[]> {
+  const staged: Array<{ id: string; objectKey: string }> = [];
+  try {
+    for (const text of texts) {
+      const row = await insertPendingFactoryContentVersion(db, ownerId);
+      staged.push(row);
+      await store.put(row.objectKey, text);
+    }
+    return staged.map(row => row.id);
+  } catch (error) {
+    await discardPendingFactoryContent(
+      db,
+      store,
+      ownerId,
+      staged.map(row => row.id)
+    );
+    throw error;
+  }
+}
+
+export async function discardPendingFactoryContent(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  ownerId: string,
+  versionIds: readonly string[]
+): Promise<number> {
+  if (versionIds.length === 0) return 0;
+  let rows: Array<{ id: string; objectKey: string }>;
+  try {
+    rows = await db
+      .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+      .from(contentVersions)
+      .where(
+        and(
+          eq(contentVersions.ownerId, ownerId),
+          inArray(contentVersions.id, [...versionIds]),
+          eq(contentVersions.state, 'pending')
+        )
+      );
+  } catch {
+    console.warn('Factory staged content cleanup delayed');
+    return 0;
+  }
+
+  let discarded = 0;
+  for (const row of rows) {
+    try {
+      await store.delete(row.objectKey);
+      await db
+        .delete(contentVersions)
+        .where(
+          and(
+            eq(contentVersions.id, row.id),
+            eq(contentVersions.ownerId, ownerId),
+            eq(contentVersions.state, 'pending')
+          )
+        );
+      discarded += 1;
+    } catch {
+      console.warn('Factory staged content cleanup delayed');
+    }
+  }
+  return discarded;
 }
 
 export async function publishFactoryContent(

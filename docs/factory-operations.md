@@ -68,9 +68,10 @@ REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
-request hashes or delete idempotency records, update or delete configuration revisions, skills or
-configurations, or change a configuration owner, including via inherited privileges. Never grant
-access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
+request hashes or delete idempotency records, delete configurations, update or delete configuration
+revisions or skills, update configuration columns other than `version`, `current_revision_id` and
+`updated_at` (including `owner_id`), or change a configuration owner, including via inherited
+privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
 Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
 [Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
@@ -156,13 +157,15 @@ rollback.
 - Cloud account deletion does not cascade into the isolated Factory database because there are no
   cross-database foreign keys or shared storage connections. For an account erasure request, an
   operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
-  unreferenced pending uploads, then owner-scoped content, configuration skill/revision rows,
-  configurations, and instruction rows and their Blob objects only after verifying they are
-  unreferenced, and owner-scoped idempotency records. For `content_versions`, verify all domain
-  revision references before deleting a ready content row or Blob object: `attempt_instructions`
-  pins instruction versions, while `configuration_revisions.prompt_content_id` and
-  `configuration_revision_skills.content_id` reference configuration content. For
-  `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
-  Preserve journal audit rows (metadata only, no payload text or provider URLs) and pinned
-  instruction history. Re-run cleanup and verify remaining references. Never infer ownership for
-  legacy rows.
+  unreferenced pending uploads, then in one transaction removes the owner's configuration rows in
+  dependency order—`configuration_revision_skills` first, then `configuration_revisions`, then
+  `configurations` so the deferred current-revision constraint is checked at commit—before deleting
+  owner-scoped content, instruction rows and their Blob objects only after verifying they are
+  unreferenced, and finally owner-scoped idempotency records. For `content_versions`, deleting an
+  owner's configuration revision/skill rows removes their FK references; also verify no retained
+  `configuration_revisions.prompt_content_id`, `configuration_revision_skills.content_id`, or
+  `attempt_instructions` row references the content or instruction version before deleting a ready
+  row or Blob object. For `instruction_versions`, "not pinned" means no `attempt_instructions` row
+  references the version. Preserve journal audit rows (metadata only, no payload text or provider
+  URLs) and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
+  ownership for legacy rows.

@@ -45,12 +45,9 @@ export const factoryJournal = factory.table(
   },
   table => [
     index('factory_journal_owner_cursor_idx').on(table.ownerId, table.timestamp, table.id),
-    index('factory_journal_configuration_cursor_idx').on(
-      table.ownerId,
-      table.configurationId,
-      table.timestamp,
-      table.id
-    ),
+    index('factory_journal_configuration_cursor_idx')
+      .on(table.ownerId, table.configurationId, table.timestamp, table.id)
+      .where(sql`${table.configurationId} is not null`),
     check(
       'factory_journal_actor_kind',
       sql`${table.actorKind} is null or ${table.actorKind} in ('user', 'factory')`
@@ -164,6 +161,8 @@ export const configurationRevisions = factory.table(
       table.configurationId,
       table.version
     ),
+    unique('factory_configuration_revisions_identity_unique').on(table.configurationId, table.id),
+    index('factory_configuration_revisions_prompt_content_idx').on(table.promptContentId),
     check('factory_configuration_revision_version', sql`${table.version} > 0`),
   ]
 );
@@ -181,6 +180,7 @@ export const configurationRevisionSkills = factory.table(
   },
   table => [
     primaryKey({ columns: [table.revisionId, table.name] }),
+    index('factory_configuration_skills_content_idx').on(table.contentId),
     check('factory_configuration_skill_name', sql`length(${table.name}) between 1 and 100`),
   ]
 );

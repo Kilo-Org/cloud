@@ -3,8 +3,16 @@
 This contract is for task-pin and profile-publishing consumers of the owner-scoped personal Factory
 API. All routes share the `/api/factory` prefix and require supported personal authentication
 (browser session or personal device-session bearer token) plus current `can_access_factory`
-permission. Identity comes only from authentication; owner IDs, object keys and provider URLs are
-never accepted or returned. Responses use `Cache-Control: private, no-store`.
+permission. Identity comes only from authentication; owner IDs are never accepted from request
+parameters or bodies, and object keys and provider URLs are never accepted or returned. Responses
+use `Cache-Control: private, no-store`.
+
+Authentication failures preserve the shared auth response (status `401`, `403`, or `503` with its
+JSON body and any retry metadata) under `private, no-store`. Factory-off, denied-permission and
+unavailable admission refusals are empty `404` or `503` responses. Browser-session configuration
+writes additionally require the app-origin proof (`Origin` matching the app origin, or
+`Sec-Fetch-Site: same-origin` with no conflicting `Origin`) and `Content-Type: application/json`;
+personal bearer tokens are exempt from that browser-only check.
 
 A configuration is a personal planning setup: one current immutable revision references an
 editable orchestrator prompt and named skills. Prompt and skill text is stored only in private Blob
@@ -53,8 +61,11 @@ optional or `{}` (unknown fields are rejected).
 - `201`: configuration summary for the created version `1` revision.
 - `200`: replay of the same idempotent create, returning the stored summary.
 - `400 invalid_idempotency_key` / `invalid_request`.
+- `403 cross_origin_request` / `415 unsupported_media_type`: browser-session write origin or
+  content-type refusal.
 - `409 idempotency_conflict`: the same key was used for a different request.
-- `413 payload_too_large`, `404` admission refusal, `503 unavailable`.
+- `413 payload_too_large`, `401`/`403`/`503` authentication failure, empty `404`/`503` admission
+  refusal, `503 unavailable`.
 
 ### `GET /api/factory/configurations`
 
@@ -91,11 +102,14 @@ Version-guarded edit. Required header: `Idempotency-Key`. Body:
 - `200`: configuration summary for the new revision, or the stored summary on an identical replay.
 - `400 invalid_request` (missing fields, duplicate skill names, schema/limit violation) /
   `invalid_idempotency_key`.
+- `403 cross_origin_request` / `415 unsupported_media_type`: browser-session write origin or
+  content-type refusal.
 - `404 not_found`: missing, invalid or cross-owner configuration ID.
 - `409 stale_version`: `expectedVersion` does not match the current version; re-read and retry.
 - `409 idempotency_conflict`: the same `Idempotency-Key` was reused for a different request payload
   for this owner.
-- `413 payload_too_large`, `503 unavailable`.
+- `413 payload_too_large`, `401`/`403`/`503` authentication failure, empty `404`/`503` admission
+  refusal, `503 unavailable`.
 
 ### `GET /api/factory/configurations/{configurationId}/revisions/{revisionId}`
 
@@ -144,8 +158,9 @@ skill or other user text.
   (`\x21-\x7E`). Keys are scoped to the authenticated owner and write operation.
 - The request fingerprint covers the normalized payload: for edits,
   `{ configurationId, expectedVersion, prompt?, skills? }` with skills sorted by name. Reusing a key
-  with the same payload replays the stored response once without creating another revision, journal
-  entry or Blob upload. Reusing a key with a different payload returns `409 idempotency_conflict`.
+  with the same payload replays the stored response once without creating another revision or
+  journal entry; any content staged by a racing duplicate, conflict, stale edit or failed write is
+  discarded. Reusing a key with a different payload returns `409 idempotency_conflict`.
 - A create replay returns the originally stored configuration summary (`200`) even if the
   configuration was edited later. An edit replay returns its original summary.
 - Edits apply the version change with a conditional update in one PostgreSQL transaction with the
@@ -163,11 +178,14 @@ skill or other user text.
 | Skill `name` | 1 to `100` characters matching `^[a-z0-9][a-z0-9-]*$`; unique within a revision |
 | Skill `text` | 1 to `100,000` characters |
 | Provided `prompt` + skill text per request | at most `500,000` characters |
-| Maximum text in one revision | `100,000` prompt + `50 × 100,000` skill characters (`5,100,000` total) |
+| Maximum skill text in one revision | at most `500,000` characters (skills are replaced in full) |
+| Maximum text in one revision | at most `600,000` characters (`100,000` prompt plus up to `500,000` skill text) |
 | Journal page | `limit` 1 to 100, default 20 |
 
-Text limits count JavaScript string characters (UTF-16 code units). Because edits can add skills
-across multiple requests, a revision can approach the absolute maximum; consumers should bound
+Text limits count JavaScript string characters (UTF-16 code units). A request that changes skills
+sends the complete skill set, so its skill text (plus any provided prompt) stays within the
+500,000-character request cap. A later prompt-only edit can add up to 100,000 prompt characters
+without resending skills, so one revision is bounded by 600,000 characters. Consumers should bound
 reads. There is no delete or rename configuration route in this contract.
 
 ## Task-pin and profile consumer contract
@@ -191,10 +209,14 @@ JSON error responses use `{ "error": "<code>" }` with `private, no-store` and no
 | Status | Codes |
 |---|---|
 | 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` |
-| 404 | `not_found` (also used for disabled/denied admission and foreign or invalid IDs) |
+| 401, 403, 503 | Shared auth failure response body (preserved JSON; private no-store; may include retry metadata) |
+| 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
+| 404 | `not_found` (also used for disabled/denied admission and foreign or invalid IDs; empty) |
 | 409 | `stale_version`, `idempotency_conflict` |
 | 413 | `payload_too_large` |
-| 503 | `unavailable` (admission/storage dependency unavailable; details are never disclosed) |
+| 415 | `unsupported_media_type` (browser-session write requires JSON) |
+| 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable |
 
-`HEAD` is rejected with `405` on the configuration routes. Admission refusals are empty private
-responses and may be `404` or `503`.
+`HEAD` is rejected with `405` on the configuration routes. Factory-off, denied-permission and
+unavailable admission refusals are empty private `404`/`503` responses; authentication failures
+return the shared auth response described above.

@@ -109,7 +109,7 @@ describe('Factory storage with real PostgreSQL', () => {
     }
     url.pathname = '/factory';
     const config = factoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres' });
+    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
     await admin.connect();
     await admin.query(`CREATE DATABASE "${databaseName}"`);
     created = true;
@@ -136,7 +136,7 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 3 }]);
+    expect(result.rows).toEqual([{ count: 4 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -166,6 +166,33 @@ describe('Factory storage with real PostgreSQL', () => {
       { column_name: 'revision_id' },
       { column_name: 'version' },
     ]);
+    const indexes = await client!.query<{ indexname: string; indexdef: string }>(
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx') order by indexname"
+    );
+    expect(indexes.rows.map(row => row.indexname)).toEqual([
+      'factory_configuration_revisions_prompt_content_idx',
+      'factory_configuration_skills_content_idx',
+      'factory_journal_configuration_cursor_idx',
+    ]);
+    const journalIndex = indexes.rows.find(
+      row => row.indexname === 'factory_journal_configuration_cursor_idx'
+    );
+    expect(journalIndex?.indexdef).toMatch(/where .*configuration_id is not null/i);
+    const currentRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_configurations_current_revision_fk'"
+    );
+    expect(currentRevisionConstraint.rows).toHaveLength(1);
+    expect(currentRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(currentRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(id, current_revision_id\) references factory\.configuration_revisions\(configuration_id, id\) deferrable initially deferred/i
+    );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
     ).rejects.toThrow('dedicated factory database');
@@ -247,10 +274,12 @@ describe('Factory storage with real PostgreSQL', () => {
       await expect(admitFactoryApiRequest(apiRequest(ownerToken))).resolves.toEqual({
         allowed: true,
         ownerId: owner.id,
+        credential: 'bearer',
       });
       await expect(admitFactoryApiRequest(apiRequest(otherToken))).resolves.toEqual({
         allowed: true,
         ownerId: otherAdmin.id,
+        credential: 'bearer',
       });
 
       for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
@@ -1554,6 +1583,7 @@ describe('Factory storage with real PostgreSQL', () => {
         await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
           skillContentId,
         ]);
+        await client!.query('begin');
         await client!.query(
           `insert into factory.configurations (id, owner_id, version, current_revision_id)
            values ($1, 'grant-owner', 1, $2)`,
@@ -1575,6 +1605,7 @@ describe('Factory storage with real PostgreSQL', () => {
            where id = $2`,
           [revisionId, configurationId]
         );
+        await client!.query('commit');
         const configurations = await client!.query(
           'select id, version, current_revision_id from factory.configurations where owner_id = $1',
           ['grant-owner']

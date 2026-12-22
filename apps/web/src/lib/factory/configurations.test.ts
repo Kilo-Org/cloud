@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, count, eq, sql } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { FactoryBlobStore } from './blob-store';
@@ -16,11 +16,7 @@ import {
   reviseFactoryConfiguration,
   updateFactoryConfigurationInputSchema,
 } from './configurations';
-import {
-  cleanAbandonedFactoryContent,
-  publishFactoryContent,
-  stageFactoryContent,
-} from './content';
+import { publishFactoryContent, stageFactoryContent } from './content';
 import { factoryPgConfig, type FactoryDatabase } from './database';
 import {
   appendFactoryJournalEntry,
@@ -89,6 +85,97 @@ async function readRevisionOrThrow(
   return revision;
 }
 
+function delayQueryBuilder<T extends object>(builder: T, gate: Promise<void>): T {
+  const wrap = (current: T): T =>
+    new Proxy(current, {
+      get(target, property, receiver) {
+        if (property === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) =>
+            gate.then(() =>
+              (
+                target as {
+                  then: (
+                    fulfilled?: (value: unknown) => unknown,
+                    rejected?: (reason: unknown) => unknown
+                  ) => unknown;
+                }
+              ).then(onFulfilled, onRejected)
+            );
+        }
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => {
+            const result: unknown = value.apply(target, args);
+            return result !== null &&
+              typeof result === 'object' &&
+              typeof (result as { then?: unknown }).then === 'function'
+              ? wrap(result as T)
+              : result;
+          };
+        }
+        return value;
+      },
+    });
+  return wrap(builder);
+}
+
+function wrapSecondSelect(
+  db: FactoryDatabase,
+  gate: Promise<void>,
+  onLoadSelect: () => void
+): FactoryDatabase {
+  let selectCalls = 0;
+  const realSelect = db.select.bind(db) as (...args: unknown[]) => object;
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      if (property === 'select') {
+        return (...args: unknown[]) => {
+          selectCalls += 1;
+          const builder = realSelect(...args);
+          if (selectCalls === 2) {
+            onLoadSelect();
+            return delayQueryBuilder(builder, gate);
+          }
+          return builder;
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as FactoryDatabase;
+}
+
+function delayTransaction(
+  db: FactoryDatabase,
+  gate: Promise<void>,
+  onTransaction: () => void
+): FactoryDatabase {
+  const realTransaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      if (property === 'transaction') {
+        return (...args: unknown[]) => {
+          onTransaction();
+          return gate.then(() => realTransaction(...args));
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as FactoryDatabase;
+}
+
+function constraintMessage(error: unknown): string {
+  if (error && typeof error === 'object' && 'cause' in error) {
+    const cause = (error as { cause?: { message?: unknown } }).cause;
+    if (typeof cause?.message === 'string') return cause.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 describe('Factory personal configurations with real PostgreSQL', () => {
   const databaseName = `factory_config_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Client | undefined;
@@ -104,7 +191,7 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     }
     url.pathname = '/factory';
     const config = factoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres' });
+    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
     await admin.connect();
     await admin.query(`CREATE DATABASE "${databaseName}"`);
     created = true;
@@ -408,8 +495,101 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     expect(revision.prompt).toBe('Latest prompt');
   });
 
-  it('rejects stale edits and concurrent stale applies while preserving the old revision', async () => {
+  it('replays a same-key edit that commits before the slower request reaches its version check', async () => {
     const { store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId);
+    const payload = {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: `concurrent-${randomUUID()}`,
+      expectedVersion: 1,
+      prompt: 'Concurrent prompt',
+    };
+    let releaseGate: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let onLoadSelect: () => void = () => undefined;
+    const loadSelectReached = new Promise<void>(resolve => {
+      onLoadSelect = resolve;
+    });
+    const slowDb = wrapSecondSelect(db, gate, onLoadSelect);
+
+    const slowEdit = reviseFactoryConfiguration(slowDb, store, payload);
+    await loadSelectReached;
+    const fastEdit = await reviseFactoryConfiguration(db, store, payload);
+    if (fastEdit.status !== 'applied') throw new Error('Expected applied edit');
+    const putsBeforeReplay = puts();
+    releaseGate();
+    const slowResult = await slowEdit;
+
+    expect(slowResult).toEqual({ status: 'replayed', response: fastEdit.response });
+    expect(puts()).toBe(putsBeforeReplay);
+  });
+
+  it('discards staged content when a racing duplicate is replayed after staging', async () => {
+    const { objects, store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId);
+    const payload = {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: `staged-race-${randomUUID()}`,
+      expectedVersion: 1,
+      prompt: 'Racing staged prompt',
+      skills: [{ name: 'race-skill', text: 'Race skill text' }],
+    };
+    let releaseGate: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let onTransaction: () => void = () => undefined;
+    const transactionReached = new Promise<void>(resolve => {
+      onTransaction = resolve;
+    });
+    const slowDb = delayTransaction(db, gate, onTransaction);
+
+    const slowEdit = reviseFactoryConfiguration(slowDb, store, payload);
+    await transactionReached;
+    expect(objects.size).toBe(3);
+    const fastEdit = await reviseFactoryConfiguration(db, store, payload);
+    if (fastEdit.status !== 'applied') throw new Error('Expected applied edit');
+    const putsAfterBothStage = puts();
+    releaseGate();
+    const slowResult = await slowEdit;
+
+    expect(slowResult).toEqual({ status: 'replayed', response: fastEdit.response });
+    expect(puts()).toBe(putsAfterBothStage);
+    expect(objects.size).toBe(3);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')))
+    ).toEqual([{ value: 0 }]);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId))
+    ).toEqual([{ value: 3 }]);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(configurationRevisions)
+        .where(eq(configurationRevisions.configurationId, created.id))
+    ).toEqual([{ value: 2 }]);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(factoryJournal)
+        .where(eq(factoryJournal.configurationId, created.id))
+    ).toEqual([{ value: 2 }]);
+  });
+
+  it('rejects stale edits and concurrent stale applies while preserving the old revision', async () => {
+    const { objects, store, puts } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
     const created = await appliedCreate(db, store, ownerId);
     const initialPuts = puts();
@@ -456,6 +636,19 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       version: 2,
       currentRevisionId: applied.response.currentRevisionId,
     });
+    expect(
+      await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')))
+    ).toEqual([{ value: 0 }]);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId))
+    ).toEqual([{ value: 2 }]);
+    expect(objects.size).toBe(2);
     const revisions = await db
       .select({ value: count() })
       .from(configurationRevisions)
@@ -485,7 +678,7 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     expect(['Race left prompt', 'Race right prompt']).toContain(winnerRevision.prompt);
   });
 
-  it('leaves the old version readable after a failed upload and cleans only unreferenced staged objects', async () => {
+  it('leaves the old version readable after a failed upload and discards staged objects', async () => {
     const failedText = 'unconfirmed skill text';
     const { store, objects } = memoryStore({ failPutText: failedText });
     const ownerId = `owner-${randomUUID()}`;
@@ -537,25 +730,17 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
       .from(contentVersions)
       .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')));
-    expect(pending).toHaveLength(2);
-    await db
-      .update(contentVersions)
-      .set({ createdAt: sql`now() - interval '2 hours'` })
-      .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')));
-    const cleaned = await cleanAbandonedFactoryContent(db, store);
-    expect(cleaned).toBe(2);
-    for (const row of pending) {
-      expect(objects.has(row.objectKey)).toBe(false);
-    }
+    expect(pending).toEqual([]);
     expect(objects.has(originalKey)).toBe(true);
+    expect(objects.size).toBe(1);
     expect(
       (await readRevisionOrThrow(db, store, ownerId, created.id, created.currentRevisionId)).prompt
     ).toBe(FACTORY_STARTER_PROMPT);
     const remainingContent = await db
-      .select({ id: contentVersions.id })
+      .select({ id: contentVersions.id, state: contentVersions.state })
       .from(contentVersions)
       .where(eq(contentVersions.ownerId, ownerId));
-    expect(remainingContent.map(row => row.id)).toContain(originalRevision.promptContentId);
+    expect(remainingContent).toEqual([{ id: originalRevision.promptContentId, state: 'ready' }]);
   });
 
   it('rejects foreign owner reads cross-configuration revisions and cross-owner content references', async () => {
@@ -596,22 +781,24 @@ describe('Factory personal configurations with real PostgreSQL', () => {
 
     const crossOwnerConfigurationId = randomUUID();
     const crossOwnerRevisionId = randomUUID();
-    await db.insert(configurations).values({
-      id: crossOwnerConfigurationId,
-      ownerId,
-      version: 1,
-      currentRevisionId: crossOwnerRevisionId,
-    });
-    await db.insert(configurationRevisions).values({
-      id: crossOwnerRevisionId,
-      configurationId: crossOwnerConfigurationId,
-      version: 1,
-      promptContentId: otherPromptId,
-    });
-    await db.insert(configurationRevisionSkills).values({
-      revisionId: crossOwnerRevisionId,
-      name: 'foreign-skill',
-      contentId: otherSkillId,
+    await db.transaction(async tx => {
+      await tx.insert(configurations).values({
+        id: crossOwnerConfigurationId,
+        ownerId,
+        version: 1,
+        currentRevisionId: crossOwnerRevisionId,
+      });
+      await tx.insert(configurationRevisions).values({
+        id: crossOwnerRevisionId,
+        configurationId: crossOwnerConfigurationId,
+        version: 1,
+        promptContentId: otherPromptId,
+      });
+      await tx.insert(configurationRevisionSkills).values({
+        revisionId: crossOwnerRevisionId,
+        name: 'foreign-skill',
+        contentId: otherSkillId,
+      });
     });
     await expect(
       readFactoryConfigurationRevision(
@@ -631,6 +818,28 @@ describe('Factory personal configurations with real PostgreSQL', () => {
         crossOwnerRevisionId
       )
     ).toBeNull();
+    const updateFailure = await db
+      .update(configurations)
+      .set({ currentRevisionId: owned.currentRevisionId })
+      .where(eq(configurations.id, foreign.id))
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(constraintMessage(updateFailure)).toMatch(/foreign key constraint/i);
+    const insertFailure = await db
+      .insert(configurations)
+      .values({
+        id: randomUUID(),
+        ownerId,
+        version: 1,
+        currentRevisionId: randomUUID(),
+      })
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(constraintMessage(insertFailure)).toMatch(/foreign key constraint/i);
   });
 
   it('journals attributable configuration changes and scopes cursor reads by owner and configuration', async () => {

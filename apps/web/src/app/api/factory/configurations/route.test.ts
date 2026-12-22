@@ -90,7 +90,11 @@ async function expectErrorResponse(response: Response, status: number, error: st
 describe('Factory configuration routes', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockAdmitFactoryApiRequest.mockResolvedValue({ allowed: true, ownerId });
+    mockAdmitFactoryApiRequest.mockResolvedValue({
+      allowed: true,
+      ownerId,
+      credential: 'bearer',
+    });
   });
 
   afterEach(() => {
@@ -189,7 +193,7 @@ describe('Factory configuration routes', () => {
       await POST(
         jsonRequest(url, {
           method: 'POST',
-          headers: { 'idempotency-key': 'create-key', 'content-length': '1' },
+          headers: { 'idempotency-key': 'create-key' },
           rawBody: '{',
         })
       ),
@@ -228,6 +232,153 @@ describe('Factory configuration routes', () => {
       'payload_too_large'
     );
     expect(mockCreateFactoryConfigurationForOwner).not.toHaveBeenCalled();
+  });
+
+  it('treats an empty chunked POST body as optional while rejecting malformed bodies', async () => {
+    const { POST } = await collectionRoute();
+    const url = 'https://example.com/api/factory/configurations';
+    mockCreateFactoryConfigurationForOwner.mockResolvedValueOnce({
+      status: 'applied',
+      response: summary,
+    });
+    const emptyBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const created = await POST(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'idempotency-key': 'create-key' },
+        body: emptyBody,
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' })
+    );
+    expect(created.status).toBe(201);
+    await expect(created.json()).resolves.toEqual(summary);
+  });
+
+  it('requires app-origin and JSON content-type proof for browser-session writes', async () => {
+    mockAdmitFactoryApiRequest.mockResolvedValue({
+      allowed: true,
+      ownerId,
+      credential: 'browser',
+    });
+    const collection = await collectionRoute();
+    const item = await itemRoute();
+    const url = 'https://example.com/api/factory/configurations';
+    const itemUrl = `${url}/${configurationId}`;
+    const itemParams = { params: Promise.resolve({ configurationId }) };
+
+    const foreign = await collection.POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: {
+          'idempotency-key': 'create-key',
+          origin: 'https://evil.example',
+        },
+      })
+    );
+    await expectErrorResponse(foreign, 403, 'cross_origin_request');
+    const missingOrigin = await collection.POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: { 'idempotency-key': 'create-key' },
+      })
+    );
+    await expectErrorResponse(missingOrigin, 403, 'cross_origin_request');
+    const wrongType = await collection.POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: {
+          'idempotency-key': 'create-key',
+          origin: 'http://localhost:3000',
+          'content-type': 'text/plain',
+        },
+        rawBody: '{}',
+      })
+    );
+    await expectErrorResponse(wrongType, 415, 'unsupported_media_type');
+    expect(mockCreateFactoryConfigurationForOwner).not.toHaveBeenCalled();
+
+    mockCreateFactoryConfigurationForOwner.mockResolvedValueOnce({
+      status: 'applied',
+      response: summary,
+    });
+    const allowed = await collection.POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: {
+          'idempotency-key': 'create-key',
+          origin: 'http://localhost:3000',
+          'content-type': 'application/json',
+        },
+        body: {},
+      })
+    );
+    expect(allowed.status).toBe(201);
+
+    mockCreateFactoryConfigurationForOwner.mockResolvedValueOnce({
+      status: 'applied',
+      response: summary,
+    });
+    const fetchMetadataAllowed = await collection.POST(
+      jsonRequest(url, {
+        method: 'POST',
+        headers: {
+          'idempotency-key': 'create-key',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+        },
+        body: {},
+      })
+    );
+    expect(fetchMetadataAllowed.status).toBe(201);
+
+    const patchForeign = await item.PATCH(
+      jsonRequest(itemUrl, {
+        method: 'PATCH',
+        headers: {
+          'idempotency-key': 'edit-key',
+          origin: 'https://evil.example',
+        },
+        body: { expectedVersion: 1, prompt: 'x' },
+      }),
+      itemParams
+    );
+    await expectErrorResponse(patchForeign, 403, 'cross_origin_request');
+    const patchWrongType = await item.PATCH(
+      jsonRequest(itemUrl, {
+        method: 'PATCH',
+        headers: {
+          'idempotency-key': 'edit-key',
+          origin: 'http://localhost:3000',
+          'content-type': 'text/plain',
+        },
+        rawBody: JSON.stringify({ expectedVersion: 1, prompt: 'x' }),
+      }),
+      itemParams
+    );
+    await expectErrorResponse(patchWrongType, 415, 'unsupported_media_type');
+    expect(mockReviseFactoryConfigurationForOwner).not.toHaveBeenCalled();
+
+    mockReviseFactoryConfigurationForOwner.mockResolvedValueOnce({
+      status: 'applied',
+      response: summary,
+    });
+    const patchAllowed = await item.PATCH(
+      jsonRequest(itemUrl, {
+        method: 'PATCH',
+        headers: {
+          'idempotency-key': 'edit-key',
+          origin: 'http://localhost:3000',
+          'content-type': 'application/json',
+        },
+        body: { expectedVersion: 1, prompt: 'x' },
+      }),
+      itemParams
+    );
+    expect(patchAllowed.status).toBe(200);
   });
 
   it('creates and replays configurations with applied and replayed statuses', async () => {

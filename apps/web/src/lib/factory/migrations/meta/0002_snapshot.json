@@ -1,5 +1,5 @@
 {
-  "id": "aa44b5ea-d51b-4c18-b2f4-cb8b6d8be0d5",
+  "id": "2dc342ff-5207-4a2b-aa97-336eff4d61d9",
   "prevId": "448ee02b-fd90-4169-a533-b9ca2a117c06",
   "version": "7",
   "dialect": "postgresql",
@@ -83,7 +83,23 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "factory_configuration_skills_content_idx": {
+          "name": "factory_configuration_skills_content_idx",
+          "columns": [
+            {
+              "expression": "content_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "configuration_revision_skills_revision_id_configuration_revisions_id_fk": {
           "name": "configuration_revision_skills_revision_id_configuration_revisions_id_fk",
@@ -169,7 +185,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "factory_configuration_revisions_prompt_content_idx": {
+          "name": "factory_configuration_revisions_prompt_content_idx",
+          "columns": [
+            {
+              "expression": "prompt_content_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "configuration_revisions_configuration_id_configurations_id_fk": {
           "name": "configuration_revisions_configuration_id_configurations_id_fk",
@@ -208,6 +240,14 @@
           "columns": [
             "configuration_id",
             "version"
+          ]
+        },
+        "factory_configuration_revisions_identity_unique": {
+          "name": "factory_configuration_revisions_identity_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "configuration_id",
+            "id"
           ]
         }
       },
@@ -558,6 +598,7 @@
             }
           ],
           "isUnique": false,
+          "where": "\"factory\".\"journal\".\"configuration_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

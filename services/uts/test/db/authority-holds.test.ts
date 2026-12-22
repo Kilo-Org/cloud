@@ -9,6 +9,10 @@ import {
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
+import {
+  clearCredentialRecovery,
+  type ClearCredentialRecoveryOutcome,
+} from '../../src/recovery/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
@@ -477,6 +481,95 @@ it('applies a held mailbox move after the address lock it waits on is released',
     await signin.query('ROLLBACK');
     await pending?.catch(() => undefined);
   }
+});
+
+it('commits a hold recovery quarantine for a methodless imported account and lets an operator clear it', async () => {
+  const request = snapshot();
+  request.verified_identities = [];
+  request.passkeys = [];
+  const subject = request.app_user_id;
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+    outcome: 'imported',
+  });
+  const email = changeEmail(subject, `moved-${request.primary_email}`, 9);
+  const ref = await heldReference({
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [email],
+  });
+  expect(await deliverEmail(email.body)).toMatchObject({ outcome: 'applied' });
+  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
+  const committed = await act('commit', ref);
+  expect(committed).toMatchObject({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+  });
+  if (!('feedEntries' in committed)) throw new Error('expected quarantine feed entries');
+  expect(committed.feedEntries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: 'subject', id: subject }),
+      expect.objectContaining({ kind: 'blocked_account', id: subject }),
+    ])
+  );
+  const hold = await owner.query(
+    `SELECT state, resolved_at, saved_status, saved_blocked_at
+       FROM uts.authority_holds WHERE intent_id = $1`,
+    [ref.intent_id]
+  );
+  expect(hold.rows).toEqual([
+    {
+      state: 'committed',
+      resolved_at: expect.any(Date),
+      saved_status: null,
+      saved_blocked_at: null,
+    },
+  ]);
+  const account = await owner.query<{
+    status: string;
+    blocked_at: Date | null;
+    credential_recovery_required: boolean;
+  }>(
+    `SELECT status, blocked_at, credential_recovery_required
+       FROM uts.accounts WHERE id = $1`,
+    [subject]
+  );
+  expect(account.rows[0]).toMatchObject({ status: 'blocked', credential_recovery_required: true });
+  expect(account.rows[0]?.blocked_at).toBeInstanceOf(Date);
+  const audit = await owner.query(
+    `SELECT 1 FROM uts.audit_events
+      WHERE account_id = $1 AND event_type = 'ai.kilo.uts.authority_hold.committed'
+        AND event #>> '{data,attributes,intentId}' = $2
+        AND event #>> '{data,attributes,recoveryRequired}' = 'true'`,
+    [subject, ref.intent_id]
+  );
+  expect(audit.rows).toHaveLength(1);
+
+  const operatorStore = new IdentityStore(await db.connect('uts_kid_revoker_a'));
+  const clear = (operationId: string): Promise<ClearCredentialRecoveryOutcome> =>
+    clearCredentialRecovery(operatorStore, {
+      environment: 'development',
+      subject,
+      operationId,
+      sourceVersion: 10,
+      accountId: 'staff-operator-1',
+      sessionId: 'staff-session-1',
+    });
+  expect(await clear(randomUUID())).toEqual({ status: 'block_too_recent', retryAfterSeconds: 60 });
+  await owner.query(
+    "UPDATE uts.accounts SET blocked_at = now() - interval '2 minutes' WHERE id = $1",
+    [subject]
+  );
+  expect((await clear(randomUUID())).status).toBe('cleared');
+  const cleared = await owner.query(
+    `SELECT status, blocked_at, credential_recovery_required
+       FROM uts.accounts WHERE id = $1`,
+    [subject]
+  );
+  expect(cleared.rows).toEqual([
+    { status: 'active', blocked_at: null, credential_recovery_required: false },
+  ]);
 });
 
 it('settles a held membership removal and replays it after the hold commits', async () => {

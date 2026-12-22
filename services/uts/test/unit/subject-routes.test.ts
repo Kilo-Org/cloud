@@ -16,6 +16,7 @@ import type { SubjectDeps } from '../../src/subjects/operations';
 import { type InternalDeps, handleInternalRequest } from '../../src/subjects/routes';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
+  AuthorityHoldStoreAnswer,
   OperationRow,
   CredentialRemovalInput,
   CredentialResetInput,
@@ -53,6 +54,7 @@ const entry: FeedEntry = {
 
 type Stub = {
   operation?: OperationRow | Error;
+  hold?: AuthorityHoldStoreAnswer;
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
   credentialReset?: SyncRow | Error;
@@ -107,12 +109,14 @@ function deps(stub: Stub = {}): InternalDeps & {
       return stub.membershipRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async authorityHold({ request }) {
-      return {
-        outcome: 'prepared',
-        intent_id: request.intent_id,
-        batch_digest: 'a'.repeat(64),
-        applied_count: 0,
-      };
+      return (
+        stub.hold ?? {
+          outcome: 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: 'a'.repeat(64),
+          applied_count: 0,
+        }
+      );
     },
     async cancelHold({ request }) {
       return { outcome: 'canceled', intent_id: request.intent_id, subject: request.subject };
@@ -244,6 +248,31 @@ describe('Web authority holds', () => {
     });
     expect((await call(padded, deps())).status).toBe(400);
     expect((await call(post(path, body, 'web uts:authority.sync'), deps())).status).toBe(200);
+  });
+
+  it('publishes recovery quarantine feed entries before answering the commit refusal', async () => {
+    const body = {
+      intent_id: randomUUID(),
+      subject: 'user-1',
+      batch_digest: 'a'.repeat(64),
+    };
+    const routeDeps = deps({
+      hold: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        feedEntries: [entry],
+      },
+    });
+    const answer = await call(
+      post('/internal/authority/hold/commit', body, 'web uts:authority.sync'),
+      routeDeps
+    );
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
   });
 });
 describe('admission', () => {

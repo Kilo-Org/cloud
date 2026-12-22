@@ -76,7 +76,8 @@ function refusalError(error: string, httpStatus: number): TRPCError {
  * holding an unconfirmed mailbox move, and an in-flight credential removal each make the clear
  * wrong — the removal, and an in-flight `email` write, would recreate
  * `credential_recovery_required` right after the cleanup. A hold-enrolled mirror is allowed only
- * while its committed recovery-required intent is what the clear repairs. Reading the version in
+ * when no unsettled hold intent remains (no intent row or a committed recovery-required intent).
+ * Reading the version in
  * the same snapshot guarantees `p_source_version` names the exact state that passed the checks.
  */
 async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string): Promise<number> {
@@ -113,21 +114,21 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
         eq(uts_web_authority_versions.subject, userId)
       )
     );
-  const [holdIntent] =
-    authority?.holdRequired && !authority.deleted && !authority.mailboxUnconfirmed
-      ? await tx
-          .select({
-            phase: uts_web_authority_intents.phase,
-            recoveryRequired: uts_web_authority_intents.recovery_required,
-          })
-          .from(uts_web_authority_intents)
-          .where(eq(uts_web_authority_intents.subject, userId))
-      : [];
-  const committedRecoveryIntent =
-    holdIntent?.phase === 'committed' && holdIntent.recoveryRequired === true;
+  const [holdIntent] = authority?.holdRequired
+    ? await tx
+        .select({
+          phase: uts_web_authority_intents.phase,
+          recoveryRequired: uts_web_authority_intents.recovery_required,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, userId))
+    : [];
+  const unsettledHoldIntent =
+    holdIntent !== undefined &&
+    !(holdIntent.phase === 'committed' && holdIntent.recoveryRequired === true);
   if (
     authority !== undefined &&
-    ((authority.holdRequired && !committedRecoveryIntent) ||
+    ((authority.holdRequired && unsettledHoldIntent) ||
       authority.deleted ||
       authority.mailboxUnconfirmed)
   ) {

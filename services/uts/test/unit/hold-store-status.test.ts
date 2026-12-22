@@ -1,15 +1,26 @@
 import type { AuthorityHoldReference } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
 import { authorityHolds } from '../../src/db/schema';
+import type { FeedEntry } from '../../src/revocation/entries';
 import { authorityHold } from '../../src/subjects/hold-store';
+
+const containCredentialRecovery = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../../src/subjects/credential-authority', () => ({
+  containCredentialRecovery,
+}));
+
+beforeEach(() => {
+  containCredentialRecovery.mockClear();
+});
 
 const dialect = new PgDialect();
 const SUBJECT = '11111111-1111-4111-8111-111111111111';
 const INTENT = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
 const DIGEST = Buffer.alloc(32, 0xab);
+const T0 = 1_800_000_000_000;
 
 type HeldRow = {
   state: string;
@@ -27,9 +38,17 @@ function reference(): AuthorityHoldReference {
   };
 }
 
-function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
+function fixture(
+  options: {
+    statusHeld?: HeldRow;
+    txHeld?: HeldRow;
+    recoveryRequired?: boolean;
+    feedEntries?: FeedEntry[];
+  } = {}
+) {
   const events: string[] = [];
   const statusConditions: SQL[] = [];
+  const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   let drizzleCalls = 0;
   let transactionCalls = 0;
 
@@ -48,6 +67,19 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
       where(value: SQL) {
         condition = value;
         return builder;
+      },
+      orderBy() {
+        return Promise.resolve(
+          table === authorityHolds
+            ? []
+            : (options.feedEntries ?? []).map(entry => ({
+                kind: entry.kind,
+                id: entry.id,
+                revoked_before: entry.revokedBefore,
+                revoked_at: entry.revokedAt,
+                expires_at: entry.expiresAt,
+              }))
+        );
       },
       then<TResult1 = unknown[], TResult2 = never>(
         onFulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
@@ -78,6 +110,10 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
         events.push('lock');
         return { rows: [] };
       }
+      if (text.includes('as required')) {
+        events.push('recovery-check');
+        return { rows: [{ required: options.recoveryRequired ?? false }] };
+      }
       if (text.startsWith('update')) {
         events.push('update');
         return { rows: [] };
@@ -91,13 +127,16 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
     select() {
       return selectBuilder('tx-select', options.txHeld);
     },
-    update() {
+    update(table: unknown) {
+      let values: Record<string, unknown> = {};
       const builder = {
-        set() {
+        set(next: Record<string, unknown>) {
+          values = next;
           return builder;
         },
         where() {
           events.push('update');
+          updates.push({ table, values });
           return Promise.resolve({ rowCount: 0 });
         },
       };
@@ -122,6 +161,7 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
     store,
     events,
     statusConditions,
+    updates,
     get drizzleCalls() {
       return drizzleCalls;
     },
@@ -256,5 +296,59 @@ describe('authority hold status', () => {
     expect(committed.drizzleCalls).toBe(0);
     expect(committed.transactionCalls).toBe(1);
     expect(committed.events.slice(0, 3)).toEqual(['transaction', 'lock', 'tx-select']);
+  });
+
+  it('commits a recovery quarantine when a held credential batch leaves an active imported account methodless', async () => {
+    const feedEntry: FeedEntry = {
+      kind: 'blocked_account',
+      id: SUBJECT,
+      revokedBefore: null,
+      revokedAt: T0,
+      expiresAt: T0 + 70 * 60_000,
+    };
+    const hold = fixture({
+      txHeld: {
+        state: 'prepared',
+        count: 1,
+        status: 'active',
+        lastVersion: '1',
+        predecessorVersion: '0',
+      },
+      recoveryRequired: true,
+      feedEntries: [feedEntry],
+    });
+
+    await expect(
+      authorityHold(
+        hold.store,
+        {
+          environment: 'development',
+          workload: 'web',
+          action: 'commit',
+          request: reference(),
+        },
+        false
+      )
+    ).resolves.toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [feedEntry],
+    });
+
+    expect(containCredentialRecovery).toHaveBeenCalledWith(
+      expect.anything(),
+      SUBJECT,
+      'credential_change',
+      'development',
+      'credential',
+      { freshBlock: true }
+    );
+    expect(hold.updates.find(update => update.table === authorityHolds)?.values).toMatchObject({
+      state: 'committed',
+      savedStatus: null,
+      savedBlockedAt: null,
+    });
+    expect(hold.events).toContain('recovery-check');
+    expect(hold.events).toContain('audit');
   });
 });

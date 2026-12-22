@@ -20,10 +20,12 @@ import {
   subjectOperations,
   webAuthorityReadiness,
 } from '../db/schema';
+import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockSubject } from './authority-locks';
+import { containCredentialRecovery } from './credential-authority';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
 import { freshReadiness, freshReadinessPredicate } from './readiness-store';
-import type { AuthorityHoldInput } from './store';
+import type { AuthorityHoldInput, AuthorityHoldStoreAnswer } from './store';
 
 const readinessExpired = Symbol();
 const h = authorityHolds;
@@ -39,7 +41,8 @@ function holdAudit(
   state: string,
   subject: string,
   intentId: string,
-  lastVersion: string
+  lastVersion: string,
+  attributes: Record<string, unknown> = {}
 ) {
   return writeAuditEvent(tx, {
     environment,
@@ -49,7 +52,7 @@ function holdAudit(
     accountId: subject,
     outcome: 'success',
     actor: { kind: 'workload', id: 'web' },
-    attributes: { intentId, sourceVersion: Number(lastVersion) },
+    attributes: { intentId, sourceVersion: Number(lastVersion), ...attributes },
   });
 }
 
@@ -187,7 +190,7 @@ export async function authorityHold(
   store: IdentityStore,
   input: AuthorityHoldInput,
   requireFreshHold: boolean
-): Promise<AuthorityHoldAnswer> {
+): Promise<AuthorityHoldStoreAnswer> {
   const { environment, request, action, workload } = input;
   if (workload !== 'web')
     throw new IdentityStoreError('permanent', {
@@ -216,7 +219,7 @@ export async function authorityHold(
     });
   }
   try {
-    return await store.transaction(async tx => {
+    return await store.transaction(async (tx): Promise<AuthorityHoldStoreAnswer> => {
       await lockSubject(tx, subject);
       if (action === 'prepare') return prepare(tx, environment, input.request, requireFreshHold);
       const target = and(
@@ -255,7 +258,38 @@ export async function authorityHold(
               AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
                 UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
             `);
-            if (recovery.required) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+            if (recovery.required) {
+              await containCredentialRecovery(
+                tx,
+                subject,
+                'credential_change',
+                environment,
+                'credential',
+                { freshBlock: true }
+              );
+              await holdAudit(tx, environment, 'committed', subject, intentId, held.lastVersion, {
+                recoveryRequired: true,
+              });
+              await tx
+                .update(h)
+                .set({
+                  state: 'committed',
+                  resolvedAt: sql`now()`,
+                  savedStatus: null,
+                  savedBlockedAt: null,
+                })
+                .where(target);
+              await tx
+                .update(e)
+                .set({ settledResult: sql`${e.settledResult} - 'feed_entries'` })
+                .where(and(eq(e.intentId, intentId), sql`${e.settledResult} IS NOT NULL`));
+              const feedEntries = await feedEntriesOfTransaction(tx);
+              return {
+                outcome: 'refused',
+                error: UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+                feedEntries,
+              } as const;
+            }
           }
         } else if (held.count !== 0) return refuse('effects_started');
         outcome = action === 'commit' ? 'committed' : 'aborted';

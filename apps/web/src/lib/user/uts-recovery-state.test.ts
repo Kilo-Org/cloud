@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
-import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -26,7 +30,25 @@ afterEach(async () => {
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
 });
+
+async function insertHoldIntent(
+  userId: string,
+  phase: 'reserved' | 'prepared' | 'aborted' | 'committed',
+  recoveryRequired: boolean
+) {
+  await db.insert(uts_web_authority_intents).values({
+    subject: userId,
+    intent_id: randomUUID(),
+    phase,
+    request: {},
+    batch_digest: 'recovery-state-fixture-digest',
+    lease_id: randomUUID(),
+    due_at: new Date().toISOString(),
+    recovery_required: recoveryRequired,
+  });
+}
 
 async function insertDeadAuthorityEvent(userId: string) {
   await db.insert(uts_web_authority_outbox).values({
@@ -71,6 +93,23 @@ describe('utsRecoveryState', () => {
     await insertRefusedImport(user.id);
 
     expect(await utsRecoveryState(user.id)).toBe('quarantined');
+  });
+
+  it('reports a committed recovery_required hold intent as quarantined', async () => {
+    const user = await insertTestUser();
+    await insertHoldIntent(user.id, 'committed', true);
+
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
+  });
+
+  it('ignores prepared custody and non-recovery hold intents', async () => {
+    const preparedUser = await insertTestUser();
+    await insertHoldIntent(preparedUser.id, 'prepared', true);
+    const nonRecoveryUser = await insertTestUser();
+    await insertHoldIntent(nonRecoveryUser.id, 'committed', false);
+
+    expect(await utsRecoveryState(preparedUser.id)).toBe('none');
+    expect(await utsRecoveryState(nonRecoveryUser.id)).toBe('none');
   });
 
   it('ignores live events, other dead reasons, other streams and other import outcomes', async () => {

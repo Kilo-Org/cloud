@@ -4,6 +4,7 @@ import {
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  AuthorityHoldAnswerSchema,
   type AuthorityHoldCancelAnswer,
   AuthorityHoldCancelRequestSchema,
   AuthorityHoldPrepareSchema,
@@ -25,7 +26,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
-import type { SubjectAccess, SyncRow } from './store';
+import type { SubjectAccess, SubjectStore, SyncRow } from './store';
 
 /**
  * The subject operations, the identity import and the authority syncs behind the HTTPS routes
@@ -336,18 +337,29 @@ export async function runAuthorityHold(
   | { outcome: 'unavailable'; retryAfterSeconds: number }
 > {
   const caller = { environment: deps.environment, workload };
+  const published = async (
+    answer: Awaited<ReturnType<SubjectStore['authorityHold']>>
+  ): Promise<AuthorityHoldAnswer | { outcome: 'unavailable'; retryAfterSeconds: number }> => {
+    if (!('feedEntries' in answer)) return answer;
+    if ((await deps.publish(answer.feedEntries)) === 'unpublished')
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    const { feedEntries: _feedEntries, ...rest } = answer;
+    return AuthorityHoldAnswerSchema.parse(rest);
+  };
   try {
     if (action === 'prepare') {
       const parsed = AuthorityHoldPrepareSchema.safeParse(body);
       if (!parsed.success) return { outcome: 'invalid_request' };
-      return await deps.subjects(store =>
-        store.authorityHold({ ...caller, action, request: parsed.data })
+      return await published(
+        await deps.subjects(store =>
+          store.authorityHold({ ...caller, action, request: parsed.data })
+        )
       );
     }
     const parsed = AuthorityHoldReferenceSchema.safeParse(body);
     if (!parsed.success) return { outcome: 'invalid_request' };
-    return await deps.subjects(store =>
-      store.authorityHold({ ...caller, action, request: parsed.data })
+    return await published(
+      await deps.subjects(store => store.authorityHold({ ...caller, action, request: parsed.data }))
     );
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');

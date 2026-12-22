@@ -179,7 +179,6 @@ describe('admin.utsRecovery.clear', () => {
   });
 
   it.each([
-    ['hold-enrolled', { hold_required: true }],
     ['deleted', { deleted: true }],
     ['mailbox-unconfirmed', { mailbox_unconfirmed: true }],
   ] as const)('refuses a %s mirror before calling UTS', async (_name, columns) => {
@@ -209,6 +208,7 @@ describe('admin.utsRecovery.clear', () => {
   it.each([
     ['reserved', false],
     ['prepared', true],
+    ['aborted', false],
     ['committed', false],
   ] as const)(
     'refuses a hold-enrolled mirror with a %s intent (recovery_required: %s) before calling UTS',
@@ -244,6 +244,45 @@ describe('admin.utsRecovery.clear', () => {
       );
     }
   );
+
+  it('clears a hold-enrolled account with no remaining intent row', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    try {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: subject.id,
+            source_version: 41,
+            hold_required: true,
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).resolves.toEqual({
+            outcome: 'cleared',
+            sourceVersion: 42,
+          });
+          expect(clearCredentialRecovery).toHaveBeenCalledWith({
+            subject: subject.id,
+            sourceVersion: 41,
+            operationId: OPERATION_ID,
+            staffAccessToken: 'staff-token',
+          });
+        })
+      );
+    } finally {
+      env.restore();
+    }
+  });
 
   it('clears a hold-enrolled account whose committed recovery-required intent is the repair', async () => {
     const env = jest.replaceProperty(process, 'env', {

@@ -505,7 +505,7 @@ describe('isolated repository egress boundary', () => {
     const response = await pending;
     expect(response.status).toBe(504);
     expect(forwarded?.signal.aborted).toBe(true);
-    expect((forwarded?.signal.reason as DOMException).name).toBe('TimeoutError');
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
     await Promise.resolve();
     expect(canceled).toHaveBeenCalledTimes(1);
     expect(upstream).toHaveBeenCalledOnce();
@@ -635,7 +635,9 @@ describe('isolated repository egress boundary', () => {
     const response = await pending;
     expect(response.status).toBe(504);
     expect(forwardedRequest?.signal.aborted).toBe(true);
-    expect((forwardedRequest?.signal.reason as DOMException).name).toBe('TimeoutError');
+    expect((forwardedRequest?.signal.reason as DOMException | undefined)?.name).toBe(
+      'TimeoutError'
+    );
     await Promise.resolve();
     expect(canceled).toHaveBeenCalledTimes(1);
     expect(sessionSync).toHaveBeenCalledOnce();
@@ -687,7 +689,7 @@ describe('isolated repository egress boundary', () => {
     const response = await pending;
     expect(response.status).toBe(504);
     expect(forwarded?.signal.aborted).toBe(true);
-    expect((forwarded?.signal.reason as DOMException).name).toBe('TimeoutError');
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
     await Promise.resolve();
     expect(canceled).toHaveBeenCalledTimes(1);
     expect(upstream).toHaveBeenCalledOnce();

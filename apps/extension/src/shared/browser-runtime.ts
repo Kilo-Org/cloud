@@ -5542,6 +5542,11 @@ export const createBrowserRuntime = ({
           const call = runKiloBrowserTool({
             arguments: runArguments,
             options: {
+              ...(gateApproval !== undefined &&
+              (gateApproval.reason === SENSITIVE_REASON.fileUpload ||
+                gateApproval.reason === SENSITIVE_REASON.download)
+                ? { allowLocalFilePaths: true }
+                : {}),
               tabId: runTabId,
               tabsApi,
               ...(agentContext === undefined

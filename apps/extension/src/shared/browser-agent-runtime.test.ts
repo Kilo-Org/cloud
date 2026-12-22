@@ -4160,6 +4160,21 @@ describe('agent browser calls', () => {
     expect(downloads.cancelled).toStrictEqual([61]);
   });
 
+  it('runs a side-panel drop that carries MIME-typed data without upload approval', async () => {
+    const { cdp, runtime } = await createHarness({ share: false });
+
+    const dropped = await runtime.runTool({
+      arguments: { data: { 'text/plain': 'x' }, target: '#zone' },
+      caller: panel(),
+      tabId: TAB_ID,
+      toolName: 'kilo_browser_drop',
+    });
+
+    expect(dropped.kind).toBe('result');
+    expect(dropped.kind === 'result' ? dropped.result.ok : false).toBe(true);
+    expect(cdp.sent().filter(entry => entry.method === 'Input.dispatchDragEvent')).toHaveLength(3);
+  });
+
   it('runs a drop that carries page data under the ordinary act rule', async () => {
     const { cdp, runtime } = await createHarness();
 

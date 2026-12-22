@@ -584,6 +584,31 @@ describe('browser runtime', () => {
     vi.useRealTimers();
   });
 
+  it('refuses local file paths from a panel or workflow browser_drop without upload approval', async () => {
+    const { debugger_, runtime } = await createHarness({ inSession: false });
+
+    for (const caller of [panel('conversation-a'), workflow('run-1')]) {
+      // eslint-disable-next-line no-await-in-loop -- each caller's refusal is checked in turn
+      const outcome = await runtime.runTool({
+        arguments: { paths: ['/tmp/secret.txt'], target: '#zone' },
+        caller,
+        tabId: TAB_ID,
+        toolName: 'kilo_browser_drop',
+      });
+
+      expect(outcome).toMatchObject({
+        kind: 'result',
+        result: {
+          error: 'browser_drop: dropping local file paths requires upload approval.',
+          ok: false,
+        },
+      });
+      runtime.releaseCaller(caller);
+    }
+
+    expect(debugger_.commands()).not.toContain('Input.dispatchDragEvent');
+  });
+
   it('releases the tab lease and its attachment when the tab closes', async () => {
     const { debugger_, leases, runtime } = await createHarness({ inSession: false });
 

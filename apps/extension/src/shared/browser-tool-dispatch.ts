@@ -43,6 +43,8 @@ export type BrowserToolDispatchSession = BrowserToolPageSession &
  * clock override, and the WebMCP runtime hooks for the two WebMCP tools.
  */
 export interface BrowserToolDispatchOptions {
+  /** Whether the call redeemed upload approval and may hand local file paths to `browser_drop`; absent for panel and workflow callers. */
+  readonly allowLocalFilePaths?: boolean | undefined;
   /** The agent caller's grants and group, so the tab actions enforce D9; absent for the panel and workflow callers. */
   readonly agentAccess?: BrowserAgentAccess | undefined;
   /** Records a tab the page tools opened, with its opener tab. */
@@ -98,7 +100,12 @@ const readEntries: [string, BrowserToolHandler][] = READ_BROWSER_TOOL_NAMES.map(
 
 const interactEntries: [string, BrowserToolHandler][] = INTERACT_BROWSER_TOOL_NAMES.map(name => [
   name,
-  (args, session) => runInteractBrowserTool(name, args, session),
+  (args, session, options) =>
+    runInteractBrowserTool(name, args, session, {
+      ...(options.allowLocalFilePaths === undefined
+        ? {}
+        : { allowLocalFilePaths: options.allowLocalFilePaths }),
+    }),
 ]);
 
 const pageEntries: [string, BrowserToolHandler][] = PAGE_BROWSER_TOOL_NAMES.map(name => [

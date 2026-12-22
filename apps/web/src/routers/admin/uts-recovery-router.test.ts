@@ -10,6 +10,7 @@ import {
   kilocode_users,
   passkey_credentials,
   session_step_up_proofs,
+  uts_account_import_outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -71,6 +72,7 @@ afterEach(async () => {
     await db.delete(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, id));
     await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, id));
     await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, id));
+    await db.delete(uts_account_import_outbox).where(eq(uts_account_import_outbox.user_id, id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
   }
 });
@@ -244,6 +246,92 @@ describe('admin.utsRecovery.clear', () => {
       );
     }
   );
+
+  it.each([
+    ['dead authority event', 'dead_event'],
+    ['credential-recovery import conflict', 'import_conflict'],
+  ] as const)(
+    'clears a hold-enrolled account with no hold intent when Web holds a %s',
+    async (_name, signal) => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      try {
+        await withEnforcedAdminNetwork(() =>
+          withAdminStepUpEnabled(async () => {
+            const { subject, caller } = await givenOperatorAndTarget();
+            await db.insert(uts_web_authority_versions).values({
+              stream: 'user',
+              subject: subject.id,
+              source_version: 41,
+              hold_required: true,
+            });
+            if (signal === 'dead_event') {
+              await db.insert(uts_web_authority_outbox).values({
+                operation_id: randomUUID(),
+                stream: 'user',
+                subject: subject.id,
+                source_version: 7,
+                kind: 'credential-removal',
+                body: {},
+                dead_reason: 'credential_recovery_required',
+              });
+            } else {
+              await db.insert(uts_account_import_outbox).values({
+                subject_key: `recovery-clear-subject-${subject.id}`,
+                user_id: subject.id,
+                source_version: 7,
+                status: 'conflict',
+                last_outcome: 'credential_recovery_required',
+              });
+            }
+            await expect(
+              caller.admin.utsRecovery.clear({
+                userId: subject.id,
+                reason: REASON,
+                operationId: OPERATION_ID,
+              })
+            ).resolves.toEqual({
+              outcome: 'cleared',
+              sourceVersion: 42,
+            });
+            expect(clearCredentialRecovery).toHaveBeenCalledWith({
+              subject: subject.id,
+              sourceVersion: 41,
+              operationId: OPERATION_ID,
+              staffAccessToken: 'staff-token',
+            });
+          })
+        );
+      } finally {
+        env.restore();
+      }
+    }
+  );
+
+  it('refuses a hold-enrolled account with no hold intent and no Web recovery signal', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'user',
+          subject: subject.id,
+          source_version: 41,
+          hold_required: true,
+        });
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(clearCredentialRecovery).not.toHaveBeenCalled();
+      })
+    );
+  });
 
   it('clears a hold-enrolled account whose committed recovery-required intent is the repair', async () => {
     const env = jest.replaceProperty(process, 'env', {

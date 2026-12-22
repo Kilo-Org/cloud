@@ -25,7 +25,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
-import type { SubjectAccess, SyncRow } from './store';
+import type { SubjectAccess, SubjectStore, SyncRow } from './store';
 
 /**
  * The subject operations, the identity import and the authority syncs behind the HTTPS routes
@@ -336,18 +336,29 @@ export async function runAuthorityHold(
   | { outcome: 'unavailable'; retryAfterSeconds: number }
 > {
   const caller = { environment: deps.environment, workload };
+  const finish = async (
+    answer: Awaited<ReturnType<SubjectStore['authorityHold']>>
+  ): Promise<AuthorityHoldAnswer | { outcome: 'unavailable'; retryAfterSeconds: number }> => {
+    const { feedEntries, ...result } = answer;
+    if (feedEntries !== undefined && (await deps.publish(feedEntries)) === 'unpublished') {
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    }
+    return result as AuthorityHoldAnswer;
+  };
   try {
     if (action === 'prepare') {
       const parsed = AuthorityHoldPrepareSchema.safeParse(body);
       if (!parsed.success) return { outcome: 'invalid_request' };
-      return await deps.subjects(store =>
-        store.authorityHold({ ...caller, action, request: parsed.data })
+      return await finish(
+        await deps.subjects(store =>
+          store.authorityHold({ ...caller, action, request: parsed.data })
+        )
       );
     }
     const parsed = AuthorityHoldReferenceSchema.safeParse(body);
     if (!parsed.success) return { outcome: 'invalid_request' };
-    return await deps.subjects(store =>
-      store.authorityHold({ ...caller, action, request: parsed.data })
+    return await finish(
+      await deps.subjects(store => store.authorityHold({ ...caller, action, request: parsed.data }))
     );
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');

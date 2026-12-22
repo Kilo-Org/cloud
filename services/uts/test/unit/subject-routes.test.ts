@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   AuthorityHoldCancelAnswerSchema,
   SubjectOperationAnswerSchema,
+  type AuthorityHoldAnswer,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -53,6 +54,7 @@ const entry: FeedEntry = {
 
 type Stub = {
   operation?: OperationRow | Error;
+  authorityHold?: AuthorityHoldAnswer & { feedEntries?: FeedEntry[] };
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
   credentialReset?: SyncRow | Error;
@@ -107,12 +109,14 @@ function deps(stub: Stub = {}): InternalDeps & {
       return stub.membershipRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async authorityHold({ request }) {
-      return {
-        outcome: 'prepared',
-        intent_id: request.intent_id,
-        batch_digest: 'a'.repeat(64),
-        applied_count: 0,
-      };
+      return (
+        stub.authorityHold ?? {
+          outcome: 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: 'a'.repeat(64),
+          applied_count: 0,
+        }
+      );
     },
     async cancelHold({ request }) {
       return { outcome: 'canceled', intent_id: request.intent_id, subject: request.subject };
@@ -217,6 +221,31 @@ describe('Web authority holds', () => {
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
+  });
+
+  it('publishes a hold-commit quarantine before returning its recovery refusal', async () => {
+    const path = '/internal/authority/hold/commit';
+    const bearer = 'web uts:authority.sync';
+    const body = {
+      intent_id: randomUUID(),
+      subject: 'user-1',
+      batch_digest: 'a'.repeat(64),
+    };
+    const authorityHold = {
+      outcome: 'refused' as const,
+      error: 'credential_recovery_required' as const,
+      feedEntries: [entry],
+    };
+    const routeDeps = deps({ authorityHold });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'credential_recovery_required' },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
+    expect(
+      await call(post(path, body, bearer), deps({ authorityHold, publish: 'unpublished' }))
+    ).toMatchObject({ status: 503, retryAfter: '2' });
   });
 
   it('routes Web’s cancel of an unprepared intent, which answered 404 before', async () => {

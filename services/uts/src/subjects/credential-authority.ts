@@ -13,6 +13,7 @@ import {
 } from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
+import { feedEntriesOfTransaction } from '../revocation/store';
 import { blockInFeed, revokeEverything } from './revoke-store';
 
 export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
@@ -336,8 +337,23 @@ export async function containCredentialRecovery(
   subject: string,
   reason: 'credential_change' | 'scim_mailbox_move',
   environment: string,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  options: { refreshBlockedAt?: boolean } = {}
 ) {
+  // Quarantine the account before revoking its credentials: every accounts update in the
+  // transaction then carries the recovery flag, and the hold-commit quarantine guard can admit
+  // both the status change and the revocation cutoff advance in the same transaction.
+  await tx
+    .update(accounts)
+    .set({
+      status: 'blocked',
+      blockedAt: options.refreshBlockedAt
+        ? sql`now()`
+        : sql`coalesce(${accounts.blockedAt}, now())`,
+      credentialRecoveryRequired: true,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(accounts.id, subject));
   await revokeEverything(
     tx,
     subject,
@@ -346,14 +362,6 @@ export async function containCredentialRecovery(
     { environment, auditPats: true, consumeEmailCodes: false },
     feedMode
   );
-  await tx
-    .update(accounts)
-    .set({
-      status: 'blocked',
-      blockedAt: sql`coalesce(${accounts.blockedAt}, now())`,
-      credentialRecoveryRequired: true,
-      updatedAt: sql`now()`,
-    })
-    .where(eq(accounts.id, subject));
   await blockInFeed(tx, subject, 70);
+  return await feedEntriesOfTransaction(tx);
 }

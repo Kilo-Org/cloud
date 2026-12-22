@@ -3,7 +3,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
-import { authorityHolds } from '../../src/db/schema';
+import { accounts, authorityHolds, revocations } from '../../src/db/schema';
 import { authorityHold } from '../../src/subjects/hold-store';
 
 const dialect = new PgDialect();
@@ -131,6 +131,131 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
   };
 }
 
+function recoveryFixture() {
+  const updates: { table: unknown; values: Record<string, unknown> }[] = [];
+  const executed: { sql: string; params: unknown[] }[] = [];
+  const txHeld: HeldRow = {
+    state: 'prepared',
+    count: 1,
+    status: 'active',
+    lastVersion: '101',
+    predecessorVersion: '100',
+  };
+  const feedRows = [
+    {
+      kind: 'subject',
+      id: SUBJECT,
+      revoked_before: 1_800_000_000_000,
+      revoked_at: 1_800_000_000_100,
+      expires_at: 1_800_000_060_000,
+    },
+    {
+      kind: 'blocked_account',
+      id: SUBJECT,
+      revoked_before: null,
+      revoked_at: 1_800_000_000_100,
+      expires_at: 1_800_000_060_000,
+    },
+  ];
+
+  function selectBuilder() {
+    let table: unknown;
+    let condition: SQL | undefined;
+    const builder = {
+      from(value: unknown) {
+        table = value;
+        return builder;
+      },
+      where(value: SQL) {
+        condition = value;
+        return builder;
+      },
+      orderBy() {
+        return builder;
+      },
+      for() {
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      then<TResult1 = unknown[], TResult2 = never>(
+        onFulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        void condition;
+        const rows = table === authorityHolds ? [txHeld] : table === revocations ? feedRows : [];
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+
+  function updateBuilder(table: unknown, operator: 'update' | 'delete') {
+    let values: Record<string, unknown> = {};
+    let returning = false;
+    const builder = {
+      set(value: Record<string, unknown>) {
+        values = value;
+        return builder;
+      },
+      where() {
+        return builder;
+      },
+      returning() {
+        returning = true;
+        return builder;
+      },
+      then<TResult1 = unknown, TResult2 = never>(
+        onFulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        if (operator === 'update') updates.push({ table, values });
+        const result = returning ? [] : { rowCount: 0 };
+        return Promise.resolve(result).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+
+  const tx = {
+    async execute(query: SQL) {
+      const rendered = dialect.sqlToQuery(query);
+      const text = rendered.sql.trim().toLowerCase();
+      executed.push({ sql: rendered.sql, params: rendered.params });
+      if (text.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (text.includes('as required')) return { rows: [{ required: true }] };
+      if (text.includes('has_column_privilege') || text.includes('has_table_privilege')) {
+        return { rows: [{ allowed: false }] };
+      }
+      if (text.includes('returning revoked_before')) {
+        return { rows: [{ cutoff: '2026-01-01T00:00:00.000+00:00' }] };
+      }
+      return { rows: [] };
+    },
+    select() {
+      return selectBuilder();
+    },
+    update(table: unknown) {
+      return updateBuilder(table, 'update');
+    },
+    delete(table: unknown) {
+      return updateBuilder(table, 'delete');
+    },
+  } as unknown as UtsDb;
+
+  const store = {
+    async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
+      return await work(tx);
+    },
+    async transaction<Result>(work: (db: UtsDb) => Promise<Result>): Promise<Result> {
+      return await work(tx);
+    },
+  } as unknown as IdentityStore;
+
+  return { store, updates, executed };
+}
+
 function status(store: IdentityStore, workload = 'web') {
   return authorityHold(
     store,
@@ -145,6 +270,57 @@ function status(store: IdentityStore, workload = 'web') {
 }
 
 describe('authority hold status', () => {
+  it('quarantines an active account left without credentials and commits its recovery hold', async () => {
+    const recovery = recoveryFixture();
+
+    const answer = await authorityHold(
+      recovery.store,
+      {
+        environment: 'development',
+        workload: 'web',
+        action: 'commit',
+        request: reference(),
+      },
+      false
+    );
+
+    expect(answer).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(answer).toHaveProperty('feedEntries');
+    expect(recovery.updates).toContainEqual(
+      expect.objectContaining({
+        table: accounts,
+        values: expect.objectContaining({
+          status: 'blocked',
+          credentialRecoveryRequired: true,
+        }),
+      })
+    );
+    expect(recovery.updates).toContainEqual(
+      expect.objectContaining({
+        table: authorityHolds,
+        values: expect.objectContaining({
+          state: 'committed',
+          savedStatus: null,
+          savedBlockedAt: null,
+        }),
+      })
+    );
+    const audit = recovery.executed.find(
+      query =>
+        query.sql.toLowerCase().includes('audit_events') &&
+        query.params.some(
+          param =>
+            typeof param === 'string' &&
+            param.includes('ai.kilo.uts.authority_hold.committed') &&
+            param.includes('"recoveryRequired":true')
+        )
+    );
+    expect(audit).toBeDefined();
+  });
+
   it('reads the hold with a single read-only query and no transaction or advisory lock', async () => {
     const hold = fixture({
       statusHeld: { state: 'prepared', count: 2 },

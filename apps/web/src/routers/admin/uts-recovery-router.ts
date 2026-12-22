@@ -1,9 +1,10 @@
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { UTS_RECOVERY_CLEAR_SCOPE } from '@kilocode/uts-contracts';
 import {
   kilocode_users,
+  uts_account_import_outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -125,9 +126,41 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
       : [];
   const committedRecoveryIntent =
     holdIntent?.phase === 'committed' && holdIntent.recoveryRequired === true;
+  let recoveredHoldMirror = committedRecoveryIntent;
+  if (
+    authority?.holdRequired &&
+    !authority.deleted &&
+    !authority.mailboxUnconfirmed &&
+    holdIntent === undefined
+  ) {
+    const deadAuthorityEvent = tx
+      .select({ one: sql`1` })
+      .from(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.stream, 'user'),
+          eq(uts_web_authority_outbox.subject, userId),
+          eq(uts_web_authority_outbox.dead_reason, 'credential_recovery_required')
+        )
+      );
+    const refusedImport = tx
+      .select({ one: sql`1` })
+      .from(uts_account_import_outbox)
+      .where(
+        and(
+          eq(uts_account_import_outbox.user_id, userId),
+          eq(uts_account_import_outbox.status, 'conflict'),
+          eq(uts_account_import_outbox.last_outcome, 'credential_recovery_required')
+        )
+      );
+    const { rows } = await tx.execute<{ recovered: boolean }>(
+      sql`SELECT EXISTS (${deadAuthorityEvent}) OR EXISTS (${refusedImport}) AS recovered`
+    );
+    recoveredHoldMirror = rows[0]?.recovered === true;
+  }
   if (
     authority !== undefined &&
-    ((authority.holdRequired && !committedRecoveryIntent) ||
+    ((authority.holdRequired && !recoveredHoldMirror) ||
       authority.deleted ||
       authority.mailboxUnconfirmed)
   ) {

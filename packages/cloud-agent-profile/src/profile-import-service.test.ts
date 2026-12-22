@@ -79,6 +79,36 @@ describe('collectFieldChanges', () => {
     expect(changes[0].after).toBe('after');
   });
 
+  test('keeps truncated field names distinct for long sibling keys', () => {
+    const prefix = 'k'.repeat(MAX_IMPORT_DIFF_PATH_LENGTH + 50);
+    const before = { [`${prefix}a`]: 'before-a', [`${prefix}b`]: 'before-b' };
+    const after = { [`${prefix}a`]: 'after-a', [`${prefix}b`]: 'after-b' };
+
+    const changes = diff(before, after);
+    const fields = changes.map(change => change.field);
+
+    expect(changes).toHaveLength(2);
+    expect(new Set(fields).size).toBe(2);
+    for (const field of fields) {
+      expect(field.length).toBeLessThanOrEqual(MAX_IMPORT_DIFF_PATH_LENGTH);
+      expect(field).toContain('…');
+    }
+  });
+
+  test('stops descending when a field path reaches the length limit', () => {
+    const parentKey = 'p'.repeat(MAX_IMPORT_DIFF_PATH_LENGTH - 2);
+    const before = { [parentKey]: { b: { first: 1, second: 2 } } };
+    const after = { [parentKey]: { b: { first: 3, second: 4 } } };
+
+    const changes = diff(before, after);
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0].field).toBe(`${parentKey}.b`);
+    expect(changes[0].field.length).toBe(MAX_IMPORT_DIFF_PATH_LENGTH);
+    expect(changes[0].before).toEqual({ first: 1, second: 2 });
+    expect(changes[0].after).toEqual({ first: 3, second: 4 });
+  });
+
   test('ignores deeply nested identical objects without emitting changes', () => {
     const before = nest(20_000, { leaf: 'same' });
     const after = nest(20_000, { leaf: 'same' });

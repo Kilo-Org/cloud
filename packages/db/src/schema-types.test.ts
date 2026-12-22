@@ -49,6 +49,7 @@ import {
   ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   PermissionConfigSchema,
+  StoredAgentConfigSchema,
   MAX_AGENT_OPTIONS_KEY_LENGTH,
   MAX_AGENT_OPTIONS_NESTING_DEPTH,
   MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
@@ -1732,6 +1733,44 @@ describe('AgentConfigSchema bounds', () => {
     expect(AgentConfigSchema.safeParse({ options: { bad: undefined } }).success).toBe(false);
     expect(AgentConfigSchema.safeParse({ options: { bad: Number.NaN } }).success).toBe(false);
     expect(AgentConfigSchema.safeParse({ options: { bad: BigInt(1) } }).success).toBe(false);
+  });
+
+  it('accepts shared references and rejects cycles and wide arrays in options', () => {
+    const shared = { value: 1 };
+    expect(
+      AgentConfigSchema.safeParse({ options: { first: shared, second: shared } }).success
+    ).toBe(true);
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(AgentConfigSchema.safeParse({ options: cyclic }).success).toBe(false);
+
+    const wideArray = Array.from({ length: MAX_AGENT_OPTIONS_TOTAL_NODES + 1 }, () => null);
+    expect(AgentConfigSchema.safeParse({ options: { wideArray } }).success).toBe(false);
+  });
+
+  it('reads stored configs that exceed the current write bounds', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOL_ENTRIES + 1 }, (_, index) => [
+        `tool_${index}`,
+        'allow',
+      ])
+    );
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERN_ENTRIES + 1 }, (_, index) => [
+        `path/${index}`,
+        'allow',
+      ])
+    );
+    const stored = {
+      permission: { ...tools, read: patterns },
+      options: {
+        [`key_${'k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH)}`]: 'value',
+        list: Array.from({ length: MAX_AGENT_OPTIONS_TOTAL_NODES + 1 }, () => null),
+      },
+    };
+    expect(StoredAgentConfigSchema.safeParse(stored).success).toBe(true);
+    expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
   });
 });
 

@@ -25,7 +25,7 @@ import {
   MAX_IMPORT_ENCODED_LENGTH,
   selectImportItems,
 } from '@kilocode/cloud-agent-profile/import';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
   combinedProfilesResultSchema,
   createProfileBodySchema,
@@ -86,7 +86,7 @@ const ImportFieldChangeSchema = z.object({
 const PreviewAgentSchema = z.object({
   slug: z.string(),
   name: z.string(),
-  config: AgentConfigSchema,
+  config: StoredAgentConfigSchema,
 });
 
 const PreviewKiloCommandSchema = z.object({

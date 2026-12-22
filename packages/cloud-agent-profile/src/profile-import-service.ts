@@ -6,7 +6,7 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { MAX_PROFILE_AGENTS } from './contracts/agents';
@@ -181,7 +181,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function valuesEqual(a: unknown, b: unknown): boolean {
   const stack: Array<[unknown, unknown]> = [[a, b]];
   while (stack.length > 0) {
-    const [left, right] = stack.pop()!;
+    const pair = stack.pop();
+    if (pair === undefined) continue;
+    const [left, right] = pair;
     if (left === right) continue;
     if (isPlainObject(left) && isPlainObject(right)) {
       const leftKeys = Object.keys(left);
@@ -204,6 +206,24 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
+function fieldPathHash(path: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let index = 0; index < path.length; index += 1) {
+    const code = path.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ code, 0x85ebca6b);
+  }
+  return `${(first >>> 0).toString(16).padStart(8, '0')}${(second >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function boundedFieldPath(path: string): string {
+  if (path.length <= MAX_IMPORT_DIFF_PATH_LENGTH) return path;
+  const suffix = `…${fieldPathHash(path)}`;
+  const prefixLength = Math.max(0, MAX_IMPORT_DIFF_PATH_LENGTH - suffix.length);
+  return `${path.slice(0, prefixLength)}${suffix}`;
+}
+
 function collectFieldChangesAtDepth(
   before: unknown,
   after: unknown,
@@ -216,13 +236,13 @@ function collectFieldChangesAtDepth(
 
   const canDescend =
     depth < MAX_IMPORT_DIFF_DEPTH &&
-    path.length <= MAX_IMPORT_DIFF_PATH_LENGTH &&
+    path.length < MAX_IMPORT_DIFF_PATH_LENGTH &&
     isPlainObject(before) &&
     isPlainObject(after);
 
   if (!canDescend) {
     if (!valuesEqual(before, after)) {
-      changes.push({ field: path, before: before ?? null, after: after ?? null });
+      changes.push({ field: boundedFieldPath(path), before: before ?? null, after: after ?? null });
     }
     return;
   }
@@ -232,10 +252,9 @@ function collectFieldChangesAtDepth(
     if (changes.length >= MAX_IMPORT_DIFF_CHANGES) return;
     const childPath = path ? `${path}.${key}` : key;
     if (childPath.length > MAX_IMPORT_DIFF_PATH_LENGTH) {
-      const truncated = childPath.slice(0, MAX_IMPORT_DIFF_PATH_LENGTH);
       if (!valuesEqual(before[key], after[key])) {
         changes.push({
-          field: truncated,
+          field: boundedFieldPath(childPath),
           before: before[key] ?? null,
           after: after[key] ?? null,
         });
@@ -295,7 +314,11 @@ function importedAgentToPostImport(agent: ImportedAgent): PostImportAgent {
 }
 
 function storedAgentToPostImport(agent: ProfileAgentResponse): PostImportAgent {
-  return { slug: agent.slug, name: agent.name, config: AgentConfigSchema.parse(agent.config) };
+  return {
+    slug: agent.slug,
+    name: agent.name,
+    config: StoredAgentConfigSchema.parse(agent.config),
+  };
 }
 
 function importedCommandToPostImport(command: ImportedKiloCommand): PostImportKiloCommand {

@@ -41,8 +41,8 @@ export const MAX_IMPORT_CONFIG_NESTING_DEPTH = 64;
 
 /**
  * Nesting allowed in markdown frontmatter maps. The YAML-subset parser
- * recurses once per nested map, so this bound turns a hostile document into a
- * structured parse error instead of a stack overflow.
+ * recurses once per nested map, so this bound turns an over-nested document
+ * into a structured parse error instead of a stack overflow.
  */
 export const MAX_IMPORT_FRONTMATTER_NESTING_DEPTH = 16;
 

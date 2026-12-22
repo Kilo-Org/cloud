@@ -120,27 +120,27 @@ const configTargets = [
   [
     'hosted Vercel production',
     { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'production' },
-    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'log'] } },
   ],
   [
     'hosted Vercel preview',
     { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'preview' },
-    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'log'] } },
   ],
   [
     'GitHub Actions CI production',
     { NODE_ENV: 'production', VERCEL_ENV: 'production' },
-    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'log'] } },
   ],
   [
     'local production',
     { NODE_ENV: 'production' },
-    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'log'] } },
   ],
   [
     'non-1 VERCEL',
     { NODE_ENV: 'production', VERCEL: '0', VERCEL_ENV: 'production' },
-    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'log'] } },
   ],
   [
     'local development',

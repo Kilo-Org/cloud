@@ -18,10 +18,10 @@ const nextConfig = {
     ignoreBuildErrors: process.env.VERCEL === '1',
   },
 
-  // Strip console.debug from production builds; keep error, warn, info, and log.
+  // Strip console.debug and console.info from production builds; keep error, warn, and log.
   compiler: {
     removeConsole:
-      process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn', 'info', 'log'] } : false,
+      process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn', 'log'] } : false,
   },
 
   // Inlined at build time, so no request or runtime variable can change them:

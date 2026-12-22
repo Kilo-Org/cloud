@@ -23,6 +23,7 @@ const EXA_USAGE_LOG_PARTITION_PATTERN = /^exa_usage_log_\d{4}_(?:0[1-9]|1[0-2])$
 const EXA_USAGE_LOG_PARTITION_INDEX_PATTERN =
   /^exa_usage_log_\d{4}_(?:0[1-9]|1[0-2])_charged_(?:org_)?created_at_idx$/;
 const POSTGRES_IDENTIFIER_MAX_LENGTH = 63;
+export const MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX = '_org_numeric_created_at_idx';
 
 function quoteIdentifier(identifier: string): string {
   if (
@@ -186,6 +187,28 @@ async function isMicrodollarUsagePartitionAttached(fromDb: UsagePartitionDb, nam
   return rows[0]?.attached === true;
 }
 
+export function buildMicrodollarUsageOrganizationIndexDefinition(
+  partitionName: string,
+  concurrently: boolean
+) {
+  if (!partitionName.startsWith('microdollar_usage_v2_')) {
+    throw new Error(`Invalid microdollar usage partition name: ${partitionName}`);
+  }
+  const name = `${partitionName}${MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX}`;
+  const keysAndPredicate =
+    'USING btree (organization_numeric_id, created_at) WHERE (organization_numeric_id IS NOT NULL)';
+  const create = concurrently ? 'CREATE INDEX CONCURRENTLY IF NOT EXISTS' : 'CREATE INDEX';
+  return {
+    name,
+    statement: `${create} ${quoteIdentifier(name)} ON "public".${quoteIdentifier(partitionName)} ${keysAndPredicate}`,
+    // pg_get_indexdef can omit the table schema when it is visible in the search path.
+    catalogDefinitions: [
+      `CREATE INDEX ${name} ON public.${partitionName} ${keysAndPredicate}`,
+      `CREATE INDEX ${name} ON ${partitionName} ${keysAndPredicate}`,
+    ],
+  };
+}
+
 /** Keeps the microdollar usage ledger writable through the current and next two UTC months. */
 export async function provisionMicrodollarUsagePartitions(
   fromDb: Pick<typeof defaultDb, 'execute' | 'transaction'>,
@@ -222,6 +245,9 @@ export async function provisionMicrodollarUsagePartitions(
               autovacuum_analyze_scale_factor = 0.01
             )
           `);
+          // Only the newly created, empty leaf can be indexed non-concurrently.
+          const index = buildMicrodollarUsageOrganizationIndexDefinition(name, false);
+          await tx.execute(sql.raw(index.statement));
           // Partition bounds are DDL literals; both values are generated UTC ISO strings.
           await tx.execute(sql`
             ALTER TABLE "public"."microdollar_usage_v2" ATTACH PARTITION ${leaf}

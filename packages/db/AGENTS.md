@@ -147,7 +147,8 @@ resulting partitioning.
 `microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
 for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
 is an incomplete shadow ledger: one row per inference, partitioned by UTC
-`created_at` month. Backfill, read cutover and retiring legacy writes are separate
+`created_at` month. The paced historical copy is operator-controlled; see
+`docs/usage-v2-backfill.md`. Read cutover and retiring legacy writes are separate
 future changes. Do not use v2 as a read fallback.
 
 - Mirror every insert, update, delete and reset of either legacy table in the
@@ -160,12 +161,11 @@ future changes. Do not use v2 as a read fallback.
   `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
   repeating strings. Resolve distinct keys before inserting misses, in that
   writer's lock order. Never advance serials on every request.
-- Write only `organization_numeric_id` for v2 organization attribution. The v2
-  UUID `organization_id` is temporary for existing rows and older deployments;
-  never populate it in new writers or backfills. Legacy usage keeps the UUID.
-  Before switching organization reads, build the partial index on
-  `(organization_numeric_id, created_at)` online, separately from the column
-  migration. PostgreSQL cannot build a partitioned parent index concurrently.
+- Write only `organization_numeric_id` for v2 organization attribution. Legacy
+  usage keeps the UUID. The partial `(organization_numeric_id, created_at)`
+  index is leaf-local: build it online on existing partitions as documented in
+  the runbook and before attaching new leaves. PostgreSQL cannot build a
+  partitioned parent index concurrently.
 - `user_numeric_id` is null for anonymous usage. If the user is missing,
   soft-deleted or being deleted, or a supplied organization is missing or deleted,
   clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`

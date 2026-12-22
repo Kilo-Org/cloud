@@ -3206,8 +3206,6 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Retired in v2. Keep the nullable UUID for existing rows and older deployments only.
-    organization_id: uuid(),
     // Both numeric ids are null for anonymous usage. Organization bots have only an org.
     organization_numeric_id: integer(),
     user_numeric_id: integer(),
@@ -3264,18 +3262,40 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Build on empty partitions ahead of backfill: time-window rollups, user and org
-    // request logs, and session-scoped code-review costs will need these at cutover.
+    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
+    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
-    index('IDX_microdollar_usage_v2_org_created_at')
-      .on(table.organization_id, table.created_at)
-      .where(isNotNull(table.organization_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
+  ]
+);
+
+// Empty until an operator sets a settled, exclusive upper bound. The cursor is inclusive
+// at the start of an interval, exclusive of the last copied tuple thereafter.
+export const microdollar_usage_v2_backfill = pgTable(
+  'microdollar_usage_v2_backfill',
+  {
+    singleton: boolean().primaryKey().default(true),
+    cursor_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2025-03-01 00:00:00+00'::timestamptz`),
+    cursor_id: uuid(),
+    end_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    paused: boolean().notNull().default(false),
+    scanned: bigint({ mode: 'number' }).notNull().default(0),
+    inserted: bigint({ mode: 'number' }).notNull().default(0),
+    last_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    check('usage_backfill_singleton', sql`${table.singleton}`),
+    check(
+      'usage_backfill_range',
+      sql`${table.cursor_at} >= '2025-03-01 00:00:00+00' AND ${table.cursor_at} <= ${table.end_at}`
+    ),
   ]
 );
 

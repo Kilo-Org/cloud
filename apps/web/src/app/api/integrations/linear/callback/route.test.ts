@@ -1098,7 +1098,12 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
         teamId: ORGANIZATION_ID,
         userId: OAUTH_VIEWER_LINEAR_ID,
       },
-      USER_ID
+      USER_ID,
+      expect.objectContaining({
+        integrationId: PLATFORM_INTEGRATION_ID,
+        organizationId: 'org_1',
+        ssoContext: expect.any(Object),
+      })
     );
 
     // The comment author's Linear user id must never reach linkKiloUser.

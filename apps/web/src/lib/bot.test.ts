@@ -187,6 +187,12 @@ jest.mock('@/lib/bot-identity', () => ({
   unlinkKiloUser: jest.fn(async () => undefined),
 }));
 
+jest.mock('@/lib/bot/linear-authorization', () => ({
+  authorizeLinearBotLink: jest.fn(async () => ({})),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {},
+  LinearBotLinkAuthorizationUnavailable: class LinearBotLinkAuthorizationUnavailable extends Error {},
+}));
+
 jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
   getPlatformIntegration: jest.fn(),
@@ -244,6 +250,11 @@ jest.mock('@sentry/nextjs', () => ({
 
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import {
+  authorizeLinearBotLink,
+  LinearBotLinkAuthorizationUnavailable,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-authorization';
 import { retireBotActorLink } from '@/lib/bot-grants';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
 import { createGitHubAdapter } from '@chat-adapter/github';
@@ -277,6 +288,7 @@ const mockedFindUserById = jest.mocked(findUserById);
 const mockedRetireBotActorLink = jest.mocked(retireBotActorLink);
 const mockedEvictBotInferenceTokens = jest.mocked(evictBotInferenceTokens);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
+const mockedAuthorizeLinearBotLink = jest.mocked(authorizeLinearBotLink);
 const mockState = getMockState();
 
 function deferred<T>() {
@@ -671,6 +683,50 @@ describe('bot mention authorization', () => {
       subject: 'kilo-user-1',
     });
     expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockSlackBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+  });
+
+  it('prompts without unlinking when Linear link authorization requires reconnecting', async () => {
+    const identity = { platform: 'linear', teamId: 'linear-org-1', userId: 'linear-user-1' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    const user = { id: 'kilo-user-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(user as never);
+    mockedCanKiloUserAccessPlatformIntegration.mockResolvedValue(true);
+    mockedAuthorizeLinearBotLink.mockRejectedValueOnce(new LinearBotLinkReconnectRequired());
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedAuthorizeLinearBotLink).toHaveBeenCalledWith({
+      state: mockState,
+      identity,
+      platformIntegration: integration,
+      user,
+    });
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
+    expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ identity, platformIntegration: integration })
+    );
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without unlinking when Linear authorization is temporarily unavailable', async () => {
+    const identity = { platform: 'linear', teamId: 'linear-org-1', userId: 'linear-user-1' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    const user = { id: 'kilo-user-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(user as never);
+    mockedCanKiloUserAccessPlatformIntegration.mockResolvedValue(true);
+    mockedAuthorizeLinearBotLink.mockRejectedValueOnce(new LinearBotLinkAuthorizationUnavailable());
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
     expect(mockSlackBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });

@@ -4,6 +4,11 @@ import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import {
+  authorizeLinearBotLink,
+  LinearBotLinkAuthorizationUnavailable,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-authorization';
 import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -127,6 +132,56 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         state: chatBot.getState(),
       });
       return;
+    }
+
+    if (identity.platform === 'linear') {
+      try {
+        await authorizeLinearBotLink({
+          state: chatBot.getState(),
+          identity,
+          platformIntegration,
+          user,
+        });
+      } catch (error) {
+        if (error instanceof LinearBotLinkReconnectRequired) {
+          const authorization = await botPlatform.authorizeBotActions?.({
+            thread,
+            message,
+            platformIntegration,
+            requireActorWriteAccess: true,
+          });
+          if (authorization && !authorization.allowed) {
+            return;
+          }
+          await botPlatform.promptLinkAccount({
+            thread,
+            message,
+            identity,
+            platformIntegration,
+            state: chatBot.getState(),
+          });
+          return;
+        }
+        if (error instanceof LinearBotLinkAuthorizationUnavailable) {
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'linear-authorization' },
+          });
+          try {
+            await botPlatform.withAuthContext({
+              platformIntegration,
+              fn: () =>
+                thread.post({
+                  markdown:
+                    'Kilo could not verify your Linear account right now. Please try again in a moment.',
+                }),
+            });
+          } catch {
+            // Fail closed even when the notice cannot be delivered.
+          }
+          return;
+        }
+        throw error;
+      }
     }
 
     try {

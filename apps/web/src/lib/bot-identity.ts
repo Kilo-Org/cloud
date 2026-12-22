@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import type { SerializedMessage, SerializedThread, StateAdapter } from 'chat';
 import * as z from 'zod';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 
@@ -38,6 +40,83 @@ export type PlatformIdentity = {
   githubAppType?: 'standard' | 'lite';
 };
 
+/** Linear links expire after 30 days and must reconnect to renew. */
+export const LINEAR_BOT_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LINEAR_BOT_LINK_VERSION = 1 as const;
+const API_TOKEN_PEPPER_BINDING_LABEL = 'kilo-api-token pepper v1:';
+const NO_PEPPER = 'none';
+
+export function apiTokenPepperBinding(pepper: string | null): string {
+  if (pepper === null) return NO_PEPPER;
+  return crypto
+    .createHash('sha256')
+    .update(`${API_TOKEN_PEPPER_BINDING_LABEL}${pepper}`)
+    .digest('base64url');
+}
+
+export function isApiTokenPepperBindingCurrent(binding: string, pepper: string | null): boolean {
+  const left = Buffer.from(binding);
+  const right = Buffer.from(apiTokenPepperBinding(pepper));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+const linearBotLinkSsoContextSchema = z.looseObject({
+  userBearerFamily: z.string().optional(),
+  utsInteractiveSso: z
+    .looseObject({
+      amr: z.array(z.string()).optional(),
+      ssoOrganizationId: z.string().optional(),
+    })
+    .optional(),
+  signedOrganizationId: z.string().nullable().optional(),
+  browserSso: z
+    .looseObject({
+      ssoOrganizationId: z.string().optional(),
+      workosOrganizationId: z.string().optional(),
+    })
+    .optional(),
+});
+
+const linearBotLinkRecordSchema = z.strictObject({
+  version: z.literal(LINEAR_BOT_LINK_VERSION),
+  userId: z.string().min(1),
+  integrationId: z.string().min(1),
+  organizationId: z.string().nullable(),
+  webSessionPepperBinding: z.string().min(1),
+  apiTokenPepperBinding: z.string().min(1),
+  ssoContext: linearBotLinkSsoContextSchema,
+  createdAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+});
+
+export type LinearBotLinkRecord = {
+  version: typeof LINEAR_BOT_LINK_VERSION;
+  userId: string;
+  integrationId: string;
+  organizationId: string | null;
+  webSessionPepperBinding: string;
+  apiTokenPepperBinding: string;
+  ssoContext: InteractiveOrganizationSsoContext;
+  createdAt: number;
+  expiresAt: number;
+};
+
+export type LinearBotLinkUser = {
+  web_session_pepper: string | null;
+  api_token_pepper: string | null;
+};
+
+export type LinkKiloUserOptions = {
+  integrationId: string;
+  organizationId: string | null;
+  ssoContext: InteractiveOrganizationSsoContext;
+  /** The fresh primary user row (or at least its pepper columns). */
+  user?: LinearBotLinkUser;
+  /** Explicit pepper values for callers that did not load the full user row. */
+  webSessionPepper?: string | null;
+  apiTokenPepper?: string | null;
+};
+
 type LinkAccountContext = {
   thread: SerializedThread;
   message: SerializedMessage;
@@ -59,8 +138,32 @@ export async function resolveKiloUserId(
   state: StateAdapter,
   identity: PlatformIdentity
 ): Promise<string | null> {
+  if (identity.platform === PLATFORM.LINEAR) {
+    const link = await resolveLinearBotLink(state, identity);
+    return link?.userId ?? null;
+  }
   const { platform, teamId, userId } = identity;
   return state.get<string>(botIdentityRedisKey(platform, teamId, userId));
+}
+
+/**
+ * Resolve a Linear bot link record. Legacy bare-string records, malformed
+ * records, and expired records are removed and treated as unlinked.
+ */
+export async function resolveLinearBotLink(
+  state: StateAdapter,
+  identity: PlatformIdentity
+): Promise<LinearBotLinkRecord | null> {
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+  const raw = await state.get<unknown>(key);
+  if (raw === null || raw === undefined) return null;
+
+  const parsed = linearBotLinkRecordSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
+    await state.delete(key);
+    return null;
+  }
+  return parsed.data as LinearBotLinkRecord;
 }
 
 /**
@@ -69,10 +172,54 @@ export async function resolveKiloUserId(
 export async function linkKiloUser(
   state: StateAdapter,
   identity: PlatformIdentity,
-  kiloUserId: string
+  kiloUserId: string,
+  options?: LinkKiloUserOptions
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId);
+  const key = botIdentityRedisKey(platform, teamId, userId);
+
+  if (platform === PLATFORM.LINEAR) {
+    if (
+      !options ||
+      typeof options.integrationId !== 'string' ||
+      !options.integrationId ||
+      !options.ssoContext
+    ) {
+      throw new Error('Linear bot links require integration, organization, and SSO context');
+    }
+    const webSessionPepper =
+      options.user !== undefined
+        ? options.user.web_session_pepper
+        : 'webSessionPepper' in options
+          ? (options.webSessionPepper ?? null)
+          : undefined;
+    const apiTokenPepper =
+      options.user !== undefined
+        ? options.user.api_token_pepper
+        : 'apiTokenPepper' in options
+          ? (options.apiTokenPepper ?? null)
+          : undefined;
+    if (webSessionPepper === undefined || apiTokenPepper === undefined) {
+      throw new Error('Linear bot links require the user session and API token pepper bindings');
+    }
+
+    const now = Date.now();
+    const record: LinearBotLinkRecord = {
+      version: LINEAR_BOT_LINK_VERSION,
+      userId: kiloUserId,
+      integrationId: options.integrationId,
+      organizationId: options.organizationId,
+      webSessionPepperBinding: browserSessionPepperBinding(webSessionPepper),
+      apiTokenPepperBinding: apiTokenPepperBinding(apiTokenPepper),
+      ssoContext: options.ssoContext,
+      createdAt: now,
+      expiresAt: now + LINEAR_BOT_LINK_TTL_MS,
+    };
+    await state.set(key, record, LINEAR_BOT_LINK_TTL_MS);
+    return;
+  }
+
+  await state.set(key, kiloUserId);
 }
 
 /**
@@ -84,6 +231,41 @@ export async function unlinkKiloUser(
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
   await state.delete(botIdentityRedisKey(platform, teamId, userId));
+}
+
+/**
+ * Remove a Linear link only if the stored record still matches the record the
+ * caller examined. This keeps a stale caller from deleting a replacement link
+ * stored concurrently for the same platform identity.
+ */
+export async function unlinkLinearBotLinkIfCurrent(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  expected: LinearBotLinkRecord
+): Promise<boolean> {
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+  const raw = await state.get<unknown>(key);
+  if (raw === null || raw === undefined) return false;
+
+  const parsed = linearBotLinkRecordSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const current = parsed.data as LinearBotLinkRecord;
+  if (
+    current.version !== expected.version ||
+    current.userId !== expected.userId ||
+    current.integrationId !== expected.integrationId ||
+    current.organizationId !== expected.organizationId ||
+    current.webSessionPepperBinding !== expected.webSessionPepperBinding ||
+    current.apiTokenPepperBinding !== expected.apiTokenPepperBinding ||
+    current.createdAt !== expected.createdAt ||
+    current.expiresAt !== expected.expiresAt ||
+    JSON.stringify(current.ssoContext) !== JSON.stringify(expected.ssoContext)
+  ) {
+    return false;
+  }
+
+  await state.delete(key);
+  return true;
 }
 
 export async function unlinkTeamKiloUsers(

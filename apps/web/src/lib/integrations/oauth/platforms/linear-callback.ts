@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import type { User } from '@kilocode/db';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
@@ -81,7 +82,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
  */
 async function handleLinearBotLinkCallback(
   request: NextRequest,
-  user: { id: string },
+  user: User,
   auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
@@ -154,12 +155,10 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'You do not have access to this Linear integration.', 403);
   }
 
+  const ssoContext = buildInteractiveOrganizationSsoContext(auth);
   if (integration.owned_by_organization_id) {
     try {
-      await assertOrganizationSso(
-        buildInteractiveOrganizationSsoContext(auth),
-        integration.owned_by_organization_id
-      );
+      await assertOrganizationSso(ssoContext, integration.owned_by_organization_id);
     } catch (error) {
       if (!(error instanceof TRPCError)) throw error;
       if (error.code === 'FORBIDDEN') {
@@ -198,7 +197,13 @@ async function handleLinearBotLinkCallback(
         teamId: identity.organizationId,
         userId: identity.viewerId,
       },
-      user.id
+      user.id,
+      {
+        integrationId: integration.id,
+        organizationId: integration.owned_by_organization_id ?? null,
+        user,
+        ssoContext,
+      }
     );
 
     return htmlPage(

@@ -16,6 +16,12 @@ import {
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
+import {
+  authorizeLinearBotLink,
+  LinearBotLinkAuthorizationUnavailable,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-authorization';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
@@ -246,10 +252,45 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
       ? getGitHubRepositoryReference(params.thread, params.rawMessage).fullName
       : null;
   const owner = ownerFromIntegration(params.platformIntegration);
+  const isLinear = params.platformIntegration.platform === 'linear';
+  const authorizeLinearRun = async (): Promise<User> => {
+    let freshUser: User | undefined;
+    try {
+      freshUser = await findUserById(params.user.id);
+    } catch {
+      throw new LinearBotLinkAuthorizationUnavailable();
+    }
+    if (!freshUser || !isBotUserAccountAvailable(freshUser)) {
+      throw new LinearBotLinkReconnectRequired();
+    }
+    const teamId =
+      params.platformIntegration.platform_installation_id ?? params.platformIntegration.id;
+    const providerAccountId = sourceMessage?.author.userId ?? '';
+    if (!providerAccountId) {
+      throw new LinearBotLinkReconnectRequired();
+    }
+    await authorizeLinearBotLink({
+      state: getBotState(),
+      identity: {
+        platform: 'linear',
+        teamId,
+        userId: providerAccountId,
+      },
+      platformIntegration: params.platformIntegration,
+      user: freshUser,
+    });
+    return freshUser;
+  };
 
   // Start all independent setup reads together; each result captures its own
   // failure so early returns and higher-precedence errors never leave a
   // rejected promise unhandled.
+  const linearAuthorizationResultPromise = isLinear
+    ? authorizeLinearRun().then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      )
+    : null;
   const authorizationResultPromise = botInferenceAuthorization({
     platform: params.platformIntegration.platform,
     adapter: chatPlatform,
@@ -317,12 +358,30 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
   const authorization = authorizationResult.value;
+  let effectiveUser: User = params.user;
+  if (linearAuthorizationResultPromise) {
+    const linearAuthorizationResult = await linearAuthorizationResultPromise;
+    if (!linearAuthorizationResult.ok) {
+      const error = linearAuthorizationResult.error;
+      if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
+      await promptReconnect();
+      return {
+        finalText: sourceMessage
+          ? error.message
+          : 'Mention Kilo again to get a link to reconnect your Kilo account.',
+        startedCloudAgentSession: false,
+        collectedSteps: params.initialSteps ?? [],
+        responseTimeMs: Date.now() - startedAt,
+      };
+    }
+    effectiveUser = linearAuthorizationResult.value;
+  }
   const provider = createOpenAICompatible({
     name: 'kilo-gateway',
     ...(authorization ?? {
       baseURL: `${APP_URL}/api/openrouter`,
       apiKey: await generateApiToken(
-        params.user,
+        effectiveUser,
         { internalApiUse: true },
         { expiresIn: TOKEN_EXPIRY.oneHour }
       ),
@@ -408,17 +467,23 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                 organizationId: params.platformIntegration.owned_by_organization_id,
                 operation: 'launch',
               })) ??
-              (await generateCloudAgentWorkflowToken(
-                await prepareCloudAgentWorkflowUser(params.user),
-                {
-                  organizationId: owner.type === 'org' ? owner.id : undefined,
-                  tokenSource: 'kilo-bot',
-                  createdOnPlatform: chatPlatform,
-                  expiresIn: TOKEN_EXPIRY.oneHour,
-                }
-              ));
+              (await (async () => {
+                const workflowUser = isLinear ? await authorizeLinearRun() : effectiveUser;
+                return await generateCloudAgentWorkflowToken(
+                  await prepareCloudAgentWorkflowUser(workflowUser),
+                  {
+                    organizationId: owner.type === 'org' ? owner.id : undefined,
+                    tokenSource: 'kilo-bot',
+                    createdOnPlatform: chatPlatform,
+                    expiresIn: TOKEN_EXPIRY.oneHour,
+                  }
+                );
+              })());
           } catch (error) {
-            if (error instanceof BotCloudAgentReconnectRequired) {
+            if (
+              error instanceof BotCloudAgentReconnectRequired ||
+              error instanceof LinearBotLinkReconnectRequired
+            ) {
               await promptReconnect();
               return { response: error.message };
             }

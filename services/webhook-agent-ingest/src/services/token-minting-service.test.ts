@@ -2,20 +2,29 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
-import { TokenMintingService } from './token-minting-service.js';
+import {
+  PersonalExecutionAuthorizationError,
+  TokenMintingService,
+} from './token-minting-service.js';
 
-const { findUserForToken, organizationExists, ensureBotUserForOrg, isDirectOrgMember } = vi.hoisted(
-  () => ({
-    findUserForToken: vi.fn(),
-    organizationExists: vi.fn(),
-    ensureBotUserForOrg: vi.fn(),
-    isDirectOrgMember: vi.fn(),
-  })
-);
+const {
+  findUserForToken,
+  hasActivePersonalTrigger,
+  organizationExists,
+  ensureBotUserForOrg,
+  isDirectOrgMember,
+} = vi.hoisted(() => ({
+  findUserForToken: vi.fn(),
+  hasActivePersonalTrigger: vi.fn(),
+  organizationExists: vi.fn(),
+  ensureBotUserForOrg: vi.fn(),
+  isDirectOrgMember: vi.fn(),
+}));
 
 vi.mock('../db/queries.js', () => ({
   getWorkerDb: vi.fn(() => ({})),
   findUserForToken,
+  hasActivePersonalTrigger,
   organizationExists,
   ensureBotUserForOrg,
   isDirectOrgMember,
@@ -58,6 +67,8 @@ function service() {
 describe('webhook token minting', () => {
   beforeEach(() => {
     findUserForToken.mockReset();
+    hasActivePersonalTrigger.mockReset();
+    hasActivePersonalTrigger.mockResolvedValue(true);
     organizationExists.mockReset();
     ensureBotUserForOrg.mockReset();
     isDirectOrgMember.mockReset();
@@ -189,6 +200,19 @@ describe('webhook token minting', () => {
     ).rejects.toThrow('requires an organization trigger');
     expect(findUserForToken).not.toHaveBeenCalled();
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+  });
+
+  it('rejects a personal trigger without an active trigger row', async () => {
+    hasActivePersonalTrigger.mockResolvedValue(false);
+
+    await expect(
+      service().mintToken({ userId: 'user-1', triggerId: 'deleted-trigger' })
+    ).rejects.toBeInstanceOf(PersonalExecutionAuthorizationError);
+    expect(hasActivePersonalTrigger).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      'deleted-trigger'
+    );
   });
 
   it.each([

@@ -1,5 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
@@ -99,6 +100,26 @@ export async function findUserForToken(db: WorkerDb, userId: string): Promise<Us
     .limit(1);
 
   return rows[0] ?? null;
+}
+
+export async function hasActivePersonalTrigger(
+  db: WorkerDb,
+  userId: string,
+  triggerId: string
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: cloud_agent_webhook_triggers.id })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.user_id, userId),
+        eq(cloud_agent_webhook_triggers.trigger_id, triggerId),
+        isNull(cloud_agent_webhook_triggers.organization_id),
+        eq(cloud_agent_webhook_triggers.is_active, true)
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 export async function organizationExists(db: WorkerDb, orgId: string): Promise<boolean> {

@@ -5,6 +5,7 @@ import { WEBHOOK_BOT_TYPE } from '@kilocode/uts-contracts';
 import {
   getWorkerDb,
   findUserForToken,
+  hasActivePersonalTrigger,
   organizationExists,
   ensureBotUserForOrg,
   isDirectOrgMember,
@@ -113,6 +114,10 @@ export class TokenMintingService {
 
       if (user.blocked_at || user.blocked_reason) {
         throw new PersonalExecutionAuthorizationError('User is blocked');
+      }
+
+      if (!(await hasActivePersonalTrigger(db, user.id, params.triggerId))) {
+        throw new PersonalExecutionAuthorizationError('Personal trigger not found or inactive');
       }
 
       const token = await this.signToken({

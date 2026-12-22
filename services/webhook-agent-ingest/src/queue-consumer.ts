@@ -3,10 +3,17 @@ import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
-import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
+import {
+  CreatorExecutionAuthorizationError,
+  PersonalExecutionAuthorizationError,
+} from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
-import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
+import {
+  findActiveSandboxIdForInstance,
+  getWorkerDb,
+  hasActivePersonalTrigger,
+} from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
@@ -177,6 +184,15 @@ export async function processKiloclawChatMessage(
     return;
   }
   const userId = triggerConfig.userId;
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  if (!(await hasActivePersonalTrigger(db, userId, webhook.triggerId))) {
+    await failRequest(
+      stub,
+      webhook.requestId,
+      'KiloClaw Chat delivery refused: personal trigger no longer exists'
+    );
+    return;
+  }
 
   const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
     body: request.body,
@@ -194,7 +210,7 @@ export async function processKiloclawChatMessage(
   });
 
   const sandboxId = await findActiveSandboxIdForInstance(
-    getWorkerDb(env.HYPERDRIVE.connectionString),
+    db,
     triggerConfig.kiloclawInstanceId,
     userId
   );
@@ -414,6 +430,17 @@ async function processWebhookMessage(
         : failClaimed(stub, webhook.requestId, cloudAgentSessionId, missingFields));
       message.ack();
       return;
+    }
+
+    if (triggerConfig.userId && !triggerConfig.orgId) {
+      const active = await hasActivePersonalTrigger(
+        getWorkerDb(env.HYPERDRIVE.connectionString),
+        triggerConfig.userId,
+        triggerConfig.triggerId
+      );
+      if (!active) {
+        throw new PersonalExecutionAuthorizationError('Personal trigger not found or inactive');
+      }
     }
 
     const { token } = await getOrMintToken(env, triggerConfig);
@@ -739,6 +766,7 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof PersonalExecutionAuthorizationError) &&
       !(error instanceof UnconfirmedSessionRegistrationError) &&
       !(error instanceof CloudAgentCredentialRefusedError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&

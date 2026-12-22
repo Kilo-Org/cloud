@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -33,6 +34,10 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import {
+  deleteWorkerTrigger,
+  isWebhookAgentConfigured,
+} from '@/lib/webhook-agent/webhook-agent-client';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -125,6 +130,15 @@ export async function resetAccountToMagicLink(
     // pre-reset account, and leaving the row lets its completion reattach a
     // provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    const removedWebhookTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
     // Delegated credentials prove the removed methods, not the mailbox: the
     // personal ChatGPT connection and live bot grants die with the reset,
     // and the Discord membership state the removed Discord method proved is
@@ -234,6 +248,7 @@ export async function resetAccountToMagicLink(
       removedProviders: removed.map(row => row.provider),
       removedPasskeyCount,
       revokedSessionIds,
+      removedWebhookTriggerIds: removedWebhookTriggers.map(row => row.triggerId),
       reset,
     };
   };
@@ -300,6 +315,22 @@ export async function resetAccountToMagicLink(
   }
 
   await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
+  if (isWebhookAgentConfigured()) {
+    for (const triggerId of outcome.removedWebhookTriggerIds) {
+      try {
+        const result = await deleteWorkerTrigger(kiloUserId, undefined, triggerId);
+        if (!result.success) {
+          console.warn('[account-recovery] Failed to delete worker trigger', {
+            triggerId,
+            error: result.error,
+          });
+        }
+      } catch (error) {
+        console.warn('[account-recovery] Failed to delete worker trigger', { triggerId, error });
+      }
+    }
+  }
 
   return {
     removedProviders: outcome.removedProviders,

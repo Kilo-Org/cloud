@@ -31,7 +31,10 @@ const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
-const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
+const { mockMintToken, mockHasActivePersonalTrigger } = vi.hoisted(() => ({
+  mockMintToken: vi.fn(),
+  mockHasActivePersonalTrigger: vi.fn(),
+}));
 
 vi.mock('./services/token-minting-service.js', async importOriginal => {
   const original = await importOriginal<typeof TokenMintingModule>();
@@ -42,6 +45,7 @@ vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
   getWorkerDb: () => ({}),
+  hasActivePersonalTrigger: mockHasActivePersonalTrigger,
 }));
 
 vi.mock('./kilo-chat-binding', () => ({
@@ -55,8 +59,15 @@ vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 import { handleWebhookDeliveryBatch, processKiloclawChatMessage } from './queue-consumer';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
+import {
+  CreatorExecutionAuthorizationError,
+  PersonalExecutionAuthorizationError,
+} from './services/token-minting-service.js';
 import { logger } from './util/logger';
+
+beforeEach(() => {
+  mockHasActivePersonalTrigger.mockReset().mockResolvedValue(true);
+});
 
 type UpdateCall = { requestId: string; patch: Record<string, unknown> };
 
@@ -344,6 +355,7 @@ describe('creator Cloud Agent dispatch', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: cache,
       STS: { mintTokens: mintFixtureServiceTokens },
@@ -702,6 +714,86 @@ describe('creator Cloud Agent dispatch', () => {
   });
 });
 
+describe('personal Cloud Agent trigger authorization', () => {
+  function harness() {
+    const stub = {
+      getRequest: vi.fn(async () => ({ ...makeRequest(), cloudAgentSessionId: null })),
+      getConfig: vi.fn(async () =>
+        makeTriggerConfig({
+          targetType: 'cloud_agent',
+          mode: 'code',
+          model: 'model-1',
+          githubRepo: 'owner/repo',
+        })
+      ),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+    };
+    const cache = {
+      get: vi.fn(async (): Promise<string | null> => 'cached-token'),
+      put: vi.fn(),
+    };
+    const fetch = vi.fn();
+    const env = {
+      ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: cache,
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+      CLOUD_AGENT: { fetch },
+    } as unknown as Env;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: makeWebhook(), attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+    return { env, batch, stub, cache, fetch, ack, retry };
+  }
+
+  it('fails without retrying or using a cached token when the trigger row was deleted', async () => {
+    mockHasActivePersonalTrigger.mockResolvedValue(false);
+    const h = harness();
+
+    await handleWebhookDeliveryBatch(h.batch, h.env);
+
+    expect(mockHasActivePersonalTrigger).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      'trigger-1'
+    );
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({
+        process_status: 'failed',
+        error_message: 'Personal trigger not found or inactive',
+      }),
+      null
+    );
+    expect(h.cache.get).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.retry).not.toHaveBeenCalled();
+  });
+
+  it('does not retry PersonalExecutionAuthorizationError from token minting', async () => {
+    mockMintToken.mockRejectedValue(new PersonalExecutionAuthorizationError('inactive'));
+    const h = harness();
+    h.cache.get.mockResolvedValue(null);
+
+    await handleWebhookDeliveryBatch(h.batch, h.env);
+
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({ process_status: 'failed', error_message: 'inactive' }),
+      null
+    );
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.retry).not.toHaveBeenCalled();
+  });
+});
+
 describe('processKiloclawChatMessage', () => {
   beforeEach(() => {
     mockFindActiveSandboxIdForInstance.mockReset();
@@ -853,6 +945,33 @@ describe('processKiloclawChatMessage', () => {
     expect(mockPostMessageAsUser).not.toHaveBeenCalled();
   });
 
+  it('refuses to deliver when the personal trigger row no longer exists', async () => {
+    mockHasActivePersonalTrigger.mockResolvedValue(false);
+    mockFindActiveSandboxIdForInstance.mockResolvedValue('sandbox-1');
+    const { stub, updateCalls } = makeStub();
+
+    await processKiloclawChatMessage(
+      stub,
+      makeWebhook(),
+      makeRequest(),
+      makeTriggerConfig(),
+      makeEnv()
+    );
+
+    expect(updateCalls).toHaveLength(1);
+    expect(updateCalls[0].patch).toMatchObject({
+      process_status: 'failed',
+      error_message: 'KiloClaw Chat delivery refused: personal trigger no longer exists',
+    });
+    expect(mockHasActivePersonalTrigger).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      'trigger-1'
+    );
+    expect(mockFindActiveSandboxIdForInstance).not.toHaveBeenCalled();
+    expect(mockPostMessageAsUser).not.toHaveBeenCalled();
+  });
+
   it('fails fast when the trigger has no kiloclawInstanceId configured', async () => {
     const { stub, updateCalls } = makeStub();
 
@@ -917,6 +1036,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: {
         get: vi.fn(async () => 'api-token'),
@@ -1015,6 +1135,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
@@ -1098,6 +1219,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
@@ -1191,6 +1313,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       const env = {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
@@ -1426,6 +1549,7 @@ describe('Cloud Agent dispatch claim', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },

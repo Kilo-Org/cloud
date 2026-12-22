@@ -10,7 +10,7 @@ import {
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import type { CapturedRequest, TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import type { RequestUpdates } from './db/types';
-import { getWorkerDb } from './db/queries';
+import { getWorkerDb, hasActivePersonalTrigger } from './db/queries';
 import {
   CreatorExecutionAuthorizationError,
   PersonalExecutionAuthorizationError,
@@ -88,6 +88,16 @@ export async function deliverExistingChatMessage(
   }
   if (!config.mode || !config.model) {
     throw new ExistingChatDeliveryError('Set a mode and model for the existing chat trigger.');
+  }
+  if (config.userId && !config.orgId) {
+    const active = await hasActivePersonalTrigger(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      config.userId,
+      config.triggerId
+    );
+    if (!active) {
+      throw new ExistingChatDeliveryError('The personal webhook trigger no longer exists.');
+    }
   }
 
   const workspaceCheck = checkWorkspaceChatTarget(getWorkerDb(env.HYPERDRIVE.connectionString), {

@@ -11,12 +11,16 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 }));
 
 const mockMintToken = vi.hoisted(() => vi.fn());
+const mockHasActivePersonalTrigger = vi.hoisted(() => vi.fn());
 vi.mock('./services/token-minting-service.js', async importOriginal => {
   const original = await importOriginal<typeof TokenMintingModule>();
   return { ...original, getTokenMintingService: () => ({ mintToken: mockMintToken }) };
 });
 
-vi.mock('./db/queries', () => ({ getWorkerDb: () => ({}) }));
+vi.mock('./db/queries', () => ({
+  getWorkerDb: () => ({}),
+  hasActivePersonalTrigger: mockHasActivePersonalTrigger,
+}));
 
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
 import {
@@ -106,9 +110,31 @@ function makeHarness(configOverrides: Record<string, unknown> = {}) {
 describe('deliverExistingChatMessage', () => {
   beforeEach(() => {
     vi.mocked(checkWorkspaceChatTarget).mockReset().mockResolvedValue(null);
+    mockHasActivePersonalTrigger.mockReset().mockResolvedValue(true);
     mockMintToken
       .mockReset()
       .mockResolvedValue({ token: 'minted-token', userId: 'user-1', isBot: false });
+  });
+
+  it('refuses a deleted personal trigger before using a cached token', async () => {
+    const h = makeHarness();
+    h.cache.get.mockResolvedValue('cached-token');
+    mockHasActivePersonalTrigger.mockResolvedValue(false);
+
+    await expect(
+      deliverExistingChatMessage(h.env, h.stub, h.request, h.config)
+    ).rejects.toMatchObject({
+      message: 'The personal webhook trigger no longer exists.',
+      retryable: false,
+    });
+    expect(mockHasActivePersonalTrigger).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      'trigger-1'
+    );
+    expect(h.cache.get).not.toHaveBeenCalled();
+    expect(mockMintToken).not.toHaveBeenCalled();
+    expect(h.sendCalls).toHaveLength(0);
   });
 
   it('checks workspace authorization and looks up a cached token concurrently', async () => {

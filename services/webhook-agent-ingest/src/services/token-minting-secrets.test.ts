@@ -11,6 +11,7 @@ vi.mock('../db/queries.js', () => ({
     blocked_at: null,
     blocked_reason: null,
   })),
+  hasActivePersonalTrigger: vi.fn(async () => true),
   organizationExists: vi.fn(),
   ensureBotUserForOrg: vi.fn(),
   isDirectOrgMember: vi.fn(),

@@ -2098,6 +2098,104 @@ dynamic:
     await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
     expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
   });
+
+  it('accepts a fractional OIDC exp once, refuses jti replay without a duplicate GitHub mint, and fails closed without jti', async () => {
+    const installed = fake();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const fractionalExp = nowSeconds + 600.5;
+    const token = await signToken(
+      github,
+      { ...JOB_CLAIMS, jti: 'app-token-replay-jti-1', exp: fractionalExp },
+      { expiresAt: null }
+    );
+    const decodedExp = decodeJwt(token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
+
+    const first = await post('', token);
+    expect(first.status).toBe(200);
+    expect(GithubAppTokenResultSchema.parse(await first.json()).status).toBe('ok');
+    const creates = () =>
+      installed.calls.filter(
+        call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+      );
+    expect(creates()).toHaveLength(1);
+    const callsBeforeDenials = installed.calls.length;
+
+    const replay = await post('', token);
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+
+    const missingJtiToken = await signToken(github, { ...JOB_CLAIMS, jti: undefined });
+    const missingJti = await post('', missingJtiToken);
+    expect(missingJti.status).toBe(401);
+    expect(await missingJti.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+  });
+
+  it('consumes fractional attestation exp in the DO and refuses replayed or expired-in-skew jti values', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const stub = getGithubAppTokenStub(env, config);
+    const request: GithubAppTokenMintRequest = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '9301' },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    };
+    const fractionalExp = Date.now() / 1000 + 300.5;
+
+    expect(
+      await stub.mint({
+        ...request,
+        attestationJti: 'app-token-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toMatchObject({ status: 'minted' });
+    const creates = () =>
+      installed.calls.filter(
+        call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+      );
+    expect(creates()).toHaveLength(1);
+
+    expect(
+      await stub.mint({
+        ...request,
+        attestationJti: 'app-token-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
+
+    const boundaryMs = 1_800_000_000_500;
+    vi.useFakeTimers();
+    vi.setSystemTime(boundaryMs);
+    expect(
+      await stub.mint({
+        ...request,
+        requestedAt: boundaryMs,
+        attestationJti: 'app-token-do-expired-jti',
+        attestationExp: 1_799_999_940.5,
+      })
+    ).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(creates()).toHaveLength(1);
+  });
 });
 
 /** The shipped shape of the Web policy: the read-only grant on the production target alone. */

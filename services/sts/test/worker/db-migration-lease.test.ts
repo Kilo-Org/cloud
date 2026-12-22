@@ -11,6 +11,7 @@ import {
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
@@ -335,10 +336,17 @@ afterEach(() => {
 async function postJson<T>(
   path: string,
   body: unknown,
-  claims: Record<string, string>,
-  testEnv: Env = env
-): Promise<{ status: number; body: T; headers: Headers; pending: Promise<unknown>[] }> {
-  const token = await signToken(github, { aud: config.issuer, ...claims });
+  claims: Record<string, string | number | undefined>,
+  testEnv: Env = env,
+  signOptions?: Parameters<typeof signToken>[2]
+): Promise<{
+  status: number;
+  body: T;
+  headers: Headers;
+  pending: Promise<unknown>[];
+  token: string;
+}> {
+  const token = await signToken(github, { aud: config.issuer, ...claims }, signOptions);
   const pending: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => pending.push(p),
@@ -360,6 +368,7 @@ async function postJson<T>(
     body: (await response.json()) as T,
     headers: response.headers,
     pending,
+    token,
   };
 }
 
@@ -678,6 +687,44 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     );
     expect(repeat.status).toBe(200);
     expect(fakePg.dropped).toHaveLength(1);
+  });
+
+  it('accepts a fractional OIDC exp once, refuses jti replay without a second lease, and fails closed without jti', async () => {
+    const fractionalExp = Math.floor(Date.now() / 1000) + 600.5;
+    const replayClaims = makeClaims({ run_id: '555100', jti: 'lease-replay-jti-1' });
+    const first = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...replayClaims, exp: fractionalExp },
+      env,
+      { expiresAt: null }
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.status).toBe('ok');
+    expect(fakePg.created).toHaveLength(1);
+    const decodedExp = decodeJwt(first.token).exp;
+    expect(decodedExp).toBe(fractionalExp);
+    expect(Number.isInteger(decodedExp)).toBe(false);
+
+    const replay = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...replayClaims, exp: fractionalExp },
+      env,
+      { expiresAt: null }
+    );
+    expect(replay.status).toBe(401);
+    expect(replay.body).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+
+    const missingJti = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      { ...makeClaims({ run_id: '555101' }), jti: undefined }
+    );
+    expect(missingJti.status).toBe(401);
+    expect(missingJti.body).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
   });
 
   it('issues a read-only operator lease with a bounded statement timeout and revokes it', async () => {
@@ -1335,6 +1382,60 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       })
     ).toMatchObject({ status: 'issued' });
     expect(fakePg.created).toHaveLength(2);
+  });
+
+  it('consumes fractional attestation exp in the DO and refuses replayed or expired-in-skew jti values', async () => {
+    const stub = getDbMigrationLeaseStub(env, config);
+    const request: DbMigrationLeaseIssueRequest = {
+      environment: config.environment,
+      caller: {
+        workload: 'ci-db-migrate-app-test',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999100', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    };
+    const fractionalExp = Date.now() / 1000 + 300.5;
+
+    expect(
+      await stub.issue({
+        ...request,
+        attestationJti: 'lease-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toMatchObject({ status: 'issued' });
+    expect(fakePg.created).toHaveLength(1);
+
+    expect(
+      await stub.issue({
+        ...request,
+        attestationJti: 'lease-do-fractional-jti',
+        attestationExp: fractionalExp,
+      })
+    ).toEqual({ status: 'refused', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
+
+    const boundaryMs = 1_800_000_000_500;
+    vi.useFakeTimers();
+    vi.setSystemTime(boundaryMs);
+    expect(
+      await stub.issue({
+        ...request,
+        requestedAt: boundaryMs,
+        attestationJti: 'lease-do-expired-jti',
+        attestationExp: 1_799_999_940.5,
+      })
+    ).toEqual({ status: 'refused', reason: 'identity_rejected' });
+    expect(fakePg.created).toHaveLength(1);
   });
 
   it('supports hyperdrive-mode target using the bound Hyperdrive connectionString', async () => {

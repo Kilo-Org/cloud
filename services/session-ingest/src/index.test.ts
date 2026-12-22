@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspect } from 'node:util';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
+import { cli_session_retirements } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { testSts } from './sts-test-fixture';
 
@@ -1026,6 +1027,86 @@ describe('scheduled session erase sweep', () => {
     });
   }
 
+  function makeSweepDb(dueRows: { kiloUserId: string; sessionId: string }[]) {
+    const remaining = [...dueRows];
+    const dialect = new PgDialect();
+    let excludedUsers = new Set<string>();
+    let queryLimit = 0;
+
+    const select = {
+      from: vi.fn((table: unknown) => {
+        if (table === cli_session_retirements) return select;
+        return {
+          where: vi.fn(() => ({
+            orderBy: vi.fn(() => ({ limit: vi.fn(async () => []) })),
+          })),
+        };
+      }),
+      where: vi.fn((condition: SQL | undefined) => {
+        if (!condition) {
+          excludedUsers = new Set();
+          return select;
+        }
+        const { params } = dialect.sqlToQuery(condition);
+        excludedUsers = new Set(
+          params.filter((p): p is string => typeof p === 'string' && p.startsWith('usr_'))
+        );
+        return select;
+      }),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn((limit: number) => {
+        queryLimit = limit;
+        return select;
+      }),
+      for: vi.fn(async () =>
+        remaining
+          .filter(row => !excludedUsers.has(row.kiloUserId))
+          .slice(0, queryLimit)
+          .map(row => ({ ...row }))
+      ),
+    };
+
+    const update = {
+      set: vi.fn(() => update),
+      where: vi.fn(async (condition: SQL) => {
+        const { params } = dialect.sqlToQuery(condition);
+        const kiloUserId = params.find(
+          (p): p is string => typeof p === 'string' && p.startsWith('usr_')
+        );
+        const erasedSessionId = params.find(
+          (p): p is string => typeof p === 'string' && p.startsWith('ses_')
+        );
+        const index = remaining.findIndex(
+          row => row.kiloUserId === kiloUserId && row.sessionId === erasedSessionId
+        );
+        if (index >= 0) remaining.splice(index, 1);
+      }),
+    };
+
+    return {
+      db: {
+        select: vi.fn(() => select),
+        update: vi.fn(() => update),
+      } as unknown as ReturnType<typeof getWorkerDb>,
+      update,
+    };
+  }
+
+  function mockSuccessfulClear(cleared: string[]) {
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    vi.mocked(getSessionIngestDO).mockImplementation((_env, params) => {
+      cleared.push(params.sessionId);
+      return { clear: vi.fn(async () => undefined) } as unknown as ReturnType<
+        typeof getSessionIngestDO
+      >;
+    });
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getUserConnectionDO>);
+  }
+
   beforeEach(() => {
     vi.resetAllMocks();
   });
@@ -1152,5 +1233,47 @@ describe('scheduled session erase sweep', () => {
     expect(logged).not.toContain(ownerId);
     expect(logged).not.toContain(sessionId);
     expect(logged).not.toContain('erase failed for');
+  });
+
+  it('drains multiple due batches in one scheduled sweep', async () => {
+    const dueRows = Array.from({ length: 12 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_sweep_${String(index).padStart(2, '0')}`,
+    }));
+    const { db, update } = makeSweepDb(dueRows);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared.sort()).toEqual(dueRows.map(row => row.sessionId).sort());
+    expect(update.set).toHaveBeenCalledTimes(dueRows.length);
+    expect(update.set).toHaveBeenCalledWith({ erase_after: null });
+  });
+
+  it('erases other tenants before a backlogged user gets another round', async () => {
+    const backlog = Array.from({ length: 12 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_backlog_${String(index).padStart(2, '0')}`,
+    }));
+    const other = { kiloUserId: 'usr_other_tenant', sessionId: 'ses_other_tenant' };
+    const { db } = makeSweepDb([...backlog, other]);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared).toHaveLength(backlog.length + 1);
+    const otherIndex = cleared.indexOf(other.sessionId);
+    expect(otherIndex).toBeGreaterThanOrEqual(0);
+    for (const deferred of backlog.slice(8)) {
+      expect(otherIndex).toBeLessThan(cleared.indexOf(deferred.sessionId));
+    }
   });
 });

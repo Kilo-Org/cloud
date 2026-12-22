@@ -982,6 +982,41 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(mockExpireSession).toHaveBeenCalledWith('cs_reuse_blocked', expect.anything());
     expect(createSession).not.toHaveBeenCalled();
   });
+
+  it('keeps the active subscription error when expiring a reusable session fails', async () => {
+    const user = await insertOwner();
+    const reusableSession = stripeSession('cs_reuse_expire_failed', {
+      metadata: { ...METADATA, kiloUserId: user.id },
+    });
+    mockListSessions.mockResolvedValue({ data: [reusableSession], has_more: false });
+    mockListSubscriptions.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_live_kilo_pass_expire_failed',
+          status: 'active',
+          metadata: { type: 'kilo-pass', kiloUserId: user.id },
+        } as unknown as Stripe.Subscription,
+      ],
+      has_more: false,
+    });
+    mockExpireSession.mockRejectedValue(new Error('Stripe request timed out'));
+    const createSession = jest.fn<CreateSessionMock>();
+
+    await expect(
+      createOrReuseKiloPassCheckoutSession({
+        userId: user.id,
+        stripeCustomerId: 'cus_test',
+        metadata: METADATA,
+        createSession,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'You already have an active Kilo Pass subscription.',
+    });
+
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_reuse_expire_failed', expect.anything());
+    expect(createSession).not.toHaveBeenCalled();
+  });
 });
 
 describe('createOrReuseKiloPassCheckoutSession existing subscription guard', () => {

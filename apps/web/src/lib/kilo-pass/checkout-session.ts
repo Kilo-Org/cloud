@@ -351,7 +351,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
 
   if (hasLiveStripeSubscription) {
     if (reusableSession) {
-      await expireCheckoutSession(stripe, reusableSession.id);
+      await expireCheckoutSession(stripe, reusableSession.id).catch(() => undefined);
     }
     throw new TRPCError({
       code: 'BAD_REQUEST',

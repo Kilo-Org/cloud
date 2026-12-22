@@ -30,8 +30,7 @@ import {
   parseImpactReferralTouchFromUrl,
   redactLandingPathForLogs,
 } from '@/lib/impact/referral-utils';
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
+import { after, type NextRequest, NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
@@ -110,32 +109,27 @@ export async function GET(request: NextRequest) {
     responsePath = '/account-blocked';
   } else {
     const callbackPath = url.searchParams.get('callbackPath');
-    if (callbackPath && isValidCallbackPath(callbackPath)) {
-      responsePath = callbackPath;
-    } else if (url.searchParams.get('source')) {
-      // this is passed through by the sign-in page via cookie, too
-      responsePath = '/sign-in-to-editor';
-    } else {
-      responsePath = await getProfileRedirectPath(user);
-    }
+    const validCallbackPath =
+      callbackPath && isValidCallbackPath(callbackPath) ? callbackPath : null;
+    const hasSource = !!url.searchParams.get('source');
 
     if (user.has_validation_stytch === null) {
-      // New user: stamp which product they signed up for. Derived from
-      // responsePath (the already-validated destination) rather than the raw
-      // callbackPath query param, so the value cannot be user-tampered. This
-      // runs exactly once per signup because has_validation_stytch is set
-      // after account verification completes.
-      const product = await resolveSignupProduct(
-        callbackPath && isValidCallbackPath(callbackPath) ? responsePath : null,
-        !!url.searchParams.get('source')
-      );
-      if (product) {
+      // Unverified new user: the destination is always account verification,
+      // so avoid profile/org lookups whose result would be discarded.
+      const signupDestination = validCallbackPath ?? (hasSource ? '/sign-in-to-editor' : null);
+      // New user: stamp which product they signed up for. Derived from the
+      // already-validated destination rather than the raw callbackPath query
+      // param, so the value cannot be user-tampered. This runs exactly once per
+      // signup because has_validation_stytch is set after account verification
+      // completes.
+      const product = await resolveSignupProduct(validCallbackPath, hasSource);
+      if (product && signupDestination) {
         PostHogClient().capture({
           distinctId: user.google_user_email,
           event: 'signup_product_attributed',
           properties: {
             first_product_signup: product,
-            signup_destination: responsePath,
+            signup_destination: signupDestination,
             $set_once: { first_product_signup: product },
           },
         });
@@ -143,12 +137,18 @@ export async function GET(request: NextRequest) {
 
       // For new users needing verification, only pass callbackPath if explicitly provided.
       // Otherwise, account-verification will redirect to /get-started by default.
-      if (callbackPath && isValidCallbackPath(callbackPath)) {
-        responsePath = `/account-verification?callbackPath=${encodeURIComponent(callbackPath)}`;
-      } else {
-        responsePath = '/account-verification';
-      }
+      responsePath = validCallbackPath
+        ? `/account-verification?callbackPath=${encodeURIComponent(validCallbackPath)}`
+        : '/account-verification';
     } else {
+      if (validCallbackPath) {
+        responsePath = validCallbackPath;
+      } else if (hasSource) {
+        // this is passed through by the sign-in page via cookie, too
+        responsePath = '/sign-in-to-editor';
+      } else {
+        responsePath = await getProfileRedirectPath(user);
+      }
       responsePath = maybeInterceptWithSurvey(user, responsePath);
     }
   }
@@ -197,104 +197,117 @@ export async function GET(request: NextRequest) {
   });
 
   if (user && attributionProofValid && affiliateTouch) {
-    try {
-      logImpactReferralDebug('After sign-in recording Impact affiliate touch', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(affiliateTouch.landingPath),
-        trackingValueLength: affiliateTouch.trackingValueLength,
-        isTrackingValueAccepted: affiliateTouch.isTrackingValueAccepted,
-      });
-      await recordImpactAffiliateTouch({
-        product: affiliateTouch.product,
-        userId: user.id,
-        touch: affiliateTouch,
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to record affiliate touch', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const userId = user.id;
+    const touch = affiliateTouch;
+    after(async () => {
+      try {
+        logImpactReferralDebug('After sign-in recording Impact affiliate touch', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          trackingValueLength: touch.trackingValueLength,
+          isTrackingValueAccepted: touch.isTrackingValueAccepted,
+        });
+        await recordImpactAffiliateTouch({
+          product: touch.product,
+          userId,
+          touch,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to record affiliate touch', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
   }
 
   if (user && attributionProofValid && referralTouch) {
-    try {
-      logImpactReferralDebug('After sign-in recording Impact Advocate referral touch', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(referralTouch.landingPath),
-        rsCodePresent: Boolean(referralTouch.rsCode?.trim()),
-        trackingValueLength: referralTouch.trackingValueLength,
-        isTrackingValueAccepted: referralTouch.isTrackingValueAccepted,
-      });
-      await recordImpactReferralTouch({
-        userId: user.id,
-        touch: referralTouch,
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to record referral touch', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    try {
-      logImpactReferralDebug('After sign-in queueing Impact Advocate participant registration', {
-        userId: user.id,
-        landingPath: redactLandingPathForLogs(referralTouch.landingPath),
-        localePresent: Boolean(localeFromHeaders(request.headers)?.trim()),
-        countryCode: countryCodeFromHeaders(request.headers),
-      });
-      await queueImpactAdvocateParticipantRegistration({
-        user,
-        referralTouch,
-        locale: localeFromHeaders(request.headers),
-        countryCode: countryCodeFromHeaders(request.headers),
-      });
-    } catch (error) {
-      console.error('[after-sign-in] failed to enqueue Impact Advocate registration', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  let impactAffiliateAttributionProcessed = false;
-  if (user && attributionProofValid && affiliateTrackingId) {
-    try {
-      const existingAttribution = await getAffiliateAttribution(user.id, 'impact');
-
-      logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
-        userId: user.id,
-        existingAttributionPresent: Boolean(existingAttribution),
-        trackingIdLength: affiliateTrackingId.length,
-      });
-
-      if (!existingAttribution) {
-        await recordAffiliateAttributionAndQueueParentEvent({
-          userId: user.id,
-          provider: 'impact',
-          trackingId: affiliateTrackingId,
-          customerEmail: user.google_user_email,
-          eventDate: new Date(),
+    const userId = user.id;
+    const touch = referralTouch;
+    // Read request headers synchronously; they are not reliably available inside after().
+    const locale = localeFromHeaders(request.headers);
+    const countryCode = countryCodeFromHeaders(request.headers);
+    after(async () => {
+      try {
+        logImpactReferralDebug('After sign-in recording Impact Advocate referral touch', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          rsCodePresent: Boolean(touch.rsCode?.trim()),
+          trackingValueLength: touch.trackingValueLength,
+          isTrackingValueAccepted: touch.isTrackingValueAccepted,
+        });
+        await recordImpactReferralTouch({
+          userId,
+          touch,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to record referral touch', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
         });
       }
-      impactAffiliateAttributionProcessed = true;
-    } catch (error) {
-      console.error('[after-sign-in] failed to persist affiliate attribution', {
-        userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+
+      try {
+        logImpactReferralDebug('After sign-in queueing Impact Advocate participant registration', {
+          userId,
+          landingPath: redactLandingPathForLogs(touch.landingPath),
+          localePresent: Boolean(locale?.trim()),
+          countryCode,
+        });
+        await queueImpactAdvocateParticipantRegistration({
+          user,
+          referralTouch: touch,
+          locale,
+          countryCode,
+        });
+      } catch (error) {
+        console.error('[after-sign-in] failed to enqueue Impact Advocate registration', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  }
+
+  if (user && attributionProofValid && affiliateTrackingId) {
+    const userId = user.id;
+    const trackingId = affiliateTrackingId;
+    const customerEmail = user.google_user_email;
+    after(async () => {
+      try {
+        const existingAttribution = await getAffiliateAttribution(userId, 'impact');
+
+        logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
+          userId,
+          existingAttributionPresent: Boolean(existingAttribution),
+          trackingIdLength: trackingId.length,
+        });
+
+        if (!existingAttribution) {
+          await recordAffiliateAttributionAndQueueParentEvent({
+            userId,
+            provider: 'impact',
+            trackingId,
+            customerEmail,
+            eventDate: new Date(),
+          });
+        }
+      } catch (error) {
+        console.error('[after-sign-in] failed to persist affiliate attribution', {
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
   }
 
   const response = NextResponse.redirect(new URL(browserLandingPath(responsePath), APP_URL));
 
   // Only set the marker after we've confirmed a user is present and the
-  // cookie-based attribution path has been processed (recorded or skipped
-  // because one already existed). Without this guard, an unauthenticated
-  // hit would burn the marker and suppress the fallback on the next real
-  // sign-in.
-  if (user && attributionProofValid && impactCookieValue && impactAffiliateAttributionProcessed) {
+  // cookie-based attribution path has been processed (deferred to after()).
+  // Without this guard, an unauthenticated hit would burn the marker and
+  // suppress the fallback on the next real sign-in.
+  if (user && attributionProofValid && impactCookieValue) {
     logImpactReferralDebug('After sign-in setting app-tracked Impact click cookie marker', {
       userId: user.id,
       impactCookieValueLength: impactCookieValue.length,

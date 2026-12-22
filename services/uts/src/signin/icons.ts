@@ -114,3 +114,45 @@ export const SSO_MARK = outline(
 );
 
 export const CHEVRON_MARK = outline('<path d="m6 9 6 6 6-6"/>');
+
+function uiMark(body: string, size = 18): string {
+  return `<svg class="ui-icon" aria-hidden="true" focusable="false" width="${size}" height="${size}" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</g></svg>`;
+}
+
+export const SHIELD_MARK = uiMark(
+  '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'
+);
+
+export const SHIELD_CHECK_MARK = uiMark(
+  '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>'
+);
+
+export const SHIELD_ALERT_MARK = uiMark(
+  '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>'
+);
+
+export const LAPTOP_MARK = uiMark(
+  '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>'
+);
+
+export const PLUG_MARK = uiMark(
+  '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>'
+);
+
+export const LOG_OUT_MARK = uiMark(
+  '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>'
+);
+
+export const CHECK_CIRCLE_MARK = uiMark(
+  '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>'
+);
+
+export const ALERT_CIRCLE_MARK = uiMark(
+  '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>'
+);
+
+export const ALERT_TRIANGLE_MARK = uiMark(
+  '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'
+);
+
+export const CHECK_SM_MARK = uiMark('<path d="M20 6 9 17l-5-5"/>', 14);

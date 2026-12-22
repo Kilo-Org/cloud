@@ -20,20 +20,27 @@ ${SIGNIN_BASE_CSS}
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
 }
 
-.stack, .providers, .app-list > li {
-  display: grid;
+.providers, .app-list { display: grid; gap: 0.625rem; padding: 0; list-style: none; }
+.field { display: grid; gap: 0.375rem; container-type: inline-size; }
+.field label { font-size: 0.8125rem; font-weight: 500; line-height: 1.3; color: var(--foreground); }
+.providers .button { inline-size: 100%; padding-inline: 2.5rem; }
+.divider {
+  display: flex;
+  align-items: center;
   gap: 0.75rem;
+  color: var(--subtle-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  user-select: none;
 }
-.field { display: grid; gap: 0.5rem; container-type: inline-size; }
-.field label, dt { font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
-.providers, .app-list { padding: 0; list-style: none; }
-.providers { gap: 0.75rem; }
-.providers .button { inline-size: 100%; }
-[data-page='sign-in'] .card > :is(form, [data-passkey]), .app-list > li {
-  padding-block-start: 1rem;
-  border-block-start: 1px solid var(--border);
+.divider::before, .divider::after {
+  content: '';
+  flex: 1;
+  block-size: 1px;
+  background: var(--border);
 }
-.icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
+.icon { flex: none; inline-size: 1.125rem; block-size: 1.125rem; }
+.ui-icon { flex: none; }
 /* Primary and secondary providers share one grid cell under @supports selector(:has(*)) so
    switching keeps the card's exact height and moves nothing above, below, or under the pointer.
    State lives on a native checkbox overlaying its label so both pointer and keyboard Space work
@@ -88,23 +95,25 @@ ${SIGNIN_BASE_CSS}
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
 [data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
-/* The "Last used" badge hangs off its tile's top-right corner rather than sitting in its row:
-   showing or hiding it never moves the tile's mark or label by a pixel. */
+/* The "Last used" badge sits inset on the tile's right edge so showing or hiding it never
+   moves the tile's mark or label by a pixel and never collides with adjacent tiles. */
 .badge {
   position: absolute;
-  inset-block-start: -0.5625rem;
+  inset-block-start: 50%;
   inset-inline-end: 0.625rem;
-  padding: 0.0625rem 0.375rem;
-  border: 1px solid var(--border);
+  transform: translateY(-50%);
+  padding: 0.125rem 0.4375rem;
+  border: 1px solid #ffdd0038;
   border-radius: 999px;
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  line-height: 1.4;
+  background: #ffdd0014;
+  color: var(--primary);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
   pointer-events: none;
 }
-.legal { font-size: 0.75rem; line-height: 1.5; }
+.legal { font-size: 0.75rem; line-height: 1.5; text-align: center; color: var(--subtle-foreground); }
 .legal a { color: var(--muted-foreground); text-decoration: underline; }
 .legal a:hover { color: var(--foreground); }
 
@@ -171,69 +180,258 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
   .code-slots .code-dash { display: none; }
 }
 
-.app-list button {
-  border-color: var(--border);
-  background: transparent;
-  color: var(--foreground);
+.code-slots-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto repeat(3, minmax(0, 1fr));
+  gap: clamp(0.25rem, 1.2vw, 0.5rem);
 }
-.app-list button:hover:not(:disabled) { background: var(--accent); color: var(--foreground); }
 
-.account button {
-  justify-self: start;
-  padding-inline: 0;
-  background: transparent;
-  color: var(--link);
-  font: inherit;
-  text-align: start;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
+.select-wrap { position: relative; display: grid; }
+.select-wrap select { appearance: none; padding-inline-end: 2.25rem; cursor: pointer; }
+.select-wrap::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0.875rem;
+  inset-block-start: 50%;
+  inline-size: 0.4375rem;
+  block-size: 0.4375rem;
+  border-inline-end: 1.5px solid var(--muted-foreground);
+  border-block-end: 1.5px solid var(--muted-foreground);
+  transform: translateY(-65%) rotate(45deg);
+  pointer-events: none;
 }
-.account button:hover:not(:disabled) { background: transparent; color: var(--link-hover); }
 
-#status:not(:empty), .account {
-  padding: 0.75rem;
+.account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--secondary);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+}
+.account p { min-inline-size: 0; font-size: 0.8125rem; }
+.account form { display: contents; }
+.account button {
+  flex: none;
+  inline-size: auto;
+  min-block-size: 1.875rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.account button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--accent);
   color: var(--foreground);
 }
-.account { padding-block-end: 0; }
+
+#status:empty { display: none; }
+#status:not(:empty) {
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--info-border);
+  border-radius: var(--radius-lg);
+  background: var(--info-surface);
+  color: #dbeafe;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+#status[data-tone='error'] {
+  border-color: var(--error-border);
+  background: var(--error-surface);
+  color: #fecaca;
+}
+#status[data-tone='warning'] {
+  border-color: var(--warning-border);
+  background: var(--warning-surface);
+  color: #fde68a;
+}
+#status[data-tone='success'] {
+  border-color: var(--success-border);
+  background: var(--success-surface);
+  color: #bbf7d0;
+}
+
+.details-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+  overflow: hidden;
+}
+.code-hero {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: center;
+  padding: 1rem 1rem 0.875rem;
+  border-block-end: 1px solid var(--border);
+  background: #ffffff04;
+}
+.code-hero-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+.code-hero-value {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--foreground);
+}
+.secret-hero {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.875rem 1rem;
+  border-block-end: 1px solid var(--border);
+  background: #ffffff04;
+}
+.pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1875rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+}
+.pill-success { border-color: var(--success-border); background: var(--success-surface); color: var(--success); }
+.pill-error { border-color: var(--error-border); background: var(--error-surface); color: var(--error); }
+.pill-warning { border-color: var(--warning-border); background: var(--warning-surface); color: var(--warning); }
+.pill-info { border-color: var(--info-border); background: var(--info-surface); color: var(--info); }
+.secret-target { display: grid; gap: 0.125rem; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.secret-folder { font-size: 0.75rem; color: var(--muted-foreground); }
+.secret-key { font-size: 0.9375rem; font-weight: 600; color: var(--foreground); }
 
 .details {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
   gap: 0.5rem 1rem;
-  padding: 1rem 0;
-  border-block: 1px solid var(--border);
-}
-.details ul { padding-inline-start: 1rem; }
-.card > ul:not(.providers, .app-list) { padding-inline-start: 1.25rem; }
-.actions > button { flex: 1 1 0; min-inline-size: 0; }
-.consent-option {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-block-size: var(--control-height);
-  padding: 0.5rem 0.75rem;
+  padding: 0.875rem;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+  font-size: 0.8125rem;
+}
+.details-panel .details {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.details dt { font-size: 0.75rem; font-weight: 500; color: var(--subtle-foreground); }
+.details dd { color: var(--foreground); min-inline-size: 0; }
+.details ul { display: grid; gap: 0.25rem; padding-inline-start: 1rem; }
+.card > ul:not(.providers, .app-list) { padding-inline-start: 1.25rem; }
+
+details.disclosure, .card > details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+  overflow: hidden;
+}
+details.disclosure summary, .card > details summary {
+  padding: 0.625rem 0.875rem;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
   cursor: pointer;
 }
-.consent-option:hover { background: var(--accent); }
-.consent-option input { flex: none; inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: var(--primary); }
+details.disclosure summary:hover, .card > details summary:hover {
+  background: #ffffff05;
+  color: var(--foreground);
+}
+details.disclosure > :not(summary), .card > details > :not(summary) {
+  padding: 0.625rem 0.875rem 0.75rem;
+  border-block-start: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+}
+
+.consent-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  min-block-size: var(--control-height);
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.consent-option:hover { border-color: var(--border-strong); background: #171717; }
+.consent-option:has(input:checked) { border-color: #ffdd0045; background: #ffdd000a; }
+.consent-option input { flex: none; inline-size: 1rem; block-size: 1rem; margin: 0.15rem 0 0; accent-color: var(--primary); }
 .consent-permissions {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.5rem;
   min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
-.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
-.app-list { display: grid; gap: 1rem; }
-.app-list ul { padding-inline-start: 1rem; }
-.app-list button { justify-self: start; }
+.consent-permissions legend { padding: 0; font-size: 0.8125rem; font-weight: 500; line-height: 1.4; color: var(--foreground); }
+
+.picker {
+  display: grid;
+  gap: 0.625rem;
+  min-inline-size: 0;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+}
+.picker legend {
+  float: left;
+  inline-size: 100%;
+  padding: 0;
+  margin-block-end: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.app-list { display: grid; gap: 0.75rem; }
+.app-list > li {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset);
+}
+.app-list ul { display: grid; gap: 0.25rem; padding-inline-start: 1rem; font-size: 0.8125rem; color: var(--muted-foreground); }
+.app-list button {
+  justify-self: start;
+  inline-size: auto;
+  min-block-size: 2rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--foreground);
+}
+.app-list button:hover:not(:disabled) {
+  border-color: var(--error-border);
+  background: var(--error-surface);
+  color: var(--error);
+}
+@media (max-width: 24rem) {
+  .providers .button { justify-content: flex-start; padding-inline: 0.875rem; }
+  .providers .button:has(.badge) { padding-inline-end: 4.75rem; }
+}
 
 @media (max-width: 30rem) {
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }

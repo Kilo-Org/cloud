@@ -11,19 +11,39 @@ const mockSendMessage = jest.fn<CloudAgentClientModule.CloudAgentNextClient['sen
 const mockGetSession = jest.fn<(...args: unknown[]) => Promise<{ model?: string }>>();
 const mockInterruptSession =
   jest.fn<CloudAgentClientModule.CloudAgentNextClient['interruptSession']>();
+const mockPrepareSession = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockComputeBalance =
   jest.fn<(...args: unknown[]) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean }>>();
 const mockVerifyOwnership =
-  jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string } | null>>();
+  jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string; worktreeId?: string } | null>>();
+const mockAssertSessionWorktree = jest.fn<(...args: unknown[]) => Promise<void>>();
+const mockMintWorkspaceBrowserAdmission = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockResolveGitHubPrepareParams =
+  jest.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>();
+const mockFetchGitHubRepositoriesForUser = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchGitLabRepositoriesForUser = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchRepositoryUsageByKey = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSortRepositoriesByUsage = jest.fn(
+  (params: {
+    platform?: string;
+    repositories: unknown[];
+    usageByKey?: unknown;
+    gitlabInstanceUrl?: string;
+  }) => params.repositories
+);
+const mockLinkAttachmentsForDispatch = jest.fn<(...args: unknown[]) => Promise<string[]>>();
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getWorktreeChanges: mockGetWorktreeChanges,
   sendMessage: mockSendMessage,
   getSession: mockGetSession,
   interruptSession: mockInterruptSession,
+  prepareSession: mockPrepareSession,
 }));
 const mockCreateCloudAgentNextClientForModel = jest.fn(
   (_authToken: string, _eligibility: unknown) => ({
     sendMessage: mockSendMessage,
+    getSession: mockGetSession,
+    prepareSession: mockPrepareSession,
   })
 );
 
@@ -53,7 +73,38 @@ jest.mock('@/lib/cloud-agent/session-ownership', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/worktree-review-access', () => ({
-  assertSessionWorktree: jest.fn(),
+  assertSessionWorktree: (...args: unknown[]) => mockAssertSessionWorktree(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-next/workspace-browser-admission', () => ({
+  mintWorkspaceBrowserAdmission: (...args: unknown[]) => mockMintWorkspaceBrowserAdmission(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-next/github-prepare-params', () => ({
+  resolveGitHubPrepareParams: (...args: unknown[]) => mockResolveGitHubPrepareParams(...args),
+}));
+
+jest.mock('@/lib/cloud-agent/github-integration-helpers', () => ({
+  fetchGitHubRepositoriesForUser: (...args: unknown[]) =>
+    mockFetchGitHubRepositoriesForUser(...args),
+}));
+
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
+  buildGitLabCloneUrl: jest.fn(() => 'https://gitlab.com/acme/repo.git'),
+  fetchGitLabRepositoriesForUser: (...args: unknown[]) =>
+    mockFetchGitLabRepositoriesForUser(...args),
+  getGitLabInstanceUrlForUser: jest.fn(async () => 'https://gitlab.com'),
+}));
+
+jest.mock('@/lib/cloud-agent/order-repositories', () => ({
+  fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...args),
+  sortRepositoriesByUsage: (params: { repositories: unknown[] }) =>
+    mockSortRepositoriesByUsage(params),
+}));
+
+jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => ({
+  linkAttachmentsForDispatch: (...args: unknown[]) => mockLinkAttachmentsForDispatch(...args),
+  releasePendingUploads: jest.fn(),
 }));
 
 jest.mock('@/lib/cloud-agent-next/worktree-chat', () => ({ createWorktreeChat: jest.fn() }));
@@ -71,8 +122,8 @@ jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
 const user = { id: 'preflight-owner', is_admin: false } as User;
-const sessionId = 'workspace_55555555-5555-4555-8555-555555555555';
-const worktreeId = 'worktree_66666666-6666-4666-8666-666666666666';
+const sessionId = 'workspace_00000000-0000-0000-0000-000000000000';
+const worktreeId = 'worktree_00000000-0000-0000-0000-000000000000';
 const messageId = 'msg_123456789abc123456789ABCDE';
 const ownership = { kiloSessionId: 'ses_12345678901234567890123456' };
 
@@ -83,6 +134,9 @@ type CallerContext = {
 };
 
 type Caller = {
+  prepareSession: (input: Record<string, unknown>) => Promise<unknown>;
+  listGitHubRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
+  listGitLabRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
   getWorktreeChanges: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   sendMessage: (input: {
     cloudAgentSessionId: string;
@@ -132,6 +186,37 @@ beforeEach(() => {
   mockGetWorktreeChanges.mockResolvedValue({ snapshot: null });
   mockGetSession.mockResolvedValue({ model: 'kilo/paid-model' });
   mockComputeBalance.mockResolvedValue({ isFree: false, hasUserByokAvailable: false });
+  mockAssertSessionWorktree.mockResolvedValue(undefined);
+  mockMintWorkspaceBrowserAdmission.mockResolvedValue({ origin: 'https://origin', token: 'adm' });
+  mockResolveGitHubPrepareParams.mockResolvedValue({
+    githubRepo: 'acme/repo',
+    githubIntegrationId: undefined,
+    platform: 'github',
+  });
+  mockFetchGitHubRepositoriesForUser.mockResolvedValue({
+    repositories: [],
+    integrationInstalled: true,
+    syncedAt: null,
+  });
+  mockFetchGitLabRepositoriesForUser.mockResolvedValue({
+    repositories: [],
+    integrationInstalled: true,
+    syncedAt: null,
+  });
+  mockFetchRepositoryUsageByKey.mockResolvedValue(null);
+  mockSortRepositoriesByUsage.mockImplementation(
+    (params: {
+      platform?: string;
+      repositories: unknown[];
+      usageByKey?: unknown;
+      gitlabInstanceUrl?: string;
+    }) => params.repositories
+  );
+  mockLinkAttachmentsForDispatch.mockResolvedValue([]);
+  mockPrepareSession.mockResolvedValue({
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: ownership.kiloSessionId,
+  });
   mockSendMessage.mockResolvedValue({
     cloudAgentSessionId: sessionId,
     executionId: 'exec_1234567890',
@@ -305,6 +390,141 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
     }
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+  });
+
+  it('skips the worktree lookup when ownership already names the expected worktree', async () => {
+    mockVerifyOwnership.mockResolvedValueOnce({ ...ownership, worktreeId });
+    const result = await createCaller({ user, headersList: new Headers() }).sendMessage({
+      cloudAgentSessionId: sessionId,
+      expectedWorktreeId: worktreeId,
+      messageId,
+      payload: { type: 'prompt', prompt: 'Read PDF', mode: 'code', model: 'kilo/paid-model' },
+    });
+    expect(result).toMatchObject({ status: 'started' });
+    expect(mockAssertSessionWorktree).not.toHaveBeenCalled();
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('still verifies the worktree when ownership names a different worktree', async () => {
+    mockVerifyOwnership.mockResolvedValueOnce({
+      ...ownership,
+      worktreeId: 'worktree_session_other',
+    });
+    await createCaller({ user, headersList: new Headers() }).sendMessage({
+      cloudAgentSessionId: sessionId,
+      expectedWorktreeId: worktreeId,
+      messageId,
+      payload: { type: 'prompt', prompt: 'Read PDF', mode: 'code', model: 'kilo/paid-model' },
+    });
+    expect(mockAssertSessionWorktree).toHaveBeenCalledWith(expect.anything(), {
+      kiloSessionId: ownership.kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      expectedWorktreeId: worktreeId,
+    });
+  });
+
+  it('starts prepareSession preflight I/O stages together', async () => {
+    const pendingToken = deferred<string>();
+    const pendingEligibility = deferred<{ isFree: boolean; hasUserByokAvailable: boolean }>();
+    const pendingAdmission = deferred<unknown>();
+    const pendingRepo = deferred<Record<string, unknown>>();
+    mockCreateCloudAgentControlToken.mockReturnValueOnce(pendingToken.promise);
+    mockComputeBalance.mockReturnValueOnce(pendingEligibility.promise);
+    mockMintWorkspaceBrowserAdmission.mockReturnValueOnce(pendingAdmission.promise);
+    mockResolveGitHubPrepareParams.mockReturnValueOnce(pendingRepo.promise);
+
+    const result = settle(
+      createCaller({
+        user,
+        headersList: new Headers(),
+        scopedUtsBrowserSession: true,
+      }).prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'kilo/paid-model',
+        githubRepo: 'acme/repo',
+      })
+    );
+    await flush();
+
+    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockComputeBalance).toHaveBeenCalledTimes(1);
+    expect(mockMintWorkspaceBrowserAdmission).toHaveBeenCalledTimes(1);
+    expect(mockResolveGitHubPrepareParams).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentNextClientForModel).not.toHaveBeenCalled();
+
+    pendingToken.resolve('cloud-agent-token');
+    pendingEligibility.resolve({ isFree: false, hasUserByokAvailable: false });
+    pendingAdmission.resolve({ origin: 'https://origin', token: 'adm' });
+    pendingRepo.resolve({
+      githubRepo: 'acme/repo',
+      githubIntegrationId: undefined,
+      platform: 'github',
+    });
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('overlaps the GitHub provider fetch with usage loading', async () => {
+    const pendingFetch = deferred<unknown>();
+    const pendingUsage = deferred<unknown>();
+    mockFetchGitHubRepositoriesForUser.mockReturnValueOnce(pendingFetch.promise);
+    mockFetchRepositoryUsageByKey.mockReturnValueOnce(pendingUsage.promise);
+
+    const result = settle(createCaller({ user }).listGitHubRepositories({ forceRefresh: false }));
+    await flush();
+
+    expect(mockFetchGitHubRepositoriesForUser).toHaveBeenCalledTimes(1);
+    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+      userId: user.id,
+      organizationId: null,
+    });
+    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+    pendingFetch.resolve({
+      repositories: [],
+      integrationInstalled: true,
+      syncedAt: null,
+    });
+    pendingUsage.resolve(null);
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'github',
+      repositories: [],
+      usageByKey: null,
+    });
+  });
+
+  it('overlaps the GitLab provider fetch with usage loading', async () => {
+    const pendingFetch = deferred<unknown>();
+    const pendingUsage = deferred<unknown>();
+    mockFetchGitLabRepositoriesForUser.mockReturnValueOnce(pendingFetch.promise);
+    mockFetchRepositoryUsageByKey.mockReturnValueOnce(pendingUsage.promise);
+
+    const result = settle(createCaller({ user }).listGitLabRepositories({ forceRefresh: false }));
+    await flush();
+
+    expect(mockFetchGitLabRepositoriesForUser).toHaveBeenCalledTimes(1);
+    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+      userId: user.id,
+      organizationId: null,
+    });
+    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+    pendingFetch.resolve({
+      repositories: [],
+      integrationInstalled: true,
+      syncedAt: null,
+      instanceUrl: 'https://gitlab.example.com',
+    });
+    pendingUsage.resolve(null);
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+      platform: 'gitlab',
+      repositories: [],
+      usageByKey: null,
+      gitlabInstanceUrl: 'https://gitlab.example.com',
+    });
   });
 
   it('propagates control-token failures from getSandboxStatus instead of masking them as forbidden', async () => {

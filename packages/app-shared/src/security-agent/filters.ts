@@ -14,6 +14,10 @@ export const SECURITY_SEVERITIES = [
   SecuritySeverity.LOW,
 ] as const;
 
+export function isSecuritySeverity(value: string): value is SecuritySeverity {
+  return (SECURITY_SEVERITIES as readonly string[]).includes(value);
+}
+
 export const DependabotAlertState = {
   OPEN: 'open',
   FIXED: 'fixed',
@@ -51,6 +55,10 @@ export const SECURITY_FINDING_DB_STATUSES = [
   SecurityFindingStatus.FIXED,
   SecurityFindingStatus.IGNORED,
 ] as const;
+
+export function isSecurityFindingDbStatus(value: string): value is SecurityFindingStatus {
+  return (SECURITY_FINDING_DB_STATUSES as readonly string[]).includes(value);
+}
 
 export function mapDependabotAlertStateToFindingStatus(
   state: DependabotAlertState

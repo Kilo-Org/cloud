@@ -13,7 +13,6 @@ import {
   SecurityAuditLogAction,
   SecurityAuditLogActorType,
   SecurityFindingAuditSourceContext,
-  SecuritySeverity,
 } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
@@ -190,12 +189,7 @@ export const SecurityFindingAuditSnapshotSchema = z
     source_id: NonEmptyStringSchema,
     repo_full_name: NonEmptyStringSchema,
     title: NonEmptyStringSchema,
-    severity: z.enum([
-      SecuritySeverity.CRITICAL,
-      SecuritySeverity.HIGH,
-      SecuritySeverity.MEDIUM,
-      SecuritySeverity.LOW,
-    ]),
+    severity: z.enum(SECURITY_SEVERITIES),
     status: NonEmptyStringSchema,
     package_name: NonEmptyStringSchema.optional(),
     package_ecosystem: NonEmptyStringSchema.optional(),

@@ -158,7 +158,13 @@ async function openTierA(
   };
   if (!session.recent) return deny('gate_required', 'strongest-method sign-in required');
   const strongest = session.amr.includes('passkey')
-    ? sql<boolean>`true`
+    ? session.amr.includes('sso')
+      ? sql<boolean>`true`
+      : sql<boolean>`(exists (
+          select 1 from ${passkeyCredentials} as pc where pc.account_id = ${accountId})
+        or not exists (
+          select 1 from ${signInMethods} as sm
+          where sm.account_id = ${accountId} and sm.provider = 'workos'))`
     : session.amr.includes('sso')
       ? sql<boolean>`not exists (
           select 1 from ${passkeyCredentials} as pc where pc.account_id = ${accountId})`

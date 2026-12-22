@@ -273,10 +273,10 @@ describe('Tier A gate opening statement consolidation', () => {
     expect(sql).toMatch(/when not precheck\.strongest_ok then 'gate_required'/i);
     expect(sql).toMatch(/when precheck\.cooling_off then 'cooling_off'/i);
     expect(sql).toMatch(/when not decision_state\.codes_ok then 'code_invalid'/i);
-    // The session's passkey amr already satisfies the strongest-method check; no account probes
-    // are needed for a non-cooled action.
-    expect(sql).not.toMatch(/passkey_credentials/i);
-    expect(sql).not.toMatch(/sign_in_methods/i);
+    // A passkey amr still probes current account state: a removed passkey makes SSO the strongest
+    // method, so a session without sso amr must be refused.
+    expect(sql).toMatch(/passkey_credentials/i);
+    expect(sql).toMatch(/sign_in_methods/i);
 
     const passSql = cte(sql, 'inserted_pass as (', 'inserted_audit as (');
     expect(passSql).toMatch(/where decision_state\.codes_ok/i);
@@ -393,7 +393,20 @@ describe('Tier A gate opening statement consolidation', () => {
     expect(updates(statements).map(statement => statement.table)).toEqual(['browser_sessions']);
   });
 
-  it('probes only strongest methods the session amr does not already satisfy', async () => {
+  it('probes strongest methods against current account state for the session amr', async () => {
+    const passkey = fakeTx({ session: { ...defaultSession, amr: ['passkey'] } });
+    await openBrowserTierAGatePass(passkey.tx, gateInput());
+    const passkeySql = executes(passkey.statements)[0]?.text ?? '';
+    expect(passkeySql).toMatch(
+      /exists \(\s*select 1 from[\s\S]*passkey_credentials[\s\S]*?\)\s*or not exists \(\s*select 1 from[\s\S]*sign_in_methods/i
+    );
+
+    const both = fakeTx({ session: { ...defaultSession, amr: ['passkey', 'sso'] } });
+    await openBrowserTierAGatePass(both.tx, gateInput());
+    const bothSql = executes(both.statements)[0]?.text ?? '';
+    expect(bothSql).not.toMatch(/passkey_credentials/i);
+    expect(bothSql).not.toMatch(/sign_in_methods/i);
+
     const sso = fakeTx({ session: { ...defaultSession, amr: ['sso'] } });
     await openBrowserTierAGatePass(sso.tx, gateInput());
     const ssoSql = executes(sso.statements)[0]?.text ?? '';

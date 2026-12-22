@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  blacklisted_domains,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   platform_integrations,
   user_auth_provider,
@@ -13,6 +15,7 @@ import { eq } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { Owner } from '@/lib/integrations/core/types';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { authorizeDiscordSessionRequester } from './discord-session-authorization';
 
 let discordAccountSequence = 0;
@@ -181,7 +184,7 @@ describe('authorizeDiscordSessionRequester', () => {
     ).resolves.toMatchObject({ authorized: false, reason: 'not_organization_member' });
   });
 
-  it('allows a parent-organization admin to use a child-organization installation', async () => {
+  it('denies a parent-organization admin on a child-organization installation', async () => {
     const discordUserId = nextDiscordUserId();
     const parentAdmin = await insertTestUser();
     await linkDiscordAccount(parentAdmin.id, discordUserId);
@@ -195,7 +198,11 @@ describe('authorizeDiscordSessionRequester', () => {
 
     await expect(
       authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
-    ).resolves.toEqual({ authorized: true, discordUserId, kiloUserId: parentAdmin.id });
+    ).resolves.toEqual({
+      authorized: false,
+      discordUserId,
+      reason: 'not_organization_member',
+    });
   });
 
   it('denies a parent-organization member role on a child-organization installation', async () => {
@@ -270,6 +277,71 @@ describe('authorizeDiscordSessionRequester', () => {
     });
   });
 
+  it('denies a linked user whose email domain is blacklisted', async () => {
+    const discordUserId = nextDiscordUserId();
+    const domain = `blocked-${nextDiscordUserId()}.test`;
+    const blacklistedUser = await insertTestUser({ google_user_email: `user@${domain}` });
+    await linkDiscordAccount(blacklistedUser.id, discordUserId);
+    await db.insert(blacklisted_domains).values({ domain });
+    clearEmailBlacklistCache();
+    const owner = await createUserOwnedInstallation(blacklistedUser.id);
+
+    await expect(authorizeDiscordSessionRequester(owner, discordUserId)).resolves.toEqual({
+      authorized: false,
+      discordUserId,
+      reason: 'domain_blocked',
+    });
+  });
+
+  it('denies an organization member when the organization requires SSO', async () => {
+    const discordUserId = nextDiscordUserId();
+    const member = await insertTestUser();
+    await linkDiscordAccount(member.id, discordUserId);
+    const organization = await createTestOrganization(
+      'Session SSO required',
+      installationOwner.id,
+      0
+    );
+    await addMembership(organization.id, member.id, 'member');
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${nextDiscordUserId()}.test`,
+    });
+
+    await expect(
+      authorizeDiscordSessionRequester({ type: 'org', id: organization.id }, discordUserId)
+    ).resolves.toEqual({
+      authorized: false,
+      discordUserId,
+      reason: 'sso_required',
+    });
+  });
+
+  it('denies an organization member when the organization SSO policy is misconfigured', async () => {
+    const discordUserId = nextDiscordUserId();
+    const member = await insertTestUser();
+    await linkDiscordAccount(member.id, discordUserId);
+    const parent = await createTestOrganization('Session SSO parent', installationOwner.id, 0);
+    const child = await createTestOrganization('Session SSO child', installationOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await addMembership(child.id, member.id, 'member');
+    await db.insert(organization_sso_domains).values({
+      organization_id: child.id,
+      domain: `sso-${nextDiscordUserId()}.test`,
+    });
+
+    await expect(
+      authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
+    ).resolves.toEqual({
+      authorized: false,
+      discordUserId,
+      reason: 'sso_misconfigured',
+    });
+  });
+
   it('runs a single database query when allowing a user-owned installation', async () => {
     const discordUserId = nextDiscordUserId();
     await linkDiscordAccount(installationOwner.id, discordUserId);
@@ -320,13 +392,13 @@ describe('authorizeDiscordSessionRequester', () => {
       await expect(
         authorizeDiscordSessionRequester({ type: 'org', id: organization.id }, discordUserId)
       ).resolves.toMatchObject({ authorized: true });
-      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(selectSpy).toHaveBeenCalledTimes(2);
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('runs a single database query when allowing a parent-organization admin', async () => {
+  it('runs a single database query when denying a parent-organization admin', async () => {
     const discordUserId = nextDiscordUserId();
     const parentAdmin = await insertTestUser();
     await linkDiscordAccount(parentAdmin.id, discordUserId);
@@ -350,7 +422,7 @@ describe('authorizeDiscordSessionRequester', () => {
     try {
       await expect(
         authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
-      ).resolves.toMatchObject({ authorized: true });
+      ).resolves.toMatchObject({ authorized: false, reason: 'not_organization_member' });
       expect(selectSpy).toHaveBeenCalledTimes(1);
     } finally {
       selectSpy.mockRestore();

@@ -401,7 +401,7 @@ export async function processDiscordBotMessage(
   }
   console.log('[DiscordBot] Using model:', selectedModel);
 
-  const authResult = await getDiscordBotAuthTokenForOwner(owner);
+  const authResult = await getDiscordBotAuthTokenForOwner(owner, authorization.kiloUserId);
   if ('error' in authResult) {
     return {
       response: `Error: ${authResult.error}`,

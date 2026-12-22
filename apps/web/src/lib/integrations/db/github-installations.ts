@@ -488,6 +488,7 @@ export async function connectVerifiedGitHubInstallation(
           })
           .where(eq(platform_integrations.id, association.integration.id));
         await fenceInstallationWorkGrants(tx, [association.integration.id]);
+        await retireInstallationBotGrants(tx, [association.integration.id]);
         roleTransfers.push({
           installationId: data.platformInstallationId,
           appType: data.githubAppType,

@@ -2006,6 +2006,10 @@ export const createBrowserRuntime = ({
   const sessionOwnedTabs = new Set<number>();
   // One tail promise per tab: calls run in the order they were admitted.
   const chains = new Map<number, Promise<void>>();
+  // How many chain tasks are queued or running per tab, so disposing a tab never drops a live entry.
+  const activeChains = new Map<number, number>();
+  // Tabs whose chain entry is removed once their last active task settles.
+  const discardChainsWhenIdle = new Set<number>();
   // The abort hook of the call currently running in the tab, keyed by tab.
   const inFlight = new Map<number, () => void>();
   // The hook that owns each active call's tab and the session it belongs to, so closing a session keeps its tab's
@@ -3521,11 +3525,59 @@ export const createBrowserRuntime = ({
 
   void hydrateResponseInterceptState();
 
+  const addActiveChain = (tabId: number): void => {
+    activeChains.set(tabId, (activeChains.get(tabId) ?? 0) + 1);
+  };
+
+  const releaseActiveChain = (tabId: number): void => {
+    const remaining = (activeChains.get(tabId) ?? 1) - 1;
+
+    if (remaining > 0) {
+      activeChains.set(tabId, remaining);
+      return;
+    }
+
+    activeChains.delete(tabId);
+
+    if (discardChainsWhenIdle.delete(tabId)) {
+      chains.delete(tabId);
+    }
+  };
+
+  /** Ends any call running on a tab whose access just changed. */
+  const fenceTabCallers = (tabId: number): void => {
+    const hooks = new Set<() => void>();
+    const inFlightHook = inFlight.get(tabId);
+
+    if (inFlightHook !== undefined) {
+      hooks.add(inFlightHook);
+    }
+
+    const activeHook = activeCallSessions.get(tabId)?.hook;
+
+    if (activeHook !== undefined) {
+      hooks.add(activeHook);
+    }
+
+    for (const hook of hooks) {
+      hook();
+    }
+  };
+
   const disposeTab = async (tabId: number): Promise<void> => {
+    fenceTabCallers(tabId);
+
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
-    chains.delete(tabId);
+
+    if ((activeChains.get(tabId) ?? 0) > 0) {
+      // Keep the running call's chain entry until it settles: another holder must not overlap its work.
+      discardChainsWhenIdle.add(tabId);
+    } else {
+      discardChainsWhenIdle.delete(tabId);
+      chains.delete(tabId);
+    }
     // A step that opened this tab can never be repeated on it: forgetting the entry keeps a stale approval from
     // Resolving to a dead tab id.
     for (const [key, entry] of stepTabs) {
@@ -3569,13 +3621,18 @@ export const createBrowserRuntime = ({
         await gate;
       })()
     );
-
-    await previous;
+    addActiveChain(tabId);
 
     try {
-      return await task();
+      await previous;
+
+      try {
+        return await task();
+      } finally {
+        resolve();
+      }
     } finally {
-      resolve();
+      releaseActiveChain(tabId);
     }
   };
 
@@ -4208,6 +4265,15 @@ export const createBrowserRuntime = ({
         return finishEarly(closedOutcome());
       }
 
+      if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
+        leases.release(tabId, caller);
+
+        return finishEarly({
+          kind: 'result',
+          result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+        });
+      }
+
       // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
       // Either way a leftover response interceptor must not keep failing that caller's own approved downloads.
       // Serialized with any in-flight agent call that may still be arming the interceptor for this tab.
@@ -4252,6 +4318,15 @@ export const createBrowserRuntime = ({
 
       if (unreachable !== undefined) {
         return finishEarly({ kind: 'result', result: unreachable });
+      }
+
+      if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
+        leases.release(tabId, caller);
+
+        return finishEarly({
+          kind: 'result',
+          result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+        });
       }
 
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
@@ -4779,10 +4854,15 @@ export const createBrowserRuntime = ({
         if (runTabId !== tabId) {
           const previous = chains.get(runTabId) ?? Promise.resolve();
           const afterThisCall = async (): Promise<void> => {
-            await previous;
-            await drivenChain.promise;
+            try {
+              await previous;
+              await drivenChain.promise;
+            } finally {
+              releaseActiveChain(runTabId);
+            }
           };
 
+          addActiveChain(runTabId);
           chains.set(runTabId, afterThisCall());
         }
 
@@ -5186,6 +5266,19 @@ export const createBrowserRuntime = ({
             }
 
             return closedOutcome();
+          }
+
+          if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, runTabId)) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            leases.release(runTabId, caller);
+
+            return {
+              kind: 'result',
+              result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+            };
           }
 
           dispatched = true;
@@ -5992,36 +6085,42 @@ export const createBrowserRuntime = ({
           return;
         }
 
-        const stored = new Map<number, number | undefined>();
+        const stored = new Set<number>();
 
         for (const session of groups.listSessions()) {
           for (const tabId of session.tabs) {
-            stored.set(tabId, session.groupId);
+            stored.add(tabId);
           }
         }
 
+        const revokedBefore = groups.takeRestoreRevocations();
         const get = tabsApi.get?.bind(tabsApi);
+        const checks = [...stored].map(async tabId => {
+          if (get === undefined) {
+            return;
+          }
 
-        await Promise.all(
-          [...stored].map(async ([tabId, sessionGroupId]) => {
-            if (get === undefined) {
+          try {
+            const tab = await get(tabId);
+
+            if (tab === undefined) {
+              await disposeTab(tabId);
               return;
             }
 
-            try {
-              const tab = await get(tabId);
+            if (tab.groupId === undefined) {
+              return;
+            }
 
-              if (
-                tab === undefined ||
-                (tab.groupId !== undefined && tab.groupId !== sessionGroupId)
-              ) {
-                await disposeTab(tabId);
-              }
-            } catch {
+            if (groups.noteTabGroupChanged(tabId, tab.groupId).includes(tabId)) {
               await disposeTab(tabId);
             }
-          })
-        );
+          } catch {
+            await disposeTab(tabId);
+          }
+        });
+
+        await Promise.all([...revokedBefore.map(tabId => disposeTab(tabId)), ...checks]);
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }

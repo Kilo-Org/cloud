@@ -115,6 +115,12 @@ export interface BrowserTabGroupController {
    * succeeds, so the stored sessions survive a failed read.
    */
   readonly restore: () => Promise<boolean>;
+  /**
+   * Takes the tab ids that pre-restore group changes dropped from the stored
+   * sessions. Each id is returned once, so the runtime can release its lease
+   * and response watcher.
+   */
+  readonly takeRestoreRevocations: () => number[];
   readonly sessionForTab: (tabId: number) => string | undefined;
   readonly shareActiveTab: (input: BrowserShareTabInput) => Promise<BrowserShareTabResult>;
   readonly tabsForSession: (sessionHandle: string) => number[];
@@ -166,13 +172,35 @@ interface SessionState {
   title: string;
 }
 
+/** How many pre-restore events the controller keeps while the stored sessions are unreadable. */
+const RESTORE_CHANGE_LIMIT = 256;
+
+interface BeforeRestoreGroupChanges {
+  readonly groups: Set<number>;
+  overflow: boolean;
+}
+
 /**
  * Whether a browser-reported tab group id means the tab left its session's
- * group. A session whose first `tabs.group` call has not reported its id yet
- * keeps a non-negative id: that is its own group arriving, not the tab leaving.
+ * group. A session with no recorded group owns only an ungrouped tab, or one
+ * whose first grouping is still in flight: once grouping has settled without a
+ * recorded id, a real group belongs to someone else.
  */
-const groupChangeRevokesTab = (sessionGroupId: number | undefined, tabGroupId: number): boolean =>
-  sessionGroupId === undefined ? tabGroupId < 0 : tabGroupId !== sessionGroupId;
+const groupChangeRevokesTab = (
+  sessionGroupId: number | undefined,
+  tabGroupId: number,
+  pendingFirstGroup = false
+): boolean => {
+  if (pendingFirstGroup) {
+    return false;
+  }
+
+  if (tabGroupId < 0) {
+    return sessionGroupId !== undefined;
+  }
+
+  return sessionGroupId === undefined || tabGroupId !== sessionGroupId;
+};
 
 /**
  * `now` supplies the ended ordering. The factory keeps it monotonic, so a
@@ -195,9 +223,13 @@ export const createBrowserTabGroupController = ({
   /* Tabs closed while the stored sessions are read: the stored copy must not bring them back. */
   const removedBeforeRestore = new Set<number>();
   /* Group changes seen before the stored sessions load, applied again during merge. */
-  const tabGroupChangesBeforeRestore = new Map<number, Set<number>>();
+  const tabGroupChangesBeforeRestore = new Map<number, BeforeRestoreGroupChanges>();
   /* Groups dissolved before the stored sessions load: stale session rows must drop their tabs and group id. */
   const removedGroupsBeforeRestore = new Set<number>();
+  /* Tabs dropped while merging stored sessions: each is revoked once the read succeeds. */
+  const pendingRestoreRevocations = new Set<number>();
+  /* Tabs whose first grouping is still waiting for its group id, counted for overlapping shares. */
+  const pendingFirstGroupTabs = new Map<number, number>();
   /* A write is owed; a burst of changes writes only the newest state. */
   let dirty = false;
   let writing = false;
@@ -206,6 +238,68 @@ export const createBrowserTabGroupController = ({
   const pendingAdopted = new Map<string, number>();
   /* Handles whose close is still updating the browser group, so adoption waits for it. */
   const closing = new Set<string>();
+
+  const rememberTabGroupChangeBeforeRestore = (tabId: number, groupId: number): void => {
+    let entry = tabGroupChangesBeforeRestore.get(tabId);
+
+    if (entry === undefined) {
+      entry = { groups: new Set(), overflow: false };
+      tabGroupChangesBeforeRestore.set(tabId, entry);
+
+      while (tabGroupChangesBeforeRestore.size > RESTORE_CHANGE_LIMIT) {
+        const oldest = tabGroupChangesBeforeRestore.keys().next().value;
+
+        if (oldest === undefined) {
+          break;
+        }
+
+        tabGroupChangesBeforeRestore.delete(oldest);
+      }
+    } else {
+      // Refresh recency so a busy tab is not dropped while quiet ones stay.
+      tabGroupChangesBeforeRestore.delete(tabId);
+      tabGroupChangesBeforeRestore.set(tabId, entry);
+    }
+
+    if (entry.overflow) {
+      return;
+    }
+
+    entry.groups.add(groupId);
+
+    if (entry.groups.size > RESTORE_CHANGE_LIMIT) {
+      entry.overflow = true;
+      entry.groups.clear();
+    }
+  };
+
+  const rememberRemovedGroupBeforeRestore = (groupId: number): void => {
+    removedGroupsBeforeRestore.add(groupId);
+
+    while (removedGroupsBeforeRestore.size > RESTORE_CHANGE_LIMIT) {
+      const oldest = removedGroupsBeforeRestore.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      removedGroupsBeforeRestore.delete(oldest);
+    }
+  };
+
+  const markPendingFirstGroup = (tabId: number): void => {
+    pendingFirstGroupTabs.set(tabId, (pendingFirstGroupTabs.get(tabId) ?? 0) + 1);
+  };
+
+  const clearPendingFirstGroup = (tabId: number): void => {
+    const remaining = (pendingFirstGroupTabs.get(tabId) ?? 1) - 1;
+
+    if (remaining <= 0) {
+      pendingFirstGroupTabs.delete(tabId);
+    } else {
+      pendingFirstGroupTabs.set(tabId, remaining);
+    }
+  };
 
   const trimPendingAdopted = (): void => {
     while (pendingAdopted.size > ENDED_SESSION_LIMIT) {
@@ -343,20 +437,37 @@ export const createBrowserTabGroupController = ({
       if (!sessions.has(entry.sessionHandle)) {
         const groupRemoved =
           entry.groupId !== undefined && removedGroupsBeforeRestore.has(entry.groupId);
-        const groupId = groupRemoved ? undefined : entry.groupId;
         const tabs = entry.tabs.filter(tabId => {
           if (removedBeforeRestore.has(tabId)) {
             return false;
           }
 
           if (groupRemoved) {
+            pendingRestoreRevocations.add(tabId);
             return false;
           }
 
-          return ![...(tabGroupChangesBeforeRestore.get(tabId) ?? [])].some(changedGroupId =>
-            groupChangeRevokesTab(entry.groupId, changedGroupId)
-          );
+          const changes = tabGroupChangesBeforeRestore.get(tabId);
+
+          if (changes === undefined) {
+            return true;
+          }
+
+          const revokes =
+            changes.overflow ||
+            [...changes.groups].some(changedGroupId =>
+              groupChangeRevokesTab(entry.groupId, changedGroupId)
+            );
+
+          if (revokes) {
+            pendingRestoreRevocations.add(tabId);
+            return false;
+          }
+
+          return true;
         });
+        // A session with no tabs can no longer occupy a browser group.
+        const groupId = groupRemoved || tabs.length === 0 ? undefined : entry.groupId;
 
         if (tabs.length !== entry.tabs.length || groupId !== entry.groupId) {
           dirty = true;
@@ -469,6 +580,14 @@ export const createBrowserTabGroupController = ({
       return undefined;
     }
   };
+  const clearEmptyGroup = (session: SessionState): boolean => {
+    if (session.tabs.length > 0 || session.groupId === undefined) {
+      return false;
+    }
+
+    delete session.groupId;
+    return true;
+  };
   const ensureSession = (sessionHandle: string): SessionState => {
     const existing = sessions.get(sessionHandle);
     if (existing !== undefined) {
@@ -488,6 +607,7 @@ export const createBrowserTabGroupController = ({
 
         if (remaining.length !== other.tabs.length) {
           other.tabs = remaining;
+          clearEmptyGroup(other);
           changed = true;
         }
       }
@@ -617,21 +737,33 @@ export const createBrowserTabGroupController = ({
 
   /** Moves a tab into the session's group, creating and titling the group on first use. */
   const groupTab = async (session: SessionState, tabId: number): Promise<number | undefined> => {
-    const groupId = await createGroup([tabId], session.groupId);
+    const firstGroup = session.groupId === undefined;
 
-    if (groupId === undefined) {
+    if (firstGroup) {
+      markPendingFirstGroup(tabId);
+    }
+
+    try {
+      const groupId = await createGroup([tabId], session.groupId);
+
+      if (groupId === undefined) {
+        return session.groupId;
+      }
+
+      if (session.groupId === undefined) {
+        session.groupId = groupId;
+        await updateGroup(groupId, {
+          color: BROWSER_TAB_GROUP_COLOR,
+          title: browserTabGroupTitle(session.title),
+        });
+      }
+
       return session.groupId;
+    } finally {
+      if (firstGroup) {
+        clearPendingFirstGroup(tabId);
+      }
     }
-
-    if (session.groupId === undefined) {
-      session.groupId = groupId;
-      await updateGroup(groupId, {
-        color: BROWSER_TAB_GROUP_COLOR,
-        title: browserTabGroupTitle(session.title),
-      });
-    }
-
-    return session.groupId;
   };
 
   /**
@@ -738,23 +870,27 @@ export const createBrowserTabGroupController = ({
     }
 
     if (!restored) {
-      const changes = tabGroupChangesBeforeRestore.get(tabId) ?? new Set<number>();
-      changes.add(groupId);
-      tabGroupChangesBeforeRestore.set(tabId, changes);
+      rememberTabGroupChangeBeforeRestore(tabId, groupId);
     }
 
     const revoked = new Set<number>();
+    let changed = false;
 
     for (const session of sessions.values()) {
-      if (!session.tabs.includes(tabId) || !groupChangeRevokesTab(session.groupId, groupId)) {
-        continue;
-      }
+      if (session.tabs.includes(tabId)) {
+        const pendingFirstGroup =
+          session.groupId === undefined && (pendingFirstGroupTabs.get(tabId) ?? 0) > 0;
 
-      session.tabs = session.tabs.filter(id => id !== tabId);
-      revoked.add(tabId);
+        if (groupChangeRevokesTab(session.groupId, groupId, pendingFirstGroup)) {
+          session.tabs = session.tabs.filter(id => id !== tabId);
+          clearEmptyGroup(session);
+          revoked.add(tabId);
+          changed = true;
+        }
+      }
     }
 
-    if (revoked.size > 0) {
+    if (changed) {
       void persist();
     }
 
@@ -762,24 +898,22 @@ export const createBrowserTabGroupController = ({
   };
   const noteGroupRemoved = (groupId: number): number[] => {
     if (!restored) {
-      removedGroupsBeforeRestore.add(groupId);
+      rememberRemovedGroupBeforeRestore(groupId);
     }
 
     const revoked = new Set<number>();
     let changed = false;
 
     for (const session of sessions.values()) {
-      if (session.groupId !== groupId) {
-        continue;
-      }
+      if (session.groupId === groupId) {
+        for (const tabId of session.tabs) {
+          revoked.add(tabId);
+        }
 
-      for (const tabId of session.tabs) {
-        revoked.add(tabId);
+        session.tabs = [];
+        delete session.groupId;
+        changed = true;
       }
-
-      session.tabs = [];
-      delete session.groupId;
-      changed = true;
     }
 
     if (changed) {
@@ -791,6 +925,7 @@ export const createBrowserTabGroupController = ({
   const noteTabRemoved = (tabId: number): void => {
     if (!restored) {
       removedBeforeRestore.add(tabId);
+      tabGroupChangesBeforeRestore.delete(tabId);
     }
 
     let changed = false;
@@ -800,11 +935,20 @@ export const createBrowserTabGroupController = ({
         session.tabs = session.tabs.filter(id => id !== tabId);
         changed = true;
       }
+
+      if (clearEmptyGroup(session)) {
+        changed = true;
+      }
     }
 
     if (changed) {
       void persist();
     }
+  };
+  const takeRestoreRevocations = (): number[] => {
+    const revoked = [...pendingRestoreRevocations];
+    pendingRestoreRevocations.clear();
+    return revoked;
   };
   const noteTabAdded = (tabId: number, groupId?: number): void => {
     const session =
@@ -827,8 +971,8 @@ export const createBrowserTabGroupController = ({
     closeSession,
     isTabAllowed,
     listSessions,
-    noteTabAdded,
     noteGroupRemoved,
+    noteTabAdded,
     noteTabGroupChanged,
     noteTabRemoved,
     openSession,
@@ -836,5 +980,6 @@ export const createBrowserTabGroupController = ({
     sessionForTab,
     shareActiveTab,
     tabsForSession,
+    takeRestoreRevocations,
   };
 };

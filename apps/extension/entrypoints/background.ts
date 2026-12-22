@@ -1,5 +1,6 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
+import { z } from 'zod';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
 import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
@@ -124,6 +125,12 @@ const browserRuntimes = new WeakMap<BrowserTabsApi, BrowserRuntime>();
 
 // One onRemoved listener per tabs API, wired lazily on the first message; the WeakSet keeps a second registration a no-op.
 const runtimeCleanupWiredTabsApis = new WeakSet<BrowserTabsApi>();
+
+/** `tabGroups.onRemoved` passes the removed group; older test doubles may pass its id. */
+const removedTabGroupIdSchema = z.union([
+  z.number(),
+  z.object({ id: z.number() }).transform(group => group.id),
+]);
 
 const localAgentStorage: LocalAgentStorageArea = {
   getItem: key => storage.getItem(key),
@@ -252,10 +259,10 @@ export const getBrowserRuntime = ({
     });
     // Dissolving the group revokes every tab that lived in it.
     tabGroupsApi?.onRemoved?.addListener(group => {
-      const groupId = typeof group === 'number' ? group : group.id;
+      const groupId = removedTabGroupIdSchema.safeParse(group);
 
-      if (groupId !== undefined) {
-        void runtime.noteTabGroupRemoved(groupId);
+      if (groupId.success) {
+        void runtime.noteTabGroupRemoved(groupId.data);
       }
     });
   }

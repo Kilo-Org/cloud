@@ -8897,9 +8897,9 @@ describe('agent browser calls', () => {
       },
     ];
     const tabs = new Map<number, BrowserTabInfo>([
-      [TAB_ID, { id: TAB_ID, groupId: 7, title: 'Moved', url: `${MAIN_ORIGIN}/dashboard` }],
+      [TAB_ID, { groupId: 7, id: TAB_ID, title: 'Moved', url: `${MAIN_ORIGIN}/dashboard` }],
       [8, { id: 8, title: 'Compatible', url: `${MAIN_ORIGIN}/dashboard` }],
-      [9, { id: 9, groupId: 42, title: 'In group', url: `${MAIN_ORIGIN}/dashboard` }],
+      [9, { groupId: 42, id: 9, title: 'In group', url: `${MAIN_ORIGIN}/dashboard` }],
     ]);
     const { runtime } = await createHarness({
       share: false,
@@ -8926,6 +8926,214 @@ describe('agent browser calls', () => {
     expect(runtime.listSessions()).toStrictEqual([
       { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [8, 9], title: 'Work' },
     ]);
+  });
+
+  it('clears a restored group id when its tabs no longer occupy it', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID, 8], title: 'Work' },
+    ];
+    const tabs = new Map<number, BrowserTabInfo>([
+      [TAB_ID, { groupId: 7, id: TAB_ID, title: 'Moved', url: `${MAIN_ORIGIN}/dashboard` }],
+      [8, { groupId: -1, id: 8, title: 'Ungrouped', url: `${MAIN_ORIGIN}/dashboard` }],
+    ]);
+    const group = vi.fn(async () => 77);
+    const { runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: { group, update: async () => {} },
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+      tabsApi: {
+        get: async tabId => {
+          const tab = tabs.get(tabId);
+
+          if (tab === undefined) {
+            throw new Error(`No tab with id: ${tabId}.`);
+          }
+
+          return tab;
+        },
+        query: async () => [...tabs.values()],
+      },
+    });
+
+    await runtime.restoreSessions();
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+    ]);
+
+    await expect(
+      runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID })
+    ).resolves.toStrictEqual({ groupId: 77, kind: 'shared', tabId: TAB_ID });
+    expect(group).toHaveBeenCalledExactlyOnceWith({ tabIds: [TAB_ID] });
+  });
+
+  it('releases persisted interceptor state for a tab whose group changed before restore', async () => {
+    const sessionRead = Promise.withResolvers<PersistedTabGroupSession[] | undefined>();
+    const controller = createBrowserTabGroupController({
+      api: {},
+      persistence: { read: () => sessionRead.promise, write: async () => {} },
+    });
+
+    expect(controller.noteTabGroupChanged(TAB_ID, -1)).toStrictEqual([]);
+
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+    const hydrateRead = Promise.withResolvers<void>();
+    const deferredInterceptPersistence: ResponseInterceptPersistence = {
+      read: async () => {
+        await hydrateRead.promise;
+        return persistence.read();
+      },
+      write: state => persistence.write(state),
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: deferredInterceptPersistence,
+      share: false,
+      tabGroups: controller,
+    });
+
+    const restoring = runtime.restoreSessions();
+    sessionRead.resolve([
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ]);
+    await restoring;
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+    ]);
+
+    hydrateRead.resolve();
+    await runtime.suspend();
+
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
+  it('refuses an agent call whose tab left its group while it waited for the lease', async () => {
+    const real = createTabLeaseRegistry({});
+    const entered = Promise.withResolvers<void>();
+    const leaseGate = Promise.withResolvers<void>();
+    let parked = false;
+    const leases: TabLeaseRegistry = {
+      ...real,
+      acquire: async (tabId, caller, options) => {
+        if (parked && tabId === TAB_ID && caller.kind === 'agent') {
+          parked = false;
+          entered.resolve();
+          await leaseGate.promise;
+        }
+
+        return real.acquire(tabId, caller, options);
+      },
+    };
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({ leases, tabGroups: controller });
+
+    parked = true;
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    await entered.promise;
+    await runtime.noteTabGroupChanged(TAB_ID, -1);
+    leaseGate.resolve();
+
+    await expect(pending).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+    expect(real.holder(TAB_ID)).toBeUndefined();
+    expect(cdp.commands()).not.toContain('Input.dispatchMouseEvent');
+  });
+
+  it('ends an in-flight call and keeps its tab chain when the group is dissolved', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const panelAcquired = Promise.withResolvers<void>();
+    let snapshotReads = 0;
+    let frameReads = 0;
+    let first = true;
+    const real = createTabLeaseRegistry({});
+    const leases: TabLeaseRegistry = {
+      ...real,
+      acquire: async (tabId, caller, options) => {
+        const result = await real.acquire(tabId, caller, options);
+
+        if (caller.kind === 'panel' && result.kind === 'granted') {
+          panelAcquired.resolve();
+        }
+
+        return result;
+      },
+    };
+    const { controller } = createGroups();
+    const { cdp, runtime } = await createHarness({ leases, tabGroups: controller });
+
+    cdp.setHandlers({
+      'Accessibility.getFullAXTree': () => {
+        snapshotReads += 1;
+      },
+      'Page.getFrameTree': async () => {
+        frameReads += 1;
+
+        if (first) {
+          first = false;
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    await entered.promise;
+    await runtime.noteTabGroupRemoved(42);
+
+    const panelCall = runtime.runTool({
+      arguments: {},
+      caller: panel(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    await panelAcquired.promise;
+
+    for (let turn = 0; turn < 20; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the panel call reach the queued chain
+      await Promise.resolve();
+    }
+
+    // The panel waits on the revoked call's chain instead of overlapping its work on the tab.
+    expect(frameReads).toBe(1);
+    expect(snapshotReads).toBe(0);
+
+    release.resolve();
+    const [firstOutcome, panelOutcome] = await Promise.all([pending, panelCall]);
+
+    expect(firstOutcome).toStrictEqual({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(panelOutcome).toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(frameReads).toBe(1);
+    expect(snapshotReads).toBe(1);
   });
 
   it('reads the stored sessions again after a failed read', async () => {

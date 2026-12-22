@@ -165,12 +165,30 @@ const PRIVILEGED_PORT_MIN = 512;
 const PRIVILEGED_PORT_MAX = 1023;
 const MAX_PRIVILEGED_PORT_ATTEMPTS = 64;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-function isAddressInUseError(error) {
-  return typeof error === 'object' && error !== null && error.code === 'EADDRINUSE';
+function isRetryableLocalPortError(error) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error.code === 'EADDRINUSE' || error.code === 'EADDRNOTAVAIL')
+  );
 }
 
-function sendPrivilegedRequest(requestFn, url, method, localPort, redirect, signal) {
+function buildRequestHeaders(method, initHeaders) {
+  const headers = {};
+  if (initHeaders !== undefined) {
+    for (const [key, value] of new Headers(initHeaders).entries()) {
+      headers[key] = value;
+    }
+  }
+  if (method === 'POST' && headers['content-length'] === undefined) {
+    headers['content-length'] = '0';
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+function sendPrivilegedRequest(requestFn, url, method, localPort, headers, redirect, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new Error('AWS stack proxy request aborted'));
@@ -190,13 +208,16 @@ function sendPrivilegedRequest(requestFn, url, method, localPort, redirect, sign
         method,
         localPort,
         agent: false,
-        headers: method === 'POST' ? { 'content-length': '0' } : undefined,
+        headers,
         signal,
       },
       res => {
         const status = res.statusCode ?? 0;
-        if (status >= 300 && status < 400 && redirect === 'error') {
-          res.resume();
+        if (REDIRECT_STATUSES.has(status) && redirect === 'error') {
+          res.on('error', () => {
+            // Drain/destroy errors after rejecting a redirect must not crash the launcher.
+          });
+          res.destroy();
           finish(reject, new Error('Unexpected redirect from AWS stack proxy'));
           return;
         }
@@ -264,7 +285,11 @@ export function createPrivilegedProxyFetch(options = {}) {
     if (url.protocol !== 'http:') {
       throw new Error('Privileged proxy fetch supports http URLs only');
     }
+    if (init.body !== undefined && init.body !== null) {
+      throw new Error('Privileged proxy fetch does not support request bodies');
+    }
     const method = (init.method ?? 'GET').toUpperCase();
+    const headers = buildRequestHeaders(method, init.headers);
     const redirect = init.redirect ?? 'error';
     const start = rand(0, span);
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -275,11 +300,12 @@ export function createPrivilegedProxyFetch(options = {}) {
           url,
           method,
           localPort,
+          headers,
           redirect,
           init.signal
         );
       } catch (error) {
-        if (isAddressInUseError(error) && attempt + 1 < attempts) continue;
+        if (isRetryableLocalPortError(error) && attempt + 1 < attempts) continue;
         throw error;
       }
     }

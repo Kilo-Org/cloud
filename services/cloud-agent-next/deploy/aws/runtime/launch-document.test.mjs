@@ -352,10 +352,15 @@ test('createPrivilegedProxyFetch binds localPort < 1024, retries EADDRINUSE, and
           req.emit('error', err);
           return;
         }
+        if (current === 1) {
+          const err = Object.assign(new Error('time wait'), { code: 'EADDRNOTAVAIL' });
+          req.emit('error', err);
+          return;
+        }
         const res = new EventEmitter();
         res.resume = () => {};
         res.destroy = () => {};
-        if (current === 1) {
+        if (current === 2) {
           res.statusCode = 200;
           res.headers = { 'content-type': 'application/json' };
           onResponse(res);
@@ -363,8 +368,15 @@ test('createPrivilegedProxyFetch binds localPort < 1024, retries EADDRINUSE, and
           res.emit('end');
           return;
         }
-        if (current === 2) {
+        if (current === 3) {
           res.statusCode = 204;
+          res.headers = {};
+          onResponse(res);
+          res.emit('end');
+          return;
+        }
+        if (current === 4) {
+          res.statusCode = 304;
           res.headers = {};
           onResponse(res);
           res.emit('end');
@@ -373,6 +385,7 @@ test('createPrivilegedProxyFetch binds localPort < 1024, retries EADDRINUSE, and
         res.statusCode = 302;
         res.headers = { location: 'http://10.84.0.10:3129/elsewhere' };
         onResponse(res);
+        res.emit('error', new Error('late stream reset'));
       });
     };
     return req;
@@ -385,25 +398,37 @@ test('createPrivilegedProxyFetch binds localPort < 1024, retries EADDRINUSE, and
     randomInt: () => 2,
   });
 
-  const launchRes = await fetcher('http://10.84.0.10:3129/launch', { redirect: 'error' });
+  const launchRes = await fetcher('http://10.84.0.10:3129/launch', {
+    headers: { 'x-test': '1' },
+    redirect: 'error',
+  });
   assert.equal(launchRes.status, 200);
   assert.deepEqual(await launchRes.json(), { ok: true });
   assert.equal(seenOptions[0].localPort, 602);
   assert.equal(seenOptions[1].localPort, 603);
-  assert.equal(seenOptions[1].agent, false);
+  assert.equal(seenOptions[2].localPort, 604);
+  assert.equal(seenOptions[2].agent, false);
+  assert.deepEqual(seenOptions[2].headers, { 'x-test': '1' });
 
   const stopRes = await fetcher('http://10.84.0.10:3129/stopped', {
     method: 'POST',
     redirect: 'error',
   });
   assert.equal(stopRes.status, 204);
-  assert.equal(seenOptions[2].method, 'POST');
-  assert.deepEqual(seenOptions[2].headers, { 'content-length': '0' });
-  assert.ok(seenOptions[2].localPort >= 600 && seenOptions[2].localPort <= 605);
+  assert.equal(seenOptions[3].method, 'POST');
+  assert.deepEqual(seenOptions[3].headers, { 'content-length': '0' });
+  assert.ok(seenOptions[3].localPort >= 600 && seenOptions[3].localPort <= 605);
+
+  const notModifiedRes = await fetcher('http://10.84.0.10:3129/launch', { redirect: 'error' });
+  assert.equal(notModifiedRes.status, 304);
 
   await assert.rejects(
     fetcher('http://10.84.0.10:3129/launch', { redirect: 'error' }),
     /Unexpected redirect/
+  );
+  await assert.rejects(
+    fetcher('http://10.84.0.10:3129/stopped', { method: 'POST', body: 'payload' }),
+    /does not support request bodies/
   );
   await assert.rejects(fetcher('https://10.84.0.10:3129/launch'), /supports http URLs only/);
 });

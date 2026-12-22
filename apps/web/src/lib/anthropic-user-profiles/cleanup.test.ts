@@ -497,6 +497,43 @@ describe('runAnthropicUserProfileCleanup', () => {
     }
   });
 
+  it('clamps deleteConcurrency below one and ignores a non-numeric value', async () => {
+    const [zeroA, zeroB] = [profileId(), profileId()];
+    await db.insert(anthropic_user_profile_deletions).values([
+      { user_profile_id: zeroA, reason: 'unlinked', queued_at: daysAgo(2).toISOString() },
+      { user_profile_id: zeroB, reason: 'unlinked', queued_at: daysAgo(1).toISOString() },
+    ]);
+    listsProfiles();
+
+    const zeroCounts = await runAnthropicUserProfileCleanup({
+      now: NOW,
+      deleteConcurrency: 0,
+    });
+
+    expect(zeroCounts).toMatchObject({ deleted: 2, failed: 0 });
+    expect(mockDelete.mock.calls).toEqual([[zeroA], [zeroB]]);
+
+    const [nanA, nanB] = [profileId(), profileId()];
+    await db.insert(anthropic_user_profile_deletions).values([
+      { user_profile_id: nanA, reason: 'unlinked', queued_at: daysAgo(2).toISOString() },
+      { user_profile_id: nanB, reason: 'unlinked', queued_at: daysAgo(1).toISOString() },
+    ]);
+    listsProfiles();
+
+    const nanCounts = await runAnthropicUserProfileCleanup({
+      now: NOW,
+      deleteConcurrency: Number.NaN,
+    });
+
+    expect(nanCounts).toMatchObject({ deleted: 2, failed: 0 });
+    const logs = await deletionLogs();
+    const byId = new Map(logs.map(log => [log.user_profile_id, log]));
+    for (const id of [zeroA, zeroB, nanA, nanB]) {
+      expect(byId.get(id)).toMatchObject({ attempt_count: 1 });
+      expect(byId.get(id)?.deleted_at).not.toBeNull();
+    }
+  });
+
   it('batches succeeded and failed pending status updates separately', async () => {
     const [okA, okB, failed] = [profileId(), profileId(), profileId()];
     await db.insert(anthropic_user_profile_deletions).values([
@@ -527,6 +564,53 @@ describe('runAnthropicUserProfileCleanup', () => {
       }
       expect(byId.get(failed)).toMatchObject({ attempt_count: 1, deleted_at: null });
       expect(byId.get(failed)?.last_attempt_at).not.toBeNull();
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('completes the rest of a concurrent batch when one deletion fails', async () => {
+    const ids = [profileId(), profileId(), profileId(), profileId(), profileId()];
+    await db.insert(anthropic_user_profile_deletions).values(
+      ids.map((id, index) => ({
+        user_profile_id: id,
+        reason: 'unlinked' as const,
+        queued_at: daysAgo(ids.length - index).toISOString(),
+      }))
+    );
+    listsProfiles();
+    const failing = ids[2];
+    mockDelete.mockImplementation(async id => {
+      if (id === failing) throw new Error('boom');
+    });
+    const updateSpy = jest.spyOn(db, 'update');
+
+    try {
+      const counts = await runAnthropicUserProfileCleanup({
+        now: NOW,
+        deleteConcurrency: 3,
+      });
+
+      expect(counts).toMatchObject({ deleted: 4, failed: 1 });
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+      const logs = await deletionLogs();
+      expect(logs).toHaveLength(ids.length);
+      const byId = new Map(logs.map(log => [log.user_profile_id, log]));
+      for (const id of ids) {
+        expect(typeof byId.get(id)?.id).toBe('string');
+        if (id === failing) {
+          expect(byId.get(id)).toMatchObject({
+            attempt_count: 1,
+            deleted_at: null,
+          });
+          expect(byId.get(id)?.last_attempt_at).not.toBeNull();
+        } else {
+          expect(byId.get(id)).toMatchObject({
+            attempt_count: 1,
+          });
+          expect(byId.get(id)?.deleted_at).not.toBeNull();
+        }
+      }
     } finally {
       updateSpy.mockRestore();
     }

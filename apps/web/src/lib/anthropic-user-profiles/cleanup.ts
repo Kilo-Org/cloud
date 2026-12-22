@@ -322,7 +322,9 @@ export async function runAnthropicUserProfileCleanup({
 
   // Each pending delete is attempted at most once per run.
   const runStartedAt = new Date(startedAt).toISOString();
-  const concurrency = Math.max(1, Math.floor(deleteConcurrency));
+  const concurrency = Number.isNaN(deleteConcurrency)
+    ? DEFAULT_DELETE_CONCURRENCY
+    : Math.max(1, Math.floor(deleteConcurrency));
   while (Date.now() < deadline) {
     const pending = await db
       .select({
@@ -342,8 +344,8 @@ export async function runAnthropicUserProfileCleanup({
       .orderBy(asc(anthropic_user_profile_deletions.queued_at))
       .limit(PENDING_BATCH_SIZE);
     if (pending.length === 0) break;
-    const succeededIds: number[] = [];
-    const failedIds: number[] = [];
+    const succeededIds: string[] = [];
+    const failedIds: string[] = [];
     let nextIndex = 0;
     const workerCount = Math.min(concurrency, pending.length);
     await Promise.all(

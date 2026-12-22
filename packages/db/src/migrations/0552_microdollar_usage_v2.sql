@@ -66,27 +66,25 @@ CREATE TABLE "microdollar_usage_v2" (
 	CONSTRAINT "microdollar_usage_v2_id_created_at_pk" PRIMARY KEY("id","created_at")
 ) PARTITION BY RANGE ("created_at");
 --> statement-breakpoint
--- Drizzle cannot declare partitions. Cover the ledger from March 2025 without reading
--- or copying it. A lower catch-all accepts older synthetic fixtures without a DEFAULT
--- partition that would need to be locked and scanned when attaching a new month.
+-- Drizzle cannot declare partitions. Provision UTC months from March 2025 through
+-- two months ahead, then let the usage-partition-maintenance cron extend the range.
 DO $$
 DECLARE
   month_start date := '2025-03-01';
   last_month date := date_trunc('month', now() AT TIME ZONE 'UTC') + interval '2 months';
-  lower_bound text := 'MINVALUE';
-  suffix text := 'before_2025_03';
+  month_end date;
 BEGIN
-  WHILE month_start <= last_month + interval '1 month' LOOP
+  WHILE month_start <= last_month LOOP
+    month_end := month_start + interval '1 month';
     EXECUTE format(
-      'CREATE TABLE %I PARTITION OF microdollar_usage_v2 FOR VALUES FROM (%s) TO (%L)
+      'CREATE TABLE %I PARTITION OF microdollar_usage_v2 FOR VALUES FROM (%L) TO (%L)
        WITH (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 500000,
              autovacuum_freeze_min_age = 0, autovacuum_vacuum_cost_delay = 20,
              autovacuum_analyze_scale_factor = 0.01)',
-      'microdollar_usage_v2_' || suffix, lower_bound, month_start::text || ' 00:00:00+00'
+      'microdollar_usage_v2_' || to_char(month_start, 'YYYY_MM'),
+      month_start::text || ' 00:00:00+00', month_end::text || ' 00:00:00+00'
     );
-    lower_bound := quote_literal(month_start::text || ' 00:00:00+00');
-    suffix := to_char(month_start, 'YYYY_MM');
-    month_start := month_start + interval '1 month';
+    month_start := month_end;
   END LOOP;
 END $$;
 --> statement-breakpoint

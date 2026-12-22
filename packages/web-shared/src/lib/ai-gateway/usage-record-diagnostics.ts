@@ -461,7 +461,7 @@ const USAGE_IDENTITY_TABLES = new Set([
   'microdollar_usage_metadata',
   'microdollar_usage_v2',
 ]);
-const USAGE_V2_LEAF = /^microdollar_usage_v2_(?:before_)?\d{4}_\d{2}$/;
+const USAGE_V2_LEAF = /^microdollar_usage_v2_\d{4}_\d{2}$/;
 
 /**
  * `microdollar_usage`'s primary key predates the current naming convention, so it

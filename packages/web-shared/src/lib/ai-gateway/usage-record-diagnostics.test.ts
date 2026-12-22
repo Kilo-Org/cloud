@@ -828,7 +828,6 @@ describe('isUsageRowConflict', () => {
   test.each([
     ['microdollar_usage_v2', 'microdollar_usage_v2_id_created_at_pk'],
     ['microdollar_usage_v2_2026_12', 'microdollar_usage_v2_2026_12_pkey'],
-    ['microdollar_usage_v2_before_2025_03', 'microdollar_usage_v2_before_2025_03_pkey'],
   ])(
     'recognizes the fixed delivery key on %s with or without table details',
     (table, constraint) => {

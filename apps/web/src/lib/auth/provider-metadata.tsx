@@ -10,7 +10,7 @@ import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
 import { KeyRound, Mail, SquareUserRound } from 'lucide-react';
 import React, { type JSX } from 'react';
 import * as z from 'zod';
-import { UTS_OAUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/uts-contracts';
+import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
 import { AUTH_PROVIDER_IDS, type AuthProviderId } from '@kilocode/app-shared/auth';
 
 type ProviderMetadata = Readonly<{
@@ -27,40 +27,39 @@ const fakeLoginIcon = (
 );
 
 // Exhaustive over the shared provider-id contract: a provider id cannot exist
-// without metadata, and metadata cannot name an id the server does not accept.
+// without icon metadata, and metadata cannot name an id the server does not
+// accept. Display names come only from AUTH_PROVIDER_DISPLAY_NAMES.
 const AuthProviderMetadata = {
-  anaconda: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, icon: <AnacondaLogo /> },
-  email: { name: 'Email', icon: <Mail /> },
-  apple: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, icon: <AppleLogo /> },
+  anaconda: { icon: <AnacondaLogo /> },
+  email: { icon: <Mail /> },
+  apple: { icon: <AppleLogo /> },
   openai: {
-    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai,
     signInLabel: 'Continue with ChatGPT',
     icon: <OpenAILogo />,
   },
-  google: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, icon: <GoogleLogo /> },
-  github: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, icon: <GitHubLogo /> },
+  google: { icon: <GoogleLogo /> },
+  github: { icon: <GitHubLogo /> },
   gitlab: {
-    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab,
     icon: <GitLabLogo className="size-5" />,
   },
-  linkedin: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, icon: <LinkedInLogo /> },
-  discord: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, icon: <DiscordLogo /> },
+  linkedin: { icon: <LinkedInLogo /> },
+  discord: { icon: <DiscordLogo /> },
   claude: {
-    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic,
     signInLabel: 'Continue with Claude',
     icon: <ClaudeLogo />,
   },
-  'fake-login': { name: 'Test Account', icon: fakeLoginIcon },
-  workos: { name: 'Enterprise SSO', icon: <SquareUserRound /> },
+  'fake-login': { icon: fakeLoginIcon },
+  workos: { icon: <SquareUserRound /> },
   // Passkeys are not an OAuth account to link or unlink: they are listed and
   // managed by the passkey settings UI, so `isLinkableAuthProvider` excludes
   // this id. The metadata entry is what lets the shared provider-id union
   // (`AuthProviderId`) resolve a passkey name and icon.
-  passkey: { name: 'Passkey', icon: <KeyRound /> },
-} as const satisfies Record<AuthProviderId, Omit<ProviderMetadata, 'id'>>;
+  passkey: { icon: <KeyRound /> },
+} as const satisfies Record<AuthProviderId, Omit<ProviderMetadata, 'id' | 'name'>>;
 
 const AllAuthProviders: readonly ProviderMetadata[] = AUTH_PROVIDER_IDS.map(id => ({
   id,
+  name: AUTH_PROVIDER_DISPLAY_NAMES[id],
   ...AuthProviderMetadata[id],
 }));
 

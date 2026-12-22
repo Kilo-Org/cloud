@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { AUTH_PROVIDER_IDS } from '@kilocode/app-shared/auth';
+import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
 import { OpenAILogo } from '@/components/auth/OpenAILogo';
 import {
   AccountLinkingProviders,
@@ -22,6 +23,12 @@ describe('canonical provider ids', () => {
 
   test('rejects provider ids outside the shared contract', () => {
     expect(AuthProviderIdSchema.safeParse('not-a-provider').success).toBe(false);
+  });
+
+  test('matches the canonical display-name table for every provider', () => {
+    for (const provider of AUTH_PROVIDER_IDS) {
+      expect(getProviderById(provider).name).toBe(AUTH_PROVIDER_DISPLAY_NAMES[provider]);
+    }
   });
 });
 

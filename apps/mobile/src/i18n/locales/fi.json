@@ -4,7 +4,7 @@
     "sessionsEmpty": "Ei vielä natiiveja istuntoja",
     "hosts": "Verkossa olevat isännät",
     "hostsEmpty": "Ei verkossa olevia isäntiä",
-    "directory": "Työhakemisto",
+    "directory": "Käynnistyshakemisto",
     "createSession": "Luo natiivi istunto",
     "queueIfOffline": "Lisää kehote jonoon, jos isäntä ei ole verkossa",
     "prompt": "Kehote tai /command",
@@ -178,7 +178,7 @@
     "working": "Työn alla",
     "yourOwnRepositories": "Omat koodivarastosi",
     "organizationRepositories": "Organisaation koodivarastot",
-    "dismissed": "Sivuutettu",
+    "dismissed": "Hylätty",
     "agent": "Agentti",
     "durationMinuteShort": "min",
     "durationHourShort": "h",
@@ -476,8 +476,8 @@
     },
     "blockedPeople": {
       "title": "Estetyt ja mykistetyt henkilöt",
-      "rowSubtitle": "Pull request -keskusteluista piilotetut henkilöt",
-      "description": "Voit myös estää tai mykistää henkilön pull request -kommentista.",
+      "rowSubtitle": "Muutospyyntöjen keskusteluista piilotetut henkilöt",
+      "description": "Voit myös estää tai mykistää henkilön muutospyynnön kommentista.",
       "blockedSection": "Estetyt henkilöt",
       "mutedSection": "Mykistetyt henkilöt",
       "unblock": "Poista esto",
@@ -487,7 +487,7 @@
       "unblocked": "Käyttäjän {{login}} esto poistettu",
       "unmuted": "Käyttäjän {{login}} mykistys poistettu",
       "emptyTitle": "Ketään ei ole piilotettu",
-      "emptyDescription": "Henkilöt, jotka estät tai mykistät pull request -keskustelussa, näkyvät täällä."
+      "emptyDescription": "Henkilöt, jotka estät tai mykistät muutospyynnön keskustelussa, näkyvät täällä."
     },
     "signOutWeb": {
       "title": "Kirjaudu ulos kaikista verkkoistunnoista",
@@ -536,7 +536,7 @@
       "title": "Ilmoitukset",
       "rowSubtitle": "Tekemäsi ilmoitukset ja niiden lopputulokset",
       "emptyTitle": "Ei vielä ilmoituksia",
-      "emptyDescription": "Kommentista pull request -keskustelussa tai tekoälyvastauksesta agentin istunnossa tekemäsi ilmoitukset näkyvät tässä lopputuloksineen.",
+      "emptyDescription": "Kommentista muutospyynnön keskustelussa tai tekoälyvastauksesta agentin istunnossa tekemäsi ilmoitukset näkyvät tässä lopputuloksineen.",
       "couldNotLoad": "Ilmoituksiasi ei voitu ladata",
       "capped": "Näytetään uusimmat ilmoituksesi."
     },
@@ -797,7 +797,7 @@
       "retryLoadingMore": "Yritä ladata lisää kommentteja uudelleen",
       "loadMoreComments": "Lataa lisää kommentteja",
       "conversationTruncated": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
-      "conversationTruncated_one": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
+      "conversationTruncated_one": "Näytetään vain {{displayCount}} ensimmäinen kommentti.",
       "conversationTruncated_other": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
       "addReaction": "Lisää reaktio",
       "reactionPill": "Reaktio {{emoji}}, {{displayCount}} {{countLabel}}",
@@ -1207,7 +1207,7 @@
       "emptyTitle": "Ei vielä ilmoituksia",
       "emptyCategoryTitle": "Ei ilmoituksia tässä kategoriassa",
       "emptyBody": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
-      "emptyBody_one": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
+      "emptyBody_one": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivän ajan.",
       "emptyBody_other": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
       "capped": "Näytetään uusimmat ilmoitukset.",
       "loadError": "Ilmoitushistoriaa ei voitu ladata.",
@@ -1376,12 +1376,12 @@
       "proposalDetails": "Ehdotuksen tiedot",
       "proposalTitle": "Ehdotuksen otsikko",
       "rationale": "Perustelut",
-      "saveFirst": "Tallenna muutoksesi ennen pull requestin avaamista.",
+      "saveFirst": "Tallenna muutoksesi ennen muutospyynnön avaamista.",
       "proposalSaved": "Ehdotus tallennettu",
       "proposalDismissed": "Ehdotus hylätty",
       "dismissProposalTitle": "Hylätäänkö ehdotus?",
       "dismissProposalMessage": "Tämä ehdotus poistetaan aktiivisten ehdotusten luettelosta, eikä sitä voi palauttaa.",
-      "prOpened": "REVIEW.md-tiedoston pull request avattu",
+      "prOpened": "REVIEW.md-tiedoston muutospyyntö avattu",
       "alreadyPresent": "Ohjeet ovat jo REVIEW.md-tiedostossa",
       "status": {
         "open": "Avoin",
@@ -1391,11 +1391,11 @@
         "superseded": "Jo olemassa"
       },
       "noProposalsDescription": "Katselmointimuistin ehdotukset näkyvät tässä, kun Kilo on analysoinut ylläpitäjien vastaukset.",
-      "changeRequestInProgress": "Kilo on jo avaamassa pull requestia tälle ehdotukselle. Yritä uudelleen hetken kuluttua.",
+      "changeRequestInProgress": "Kilo on jo avaamassa muutospyyntöä tälle ehdotukselle. Yritä uudelleen hetken kuluttua.",
       "changeRequestNotActionable": "Tätä ehdotusta ei voi enää hyväksyä. Sulje se ja päivitä lista.",
       "changeRequestNoGitHubAccess": "Yhdelläkään GitHub-yhteydellä ei ole pääsyä tähän repositorioon. Yhdistä GitHub uudelleen niin, että sillä on pääsy siihen, ja yritä sitten uudelleen.",
-      "changeRequestMissingPermissions": "Kilon GitHub-sovellus ei voi avata pull requesteja tässä repositoriossa. Repositorion omistajan on myönnettävä sovellukselle kirjoitusoikeus sisältöihin ja pull requesteihin, ja yritä sitten uudelleen.",
-      "changeRequestFailed": "Kilo ei voinut avata pull requestia. Yritä uudelleen hetken kuluttua.",
+      "changeRequestMissingPermissions": "Kilon GitHub-sovellus ei voi avata muutospyyntöjä tässä koodivarastossa. Koodivaraston omistajan on myönnettävä sovellukselle kirjoitusoikeus sisältöihin ja muutospyyntöihin. Yritä sen jälkeen uudelleen.",
+      "changeRequestFailed": "Kilo ei voinut avata muutospyyntöä. Yritä uudelleen hetken kuluttua.",
       "proposalConflict": "Toinen ehdotus tälle repositoriolle on vielä aktiivinen.",
       "offAction": "Katselmointimuisti on pois käytöstä. Ota se käyttöön ja yritä uudelleen.",
       "analyze": {
@@ -1448,7 +1448,7 @@
       "managedOnWeb": "{{organization}}-organisaation Bitbucket-yhteyttä hallitaan verkossa tietokoneella.",
       "deniedManagedByOwner": "Pyydä {{organization}}-organisaation omistajaa muuttamaan yhteyttä, jota et voi muuttaa.",
       "deniedConnectRole": "Vain {{organization}}-organisaation omistajat, ylläpitäjät ja laskutusvastaavat voivat yhdistää sen.",
-      "deniedReconnectRole": "Pyydä {{organization}}-organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se.",
+      "deniedReconnectRole": "Pyydä {{organization}}-organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se uudelleen.",
       "managedOnWebTitle": "Hallitaan verkossa",
       "managedOnWebShort": "Tätä yhteyttä hallitaan verkossa tietokoneella.",
       "managedOnWebRepositories": "Valitse {{organization}}-organisaation repositoriot verkossa tietokoneella.",
@@ -1599,7 +1599,7 @@
       "labelsDescription": "Erota tunnisteet pilkuilla. Tällöin neuvostokatselmointia käyttävä koodivarasto suorittaa sen vain vetopyynnöille, joilla on vähintään yksi näistä tunnisteista. Jätä tyhjäksi, jos haluat sen kaikille kelvollisille vetopyynnöille.",
       "tooManyLabels": "Neuvostokatselmoinnin tunnisteita on liikaa. Käytä enintään {{maximum}} tunnistetta.",
       "labelTooLong": "Neuvostokatselmoinnin tunniste on liian pitkä. Kunkin tunnisteen pituus saa olla enintään {{maximum}} merkkiä.",
-      "minSpecialists": "Valitse vähintään {{minimum}} asiantuntijaa. Valittuna {{selected}}.",
+      "minSpecialists": "Valitse vähintään {{minimum}} asiantuntijaa. Valittu: {{selected}}.",
       "specialistName": {
         "testCoverage": "Testikattavuus",
         "correctness": "Oikeellisuus",
@@ -1779,7 +1779,7 @@
       "breakdownMediumLow_other": "{{displayCount}} keskivakavaa ja lievää",
       "dueThisWeek": "Määräaika tällä viikolla",
       "dueThisWeekDetail": "{{exploitable}} näistä hyödynnettäväksi vahvistettua",
-      "dueThisWeekDetail_one": "{{exploitable}} näistä hyödynnettäväksi vahvistettua",
+      "dueThisWeekDetail_one": "{{exploitable}} näistä hyödynnettäväksi vahvistettu",
       "dueThisWeekDetail_other": "{{exploitable}} näistä hyödynnettäväksi vahvistettua",
       "noDeadline": "Ei määräaikaa",
       "reviewSlaAssignment": "Tarkista SLA-määräajan asetus",
@@ -1960,7 +1960,7 @@
         "findingAutoDismissed": "Ohitettu automaattisesti",
         "findingCreated": "Tuotu",
         "findingDeleted": "Poistettu",
-        "findingDismissed": "Ohitettu",
+        "findingDismissed": "Hylätty",
         "findingSeverityChanged": "Vakavuus muuttui",
         "findingStatusChange": "Tila muuttui",
         "findingSuperseded": "Korvattu",
@@ -2499,8 +2499,8 @@
       "toolQuestion": "käyttäjältä kysyminen",
       "toolSuggest": "ehdotus",
       "toolRecall": "muistojen haku",
-      "toolRepoClone": "tietovaraston kloonaus",
-      "toolRepoOverview": "tietovaraston yleiskatsaus",
+      "toolRepoClone": "koodivaraston kloonaus",
+      "toolRepoOverview": "koodivaraston yleiskatsaus",
       "toolSemanticSearch": "semanttinen haku",
       "toolSendFile": "Lähetetty tiedosto",
       "toolSendFileAction": "Lähetä tiedosto",
@@ -2731,8 +2731,8 @@
       "errorBillingUnavailable": "Hiekkalaatikon laskutus- tai kapasiteettitarkistus ei ole käytettävissä. Yritä pian uudelleen.",
       "errorContainerLimitReached": "Säiliöraja saavutettiin. Pysäytä olemassa oleva säiliö ennen uuden käynnistystä.",
       "errorInvalidConfiguration": "Hiekkalaatikon asetukset ovat virheelliset tai ei-tuetut",
-      "errorRuntimeArtifactUnauthorized": "Ajoaikaa ei voitu vahvistaa",
-      "errorRuntimeArtifactInvalid": "Ajoaikaa ei ladattu luvalla",
+      "errorRuntimeArtifactUnauthorized": "Ajoajan latausta ei valtuutettu",
+      "errorRuntimeArtifactInvalid": "Ajoajan artefaktin tarkistus epäonnistui",
       "errorRuntimeCliProbeFailed": "Ajoajan komentorivikäyttöliittymän tarkistus epäonnistui",
       "errorRuntimeSupervisorMissing": "Ajoajan valvoja puuttuu",
       "errorConnectionLost": "Yhteys hiekkalaatikkoon katkesi",
@@ -2744,7 +2744,7 @@
     "permissionCard": {
       "title": "Lupa tarvitaan",
       "allowQuestion": "Sallitaanko {{permission}}?",
-      "subjectExternalDirectory": "projektin ulkopuolinen hakemisto",
+      "subjectExternalDirectory": "pääsy projektin ulkopuoliseen hakemistoon",
       "subjectDoomLoop": "saman työkalukutsun toistuminen silmukassa",
       "subjectAgentManager": "aliagenttien hallinta",
       "subjectSandboxEscalation": "komennon suorittaminen hiekkalaatikon ulkopuolella",
@@ -2757,10 +2757,10 @@
       "alwaysAllowAccessibility": "Salli aina",
       "retrying": "Yritetään uudelleen…",
       "retryDeny": "Yritä kieltää uudelleen",
-      "retryAllowOnce": "Yritä salli kerran uudelleen",
-      "retryAlwaysAllow": "Yritä salli aina uudelleen",
+      "retryAllowOnce": "Yritä sallia kerran uudelleen",
+      "retryAlwaysAllow": "Yritä sallia aina uudelleen",
       "unreadableTitle": "Lupapyyntöä ei voitu lukea",
-      "unreadableBody": "Agentti odottaa lupapäätöstä, jota tämä sovellus ei voi näyttää, joten siitä ei näy korttia. Päivitä sovellus tai CLI tai vastaa pyyntöön CLI:ssä jatkaaksesi."
+      "unreadableBody": "Agentti odottaa vastausta lupapyyntöön, jota tämä sovellus ei voi näyttää, joten siitä ei näy korttia. Päivitä sovellus tai CLI tai vastaa pyyntöön CLI:ssä jatkaaksesi."
     },
     "questionCard": {
       "title": "Agentti tarvitsee vastauksesi",
@@ -2777,7 +2777,7 @@
       "submitting": "Lähetetään…",
       "sendAnswers": "Lähetä vastaukset",
       "unreadableTitle": "Kysymystä ei voitu näyttää",
-      "unreadableBody": "Agentti odottaa kysymystä, jota tämä sovellus ei voi näyttää. Vastaa kysymykseen CLI:ssä jatkaaksesi."
+      "unreadableBody": "Agentti odottaa vastausta kysymykseen, jota tämä sovellus ei voi näyttää. Vastaa kysymykseen CLI:ssä jatkaaksesi."
     },
     "blockingCard": {
       "questionUnavailable": "Tämä kysymys ei ole enää käytettävissä.",
@@ -2956,7 +2956,7 @@
       "exitSession": "Poistu istunnosta",
       "clearSession": "Lopeta tämä istunto ja aloita uusi",
       "compactDescription": "tiivistä nykyisen istunnon konteksti",
-      "goalDescription": "Jatka työskentelyä istunnon tavoitetta kohti. /goal <objective> tai pause, resume, clear",
+      "goalDescription": "Jatka työskentelyä istunnon tavoitetta kohti. /goal <objective> tai pause, resume, clear. Tavoite voi odottaa ajastettua herätystä, cron-tehtävää tai taustaprosessia: odotus keskeyttää tavoitteen, kunnes se laukeaa, ja tavoite jatkuu itsestään. /goal pause ja /goal clear peruuttavat sen asetetut ajastimet. Jos tavoitteena on odottaa käyttöönottoa, koontia tai CI-työtä, ajoita odotus heti; älä tutki koodivarastoa ensin.",
       "initDescription": "opastettu AGENTS.md-asetus",
       "resumeClaudeDescription": "tuo Claude Code -istunnon viestihistoria",
       "resumeCodexDescription": "tuo OpenAI Codex -istunnon viestihistoria",
@@ -3508,7 +3508,7 @@
         "reviewAgentSecretsUpdated_one": "{{displayCount}} päivitetty",
         "reviewAgentSecretsUpdated_other": "{{displayCount}} päivitetty",
         "reviewAgentSecretsFailed": "{{displayCount}} virhettä",
-        "reviewAgentSecretsFailed_one": "{{displayCount}} virhettä",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} virhe",
         "reviewAgentSecretsFailed_other": "{{displayCount}} virhettä",
         "reviewAgentSecretRotated": "{{values}}",
         "settingAdvancedPolicies": "{{values}}",
@@ -3882,7 +3882,7 @@
   },
   "models": {
     "auto": {
-      "frontier": "Automaattinen huippuluokan",
+      "frontier": "Automaattinen huippuluokka",
       "balanced": "Automaattinen tasapainoinen",
       "efficient": "Automaattinen tehokas",
       "small": "Automaattinen pieni",
@@ -3938,7 +3938,7 @@
     "lastKnown": "Viimeisin tiedossa oleva",
     "awaitingUpdate": "Odottaa päivitystä",
     "nextRun": "Seuraava ajo",
-    "wasDue": "Odotettiin",
+    "wasDue": "Piti alkaa",
     "waitingForYou": "Odottaa sinua",
     "nextScheduled": "Seuraavaksi ajastetut",
     "answerNeeded": "Odottaa vastausta",
@@ -3959,7 +3959,7 @@
       "running_one": "{{displayCount}} Työn alla",
       "running_other": "{{displayCount}} Työn alla",
       "scheduled_one": "{{displayCount}} Ajastettu",
-      "scheduled_other": "{{displayCount}} Ajastettu",
+      "scheduled_other": "{{displayCount}} ajastettua",
       "idle_one": "{{displayCount}} Valmiina",
       "idle_other": "{{displayCount}} Valmiina"
     },
@@ -3969,7 +3969,7 @@
     },
     "wake": {
       "nextRun": "Seuraava ajo {{time}}",
-      "wasDue": "Odotettiin {{time}}"
+      "wasDue": "Piti alkaa {{time}}"
     },
     "step": {
       "editing": "Muokkaus",
@@ -3982,7 +3982,7 @@
     "filesChanged": "tiedostoa muutettu",
     "finishedIn": "Kesti {{duration}}",
     "noActivityFor": "Ei toimintaa",
-    "prOpened": "Pull request avattu",
+    "prOpened": "Muutospyyntö avattu",
     "permissionWants": "Haluaa suorittaa",
     "failure": {
       "provider": "Pysäytetty: tarjoajan virhe",
@@ -4274,7 +4274,7 @@
       "loadingModel": "Ladataan mallin tietoja",
       "couldNotLoadModel": "Tämän mallin lataaminen epäonnistui",
       "noFiles": "Ei tiedostoja, joita tämä sovellus voi ajaa",
-      "noFilesDescription": "Tämä sovellus ajaa malleja, jotka ovat yksi GGUF-tiedosto.",
+      "noFilesDescription": "Tämä sovellus ajaa malleja, jotka koostuvat yhdestä kokonaisesta GGUF-tiedostosta, eikä tämä koodivarasto tarjoa sellaisia.",
       "tooLargeTitle": "Tämä malli ei ehkä toimi",
       "tooLargeMessage": "{{name}} tarvitsee todennäköisesti enemmän muistia kuin tässä laitteessa on. Sovellus voi sulkeutua, kun malli vastaa. Ladataanko silti?",
       "downloadAnyway": "Lataa silti"
@@ -4669,7 +4669,7 @@
   "credits": {
     "history": {
       "activityUnavailable": "Krediittitapahtumia ei voitu ladata.",
-      "appStoreReceipt": "Kuitti App Storessa",
+      "appStoreReceipt": "Kuitti App Storesta",
       "deduction": {
         "adminCancel": "Ylläpitäjän sulkema saldo",
         "adminDebit": "Ylläpitäjän poistamat krediitit",
@@ -4684,7 +4684,7 @@
       "emptyTitle": "Ei krediittihistoriaa",
       "expiredGrant": "Vanhentunut: {{description}}",
       "expiredStatus": "Vanhentunut",
-      "googlePlayReceipt": "Kuitti Google Playssa",
+      "googlePlayReceipt": "Kuitti Google Playsta",
       "kind": {
         "adjustment": "Oikaisu",
         "balanceNeutral": "Ei vaikuta saldoon",
@@ -4721,7 +4721,7 @@
     "appStoreExpiry": "App Storen kautta ostetut krediitit eivät vanhene.",
     "playOneYearExpiry": "Nämä krediitit vanhenevat yhden kalenterivuoden kuluttua ostosta.",
     "playNonexpiring": "Nämä krediitit eivät vanhene.",
-    "packLabel": "Lisää {{amount}} krediittejä",
+    "packLabel": "Lisää krediittejä: {{amount}}",
     "priceUnavailable": "Hinta ei saatavilla",
     "purchased": "Krediitit on lisätty saldoosi.",
     "empty": "Krediittipaketit eivät ole juuri nyt saatavilla.",
@@ -4999,7 +4999,7 @@
     "connectFailed": "Yhdistämissivua ei voitu avata"
   },
   "invoices": {
-    "personalEmptyDescription": "Omien ostojesi laskut näkyvät täällä, kun sinua on laskutettu. Kuitti App Storessa ja Kuitti Google Playssa ovat Krediittihistoriassa.",
+    "personalEmptyDescription": "Omien ostojesi laskut näkyvät täällä, kun sinua on laskutettu. App Storen ja Google Playn kuitit ovat Krediittihistoriassa.",
     "personalPeriod": "Viimeiset 12 kuukautta"
   },
   "cloudAgent": {
@@ -5062,7 +5062,7 @@
       "fieldBodySchema": "Rungon skeema",
       "bodySchemaHelp": "Valinnainen JSON Schema. Pyyntö, jonka runko ei vastaa sitä, hylätään.",
       "authTitle": "Salainen otsake",
-      "authDescription": "Pyyntöjen täytyy lähettää tämä otsake jaettu salaisuus mukanaan.",
+      "authDescription": "Pyyntöjen täytyy lähettää tämä otsake jaetun salaisuuden kanssa.",
       "authHeaderLabel": "Otsakkeen nimi",
       "authSecretLabel": "Jaettu salaisuus",
       "authSecretKeep": "Jätä tyhjäksi, jos haluat säilyttää tallennetun salaisuuden.",
@@ -5159,7 +5159,7 @@
     "statusFailed": "Tallennus epäonnistui.",
     "inputTitle": "Syötteen suojakaiteet",
     "inputDescription": "Tarkistaa jokaisen syötteen Enkrypt AI:lla, myös työkalujen tulokset. Kun Enkrypt ei ole käytettävissä, pyynnöt lähetetään tarkistamatta sen sijaan, että ne hylättäisiin.",
-    "detectorsHint": "Estä hylkää merkityn pyynnön. Vain kirjaus tallentaa sen viivästyttämättä pyyntöä.",
+    "detectorsHint": "Estäminen pysäyttää merkityn pyynnön. Vain kirjaus tallentaa havainnot viivästyttämättä pyyntöä.",
     "blockingDelayNotice": "Enkryptin nopeus ja kapasiteetti ovat rajallisia, joten estävät tarkistukset voivat viivästyttää suuria pyyntöjä tai ruuhka-aikoina lähetettyjä pyyntöjä.",
     "choiceLog": "Vain kirjaus",
     "applyTo": "Koskee",

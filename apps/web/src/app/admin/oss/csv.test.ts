@@ -19,7 +19,7 @@ describe('parseCsv', () => {
         tier: 1,
       },
       {
-        githubUrl: 'github.com/other/project',
+        githubUrl: 'https://github.com/other/project',
         email: 'carl@example.com',
         creditsDollars: 300,
         tier: 3,
@@ -27,6 +27,89 @@ describe('parseCsv', () => {
     ]);
     expect(result.skippedRows).toHaveLength(1);
     expect(result.skippedRows[0].reason).toMatch(/Duplicate repository/);
+  });
+
+  it('keeps the first row of a headerless CSV that starts with a GitHub URL', () => {
+    const csv = [
+      'https://github.com/owner/repo,alice@example.com,100,1',
+      'https://github.com/other/project,bob@example.com,50,2',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+      {
+        githubUrl: 'https://github.com/other/project',
+        email: 'bob@example.com',
+        creditsDollars: 50,
+        tier: 2,
+      },
+    ]);
+    expect(result.skippedRows).toEqual([]);
+  });
+
+  it('recognizes header labels with punctuation and mixed case', () => {
+    const csv = [
+      'GitHub URL,Email Address,"Credits ($)",Tier',
+      'https://github.com/owner/repo,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toEqual([]);
+  });
+
+  it('skips rows whose emails fail the input validation rule', () => {
+    const csv = [
+      'github,email,credits,tier',
+      'https://github.com/a/b,"alice@example.com,bob@example.com",100,1',
+      'https://github.com/c/d,foo@bar,100,1',
+      'https://github.com/e/f,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/e/f',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toHaveLength(2);
+    expect(result.skippedRows.every(row => /Invalid email/.test(row.reason))).toBe(true);
+  });
+
+  it('allows a later valid row when an earlier row for the same repository is skipped', () => {
+    const csv = [
+      'github,email,credits,tier',
+      'https://github.com/owner/repo,not-an-email,100,1',
+      'https://github.com/owner/repo,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/Invalid email/);
   });
 
   it('rejects quoted-newline fields that would forge extra rows', () => {

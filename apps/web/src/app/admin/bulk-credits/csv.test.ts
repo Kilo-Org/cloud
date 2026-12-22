@@ -20,6 +20,49 @@ describe('parseCsvEmails', () => {
     expect(result.skippedLines).toEqual([]);
   });
 
+  it('skips emails rejected by the mutation input validation rule', () => {
+    const csv = [
+      'email',
+      '"alice@example.com,bob@example.com"',
+      'foo@bar',
+      'alice@example.com',
+    ].join('\n');
+
+    const result = parseCsvEmails(csv);
+    expect(result.emails).toEqual(['alice@example.com']);
+    expect(result.skippedLines).toHaveLength(2);
+    expect(result.skippedLines.every(line => /Invalid email/.test(line))).toBe(true);
+  });
+
+  it('rejects a long malformed email without excessive backtracking', () => {
+    const malformed = `a@${'a.'.repeat(5000)} `;
+    const result = parseCsvEmails(`email\n${malformed}\n`);
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Invalid email/);
+  });
+
+  it('fails closed when a headerless row has an email-like value in a domain name', () => {
+    const result = parseCsvEmails('alice@myemail.example.com,100\nbob@example.com,200\n');
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Missing email column/);
+  });
+
+  it('fails closed when a headerless row contains a header keyword alongside an email', () => {
+    const result = parseCsvEmails('alice@example.com,email\nbob@example.com,notes\n');
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Missing email column/);
+  });
+
+  it('prefers an explicit email header over a looser matching column', () => {
+    const csv = 'secondary_email,email_address\nfirst@example.com,second@example.com\n';
+    const result = parseCsvEmails(csv);
+    expect(result.emails).toEqual(['second@example.com']);
+    expect(result.skippedLines).toEqual([]);
+  });
+
   it('rejects quoted-newline fields instead of emitting extra rows', () => {
     const csv = 'email,notes\n"attacker@evil.example\nvictim@example.com",ok\n';
     const result = parseCsvEmails(csv);

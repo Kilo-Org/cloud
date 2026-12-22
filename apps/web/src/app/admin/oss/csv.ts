@@ -1,4 +1,5 @@
 import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv';
+import { isValidEmail } from '@/lib/email-validation';
 import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
 
 export type CsvRow = {
@@ -16,6 +17,32 @@ export type SkippedRow = {
 
 const CREDITS_PATTERN = /^\d+(?:\.\d+)?$/;
 const TIER_PATTERN = /^[1-3]$/;
+
+const GITHUB_HEADER_PATTERN =
+  /^(?:github(?: (?:url|repo|repository))?|(?:repo|repository)(?: url)?|url)$/;
+const EMAIL_HEADER_PATTERN = /^(?:[a-z0-9]+ )*email(?: (?:address|id))?$/;
+const CREDITS_HEADER_PATTERN = /^(?:monthly )?credits?(?: (?:dollars?|usd))?$/;
+const TIER_HEADER_PATTERN = /^(?:oss |sponsorship )?tier$/;
+
+function normalizeHeader(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\be mail\b/g, 'email');
+}
+
+function isHeaderRecord(fields: string[]): boolean {
+  if (fields.length !== 4) return false;
+  const [github, email, credits, tier] = fields.map(normalizeHeader);
+  return (
+    GITHUB_HEADER_PATTERN.test(github) &&
+    EMAIL_HEADER_PATTERN.test(email) &&
+    CREDITS_HEADER_PATTERN.test(credits) &&
+    TIER_HEADER_PATTERN.test(tier)
+  );
+}
 
 /**
  * Extract repository name from a GitHub URL.
@@ -73,10 +100,7 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
     const record = records[i];
     const rawLine = record.rawLine;
 
-    if (
-      i === 0 &&
-      (rawLine.toLowerCase().includes('github') || rawLine.toLowerCase().includes('email'))
-    ) {
+    if (i === 0 && isHeaderRecord(record.fields)) {
       continue;
     }
 
@@ -130,9 +154,8 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       });
       continue;
     }
-    seenRepos.add(repoNameLower);
 
-    if (!email || !email.includes('@')) {
+    if (!isValidEmail(email)) {
       skippedRows.push({
         lineNumber: record.lineNumber,
         rawLine,
@@ -178,7 +201,12 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
     }
 
     const tier = Number(tierStr) as 1 | 2 | 3;
-    rows.push({ githubUrl, email, creditsDollars, tier });
+    const normalizedGithubUrl =
+      githubUrl.startsWith('http://') || githubUrl.startsWith('https://')
+        ? githubUrl
+        : `https://${githubUrl}`;
+    seenRepos.add(repoNameLower);
+    rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
   }
 
   return { rows, skippedRows };

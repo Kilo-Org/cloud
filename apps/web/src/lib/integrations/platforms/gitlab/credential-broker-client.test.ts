@@ -2,6 +2,7 @@ import {
   fetchGitLabCredential,
   GitLabCredentialBrokerResultSchema,
 } from './credential-broker-client';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { gitLabForgeBearer } from './forge-grant';
 
 const mockConfig = { apiUrl: 'https://git-token-service.example.com' };
@@ -58,6 +59,8 @@ describe('fetchGitLabCredential', () => {
     jest.restoreAllMocks();
     mockConfig.apiUrl = 'https://git-token-service.example.com';
     mockGenerateBoundedInternalServiceToken.mockClear();
+    jest.mocked(gitTokenServiceAuth).mockClear();
+    jest.mocked(gitLabForgeBearer).mockClear();
   });
 
   it('uses a purpose-bound actor token and posts the strict integration selector', async () => {
@@ -147,6 +150,32 @@ describe('fetchGitLabCredential', () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('x-kilo-gitlab-unenrolled-fallback')
     ).toBeNull();
+  });
+
+  it('sends a signed enrollment intent on the canonical route', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+    const selector = {
+      credential: 'project-exact' as const,
+      integrationId: '123e4567-e89b-12d3-a456-426614174000',
+      projectId: '42',
+    };
+
+    await fetchGitLabCredential({ userId: 'user-1' }, selector, 'enrollment');
+
+    expect(gitLabForgeBearer).not.toHaveBeenCalled();
+    expect(gitTokenServiceAuth).toHaveBeenCalledWith(
+      '/internal/gitlab/credentials',
+      'user-1',
+      undefined,
+      JSON.stringify(selector),
+      undefined,
+      { unenrolledFallback: false, enrollment: true }
+    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://git-token-service.example.com/internal/gitlab/credentials'
+    );
   });
 
   it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {

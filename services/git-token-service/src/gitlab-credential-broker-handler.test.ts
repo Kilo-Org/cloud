@@ -81,6 +81,16 @@ describe('handleGitLabCredentialBrokerRequest', () => {
     });
   });
 
+  it('leaves the fallback off for a project-exact enrollment request', async () => {
+    await handleGitLabCredentialBrokerRequest(env, actor, projectSelector, undefined, undefined, {
+      enrollment: true,
+    });
+
+    expect(serviceMocks.getCredential).toHaveBeenCalledWith(actor, projectSelector, undefined, {
+      unenrolledFallback: false,
+    });
+  });
+
   it('does not force the fallback on an integration credential request', async () => {
     await handleGitLabCredentialBrokerRequest(
       env,

@@ -46,6 +46,7 @@ const claims = z.strictObject({
   env: StsEnvironmentSchema,
   body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
   fallback: z.literal('unenrolled').optional(),
+  enrollment: z.literal(true).optional(),
   iat: date,
   exp: date,
 });
@@ -91,6 +92,8 @@ type Binding = {
   environment: z.infer<typeof StsEnvironmentSchema>;
   /** Signed by a Web fallback call; canonical calls never set it. */
   fallback?: 'unenrolled';
+  /** Signed by a Web enrollment call over the canonical route. */
+  enrollment?: true;
   /** Required by the receiver for the route family it admitted. */
   expectedFallback?: 'unenrolled';
 };
@@ -137,6 +140,7 @@ export async function signGitUserAssertion(
     scope: STS_GIT_TOKEN_SERVICE_ROUTES[binding.route].scope,
     body_sha256: await sha256GitRequestBody(bytes),
     ...(binding.fallback === undefined ? {} : { fallback: binding.fallback }),
+    ...(binding.enrollment === undefined ? {} : { enrollment: binding.enrollment }),
     iat: now,
     exp: now + LIFETIME_SECONDS,
   });
@@ -149,7 +153,12 @@ export async function verifyGitUserAssertion(
   token: string,
   keys: VerifyingKeys,
   binding: Binding
-): Promise<{ actor: GitAssertionActor; bodyDigest: string; expiresAt: number } | null> {
+): Promise<{
+  actor: GitAssertionActor;
+  bodyDigest: string;
+  expiresAt: number;
+  enrollment: boolean;
+} | null> {
   if (token.length > 2048) throw new Error('Invalid Git assertion size');
   const { kid } = protectedHeader.parse(decodeProtectedHeader(token));
   const key = keys.get(kid);
@@ -166,7 +175,8 @@ export async function verifyGitUserAssertion(
     parsed.scope !== STS_GIT_TOKEN_SERVICE_ROUTES[binding.route].scope ||
     parsed.iat > Math.floor(Date.now() / 1000) ||
     parsed.exp <= parsed.iat ||
-    parsed.exp - parsed.iat > LIFETIME_SECONDS
+    parsed.exp - parsed.iat > LIFETIME_SECONDS ||
+    (parsed.fallback !== undefined && parsed.enrollment !== undefined)
   )
     throw new Error('Invalid Git assertion binding');
   // The route family is part of the signed proof: a fallback assertion cannot be replayed on a
@@ -176,5 +186,6 @@ export async function verifyGitUserAssertion(
     actor: { kiloUserId: parsed.sub, organizationId: parsed.org },
     bodyDigest: parsed.body_sha256,
     expiresAt: parsed.exp,
+    enrollment: parsed.enrollment === true,
   };
 }

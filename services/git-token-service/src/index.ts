@@ -2751,9 +2751,10 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      const isEnrollment = admission.kind === 'sts' && admission.enrollment === true;
       const unenrolledFallback =
         isUnenrolledFallbackRoute ||
-        (admission.kind !== 'uts' && parsed.data.credential === 'project-exact');
+        (admission.kind !== 'uts' && !isEnrollment && parsed.data.credential === 'project-exact');
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2767,6 +2768,7 @@ export default {
           {
             includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
             unenrolledFallback,
+            ...(isEnrollment ? { enrollment: true as const } : {}),
           }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });

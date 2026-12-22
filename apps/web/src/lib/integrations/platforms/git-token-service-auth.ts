@@ -34,7 +34,7 @@ export async function gitTokenServiceAuth(
   organizationId?: string,
   body?: string,
   utsBearer?: string,
-  options: { unenrolledFallback?: boolean } = {}
+  options: { unenrolledFallback?: boolean; enrollment?: boolean } = {}
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const sender = resolveServiceSenderAuth({
     localSts: true,
@@ -83,6 +83,7 @@ export async function gitTokenServiceAuth(
         route: path,
         environment: sender.environment,
         ...(options.unenrolledFallback ? { fallback: 'unenrolled' as const } : {}),
+        ...(options.enrollment ? { enrollment: true as const } : {}),
       },
       new TextEncoder().encode(body ?? '')
     );

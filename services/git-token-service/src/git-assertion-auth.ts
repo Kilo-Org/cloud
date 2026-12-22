@@ -45,7 +45,12 @@ export type GitAssertionEnv = InternalReceiverEnv &
 
 type Admission =
   | { kind: 'legacy' }
-  | { kind: 'sts'; actor: GitAssertionActor; bytes: Uint8Array<ArrayBuffer> }
+  | {
+      kind: 'sts';
+      actor: GitAssertionActor;
+      bytes: Uint8Array<ArrayBuffer>;
+      enrollment?: true;
+    }
   /**
    * A UTS user assertion. `grantId` is the token's durable workflow grant (its `sid`) on a route
    * that admits workflow tokens, which the handler must find bound to the resource it serves;
@@ -361,6 +366,9 @@ export async function admitGitAssertion(
     proof = null;
   }
   if (!proof) return refused(401, 'unauthorized');
+  if (proof.enrollment && path !== '/internal/gitlab/credentials') {
+    return refused(401, 'unauthorized');
+  }
   if (
     proof.actor.organizationId !== undefined &&
     (path === '/internal/github-user-authorizations/disconnect' ||
@@ -376,5 +384,10 @@ export async function admitGitAssertion(
   if ((await sha256GitRequestBody(bytes)) !== proof.bodyDigest) return refused(401, 'unauthorized');
   if (proof.expiresAt <= Math.floor(Date.now() / 1000)) return refused(401, 'unauthorized');
   observeInternalAuth('git-token-service', route.label, 'sts', workload);
-  return { kind: 'sts', actor: proof.actor, bytes };
+  return {
+    kind: 'sts',
+    actor: proof.actor,
+    bytes,
+    ...(proof.enrollment ? { enrollment: true as const } : {}),
+  };
 }

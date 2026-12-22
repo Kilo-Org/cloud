@@ -1100,6 +1100,41 @@ it('sends the unenrolled GitLab read on the prefixed fallback route', async () =
   });
 });
 
+it('sends an enrollment GitLab read on the canonical route with a signed enrollment intent', async () => {
+  process.env.STS_URL = LOCAL_STS_ISSUER;
+  const { sent } = await fixture();
+  mockDestination = origin;
+  const actor = { userId, organizationId };
+  const project = {
+    credential: 'project-exact' as const,
+    integrationId: workspace.integrationId,
+    projectId: '17',
+  };
+
+  mockGitLab.mockResolvedValueOnce({
+    status: 'available',
+    token: 'glpat-fixture',
+    instanceUrl: 'https://gitlab.example.test',
+    glabIsOAuth2: false,
+    credentialId: '123e4567-e89b-12d3-a456-426614174000',
+    credentialVersion: 4,
+  });
+  await expect(fetchGitLabCredential(actor, project, 'enrollment')).resolves.toMatchObject({
+    status: 'available',
+    token: 'glpat-fixture',
+  });
+  expect(mockGitLabForgeBearer).not.toHaveBeenCalled();
+  const call = mockGitLab.mock.calls.at(-1);
+  if (!call) throw new Error('Missing GitLab broker call');
+  expect(call[4]).toBeUndefined();
+  expect(call[5]).toEqual({ includeIdentity: true, unenrolledFallback: false, enrollment: true });
+  expect(sent.at(-1)?.path).toBe('/internal/gitlab/credentials');
+  const proof = sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
+  if (!proof) throw new Error('Missing Git user proof');
+  expect(decodeJwt(proof)).toMatchObject({ sub: userId, enrollment: true });
+  expect(decodeJwt(proof).fallback).toBeUndefined();
+});
+
 it('deletes the code-review webhook under the unenrolled fallback and refuses enrollment', async () => {
   process.env.STS_URL = 'http://localhost:8825';
   const { sent } = await fixture();

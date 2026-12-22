@@ -172,6 +172,7 @@ async function fetchGitLabCredentialOnce(
   let response: Response;
   let utsBearer: string | undefined;
   let unenrolledFallback = false;
+  const enrollment = purpose === 'enrollment';
   try {
     let sender = actor;
     if (purpose === 'runtime' && selector.credential === 'project-exact') {
@@ -202,7 +203,7 @@ async function fetchGitLabCredentialOnce(
         sender.organizationId,
         body,
         utsBearer,
-        { unenrolledFallback }
+        { unenrolledFallback, enrollment }
       ));
     } catch {
       return { result: { status: 'temporarily_unavailable' }, retryable: false };

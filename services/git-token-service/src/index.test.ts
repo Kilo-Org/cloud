@@ -46,7 +46,9 @@ const serviceMocks = vi.hoisted(() => ({
       projectId?: string;
     };
     workflowGrantId: string | undefined;
-    options: { includeIdentity?: boolean; unenrolledFallback?: boolean } | undefined;
+    options:
+      | { includeIdentity?: boolean; unenrolledFallback?: boolean; enrollment?: boolean }
+      | undefined;
   }>,
   listBitbucketRepositories: vi.fn(),
   resolveBitbucketToken: vi.fn(),
@@ -129,7 +131,7 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
       selector: { credential: 'integration' | 'project-exact'; integrationId: string },
       _ctx?: ExecutionContext,
       workflowGrantId?: string,
-      options?: { includeIdentity?: boolean; unenrolledFallback?: boolean }
+      options?: { includeIdentity?: boolean; unenrolledFallback?: boolean; enrollment?: boolean }
     ) => {
       serviceMocks.gitLabCredentialBrokerRequestArguments.push({
         actor,
@@ -673,7 +675,7 @@ describe('GitLab credential broker HTTP authorization', () => {
 
   async function postAuthenticated(
     body: object,
-    options: { assertion?: string } = {}
+    options: { assertion?: string; enrollment?: true } = {}
   ): Promise<Response> {
     const bodyText = JSON.stringify(body);
     const assertion =
@@ -681,7 +683,11 @@ describe('GitLab credential broker HTTP authorization', () => {
       (await signGitUserAssertion(
         webSigningKey,
         { kiloUserId: 'user-1' },
-        { route: gitLabPath, environment: 'development' },
+        {
+          route: gitLabPath,
+          environment: 'development',
+          ...(options.enrollment ? { enrollment: options.enrollment } : {}),
+        },
         new Uint8Array(new TextEncoder().encode(bodyText))
       ));
     return gitTokenServiceWorker.fetch(
@@ -800,6 +806,39 @@ describe('GitLab credential broker HTTP authorization', () => {
       selector: { credential: 'project-exact', integrationId, projectId: '42' },
       workflowGrantId: undefined,
       options: { unenrolledFallback: true },
+    });
+  });
+
+  it('keeps the fallback off for a signed enrollment project-exact request', async () => {
+    serviceMocks.findGitLabIntegration.mockResolvedValue({
+      success: true,
+      integrationId,
+      integrationType: 'pat',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: {
+        access_token: 'legacy-gitlab-token',
+        auth_type: 'pat',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        project_tokens: { '42': { token: 'project-token-42' } },
+        uts_forge_grant: { grant_id: gitLabGrantId },
+      },
+    });
+
+    const response = await postAuthenticated(
+      { credential: 'project-exact', integrationId, projectId: '42' },
+      { enrollment: true }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      status: 'available',
+      token: 'project-token-42',
+    });
+    expect(serviceMocks.gitLabCredentialBrokerRequestArguments.at(-1)).toMatchObject({
+      selector: { credential: 'project-exact', integrationId, projectId: '42' },
+      workflowGrantId: undefined,
+      options: { unenrolledFallback: false, enrollment: true },
     });
   });
 

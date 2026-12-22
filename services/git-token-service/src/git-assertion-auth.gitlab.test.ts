@@ -17,7 +17,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { admitGitAssertion, type GitAssertionEnv } from './git-assertion-auth';
 
 const PATH = '/internal/gitlab/credentials';
-const ROUTE = STS_GIT_TOKEN_SERVICE_ROUTES[PATH];
 const ORIGIN = 'https://git-token-service.test';
 const GRANT_ID = '0b6b2a43-4e55-4d9a-9d5e-9a0f4c7a1d11';
 const ORG_ID = '6f1c1c9e-3b7a-4f7e-8a3c-1f2b3c4d5e6f';
@@ -79,18 +78,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function stsToken(): Promise<string> {
+async function stsToken(path: keyof typeof STS_GIT_TOKEN_SERVICE_ROUTES = PATH): Promise<string> {
+  const route = STS_GIT_TOKEN_SERVICE_ROUTES[path];
   const now = Math.floor(Date.now() / 1000);
   const encode = (part: object) => b64url(new TextEncoder().encode(JSON.stringify(part)));
   const input = `${encode({ typ: 'at+jwt', kid: stsKid, alg: 'EdDSA' })}.${encode({
     iss: STS_ISSUERS.development,
     exp: now + 300,
-    aud: ROUTE.audience,
+    aud: route.audience,
     sub: 'service:web',
     client_id: 'web',
     iat: now,
     jti: crypto.randomUUID(),
-    scope: ROUTE.scope,
+    scope: route.scope,
     req: 'web',
     env: 'development',
   })}`;
@@ -146,11 +146,13 @@ const WEB_BODY = JSON.stringify({
   projectId: '42',
 });
 
-async function webAssertion(fallback?: 'unenrolled'): Promise<string> {
+async function webAssertion(
+  binding: { fallback?: 'unenrolled'; enrollment?: true } = {}
+): Promise<string> {
   return signGitUserAssertion(
     webSigningKey,
     { kiloUserId: 'user-1' },
-    { route: PATH, environment: 'development', ...(fallback === undefined ? {} : { fallback }) },
+    { route: PATH, environment: 'development', ...binding },
     new Uint8Array(new TextEncoder().encode(WEB_BODY))
   );
 }
@@ -247,19 +249,71 @@ describe('web assertion route-family binding', () => {
     expect(admission).toMatchObject({ kind: 'sts', actor: { kiloUserId: 'user-1' } });
   });
 
+  it('admits a signed enrollment assertion on the canonical route', async () => {
+    const admission = await admitWeb(PATH, await webAssertion({ enrollment: true }));
+    expect(admission).toMatchObject({
+      kind: 'sts',
+      actor: { kiloUserId: 'user-1' },
+      enrollment: true,
+    });
+  });
+
   it('refuses a fallback assertion replayed on the canonical route', async () => {
-    const admission = await admitWeb(PATH, await webAssertion('unenrolled'));
+    const admission = await admitWeb(PATH, await webAssertion({ fallback: 'unenrolled' }));
     expect(admission.kind).toBe('refused');
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
   });
 
   it('admits a fallback assertion on the prefixed fallback route', async () => {
-    const admission = await admitWeb(FALLBACK_PATH, await webAssertion('unenrolled'), true);
+    const admission = await admitWeb(
+      FALLBACK_PATH,
+      await webAssertion({ fallback: 'unenrolled' }),
+      true
+    );
     expect(admission).toMatchObject({ kind: 'sts', actor: { kiloUserId: 'user-1' } });
   });
 
   it('refuses a canonical assertion replayed on the prefixed fallback route', async () => {
     const admission = await admitWeb(FALLBACK_PATH, await webAssertion(), true);
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+  });
+
+  it('refuses an enrollment assertion replayed on the prefixed fallback route', async () => {
+    const admission = await admitWeb(FALLBACK_PATH, await webAssertion({ enrollment: true }), true);
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+  });
+
+  it('refuses an assertion carrying both fallback and enrollment claims', async () => {
+    const admission = await admitWeb(
+      PATH,
+      await webAssertion({ fallback: 'unenrolled', enrollment: true })
+    );
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+  });
+
+  it('refuses an enrollment assertion on another route', async () => {
+    const path = '/internal/bitbucket/workspace-access-token';
+    const assertion = await signGitUserAssertion(
+      webSigningKey,
+      { kiloUserId: 'user-1' },
+      { route: path, environment: 'development', enrollment: true },
+      new Uint8Array(new TextEncoder().encode(WEB_BODY))
+    );
+    const token = await stsToken(path);
+    const authorization = ['Bearer', token].join(' ');
+    const request = new Request(`${ORIGIN}${path}`, {
+      method: 'POST',
+      headers: {
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: authorization,
+        [GIT_TOKEN_USER_ASSERTION_HEADER]: assertion,
+        'content-type': 'application/json',
+      },
+      body: WEB_BODY,
+    });
+    const admission = await admitGitAssertion(request, env(), path);
     expect(admission.kind).toBe('refused');
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
   });

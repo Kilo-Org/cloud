@@ -597,6 +597,20 @@ describe('GitLabCredentialService workflow grant reads', () => {
     }
   });
 
+  it('releases the stored project credential to enrollment while the integration carries a grant key', async () => {
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor({ forgeGrant: null, hasForgeGrantKey: true }, async fence => {
+      fences.push(fence);
+      return true;
+    });
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: false,
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences[0]?.unenrolledFallback).toBeUndefined();
+  });
+
   it('refuses the project fallback for a project the enabled reviewer does not select', async () => {
     const service = serviceFor({
       forgeGrant: null,

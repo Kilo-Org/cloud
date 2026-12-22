@@ -5764,6 +5764,114 @@ describe('GitLab encrypted credential persistence', () => {
     });
   });
 
+  it('re-enrolls an integration that carries a grant key and a stored project credential', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    mockCreateProjectAccessToken.mockResolvedValueOnce({
+      id: 777,
+      name: 'Kilo Code Review Bot',
+      token: 'glpat-enrollment-stored',
+      expires_at: expiresAt,
+      scopes: ['api', 'self_rotate'],
+      access_level: 30,
+      active: true,
+      revoked: false,
+      created_at: '2026-07-13T00:00:00.000Z',
+      last_used_at: null,
+      user_id: 123,
+    });
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const [stored] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    if (!stored) throw new Error('missing stored project credential');
+    const [beforeEnrollment] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...(beforeEnrollment?.metadata as Record<string, unknown>),
+          uts_forge_grant: { grant_id: randomUUID() },
+        },
+      })
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    mockFetchGitLabCredential.mockClear();
+    mockFetchGitLabCredential.mockImplementation(async () => ({
+      status: 'available' as const,
+      token: 'glpat-enrollment-stored',
+      instanceUrl: 'https://gitlab.com',
+      glabIsOAuth2: false,
+      credentialId: stored.id,
+      credentialVersion: stored.credential_version,
+    }));
+    mockCreateProjectAccessToken.mockClear();
+    mockRotateProjectAccessToken.mockClear();
+    mockValidateProjectAccessToken.mockClear();
+    const grantId = randomUUID();
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+
+    await expect(
+      enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
+    ).resolves.toBe('enrolled');
+
+    expect(mockFetchGitLabCredential.mock.calls).toEqual([
+      [
+        { userId: user.id },
+        {
+          credential: 'project-exact',
+          integrationId: connected.integration.id,
+          projectId: '42',
+        },
+        'enrollment',
+      ],
+    ]);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockValidateProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-enrollment-stored',
+      'https://gitlab.com',
+      undefined
+    );
+    const [enrolled] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const binding = readGitLabForgeGrantBinding(enrolled?.metadata);
+    expect(binding?.grant_id).toBe(grantId);
+    expect(binding?.projects['42']).toMatchObject({
+      credential_id: stored.id,
+      credential_version: stored.credential_version,
+    });
+  });
+
   it('refuses a primary credential read whose budget already ended', async () => {
     const controller = new AbortController();
     controller.abort();

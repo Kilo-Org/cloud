@@ -2751,7 +2751,7 @@ describe('bundle audit relay', () => {
     });
   });
 
-  it('deletes relayed rows past seven days and old 304 counters, at most once per interval', async () => {
+  it('deletes relayed rows past seven days, at most once per interval', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
     const oldEvent = JSON.stringify({

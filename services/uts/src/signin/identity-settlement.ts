@@ -16,7 +16,9 @@ import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, requiresSsoAuthority, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
+import { replaceIssuerBrowserSession } from '../bff/session-end';
 import { browserSessionAbsoluteInterval, browserSessionIdleInterval } from '../bff/session-queries';
+import type { ReplacedSession } from './session';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -38,7 +40,7 @@ export type ProviderSessionBinding = {
   sid: string;
 };
 
-type SessionInput = {
+type SessionInput = ReplacedSession & {
   environment: UtsEnvironment;
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
@@ -353,6 +355,12 @@ export async function openBrowserSession(
   `);
   if (rows[0] === undefined) throw authorityUnavailable();
   await pruneSignIns(tx, accountId);
+  if (input.replacedSessionTokenHash !== undefined) {
+    await replaceIssuerBrowserSession(tx, input.environment, input.replacedSessionTokenHash, {
+      id: rows[0].id,
+      accountId,
+    });
+  }
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 

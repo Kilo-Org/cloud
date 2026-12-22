@@ -18,10 +18,18 @@ import {
   normalizeEmail,
   providerIdentity,
   verifyIdToken,
+  workosAuthorizationUrl,
   workosIdentity,
 } from '../../src/signin/providers/exchange';
-import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
+import {
+  PROVIDER_SPECS,
+  type OidcSpec,
+  type ProviderSpec,
+  WORKOS_ENDPOINTS,
+  provesReauthentication,
+} from '../../src/signin/providers/specs';
 import { flowSecrets, returnPathOf } from '../../src/signin/flows';
+import { requiresReauthentication } from '../../src/signin/reauthentication';
 
 /** The Worker's test configuration (`wrangler.test.jsonc`), without runtime bindings. */
 const config: UtsConfig = {
@@ -96,6 +104,61 @@ describe('authorization request', () => {
       code_challenge: 'challenge-value',
       code_challenge_method: 'S256',
     });
+  });
+});
+
+describe('new authentication', () => {
+  it('is asked for by prompt=login, max_age or a browser recovery request only', () => {
+    for (const query of [
+      'scope=openid&prompt=login',
+      'scope=openid+email&prompt=login+consent',
+      'scope=openid&max_age=0',
+      'scope=openid&max_age=3600',
+      'client_id=kilo-web&recovery_request=signed',
+    ]) {
+      expect(requiresReauthentication(`/authorize?${query}`), query).toBe(true);
+    }
+    for (const path of [
+      '/authorize?scope=openid',
+      '/authorize?scope=openid&prompt=consent',
+      '/authorize?scope=openid&prompt=create',
+      // An OAuth request without an OIDC scope ignores both parameters.
+      '/authorize?scope=kilo-gateway%3Ainference&prompt=login&max_age=0',
+      '/device?prompt=login&scope=openid',
+      '/signin/done',
+    ]) {
+      expect(requiresReauthentication(path), path).toBe(false);
+    }
+  });
+
+  it('reaches every provider that can prove it as prompt=login and max_age=0', () => {
+    const proving: string[] = [];
+    for (const [provider, spec] of Object.entries(PROVIDER_SPECS)) {
+      const plain = authorizationUrl(spec, 'client-1', REDIRECT, FLOW).searchParams;
+      expect(plain.has('prompt') || plain.has('max_age') || plain.has('claims')).toBe(false);
+      if (!provesReauthentication(spec)) continue;
+      proving.push(provider);
+      const params = authorizationUrl(spec, 'client-1', REDIRECT, FLOW, true).searchParams;
+      expect([params.get('prompt'), params.get('max_age')], provider).toEqual(['login', '0']);
+      // Google states `auth_time` only when the request asks for the claim.
+      expect(params.get('claims'), provider).toBe(
+        provider === 'google' ? '{"id_token":{"auth_time":{"essential":true}}}' : null
+      );
+    }
+    expect(proving.sort()).toEqual(['anaconda', 'anthropic', 'gitlab', 'google', 'openai']);
+  });
+
+  it('reaches the identity provider behind WorkOS as prompt=login', () => {
+    const sso = {
+      status: 'on' as const,
+      clientId: 'client_workos',
+      apiKey: 'sk_test',
+      endpoints: WORKOS_ENDPOINTS,
+    };
+    const url = (reauthenticate: boolean) =>
+      workosAuthorizationUrl(sso, REDIRECT, 'state-value', 'conn_1', { reauthenticate });
+    expect(url(true).searchParams.get('prompt')).toBe('login');
+    expect(url(false).searchParams.has('prompt')).toBe(false);
   });
 });
 
@@ -382,6 +445,60 @@ function oidcStandIn(spec: OidcSpec, token: string, tokenStatus = 200) {
 const callback = { code: 'code-1', redirectUri: REDIRECT, verifier: 'verifier-1', nonce: 'n-1' };
 
 describe('OpenID Connect identity', () => {
+  it('accepts a new auth_time and refuses a stale, future, malformed or absent one', async () => {
+    const reauthenticatedSince = new Date();
+    const started = Math.floor(reauthenticatedSince.getTime() / 1000);
+    const cases: [unknown, string | null][] = [
+      [started + 5, null],
+      // Within the clock skew the two servers may have.
+      [started - 30, null],
+      [started - 120, 'id_token_auth_time_stale'],
+      [started - 86_400, 'id_token_auth_time_stale'],
+      [started + 3_600, 'id_token_auth_time_stale'],
+      ['now', 'id_token_auth_time_missing'],
+      [undefined, 'id_token_auth_time_missing'],
+    ];
+    for (const [authTime, reason] of cases) {
+      const spec = testSpec();
+      const token = await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        ...(authTime === undefined ? {} : { auth_time: authTime }),
+      });
+      oidcStandIn(spec, token);
+      expect(
+        await providerIdentity(spec, secret, { ...callback, reauthenticatedSince }),
+        String(authTime)
+      ).toMatchObject(
+        reason === null
+          ? { status: 'ok' }
+          : { status: 'failed', failure: { kind: 'stale', reason } }
+      );
+      // An ordinary sign-in reads no `auth_time`.
+      expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('never spends the code of a provider that cannot prove a new authentication', async () => {
+    const calls = standIn({});
+    const specs: ProviderSpec[] = [
+      PROVIDER_SPECS.github,
+      PROVIDER_SPECS.discord,
+      PROVIDER_SPECS.linkedin,
+      PROVIDER_SPECS.apple,
+    ];
+    for (const spec of specs) {
+      expect(
+        await providerIdentity(spec, secret, { ...callback, reauthenticatedSince: new Date() })
+      ).toEqual({
+        status: 'failed',
+        failure: { kind: 'stale', reason: 'reauthentication_unsupported' },
+      });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('verifies the ID token and proves a Gmail or Workspace address only', async () => {
     const spec = testSpec();
     const cases: [Record<string, unknown>, string, boolean][] = [

@@ -209,7 +209,13 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'authorization_details',
       'issuer_browser_session_id',
     ],
-    UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
+    UPDATE: [
+      'status',
+      'revoked_at',
+      'revoke_reason',
+      'denied_audited_at',
+      'issuer_browser_session_id',
+    ],
   },
   third_party_refresh_tokens: {
     INSERT: ['family_id', 'token_hash', 'idle_expires_at'],

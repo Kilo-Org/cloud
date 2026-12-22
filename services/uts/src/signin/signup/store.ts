@@ -168,6 +168,9 @@ export async function completeSignUp(
       environment: input.environment,
       network: input.network,
       sessionTokenHash: input.sessionTokenHash,
+      ...(input.replacedSessionTokenHash === undefined
+        ? {}
+        : { replacedSessionTokenHash: input.replacedSessionTokenHash }),
       ...(providerSession === undefined ? {} : { providerSession }),
     },
     {

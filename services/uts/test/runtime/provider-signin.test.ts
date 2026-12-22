@@ -23,6 +23,7 @@ import {
   finishFlow,
   flowCookieName,
   lazyImportRefusal,
+  signInChoices,
 } from '../../src/signin/flows';
 import { signInHandoff } from '../../src/signin/handoff';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
@@ -532,6 +533,161 @@ describe('provider routes', () => {
         },
       },
     ]);
+  });
+
+  describe('a request for a new authentication', () => {
+    const REAUTH_RETURN = `/authorize?${new URLSearchParams({
+      client_id: 'https://client.example.com/oauth/client.json',
+      scope: 'openid',
+      prompt: 'login',
+    }).toString()}`;
+    const state = 'S'.repeat(43);
+    const signedIn = {
+      sessionId: crypto.randomUUID(),
+      accountId: 'a',
+      accountCreated: false,
+      methodLinked: false,
+      authTime: new Date(),
+      amr: ['oauth'] as const,
+    };
+    const flowOf = (returnTo: string, startedAt: Date) => ({
+      intent: 'sign_in' as const,
+      returnTo,
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+      startedAt,
+    });
+    const callback = async (cookies = '') =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: {
+          Cookie: `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}${cookies}`,
+        },
+      });
+    const identity = {
+      subject: 'g-1',
+      email: null,
+      emailProven: false,
+      workosConnectionId: null,
+      workosOrganizationId: null,
+    };
+
+    it('reaches the provider and the SSO connection as prompt=login', async () => {
+      const { methods } = methodsWith({
+        startFlow: async input => ({
+          outcome: 'started',
+          workosConnectionId: input.provider === 'workos' ? 'conn_1' : null,
+        }),
+      });
+      const google = await handleProviderRequest(
+        new Request(
+          `${ISSUER}/signin/oauth/google/start?${new URLSearchParams({ return_to: REAUTH_RETURN }).toString()}`,
+          { headers: { 'CF-Connecting-IP': '198.51.100.201' } }
+        ),
+        '/signin/oauth/google/start',
+        methods
+      );
+      const params = new URL(google?.headers.get('Location') ?? '').searchParams;
+      expect([params.get('prompt'), params.get('max_age')]).toEqual(['login', '0']);
+
+      const sso = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: {
+            Origin: ISSUER,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'CF-Connecting-IP': '198.51.100.202',
+          },
+          body: new URLSearchParams({ email: 'person@corp.example', return_to: REAUTH_RETURN }),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      const html = (await sso?.text()) ?? '';
+      const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+      expect(new URL(target.replaceAll('&amp;', '&')).searchParams.get('prompt')).toBe('login');
+    });
+
+    it('neither offers nor starts a provider that cannot prove one', async () => {
+      const { methods, calls } = methodsWith({
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      });
+      const withGitHub: SignInMethods = {
+        ...methods,
+        settings: readSignInConfig(
+          signInInput({
+            SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+            SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+            SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+            SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+          }),
+          config
+        ),
+      };
+      const offered = (returnTo: string) =>
+        signInChoices(withGitHub, new Request(`${ISSUER}${returnTo}`), returnTo).providers;
+      expect(offered('/signin/done')).toHaveLength(2);
+      expect(offered(REAUTH_RETURN)).toEqual([expect.objectContaining({ provider: 'google' })]);
+
+      const start = (returnTo: string) =>
+        handleProviderRequest(
+          new Request(
+            `${ISSUER}/signin/oauth/github/start?${new URLSearchParams({ return_to: returnTo }).toString()}`,
+            { headers: { 'CF-Connecting-IP': '198.51.100.203' } }
+          ),
+          '/signin/oauth/github/start',
+          withGitHub
+        );
+      const refused = await start(REAUTH_RETURN);
+      expect(refused?.status).toBe(403);
+      expect(await refused?.text()).toContain('This request needs a new sign-in');
+      expect(calls).toEqual([]);
+      expect((await start('/signin/done'))?.status).toBe(303);
+    });
+
+    it('asks for an authentication newer than the flow, and opens no session without one', async () => {
+      const startedAt = new Date(Date.now() - 30_000);
+      let returnTo = REAUTH_RETURN;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf(returnTo, startedAt),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo, signedIn }),
+      });
+      const asked: (Date | undefined)[] = [];
+      const stale = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return {
+          status: 'failed',
+          failure: { kind: 'stale', reason: 'id_token_auth_time_stale' },
+        };
+      });
+      expect(stale.status).toBe(403);
+      expect(await stale.text()).toContain('This request needs a new sign-in');
+      expect(stale.headers.get('Set-Cookie') ?? '').not.toMatch(/__Host-uts_session=[A-Za-z0-9]/);
+      expect(calls).toEqual([]);
+
+      returnTo = '/authorize?client_id=kilo-cli';
+      const plain = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return { status: 'ok', identity };
+      });
+      expect(plain.status).toBe(303);
+      expect(asked).toEqual([startedAt, undefined]);
+    });
+
+    it('names the session the browser already holds, so the sign-in replaces it', async () => {
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf('/signin/done', new Date()),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo: '/signin/done', signedIn }),
+      });
+      const held = 'D'.repeat(43);
+      const identityOf = async () => ({ status: 'ok' as const, identity });
+      const request = await callback(`; ${SESSION_COOKIE}=${held}`);
+      await finishFlow(request, methods, 'google', state, identityOf);
+      await finishFlow(await callback(), methods, 'google', state, identityOf);
+      const [replacing, first] = calls.filter(call => call.method === 'completeFlow');
+      expect(replacing?.input).toMatchObject({ replacedSessionTokenHash: await sha256(held) });
+      expect(first?.input).not.toHaveProperty('replacedSessionTokenHash');
+    });
   });
 
   it('keeps a step-up device flow through the provider start and callback', async () => {

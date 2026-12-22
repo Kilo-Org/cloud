@@ -1,5 +1,5 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -271,9 +271,22 @@ async function liveRevokedBackchannelFamilyFeedEntries(
 type FamilyRevokeReason = NonNullable<typeof thirdPartyGrantFamilies.$inferSelect.revokeReason>;
 
 /**
+ * An active OIDC family, whose id is the `sid` of a relying party's session. `expires_at` does not
+ * count: it bounds the family's tokens (11 minutes for a client without refresh tokens), while the
+ * relying party's session lasts until UTS sends its Logout Token. The issuer browser session the
+ * family names bounds it instead (30 days at most).
+ */
+const activeOidcFamily = and(
+  isNull(thirdPartyGrantFamilies.serviceAccountId),
+  eq(thirdPartyGrantFamilies.status, 'active'),
+  sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`
+);
+
+/**
  * Atomically revokes active OIDC third-party grant families minted by `sessionIds` whose active
- * client publishes a valid `backchannel_logout_uri`. `revokeThirdPartyFamilies` records their
- * revocation feed entries and enqueues durable rows into `uts.backchannel_logout_outbox`.
+ * client publishes a valid `backchannel_logout_uri`. `revokeThirdPartyFamilies` records the
+ * revocation feed entries of those whose tokens can still be live and enqueues durable rows into
+ * `uts.backchannel_logout_outbox`.
  */
 export async function revokeBackchannelOidcFamiliesForSessions(
   tx: UtsDb,
@@ -300,10 +313,7 @@ export async function revokeBackchannelOidcFamiliesForSessions(
       and(
         eq(thirdPartyGrantFamilies.accountId, accountId),
         sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
-        isNull(thirdPartyGrantFamilies.serviceAccountId),
-        eq(thirdPartyGrantFamilies.status, 'active'),
-        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
-        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        activeOidcFamily,
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     );
@@ -319,25 +329,6 @@ export async function revokeBackchannelOidcFamiliesForSessions(
     feedOut
   );
   return revoked.map(row => row.id);
-}
-
-export async function endIssuerBrowserSession(
-  tx: UtsDb,
-  environment: string,
-  tokenHash: Uint8Array
-) {
-  const match = eq(browserSessions.tokenHash, byteaParameter(tokenHash));
-  const [ended] = await tx
-    .update(browserSessions)
-    .set(endedAt)
-    .where(and(match, eq(browserSessions.status, 'active')))
-    .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
-  if (ended) {
-    await auditEnd(tx, environment, ended, 'current_session', 1, false);
-    return liveFeedEntries(tx, 'session', ended.id);
-  }
-  const [named] = await tx.select({ id: browserSessions.id }).from(browserSessions).where(match);
-  return named ? liveFeedEntries(tx, 'session', named.id) : [];
 }
 
 /**
@@ -425,10 +416,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
       and(
         eq(thirdPartyGrantFamilies.accountId, session.accountId),
         eq(thirdPartyGrantFamilies.issuerBrowserSessionId, session.id),
-        isNull(thirdPartyGrantFamilies.serviceAccountId),
-        eq(thirdPartyGrantFamilies.status, 'active'),
-        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
-        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        activeOidcFamily,
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     )
@@ -502,6 +490,79 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     feedEntries: [...sessionEntries, ...familyEntries],
     targets: targets.filter(target => revokedSet.has(target.sid)),
   };
+}
+
+/**
+ * Settles the issuer session whose cookie a completed sign-in overwrites, in the sign-in's own
+ * transaction, so no relying party stays signed in under a session that no sign-out can name.
+ *
+ * * Another account's session ends as its own sign-out does, with its Logout Tokens.
+ * * The same account's OIDC families move to the new session, so its sign-out notifies every
+ *   relying party of this browser. The old row then ends without a Logout Token, unless it still
+ *   backs something that signing in again must not end: the web app's session (its BFF handle) or
+ *   an organization grant whose SSO proof it holds.
+ */
+export async function replaceIssuerBrowserSession(
+  tx: UtsDb,
+  environment: string,
+  replacedTokenHash: Uint8Array,
+  next: { id: string; accountId: string }
+): Promise<void> {
+  const match = and(
+    eq(browserSessions.tokenHash, byteaParameter(replacedTokenHash)),
+    eq(browserSessions.status, 'active')
+  );
+  const [named] = await tx
+    .select({ accountId: browserSessions.accountId })
+    .from(browserSessions)
+    .where(match);
+  if (!named) return;
+  if (named.accountId !== next.accountId) {
+    await endIssuerBrowserSessionWithBackchannelLogouts(tx, environment, replacedTokenHash);
+    return;
+  }
+  // The browser session locks before its families, as in every session end.
+  const [replaced] = await tx
+    .select({ id: browserSessions.id })
+    .from(browserSessions)
+    .where(match)
+    .for('update');
+  if (!replaced) return;
+  const family = thirdPartyGrantFamilies;
+  await tx
+    .update(family)
+    .set({ issuerBrowserSessionId: next.id })
+    .where(
+      and(
+        eq(family.accountId, next.accountId),
+        eq(family.issuerBrowserSessionId, replaced.id),
+        activeOidcFamily
+      )
+    );
+  const [ended] = await tx
+    .update(browserSessions)
+    .set(endedAt)
+    .where(
+      and(
+        eq(browserSessions.id, replaced.id),
+        isNull(browserSessions.handleHash),
+        notExists(
+          tx
+            .select({ id: family.id })
+            .from(family)
+            .where(
+              and(
+                eq(family.accountId, next.accountId),
+                eq(family.selectedSsoBrowserSessionId, replaced.id),
+                eq(family.status, 'active'),
+                gt(family.expiresAt, sql`now()`)
+              )
+            )
+        )
+      )
+    )
+    .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+  if (ended) await auditEnd(tx, environment, ended, 'current_session', 1, false);
 }
 
 export async function revokeWebDevice(

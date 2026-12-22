@@ -537,9 +537,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       session !== null &&
       (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
     const stepUpDue = session !== null && needsStepUp(pending, session);
-    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue)) {
+    // OIDC Core 3.1.2.2: another account's session never answers for the user an `id_token_hint`
+    // names. It signs in again once; a sign-in that ends in yet another account ends the request.
+    const hintedUser = pending.oidc?.hintedUser;
+    const otherUser =
+      session !== null && hintedUser !== undefined && session.accountId !== hintedUser.subject
+        ? { signedInForRequest: session.authTime.getTime() > hintedUser.receivedAtMs }
+        : null;
+    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue || otherUser !== null)) {
       return { status: 'refused', error: 'login_required' };
     }
+    if (otherUser?.signedInForRequest) return { status: 'refused', error: 'access_denied' };
     const sso = deps.methods.settings.sso;
     const ssoOn = sso.status === 'on' ? sso : null;
     // The card's "Use another sign-in method" link names this signal. Its request is the named
@@ -642,6 +650,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       !sessionIsFresh ||
       !oidcFresh ||
       stepUpDue ||
+      otherUser !== null ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {

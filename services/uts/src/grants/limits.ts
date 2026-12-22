@@ -22,7 +22,7 @@ import {
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
 } from '../db/schema';
-import { grantFeedCutoff } from '../revocation/entries';
+import { grantFeedCutoff, grantFeedGrace } from '../revocation/entries';
 import { BEARER_FAMILY_LIFETIME_SECONDS } from './third-party-family';
 export { grantFeedCutoff, grantFeedExpiry } from '../revocation/entries';
 
@@ -164,7 +164,12 @@ export async function grantIssuanceAllowed(
             eq(family.status, 'active'),
             or(and(familyWithinFeedGrace, activeApproval), thirdPartyFamilyFeedEligible(tx))
           ),
-          gt(family.revokedAt, grantFeedCutoff)
+          // A sign-out also revokes OIDC families that expired long ago, for their Logout Tokens.
+          // Those wrote no feed row, so they hold no slot and never block the next sign-in.
+          and(
+            gt(family.revokedAt, grantFeedCutoff),
+            gt(family.expiresAt, sql`${family.revokedAt} - ${grantFeedGrace}`)
+          )
         )
       )
     )

@@ -528,6 +528,38 @@ describe('provider sign-in', () => {
     ).toEqual([]);
   });
 
+  it('replaces the session the finishing browser held, and dates the flow from its start', async () => {
+    const email = address();
+    const subject = randomUUID();
+    const accountId = await accountWithEmail(email);
+    await seedMethod(accountId, 'google', subject, email);
+    const held = await browserSession(accountId);
+    const { flow } = await startFlow('google');
+    const read = await store.readFlow(sha256(flow.state), sha256(flow.binder), 'google');
+    expect(Math.abs((read?.startedAt?.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
+
+    const sessionToken = token();
+    const result = await store.completeFlow({
+      environment,
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      provider: 'google',
+      identity: {
+        subject,
+        email: null,
+        emailProven: false,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+      sessionTokenHash: sha256(sessionToken),
+      replacedSessionTokenHash: sha256(held.token),
+      network,
+    });
+    expect(result.outcome).toBe('signed_in');
+    expect(await sessionRow(held.token)).toMatchObject({ status: 'revoked' });
+    expect(await sessionRow(sessionToken)).toMatchObject({ status: 'active' });
+  });
+
   it('opens and audits a session for an exact method without creating another account', async () => {
     const email = address();
     const subject = randomUUID();

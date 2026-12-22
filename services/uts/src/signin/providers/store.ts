@@ -12,6 +12,7 @@ import {
   withIdentityStore,
 } from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
+import type { ReplacedSession } from '../session';
 import {
   completeEmailLink,
   finishEmailSignIn,
@@ -157,7 +158,7 @@ export type ProviderIdentity = {
   profile?: ProviderProfile;
 };
 
-export type CompleteFlowInput = {
+export type CompleteFlowInput = ReplacedSession & {
   environment: UtsEnvironment;
   stateHash: Uint8Array;
   binderHash: Uint8Array;
@@ -299,7 +300,7 @@ export type RedeemedEmail = {
 
 export type ResolvedEmailSignIn = Pick<
   VerifyCodeInput,
-  'environment' | 'sessionTokenHash' | 'network'
+  'environment' | 'sessionTokenHash' | 'replacedSessionTokenHash' | 'network'
 > & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
@@ -308,7 +309,7 @@ export type ResolvedEmailSignIn = Pick<
   recoveryObservedAt?: string;
 };
 
-export type VerifyCodeInput = {
+export type VerifyCodeInput = ReplacedSession & {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
   purpose?: 'sign_in' | 'mailbox_recovery';
@@ -354,7 +355,7 @@ export type VerifyCodeResult =
   | { outcome: 'code_locked'; returnTo: string; bound?: boolean }
   | { outcome: AccountRefusal; returnTo: string };
 
-export type EmailLinkInput = {
+export type EmailLinkInput = ReplacedSession & {
   environment: UtsEnvironment;
   linkHash: Uint8Array;
   /** The SHA-256 of the request's binder cookie for this email, or null without one. */
@@ -430,7 +431,7 @@ export type PendingSignUp = {
   providerSid?: string | null;
 };
 
-export type CompleteSignUpInput = {
+export type CompleteSignUpInput = ReplacedSession & {
   environment: UtsEnvironment;
   id: string;
   cookieHash: Uint8Array;
@@ -462,6 +463,11 @@ export type ProviderSignInStore = {
     connection: string | null;
     organization: string | null;
     appOrganizationId: string | null;
+    /**
+     * When the flow started: a flow that needs a new authentication accepts none from before it.
+     * Optional so test stand-ins can omit it; the callback then accepts only its own instant.
+     */
+    startedAt?: Date;
   } | null>;
   /**
    * Counts one provider code exchange of the live flow, before its callback spends the provider's

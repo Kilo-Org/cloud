@@ -95,7 +95,7 @@ export function clientMetadataFetchBudget(
 
 /** Host names of private name spaces, which never name a public client. */
 const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
-const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai'];
+const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai', 'kilosessions.ai', 'kilo-sts.dev'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */
 const DOMAIN_NAME =

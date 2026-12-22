@@ -26,6 +26,7 @@ import {
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { AccessTokenKeys } from '../account/bearer';
 import type { ClientAttesters } from '../attest/client-attestation';
 import type { AttestationService } from '../attest/gate';
 import type { DpopNonceRead } from './dpop-nonce';
@@ -59,7 +60,7 @@ import {
   matchesRegisteredThirdPartyRedirect,
   thirdPartyRedirectKind,
 } from '../third-party/metadata';
-import { randomCredential, sha256 } from '../token/credentials';
+import { base64url, randomCredential, sha256 } from '../token/credentials';
 import {
   type FirstPartyClient,
   type RedirectRule,
@@ -71,6 +72,7 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
+import { verifyIdTokenHint } from './id-token-hint';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -137,6 +139,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'nonce',
   'acr_values',
   'authorization_details',
+  'id_token_hint',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
 
@@ -202,6 +205,60 @@ async function oidcReauthSetCookie(
     JSON.stringify({ clientId, codeChallenge, freshAfterMs })
   );
   return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+/**
+ * A verified `id_token_hint` as the request carries it from then on. An ID Token (about 7 KB) is
+ * too long for a return path or a pushed request, so UTS replaces it in the request with this
+ * sealed value, which holds the user the hint named and when the request arrived. `binding` ties it
+ * to one client and code challenge, so it is worth nothing in another request.
+ */
+const SEALED_HINT_PREFIX = 'uts-hint.';
+const SEALED_HINT_PURPOSE = 'uts.oidc.id_token_hint.v1';
+
+const SealedHintSchema = z.strictObject({
+  binding: z.string(),
+  subject: z.string().min(1),
+  receivedAtMs: z.number().int().positive(),
+});
+
+async function hintBinding(clientId: string, codeChallenge: string): Promise<string> {
+  return base64url(await sha256(`${codeChallenge}\n${clientId}`));
+}
+
+async function sealIdTokenHint(
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  hint: { subject: string; receivedAtMs: number }
+): Promise<string> {
+  const binding = await hintBinding(clientId, codeChallenge);
+  const sealed = await sealContinuation(
+    key,
+    SEALED_HINT_PURPOSE,
+    JSON.stringify({ binding, ...hint })
+  );
+  return `${SEALED_HINT_PREFIX}${sealed}`;
+}
+
+async function openIdTokenHint(
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  value: string
+): Promise<{ subject: string; receivedAtMs: number } | null> {
+  const plain = await openContinuation(
+    key,
+    SEALED_HINT_PURPOSE,
+    value.slice(SEALED_HINT_PREFIX.length)
+  );
+  if (plain === null) return null;
+  // Only UTS seals this value, so what opens is the JSON it wrote.
+  const parsed = SealedHintSchema.safeParse(JSON.parse(plain));
+  if (!parsed.success || parsed.data.binding !== (await hintBinding(clientId, codeChallenge))) {
+    return null;
+  }
+  return { subject: parsed.data.subject, receivedAtMs: parsed.data.receivedAtMs };
 }
 
 function clearOidcReauthCookie(): string {
@@ -304,9 +361,17 @@ export type PendingAuthorization = {
    * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
    * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
    * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
-   * page, even over a live session. `nonce` goes into the ID Token unchanged.
+   * page, even over a live session. `nonce` goes into the ID Token unchanged. `hintedUser` is the
+   * user a verified `id_token_hint` named: another account's session never approves the request,
+   * and one that signed in after `receivedAtMs`, so on the request's own sign-in page, refuses it.
    */
-  oidc?: { promptNone: boolean; promptCreate?: true; freshAfterMs?: number; nonce: string | null };
+  oidc?: {
+    promptNone: boolean;
+    promptCreate?: true;
+    freshAfterMs?: number;
+    nonce: string | null;
+    hintedUser?: { subject: string; receivedAtMs: number };
+  };
   /**
    * RFC 9470 step-up (`acr_values` naming only levels above `aal1`): a session below `acr` that
    * signed in at or before the Unix millisecond `afterMs` signs in again, where a passkey reaches
@@ -373,6 +438,11 @@ export type AuthorizeDeps = {
    * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
+  /**
+   * The signer key set an `id_token_hint` signature is checked under. Without it a request that
+   * carries a hint answers `temporarily_unavailable`.
+   */
+  signerKeys?: AccessTokenKeys;
   /** Trusted client attesters for `attest_jwt_client_auth` on `POST /par`. */
   clientAttesters?: () => ClientAttesters;
   /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
@@ -488,6 +558,8 @@ function redirect(location: URL): Response {
   });
 }
 
+type PushedAcceptance = (clientId: string, sealedHint: string | null) => Promise<Response>;
+
 export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
   return await authorize(request, deps, null);
 }
@@ -495,14 +567,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
 /**
  * RFC 9126 section 2.1: checks the pushed `params` of `request` (a `POST /par`) by every rule
  * `/authorize` applies before its hand-off, and answers with `accept` (given the `client_id` the
- * request names) once they pass. A refusal is JSON, never a page or a redirect: the check runs as
- * a GET `/authorize` without the caller's `Accept`, `Sec-Fetch-Mode` or cookies.
+ * request names and the sealed form of its `id_token_hint`, null without one) once they pass. A
+ * refusal is JSON, never a page or a redirect: the check runs as a GET `/authorize` without the
+ * caller's `Accept`, `Sec-Fetch-Mode` or cookies.
  */
 export async function validatePushedAuthorization(
   request: Request,
   params: URLSearchParams,
   deps: AuthorizeDeps,
-  accept: (clientId: string) => Promise<Response>
+  accept: PushedAcceptance
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of ['Accept', 'Sec-Fetch-Mode', 'Cookie']) headers.delete(name);
@@ -515,7 +588,7 @@ export async function validatePushedAuthorization(
 async function authorize(
   request: Request,
   deps: AuthorizeDeps,
-  pushed: ((clientId: string) => Promise<Response>) | null
+  pushed: PushedAcceptance | null
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     return directError(
@@ -1270,6 +1343,60 @@ async function authorize(
     );
   };
 
+  // OIDC Core 3.1.2.1 `id_token_hint`: the ID Token this request issues must name the hinted user
+  // (3.1.2.2), so a hint UTS cannot verify, or one it issued to another client, is refused.
+  let sealedHint: string | null = null;
+  const hintParam = params.one('id_token_hint');
+  if (oidc !== undefined && hintParam.status !== 'absent') {
+    if (hintParam.status === 'repeated') {
+      return refuse('invalid_request', 'id_token_hint must appear once');
+    }
+    const unavailable = () =>
+      oidc?.promptNone === true
+        ? promptNoneFail('temporarily_unavailable')
+        : refuse('temporarily_unavailable', 'the authorization service is temporarily unavailable');
+    const invalid = () =>
+      refuse('invalid_request', 'id_token_hint is not an ID Token Kilo issued to this client');
+    const sealKey = deps.sealKey?.status === 'on' ? deps.sealKey.key : null;
+    if (hintParam.value.startsWith(SEALED_HINT_PREFIX)) {
+      if (sealKey === null) return unavailable();
+      const opened = await openIdTokenHint(
+        sealKey,
+        client.clientId,
+        challenge.value,
+        hintParam.value
+      );
+      if (opened === null) return invalid();
+      sealedHint = hintParam.value;
+      oidc = { ...oidc, hintedUser: opened };
+    } else {
+      if (deps.signerKeys === undefined) return unavailable();
+      const verified = await verifyIdTokenHint(hintParam.value, deps.config, deps.signerKeys);
+      if (verified.status === 'unavailable') return unavailable();
+      if (verified.status === 'retired') {
+        return oidc.promptNone
+          ? promptNoneFail('login_required')
+          : refuse('invalid_request', 'id_token_hint is too old to verify; send it no longer');
+      }
+      if (verified.status === 'invalid' || verified.clientId !== client.clientId) return invalid();
+      const hintedUser = { subject: verified.subject, receivedAtMs: Date.now() };
+      oidc = { ...oidc, hintedUser };
+      // `prompt=none` shows no page, so nothing carries its request further unless it is pushed.
+      if (!oidc.promptNone || pushed !== null) {
+        if (sealKey === null) return unavailable();
+        sealedHint = await sealIdTokenHint(sealKey, client.clientId, challenge.value, hintedUser);
+        // The pages return to, and post to, the request with the sealed hint. As a GET: a request
+        // that still carries the ID Token starts here, so it is no page's own submission.
+        const sealedUrl = new URL(effectiveRequest.url);
+        sealedUrl.searchParams.set('id_token_hint', sealedHint);
+        effectiveRequest = new Request(sealedUrl.toString(), {
+          method: 'GET',
+          headers: effectiveRequest.headers,
+        });
+      }
+    }
+  }
+
   // Routing context only (design §4.3): the sign-in page may ask to show the company form
   // first, and a mobile app may name the provider it starts at once. A malformed or repeated
   // hint is dropped; it never changes the issuer, audience, organization, callback or return
@@ -1322,7 +1449,7 @@ async function authorize(
     }
   }
 
-  if (pushed !== null) return await pushed(clientIdParam.value);
+  if (pushed !== null) return await pushed(clientIdParam.value, sealedHint);
   const decision = await deps.handoff(effectiveRequest, {
     client,
     redirectUri,
@@ -1364,6 +1491,11 @@ async function authorize(
     return oidc.promptNone
       ? promptNoneFail('login_required')
       : fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (oidc?.hintedUser !== undefined && approval.accountId !== oidc.hintedUser.subject) {
+    return oidc.promptNone
+      ? promptNoneFail('login_required')
+      : fail('access_denied', 'the signed-in account is not the one id_token_hint names');
   }
   if (requiredAcr !== null && !acrSatisfies(acrOfAmr(approval.amr), requiredAcr)) {
     return oidc?.promptNone

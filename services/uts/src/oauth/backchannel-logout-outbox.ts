@@ -29,8 +29,8 @@ const OUTBOX_CONCURRENCY = 4;
 export type ClaimBackchannelLogoutsOptions = {
   /** Scope the claim to these specific `sid` values (used by the immediate `/logout` kick). */
   sids?: readonly string[];
-  /** Optional hard cap on rows claimed per `client_id` in one claim round (round-robin ordering always applies). */
-  perClientLimit?: number;
+  /** Optional hard cap on rows claimed per receiver host in one claim round. */
+  perHostLimit?: number;
 };
 
 export type ClaimedBackchannelLogout = {
@@ -180,8 +180,9 @@ type ClaimedRowSql = {
  * `BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS`.
  *
  * - When `options.sids` is provided (immediate `/logout` kick), claims only rows for those `sid`s.
- * - Otherwise (global cron sweep), orders round-robin by `client_rank` across `client_id` so one
- *   slow RP cannot starve other tenants (with an optional hard `perClientLimit` per claim round).
+ * - Otherwise (global cron sweep), claims first attempts ahead of retries and orders each group
+ *   round-robin across the host of `logout_uri`, so a slow receiver cannot starve new logouts by
+ *   publishing many `client_id`s (with an optional hard `perHostLimit` per claim round).
  * - Joins `uts.third_party_clients` to re-check current client status and `backchannel_logout_uri`.
  */
 export async function claimDueBackchannelLogouts(
@@ -198,8 +199,8 @@ export async function claimDueBackchannelLogouts(
     now.getTime() - BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS * 1000
   ).toISOString();
   const maxAgeCutoffIso = new Date(now.getTime() - BACKCHANNEL_LOGOUT_MAX_AGE_MS).toISOString();
-  const perClientLimit =
-    options?.perClientLimit !== undefined ? Math.max(1, options.perClientLimit) : undefined;
+  const perHostLimit =
+    options?.perHostLimit !== undefined ? Math.max(1, options.perHostLimit) : undefined;
   const { rows } =
     sids !== undefined
       ? await tx.execute<ClaimedRowSql>(sql`
@@ -236,13 +237,13 @@ export async function claimDueBackchannelLogouts(
           WITH ranked AS (
             SELECT
               id,
-              client_id,
+              attempts > 0 AS retried,
               next_attempt_at,
               created_at,
               row_number() OVER (
-                PARTITION BY client_id
-                ORDER BY next_attempt_at ASC, created_at ASC
-              ) AS client_rank
+                PARTITION BY lower(substring(logout_uri from '^https://([^/:?#]+)'))
+                ORDER BY attempts > 0 ASC, next_attempt_at ASC, created_at ASC
+              ) AS host_rank
             FROM ${backchannelLogoutOutbox}
             WHERE status = 'pending'
               AND created_at > ${maxAgeCutoffIso}::timestamptz
@@ -257,8 +258,9 @@ export async function claimDueBackchannelLogouts(
               AND o.created_at > ${maxAgeCutoffIso}::timestamptz
               AND o.next_attempt_at <= ${nowIso}::timestamptz
               AND (o.claimed_at IS NULL OR o.claimed_at < ${leaseCutoffIso}::timestamptz)
-              ${perClientLimit !== undefined ? sql`AND ranked.client_rank <= ${perClientLimit}` : sql``}
-            ORDER BY ranked.client_rank ASC, ranked.next_attempt_at ASC, ranked.created_at ASC
+              ${perHostLimit !== undefined ? sql`AND ranked.host_rank <= ${perHostLimit}` : sql``}
+            ORDER BY ranked.retried ASC, ranked.host_rank ASC, ranked.next_attempt_at ASC,
+              ranked.created_at ASC
             LIMIT ${limit}
             FOR UPDATE OF o SKIP LOCKED
           )
@@ -451,7 +453,7 @@ export type SweepBackchannelLogoutsDeps = {
   deadlineMs?: number;
   prune?: boolean;
   sids?: readonly string[];
-  perClientLimit?: number;
+  perHostLimit?: number;
 };
 
 export type SweepBackchannelLogoutsSummary = {
@@ -485,10 +487,10 @@ export async function sweepBackchannelLogouts(
   const batchSize = deps.batchSize ?? BACKCHANNEL_LOGOUT_SWEEP_BATCH;
   const deadlineMs = deps.deadlineMs ?? BACKCHANNEL_LOGOUT_SWEEP_DEADLINE_MS;
   const claimOptions: ClaimBackchannelLogoutsOptions | undefined =
-    deps.sids !== undefined || deps.perClientLimit !== undefined
+    deps.sids !== undefined || deps.perHostLimit !== undefined
       ? {
           ...(deps.sids !== undefined ? { sids: deps.sids } : {}),
-          ...(deps.perClientLimit !== undefined ? { perClientLimit: deps.perClientLimit } : {}),
+          ...(deps.perHostLimit !== undefined ? { perHostLimit: deps.perHostLimit } : {}),
         }
       : undefined;
   const startedAt = nowFn().getTime();

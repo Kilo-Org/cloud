@@ -60,6 +60,8 @@ import {
 import type { SignInCreator, SignInLinker, SignInResolver } from './lazy-import';
 import { appLinkReturnTo, appLinkUrl, openLinkHandoff, readAppLinkReturnTo } from './link-handoff';
 import type { SignInConfig, SsoConfig } from './providers/config';
+import { provesReauthentication } from './providers/specs';
+import { requiresReauthentication } from './reauthentication';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
 import type { SsoConnectionCard, SsoDispatch } from './providers/flow-store';
 import type {
@@ -72,7 +74,7 @@ import type {
   StartFlowResult,
 } from './providers/store';
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
-import { sessionCookie, sessionCookieValue } from './session';
+import { replacedSession, sessionCookie, sessionCookieValue } from './session';
 import { signUpCookie } from './signup/cookie';
 import { type SignupJa4BrowserAccess, signupJa4ForProof } from './signup/ja4';
 
@@ -173,7 +175,8 @@ export type SignInChoiceOptions = {
 
 /**
  * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
- * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
+ * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge. A request
+ * for a new authentication leaves out the providers that cannot prove one.
  */
 export function signInChoices(
   methods: SignInMethods,
@@ -183,7 +186,13 @@ export function signInChoices(
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
-  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => isTileProvider(settings, provider))
+  const reauthenticate = requiresReauthentication(returnTo);
+  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => {
+    const configured = settings.providers[provider];
+    return (
+      configured.status === 'on' && (!reauthenticate || provesReauthentication(configured.spec))
+    );
+  })
     .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
     .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {
@@ -417,6 +426,7 @@ export type SignInRefusal =
   | 'no_sso_connection'
   | 'invalid_link'
   | 'provider_refused'
+  | 'reauthentication_required'
   | 'code_locked'
   | 'codes_stopped'
   | 'network_limited'
@@ -484,6 +494,11 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   provider_refused: {
     status: 400,
     message: 'The provider did not complete this sign-in. Start the sign-in again.',
+  },
+  reauthentication_required: {
+    status: 403,
+    message:
+      'This request needs a new sign-in, and the provider did not confirm one. Go back and use a passkey, your email address or another sign-in method.',
   },
   code_locked: {
     status: 403,
@@ -1080,7 +1095,9 @@ export async function beginConnectionFlow(
   }
   if (start.workosConnectionId === null) return { kind: 'unavailable' };
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
-  const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId);
+  const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId, {
+    reauthenticate: requiresReauthentication(returnTo),
+  });
   const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
   // A form post's answer navigates on through a page: a submit redirect would put WorkOS's own
   // redirect to the identity provider under the page's `form-action`.
@@ -1292,7 +1309,14 @@ export async function finishFlow(
   methods: SignInMethods,
   provider: FlowProvider,
   state: string | null,
-  identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
+  identityOf:
+    | ((secrets: {
+        verifier: string;
+        nonce: string;
+        /** The flow's start, when its request needs an authentication newer than that. */
+        reauthenticatedSince?: Date;
+      }) => Promise<IdentityResult>)
+    | null
 ): Promise<Response> {
   const cancelled = (
     back: string | null = appSignInHref(methods.config.environment),
@@ -1420,7 +1444,14 @@ export async function finishFlow(
       await pageBack(storedReturnTo),
       await deviceRecovery()
     );
-  const secrets = await flowSecrets(binder);
+  const { verifier, nonce } = await flowSecrets(binder);
+  const secrets = {
+    verifier,
+    nonce,
+    ...(flow.intent === 'sign_in' && requiresReauthentication(storedReturnTo)
+      ? { reauthenticatedSince: flow.startedAt ?? new Date() }
+      : {}),
+  };
   const connection = flow.connection;
   let callbackAuthority: OrgAuthority | null = null;
   if (provider === 'workos' && connection !== null) {
@@ -1472,7 +1503,9 @@ export async function finishFlow(
         ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds, recovery)
         : kind === 'denied'
           ? refusalPage('provider_refused', back, recovery)
-          : upstreamFailurePage(false, back, 2, recovery)
+          : kind === 'stale'
+            ? refusalPage('reauthentication_required', back, recovery)
+            : upstreamFailurePage(false, back, 2, recovery)
     );
   }
   // A bound renewal is settled server-side against its initiating session and account, so it
@@ -1608,6 +1641,7 @@ export async function finishFlow(
                   ? store.finishResolvedEmail({
                       environment: methods.config.environment,
                       sessionTokenHash,
+                      ...(await replacedSession(request)),
                       network: requestNetwork(request),
                       proof: {
                         outcome: 'redeemed_email',
@@ -1771,6 +1805,7 @@ export async function finishFlow(
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
+        ...(await replacedSession(request)),
         expectedAccount,
         ...(prefetchedMethod === undefined ? {} : { prefetchedMethod }),
         ...(provider === 'workos' &&

@@ -44,6 +44,7 @@ import { blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
 import {
   resolveStripeCustomerOwner,
   type StripeCustomerOwnerResolution as OwnerResolution,
@@ -1001,6 +1002,7 @@ export async function cancelOrganizationSeatsForAcceptedDispute(params: {
   });
 
   invalidateOrganizationEntitlementCache(organizationId);
+  invalidateActiveKiloPassSeatSubscriptionCache(organizationId);
 
   return {
     status: StripeDisputeActionStatus.Completed,

@@ -433,6 +433,37 @@ export const readIsolatedScreenshotMask = async (
   return 'error' in geometry ? geometry : { boxes: geometry.boxes };
 };
 
+/** One fresh frame inventory and its mask geometry, read together for one phase of a capture. */
+export interface IsolatedScreenshotMaskProbe {
+  readonly tree: IsolatedFrameTree;
+  readonly mask:
+    | {
+        readonly boxes: readonly ScreenshotBox[];
+        readonly viewport: { readonly height: number; readonly width: number } | undefined;
+      }
+    | { readonly error: string };
+}
+
+/**
+ * Reads the tab's current frames and the screenshot mask boxes in one probe
+ * pass. An incomplete frame tree fails closed without probing box geometry.
+ */
+export const readIsolatedScreenshotMaskProbe = async (
+  probe: IsolatedAgentProbe,
+  readableOrigins: readonly string[]
+): Promise<IsolatedScreenshotMaskProbe> => {
+  const tree = await readIsolatedFrames(probe);
+
+  if (!tree.complete) {
+    return { mask: { error: MASK_GEOMETRY_ERROR }, tree };
+  }
+
+  return {
+    mask: await readIsolatedScreenshotGeometry(probe, tree.frames, readableOrigins),
+    tree,
+  };
+};
+
 /**
  * Derives the screenshot's device-pixel scale from its PNG dimensions and the
  * main frame's CSS viewport. Returns undefined when either is missing or the
@@ -475,6 +506,65 @@ const deriveScreenshotScale = (
   return horizontal;
 };
 
+const maskCapturedScreenshot = async (input: {
+  readonly capture: Extract<EvalTabResult, { readonly ok: true }>;
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}): Promise<EvalTabResult> => {
+  const captured = capturedScreenshotSchema.safeParse(input.capture.value);
+
+  if (!captured.success) {
+    return { error: MASK_FAILED_ERROR, ok: false };
+  }
+
+  let scale = 1;
+
+  if (input.boxes.length > 0) {
+    const derived = deriveScreenshotScale(captured.data.dataUrl, input.viewport);
+
+    if (derived === undefined) {
+      return { error: MASK_FAILED_ERROR, ok: false };
+    }
+
+    scale = derived;
+  }
+
+  const masked = await maskScreenshotDataUrl({
+    boxes: input.boxes,
+    dataUrl: captured.data.dataUrl,
+    mediaType: 'image/png',
+    scale,
+  });
+
+  return masked.ok
+    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
+    : { error: masked.error, ok: false };
+};
+
+const mergeScreenshotBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
+};
+
+const ISOLATED_MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
 /**
  * An agent's screenshot on the scripting backend, with every region it may not
  * see blacked out. The mask scale comes from the captured PNG's dimensions and
@@ -507,26 +597,77 @@ export const maskIsolatedAgentScreenshot = async (input: {
     return { error: mask.error, ok: false };
   }
 
-  let scale = 1;
+  return maskCapturedScreenshot({
+    boxes: mask.boxes,
+    capture: input.capture,
+    viewport: mask.viewport,
+  });
+};
 
-  if (mask.boxes.length > 0) {
-    const derived = deriveScreenshotScale(captured.data.dataUrl, mask.viewport);
-
-    if (derived === undefined) {
-      return { error: MASK_FAILED_ERROR, ok: false };
-    }
-
-    scale = derived;
+/**
+ * Masks a scripting-backend capture from fresh pre- and post-capture probes.
+ * Both frame inventories and their boxes are merged, and the capture fails
+ * closed when either probe is incomplete or the main frame or viewport changed.
+ */
+export const maskIsolatedAgentScreenshotWithProbes = async (input: {
+  readonly capture: EvalTabResult;
+  readonly post: IsolatedScreenshotMaskProbe;
+  readonly pre: IsolatedScreenshotMaskProbe;
+  readonly readableOrigins: readonly string[];
+}): Promise<EvalTabResult> => {
+  if (!input.capture.ok) {
+    return input.capture;
   }
 
-  const masked = await maskScreenshotDataUrl({
-    boxes: mask.boxes,
-    dataUrl: captured.data.dataUrl,
-    mediaType: 'image/png',
-    scale,
-  });
+  const captured = capturedScreenshotSchema.safeParse(input.capture.value);
 
-  return masked.ok
-    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
-    : { error: masked.error, ok: false };
+  if (!captured.success) {
+    return { error: MASK_FAILED_ERROR, ok: false };
+  }
+
+  if (!input.pre.tree.complete || !input.post.tree.complete) {
+    return { error: MASK_GEOMETRY_ERROR, ok: false };
+  }
+
+  if ('error' in input.pre.mask) {
+    return { error: input.pre.mask.error, ok: false };
+  }
+
+  if ('error' in input.post.mask) {
+    return { error: input.post.mask.error, ok: false };
+  }
+
+  const preMain = input.pre.tree.frames.find(frame => frame.parentId === undefined);
+  const postMain = input.post.tree.frames.find(frame => frame.parentId === undefined);
+
+  if (preMain === undefined || postMain === undefined) {
+    return { error: MASK_GEOMETRY_ERROR, ok: false };
+  }
+
+  const isReadableOrigin = (origin: string): boolean =>
+    input.readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  if (!isReadableOrigin(preMain.origin) || !isReadableOrigin(postMain.origin)) {
+    return { error: MASK_GEOMETRY_ERROR, ok: false };
+  }
+
+  if (preMain.id !== postMain.id || preMain.origin !== postMain.origin) {
+    return { error: ISOLATED_MAIN_FRAME_CHANGED_ERROR, ok: false };
+  }
+
+  if (
+    input.pre.mask.viewport !== input.post.mask.viewport &&
+    (input.pre.mask.viewport === undefined ||
+      input.post.mask.viewport === undefined ||
+      input.pre.mask.viewport.height !== input.post.mask.viewport.height ||
+      input.pre.mask.viewport.width !== input.post.mask.viewport.width)
+  ) {
+    return { error: MASK_GEOMETRY_ERROR, ok: false };
+  }
+
+  return maskCapturedScreenshot({
+    boxes: mergeScreenshotBoxes(input.pre.mask.boxes, input.post.mask.boxes),
+    capture: input.capture,
+    viewport: input.pre.mask.viewport ?? input.post.mask.viewport,
+  });
 };

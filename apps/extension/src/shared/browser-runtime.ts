@@ -4622,9 +4622,6 @@ export const createBrowserRuntime = ({
       });
       const session = tabSession;
 
-      // One frame read per call: the grant check, the tool (a screenshot masks from the same tree) and the withheld report share it.
-      const readFrames = createAgentFrameReader(session);
-
       /** The tab interceptor this call armed, so an exception before its settle still drops this call's ledger. */
       const activeResponseInterceptor: ActiveResponseInterceptor = {
         current: undefined,
@@ -4752,7 +4749,7 @@ export const createBrowserRuntime = ({
                 consumeStepToken: (token, binding) => tokens.take(token, [binding]),
                 // The page cannot report its frames while a dialog blocks it, so the answer is judged against the frame that opened the dialog: its handler resumes there.
                 ...(openDialog === undefined
-                  ? { readFrames }
+                  ? { readFrames: createAgentFrameReader(session) }
                   : {
                       readActionFrames: () => dialogFrameInventory(tabId, openDialog),
                       readFrames: () => dialogFrameInventory(tabId, openDialog),
@@ -5573,7 +5570,6 @@ export const createBrowserRuntime = ({
                       return noteTabCreated(openedTabId, openerTabId);
                     },
                   }),
-              readFrames,
               ...(options?.now === undefined ? {} : { now: options.now }),
               ...(runtimeWebMcpHooks.webMcpDiscover === undefined
                 ? {}
@@ -6067,14 +6063,13 @@ export const createBrowserRuntime = ({
           return lateIntercepted;
         }
 
-        // A read never navigates, so its tree is the one the preflight saw; an act or navigate call may have replaced it, and a stale list would under-report.
-        const withheldReader =
-          preflight?.class === 'read' ? readFrames : createAgentFrameReader(runSession);
-
         return {
           kind: 'result',
           result: finalResult,
-          withheldFrames: await withheldOriginsFor(withheldReader, agentContext.authorized),
+          withheldFrames: await withheldOriginsFor(
+            createAgentFrameReader(runSession),
+            agentContext.authorized
+          ),
         };
       } catch (error) {
         // A throw before the tool ran leaves the tab this call opened unused: close it rather than orphan it.

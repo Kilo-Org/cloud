@@ -3,8 +3,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   maskIsolatedAgentScreenshot,
+  maskIsolatedAgentScreenshotWithProbes,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
+  readIsolatedScreenshotMaskProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -1719,5 +1721,132 @@ describe('isolated screenshot mask', () => {
         [SHOP, PAY]
       )
     ).resolves.toStrictEqual({ error: MASK_ERROR });
+  });
+
+  it('reads a fresh frame tree and mask boxes together in one probe', async () => {
+    const probe = fakeProbe({
+      0: {
+        boxes: { fields: [], owners: [owner], viewport: { height: 100, width: 100 } },
+        frame: { origin: SHOP, owners: [12], parentFrameId: null, url: `${SHOP}/` },
+      },
+      12: {
+        frame: { origin: PAY, owners: [], parentFrameId: 0, url: `${PAY}/` },
+      },
+    });
+
+    await expect(readIsolatedScreenshotMaskProbe(probe, [SHOP])).resolves.toMatchObject({
+      mask: { boxes: [owner.box], viewport: { height: 100, width: 100 } },
+      tree: { complete: true, frames },
+    });
+  });
+
+  it('fails closed when the main frame changes between pre- and post-capture probes', async () => {
+    const preProbe = fakeProbe({
+      0: {
+        boxes: { fields: [], owners: [], viewport: { height: 100, width: 100 } },
+        frame: { origin: SHOP, owners: [], parentFrameId: null, url: `${SHOP}/` },
+      },
+    });
+    const postProbe = fakeProbe({
+      0: {
+        boxes: { fields: [], owners: [], viewport: { height: 100, width: 100 } },
+        frame: { origin: PAY, owners: [], parentFrameId: null, url: `${PAY}/` },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshotWithProbes({
+        capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
+        post: await readIsolatedScreenshotMaskProbe(postProbe, [SHOP, PAY]),
+        pre: await readIsolatedScreenshotMaskProbe(preProbe, [SHOP, PAY]),
+        readableOrigins: [SHOP, PAY],
+      })
+    ).resolves.toStrictEqual({
+      error:
+        'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.',
+      ok: false,
+    });
+  });
+
+  it('merges pre- and post-capture mask boxes before masking', async () => {
+    const pngBytes = new Uint8Array(24);
+    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    pngBytes.set([73, 72, 68, 82], 12);
+    const view = new DataView(pngBytes.buffer);
+    view.setUint32(16, 100);
+    view.setUint32(20, 100);
+    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: 100, width: 100 };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const preBox = { height: 10, left: 1, top: 2, width: 10 };
+    const postBox = { height: 10, left: 20, top: 30, width: 10 };
+    const preProbe = fakeProbe({
+      0: {
+        boxes: { fields: [preBox], owners: [], viewport: { height: 100, width: 100 } },
+        frame: { origin: SHOP, owners: [], parentFrameId: null, url: `${SHOP}/` },
+      },
+    });
+    const postProbe = fakeProbe({
+      0: {
+        boxes: { fields: [postBox], owners: [], viewport: { height: 100, width: 100 } },
+        frame: { origin: SHOP, owners: [], parentFrameId: null, url: `${SHOP}/` },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshotWithProbes({
+        capture: { ok: true, value: { dataUrl } },
+        post: await readIsolatedScreenshotMaskProbe(postProbe, [SHOP]),
+        pre: await readIsolatedScreenshotMaskProbe(preProbe, [SHOP]),
+        readableOrigins: [SHOP],
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(1, 2, 10, 10);
+    expect(fillRect).toHaveBeenCalledWith(20, 30, 10, 10);
   });
 });

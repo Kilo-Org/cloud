@@ -728,6 +728,92 @@ describe('agent browser calls', () => {
     expect(withheldFrames).toStrictEqual([FRAME_ORIGIN]);
   });
 
+  it('reports and withholds an iframe attached after preflight', async () => {
+    const { cdp, runtime } = await createHarness();
+    let frameReads = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        frameReads += 1;
+
+        return frameReads === 1
+          ? {
+              frameTree: {
+                frame: {
+                  id: 'main',
+                  securityOrigin: MAIN_ORIGIN,
+                  url: `${MAIN_ORIGIN}/dashboard`,
+                },
+              },
+            }
+          : frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    const { result, withheldFrames } = expectResult(outcome, 'expected a snapshot result');
+
+    expect(frameReads).toBeGreaterThanOrEqual(2);
+    expect(String(result.value)).toContain(`[origin withheld: ${FRAME_ORIGIN}]`);
+    expect(String(result.value)).not.toContain('marker-42');
+    expect(withheldFrames).toStrictEqual([FRAME_ORIGIN]);
+  });
+
+  it('reports and withholds an iframe that navigates cross-origin after preflight', async () => {
+    const { cdp, runtime } = await createHarness();
+    let frameReads = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        frameReads += 1;
+
+        return frameReads === 1
+          ? {
+              frameTree: {
+                childFrames: [
+                  {
+                    frame: {
+                      id: 'f1',
+                      parentId: 'main',
+                      securityOrigin: MAIN_ORIGIN,
+                      url: `${MAIN_ORIGIN}/frame`,
+                    },
+                  },
+                ],
+                frame: {
+                  id: 'main',
+                  securityOrigin: MAIN_ORIGIN,
+                  url: `${MAIN_ORIGIN}/dashboard`,
+                },
+              },
+            }
+          : frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    const { result, withheldFrames } = expectResult(outcome, 'expected a snapshot result');
+
+    expect(frameReads).toBeGreaterThanOrEqual(2);
+    expect(String(result.value)).toContain(`[origin withheld: ${FRAME_ORIGIN}]`);
+    expect(String(result.value)).not.toContain('marker-42');
+    expect(withheldFrames).toStrictEqual([FRAME_ORIGIN]);
+  });
+
   it('splices the iframe in once its origin is approved and still drops its withheld console entries', async () => {
     const { cdp, runtime } = await createHarness();
     const authorized = [readGrant, { class: 'read' as const, origin: FRAME_ORIGIN }];

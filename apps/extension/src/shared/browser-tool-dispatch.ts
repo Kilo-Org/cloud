@@ -16,7 +16,11 @@ import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import { createAgentFrameReader } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
-import { maskIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
+import {
+  maskIsolatedAgentScreenshotWithProbes,
+  readIsolatedScreenshotMaskProbe,
+} from './browser-agent-isolated-probe';
+import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -50,7 +54,7 @@ export interface BrowserToolDispatchOptions {
   /** Frame scoping for a CLI agent caller; absent for the panel and workflow callers. */
   readonly agentScope?: AgentReadScope | undefined;
   readonly now?: () => number;
-  /** The call's shared frame inventory, so the preflight, the tool and the withheld report read one tree. */
+  /** Optional frame reader for read tools; agent screenshots always read fresh probe inventories. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   readonly tabId?: number;
   readonly tabsApi?: BrowserToolPageTabsApi;
@@ -261,32 +265,55 @@ export const runKiloBrowserTool = async ({
      */
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
-      const readFrames = options?.readFrames ?? createAgentFrameReader(session);
       const navigateOrigins = options?.agentAccess?.navigateOrigins;
+      const isScreenshot = upstreamName === 'browser_take_screenshot';
       const callScope =
         scope === undefined
           ? undefined
-          : { ...scope, ...(navigateOrigins === undefined ? {} : { navigateOrigins }), readFrames };
+          : {
+              ...scope,
+              ...(navigateOrigins === undefined ? {} : { navigateOrigins }),
+              ...(isScreenshot
+                ? {}
+                : { readFrames: options?.readFrames ?? createAgentFrameReader(session) }),
+            };
 
-      if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {
+      if (!isScreenshot || scope === undefined) {
         return await session.callTool(toolName, parsedArgs.data, callScope);
       }
 
-      // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
-      const [result, inventory] = await Promise.all([
-        session.callTool(toolName, parsedArgs.data, callScope),
-        readFrames(),
+      const probe = session.isolatedProbe;
+      const readableOrigins = scope.readableOrigins;
+      // Fresh frame and box probes overlap the capture, and a post-capture probe catches changes during it.
+      const preProbePromise =
+        probe === undefined
+          ? Promise.resolve(undefined)
+          : readIsolatedScreenshotMaskProbe(probe, readableOrigins);
+      const callPromise = session.callTool(toolName, parsedArgs.data, callScope);
+      const postProbePromise = callPromise.then(result =>
+        result.ok && probe !== undefined
+          ? readIsolatedScreenshotMaskProbe(probe, readableOrigins)
+          : undefined
+      );
+      const [result, preProbe, postProbe] = await Promise.all([
+        callPromise,
+        preProbePromise,
+        postProbePromise,
       ]);
 
       if (!result.ok) {
         return result;
       }
 
-      return await maskIsolatedAgentScreenshot({
+      if (probe === undefined || preProbe === undefined || postProbe === undefined) {
+        return { error: MASK_FAILED_ERROR, ok: false };
+      }
+
+      return maskIsolatedAgentScreenshotWithProbes({
         capture: result,
-        frames: inventory.complete ? inventory.frames : [],
-        probe: inventory.complete ? session.isolatedProbe : undefined,
-        readableOrigins: scope.readableOrigins,
+        post: postProbe,
+        pre: preProbe,
+        readableOrigins,
       });
     }
 

@@ -1,5 +1,5 @@
 /* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
 import { PAGE_BROWSER_TOOL_NAMES } from './browser-tool-page-actions';
@@ -401,7 +401,7 @@ describe('runKiloBrowserTool tab actions on the scripting backend', () => {
 describe('runKiloBrowserTool screenshots on the scripting backend', () => {
   const capture = {
     ok: true,
-    value: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', width: 1 },
+    value: { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABk', width: 100 },
   } as const;
   const framedProbe: IsolatedAgentProbe = request =>
     Promise.resolve(
@@ -452,34 +452,251 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 
-  it('starts frame discovery before a pending screenshot capture settles', async () => {
-    const call = Promise.withResolvers<BrowserToolCallResult>();
-    const frameGate = Promise.withResolvers<void>();
-    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
-      await frameGate.promise;
-
-      return { childSessions: new Map(), complete: false, frames: [] };
+  const SHOP = 'https://shop.example.com';
+  const PAY = 'https://pay.example.com';
+  const EVIL = 'https://evil.example.com';
+  const framePayload = (
+    origin: string,
+    options: { readonly owners?: readonly number[]; readonly parentFrameId?: number | null } = {}
+  ) =>
+    JSON.stringify({
+      origin,
+      owners: options.owners ?? [],
+      parentFrameId: options.parentFrameId ?? null,
+      url: `${origin}/`,
     });
+  const ownerBox = { height: 50, left: 10, top: 10, width: 100 };
+  const owner = (frameId: number) => ({
+    box: ownerBox,
+    contentBox: ownerBox,
+    frameId,
+    transformed: false,
+  });
+  const viewport = { height: 100, width: 100 };
+  const boxesPayload = (owners: readonly ReturnType<typeof owner>[]) =>
+    JSON.stringify({ fields: [], owners, viewport });
+  const installMaskGlobals = () => {
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: 100, width: 100 };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+
+    return fillRect;
+  };
+  const staleInventory = (withReadableChild = true) =>
+    vi.fn(async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: withReadableChild
+        ? [
+            { id: '0', origin: SHOP, url: `${SHOP}/` },
+            { id: '12', origin: SHOP, parentId: '0', url: `${SHOP}/frame` },
+          ]
+        : [{ id: '0', origin: SHOP, url: `${SHOP}/` }],
+    }));
+
+  it('starts a fresh frame probe before a pending screenshot capture settles and masks its withheld iframe', async () => {
+    const fillRect = installMaskGlobals();
+    const call = Promise.withResolvers<BrowserToolCallResult>();
+    const frameReadStarted = Promise.withResolvers<void>();
+    let framesRead = 0;
+    const probe: IsolatedAgentProbe = request => {
+      if (request.kind === 'frame') {
+        framesRead += 1;
+
+        if (framesRead === 1) {
+          frameReadStarted.resolve();
+        }
+
+        return Promise.resolve([
+          { frameId: 0, result: framePayload(SHOP, { owners: [12] }) },
+          { frameId: 12, result: framePayload(EVIL, { parentFrameId: 0 }) },
+        ]);
+      }
+
+      if (request.kind === 'boxes') {
+        return Promise.resolve([
+          { frameId: 0, result: boxesPayload([owner(12)]) },
+          { frameId: 12, result: boxesPayload([]) },
+        ]);
+      }
+
+      return Promise.resolve([]);
+    };
+    const readFrames = staleInventory();
     const session = {
       ...createScriptingFakeSession(),
       callTool: () => call.promise,
+      isolatedProbe: probe,
     };
     const pending = runKiloBrowserTool({
       arguments: { scale: 'css' },
-      options: { agentScope: { readableOrigins: [] }, readFrames },
+      options: { agentScope: { readableOrigins: [SHOP] }, readFrames },
       session,
       toolName: 'browser_take_screenshot',
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    const framesStarted = readFrames.mock.calls.length > 0;
+    await frameReadStarted.promise;
+    expect(framesRead).toBe(1);
     call.resolve(capture);
-    frameGate.resolve();
     const result = await pending;
 
-    expect(framesStarted).toBe(true);
-    expect(result).toMatchObject({ ok: false });
+    expect(readFrames).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(10, 10, 100, 50);
+  });
+
+  it('ignores a stale shared inventory when an iframe navigates cross-origin to a withheld origin', async () => {
+    const fillRect = installMaskGlobals();
+    const probe: IsolatedAgentProbe = request => {
+      if (request.kind === 'frame') {
+        return Promise.resolve([
+          { frameId: 0, result: framePayload(SHOP, { owners: [12] }) },
+          { frameId: 12, result: framePayload(EVIL, { parentFrameId: 0 }) },
+        ]);
+      }
+
+      if (request.kind === 'boxes') {
+        return Promise.resolve([
+          { frameId: 0, result: boxesPayload([owner(12)]) },
+          { frameId: 12, result: boxesPayload([]) },
+        ]);
+      }
+
+      return Promise.resolve([]);
+    };
+    const staleReadFrames = staleInventory();
+    const session = {
+      ...createScriptingFakeSession(capture),
+      isolatedProbe: probe,
+    };
+
+    const result = await runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: { agentScope: { readableOrigins: [SHOP] }, readFrames: staleReadFrames },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    expect(staleReadFrames).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(10, 10, 100, 50);
+  });
+
+  it('masks an iframe attached while the capture is in flight by merging pre- and post-capture probes', async () => {
+    const fillRect = installMaskGlobals();
+    const call = Promise.withResolvers<BrowserToolCallResult>();
+    const preProbeDone = Promise.withResolvers<void>();
+    let frameReads = 0;
+    let boxReads = 0;
+    const probe: IsolatedAgentProbe = request => {
+      if (request.kind === 'frame') {
+        frameReads += 1;
+
+        return Promise.resolve(
+          frameReads === 1
+            ? [{ frameId: 0, result: framePayload(SHOP) }]
+            : [
+                { frameId: 0, result: framePayload(SHOP, { owners: [13] }) },
+                { frameId: 13, result: framePayload(PAY, { parentFrameId: 0 }) },
+              ]
+        );
+      }
+
+      if (request.kind === 'boxes') {
+        boxReads += 1;
+
+        if (boxReads === 1) {
+          preProbeDone.resolve();
+
+          return Promise.resolve([{ frameId: 0, result: boxesPayload([]) }]);
+        }
+
+        return Promise.resolve([{ frameId: 0, result: boxesPayload([owner(13)]) }]);
+      }
+
+      return Promise.resolve([]);
+    };
+    const staleReadFrames = staleInventory(false);
+    const session = {
+      ...createScriptingFakeSession(),
+      callTool: () => call.promise,
+      isolatedProbe: probe,
+    };
+    const pending = runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: { agentScope: { readableOrigins: [SHOP] }, readFrames: staleReadFrames },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    await preProbeDone.promise;
+    call.resolve(capture);
+    const result = await pending;
+
+    expect(staleReadFrames).not.toHaveBeenCalled();
+    expect(frameReads).toBeGreaterThanOrEqual(2);
+    expect(boxReads).toBeGreaterThanOrEqual(2);
+    expect(result).toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(10, 10, 100, 50);
+  });
+
+  it('keeps a caller-supplied frame reader for non-screenshot scripting tools', async () => {
+    const session = createScriptingFakeSession({ ok: true, value: 'snapshot' });
+    const readFrames = staleInventory();
+    const run = runKiloBrowserTool({
+      arguments: {},
+      options: { agentScope: { readableOrigins: [SHOP] }, readFrames },
+      session,
+      toolName: 'browser_snapshot',
+    });
+
+    await run;
+
+    expect(session.scopes[0]?.readFrames).toBe(readFrames);
   });
 });
 

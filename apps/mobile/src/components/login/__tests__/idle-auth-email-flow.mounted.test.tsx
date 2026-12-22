@@ -393,6 +393,41 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
+  it.each(['email_unverified', 'method_in_use'] as const)(
+    'keeps a terminal %s refusal and its other-sign-in-methods control across edits and resends',
+    async code => {
+      const renderer = await mountCodeStep();
+      adapters.complete.mockRejectedValueOnce(new MobileUtsError(code));
+
+      await act(async () => {
+        (codeStep(renderer.root).props.onVerify as (code: string) => void)('123456');
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const expectedKey =
+        code === 'email_unverified' ? 'authErrors.emailUnverified' : 'authErrors.differentOauth';
+      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+
+      act(() => {
+        (codeStep(renderer.root).props.onCodeChange as () => void)();
+      });
+      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+
+      await act(async () => {
+        await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
+      });
+      expect(codeStep(renderer.root).props.error).toBe(i18n.t(expectedKey));
+      expect(codeStep(renderer.root).props.recovery).toBe('options');
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
+
   it('resends through the adapter and keeps the code step', async () => {
     const renderer = await mountCodeStep();
     const { toast } = await import('sonner-native');

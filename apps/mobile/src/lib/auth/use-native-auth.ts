@@ -408,6 +408,19 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
             deadEnd: true,
           };
         }
+        if (
+          error instanceof MobileUtsError &&
+          (error.code === 'email_unverified' || error.code === 'method_in_use')
+        ) {
+          // The account exists, but its mailbox needs an existing sign-in method to confirm it:
+          // another code cannot clear this, so keep the refusal and offer the methods control.
+          return {
+            ok: false,
+            message: refusalMessage(error),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
         const refusal = { ok: false as const, message: refusalMessage(error) };
         // `authErrors.invalidCode` names the resend and the other sign-in methods, so the step
         // offers the methods control that copy promises.

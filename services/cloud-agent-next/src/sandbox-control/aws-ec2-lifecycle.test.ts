@@ -1143,6 +1143,152 @@ describe('EC2 environment images', () => {
     });
     expect(f.ec2.deregisterImage).not.toHaveBeenCalled();
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    new AwsRequestError(429, 'RequestLimitExceeded'),
+    new AwsRequestError(403, 'UnauthorizedOperation'),
+    new AwsRequestError(503, 'InsufficientInstanceCapacity'),
+  ])('clears the reservation after a definitive rejection (%s)', async rejection => {
+    const f = captureFixture();
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.controller().start(captureId, source)).rejects.toBe(rejection);
+    expect(f.operations.has(captureId)).toBe(false);
+    expect(await f.controller().start(captureId, source)).toBe('accepted');
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards at once after a definitive rejection without waiting for a missing image', async () => {
+    const f = captureFixture();
+    f.ec2.findImage.mockResolvedValue(null as unknown as AwsEc2Image);
+    f.ec2.createImage.mockRejectedValueOnce(new AwsRequestError(429, 'RequestLimitExceeded'));
+    await expect(f.controller().start(captureId, source)).rejects.toMatchObject({ status: 429 });
+    expect(await f.controller().discard(captureId)).toBe('done');
+    expect(f.ec2.findImage).not.toHaveBeenCalled();
+    expect(f.operations.has(captureId)).toBe(false);
+  });
+
+  it.each([
+    new AwsRequestError(0, 'TransportError'),
+    new AwsRequestError(408, 'ProxyTimeout'),
+    new AwsRequestError(503, 'ServiceUnavailable'),
+    new Error('network reset'),
+  ])('keeps the reservation after an uncertain failure (%s)', async failure => {
+    const f = captureFixture();
+    f.ec2.findImage.mockResolvedValue(null as unknown as AwsEc2Image);
+    f.ec2.createImage.mockRejectedValueOnce(failure);
+    expect(await f.controller().start(captureId, source)).toBe('uncertain');
+    expect(f.operations.has(captureId)).toBe(true);
+    expect(await f.controller().start(captureId, source)).toBe('uncertain');
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
+    expect(f.ec2.findImage).toHaveBeenCalledWith(config, { captureId });
+  });
+
+  it('keeps the reservation when recording the accepted image fails', async () => {
+    const operations = new Map<string, AwsEc2SnapshotOperation>();
+    const ec2 = {
+      createImage: vi.fn(async () => environmentImage),
+      findImage: vi.fn(async () => null),
+      deregisterImage: vi.fn(async () => {}),
+    };
+    const deleteSpy = vi.fn(async (id: string) => {
+      operations.delete(id);
+    });
+    const controller = createAwsEc2SnapshotCapture({
+      storage: {
+        get: async id => operations.get(id),
+        update: async (id, update) => {
+          const next = update(operations.get(id));
+          if (next.imageId) throw new Error('storage write failed');
+          operations.set(id, next);
+        },
+        delete: deleteSpy,
+      },
+      client: async () => ec2,
+      now: () => 1000,
+    });
+    expect(await controller.start(captureId, source)).toBe('uncertain');
+    expect(operations.has(captureId)).toBe(true);
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reservation on a post-response identity mismatch', async () => {
+    const operations = new Map<string, AwsEc2SnapshotOperation>();
+    const ec2 = {
+      createImage: vi.fn(async () => environmentImage),
+      findImage: vi.fn(async () => null),
+      deregisterImage: vi.fn(async () => {}),
+    };
+    const deleteSpy = vi.fn(async (id: string) => {
+      operations.delete(id);
+    });
+    let updates = 0;
+    const controller = createAwsEc2SnapshotCapture({
+      storage: {
+        get: async id => operations.get(id),
+        update: async (id, update) => {
+          updates += 1;
+          const current = operations.get(id);
+          // Simulate a concurrent writer that already recorded a different image id.
+          const next = update(
+            updates === 1 ? current : { ...current, imageId: 'ami-0aaaaaaaaaaaaaaa0' }
+          );
+          operations.set(id, next);
+        },
+        delete: deleteSpy,
+      },
+      client: async () => ec2,
+      now: () => 1000,
+    });
+    await expect(controller.start(captureId, source)).rejects.toMatchObject({
+      status: 422,
+      code: 'Ec2ImageIdentityMismatch',
+    });
+    expect(operations.has(captureId)).toBe(true);
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reservation and rethrows when clearing a rejected reservation fails', async () => {
+    const operations = new Map<string, AwsEc2SnapshotOperation>();
+    const original = new AwsRequestError(429, 'RequestLimitExceeded');
+    const deleteSpy = vi.fn(async () => {
+      throw new Error('storage unavailable');
+    });
+    const ec2 = {
+      createImage: vi.fn(async () => {
+        throw original;
+      }),
+      findImage: vi.fn(async () => null),
+      deregisterImage: vi.fn(async () => {}),
+    };
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    const controller = createAwsEc2SnapshotCapture({
+      storage: {
+        get: async id => operations.get(id),
+        update: async (id, update) => {
+          operations.set(id, update(operations.get(id)));
+        },
+        delete: deleteSpy,
+      },
+      client: async () => ec2,
+      now: () => 1000,
+    });
+    await expect(controller.start(captureId, source)).rejects.toBe(original);
+    expect(deleteSpy).toHaveBeenCalledWith(captureId);
+    expect(operations.has(captureId)).toBe(true);
+    expect(withFields).toHaveBeenCalledWith(
+      expect.objectContaining({
+        logTag: 'aws_ec2_snapshot_reservation_clear_failed',
+        provider: 'aws-ec2',
+        errorName: 'Error',
+      })
+    );
+    expect(warn).toHaveBeenCalled();
+  });
 });
 
 describe('EC2 teardown diagnostics', () => {

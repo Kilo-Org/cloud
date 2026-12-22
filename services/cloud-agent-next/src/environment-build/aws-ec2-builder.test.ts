@@ -234,6 +234,36 @@ describe('EC2 environment builder snapshot lifecycle', () => {
     });
     expect(f.ec2.createImage).not.toHaveBeenCalled();
   });
+
+  it('reissues CreateImage on the next capture tick after a definitive AWS rejection', async () => {
+    const f = fixture(true);
+    const rejection = new AwsRequestError(429, 'RequestLimitExceeded');
+    f.ec2.createImage.mockRejectedValueOnce(rejection);
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toBe(rejection);
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toEqual({
+      status: 'in_progress',
+    });
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(2);
+    f.complete();
+    expect(await f.restart().capture(f.allocation, f.captureId, f.state)).toMatchObject({
+      status: 'stored',
+      snapshotId: f.snapshotId,
+    });
+  });
+
+  it('destroys the builder without waiting to reconcile an image after a definitive capture rejection', async () => {
+    const f = fixture(true);
+    f.ec2.findImage = vi.fn(async () => null);
+    f.ec2.createImage.mockRejectedValueOnce(new AwsRequestError(429, 'RequestLimitExceeded'));
+    await expect(f.restart().capture(f.allocation, f.captureId, f.state)).rejects.toMatchObject({
+      status: 429,
+    });
+    // The first stop tick only awaits VM termination; the capture reservation is already gone.
+    expect(await f.restart().stop(f.allocation, f.state, false)).toBe('retryable');
+    expect(await f.restart().stop(f.allocation, f.state, false)).toBe('terminal');
+    expect(f.ec2.findImage).not.toHaveBeenCalled();
+  });
 });
 
 const BUNDLE_SECRET = 'bundle-signing-secret';

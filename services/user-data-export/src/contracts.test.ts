@@ -51,6 +51,10 @@ describe('schema versions', () => {
     expect(EXPORT_FILE_SCHEMA_VERSION).not.toBe(EXPORT_SCHEMA_VERSION);
   });
 
+  it('versions the file format for the reported messages source', () => {
+    expect(EXPORT_FILE_SCHEMA_VERSION).toBe(12);
+  });
+
   it('derives the message contract from the shared database contract', () => {
     expect(EXPORT_SCHEMA_VERSION).toBe(EXPORT_MESSAGE_SCHEMA_VERSION);
     expect(EXPORT_MESSAGE_OPERATION).toBe('generate');

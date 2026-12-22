@@ -7,6 +7,7 @@ jest.mock('@/lib/user-data-export-ui', () => ({
 import { eq, sql } from 'drizzle-orm';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
 import {
   magic_link_tokens,
   organization_memberships,
@@ -257,6 +258,19 @@ describe('user exports router guards and serialization', () => {
     expect(result.exports[0]?.failureMessage).toBe(
       'The export could not be completed after multiple attempts.'
     );
+  });
+
+  it('records the current export file schema version for new exports', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    const requested = await caller.userExports.request();
+    const [row] = await db
+      .select({ schemaVersion: user_data_exports.schema_version })
+      .from(user_data_exports)
+      .where(eq(user_data_exports.id, requested.id));
+
+    expect(row.schemaVersion).toBe(EXPORT_FILE_SCHEMA_VERSION);
+    expect(row.schemaVersion).toBe(12);
   });
 
   it('uses the fixed August 2 08:40 UTC data cutoff for new exports', async () => {

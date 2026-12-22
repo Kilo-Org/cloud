@@ -26,9 +26,11 @@ import {
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
+  browserReservation,
   browserReservationIsLive,
   createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
+  pendingBrowserEnd,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -40,6 +42,7 @@ import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 
 const START_PATH = '/api/auth/uts/start';
+const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
 
 /** The one value of a query parameter; absent and repeated are both null. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -305,6 +308,28 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       !isAppOriginSubmission(setup, request)
     ) {
       return continuePage(setup, params);
+    }
+    // A browser that still owes a sign-out cannot sign in: its callback refuses to claim over the
+    // pending end on every attempt. Wherever `/api/auth/uts/end` accepts this browser, it first
+    // finishes that sign-out from its own page; no transaction starts and nothing is stored. A
+    // recoverable browser's plain end is taken over by the recovery below instead. Without its
+    // credential only production's by-subject end of a rotated end_all needs no handle; such a
+    // browser goes there while that end is still in flight too, since its start below would
+    // ignore the live reservation and mint a transaction its callback can never claim.
+    const pendingEnd = authority === undefined ? null : pendingBrowserEnd(authority);
+    const reservation = authority === undefined ? undefined : browserReservation(authority);
+    if (
+      (pendingEnd !== null &&
+        (selected.kind === 'current' ||
+          (pendingEnd === 'end_all' && selected.kind === 'recoverable'))) ||
+      (selected.kind === 'missing_credential' &&
+        setup.environment === 'production' &&
+        reservation?.kind === 'end_all' &&
+        reservation.phase === 'retire')
+    ) {
+      const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '');
+      const query = returnTo === null ? '' : `?${new URLSearchParams({ callbackPath: returnTo })}`;
+      return succeed(`${setup.appOrigin}${FINISH_SIGN_OUT_PATH}${query}`, expiryCookies);
     }
     if (
       freshBinding ||

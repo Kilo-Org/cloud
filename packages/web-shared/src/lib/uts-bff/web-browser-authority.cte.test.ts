@@ -9,8 +9,10 @@ import {
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  browserReservationIsLive,
   consumeBrowserContinuation,
   createBrowserBindingWithContinuation,
+  pendingBrowserEnd,
   readBrowserAuthority,
   readBrowserContinuation,
   storeBrowserContinuation,
@@ -697,63 +699,102 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
       .where(eq(web_browser_continuations.proof_hash, hash(expiredProof)));
     expect(expiredRow).toBeDefined();
 
-    // Live reservation, expired plain `end`, and expired rotated `end_all` are not claimable by
-    // issue.
-    for (const reservation of [
+    // The SQL claim of a sign-in refuses exactly the reservations the TypeScript readers name as
+    // live or as a pending end: `/api/auth/uts/start` relies on that complement to send a browser
+    // that owes a sign-out to finish it instead of to a callback that can never claim.
+    const past = () => new Date(Date.now() - 10_000).toISOString();
+    const reservationStates = [
       {
-        reservation_hash: hash('live-other'),
-        reservation_action: 'issue' as const,
-        reservation_rotated: false,
-        reservation_expires_at: new Date(Date.now() + 120_000).toISOString(),
+        name: 'idle',
+        reservation: {},
+        pending: null,
+        claimable: true,
       },
       {
-        reservation_hash: hash('expired-end'),
-        reservation_action: 'end' as const,
-        reservation_rotated: false,
-        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
+        name: 'live issue',
+        reservation: {
+          reservation_hash: hash('live-other'),
+          reservation_action: 'issue' as const,
+          reservation_rotated: false,
+          reservation_expires_at: new Date(Date.now() + 120_000).toISOString(),
+        },
+        pending: null,
+        claimable: false,
       },
       {
-        reservation_hash: hash('expired-rotated-end-all'),
-        reservation_action: 'end_all' as const,
-        reservation_rotated: true,
-        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
+        name: 'expired end',
+        reservation: {
+          reservation_hash: hash('expired-end'),
+          reservation_action: 'end' as const,
+          reservation_rotated: false,
+          reservation_expires_at: past(),
+        },
+        pending: 'end',
+        claimable: false,
       },
-    ]) {
-      const busy = await seedLiveAuthority({ user_id: subject, ...reservation });
-      const busyProof = await seedContinuation(busy);
-      expect(
-        await consumeBrowserContinuation(busyProof, busy, 'uts_start', 'issue', {
-          operation: `op-${randomUUID()}`,
-          facts: null,
-          userId: subject,
-        })
-      ).toBeUndefined();
-      expect(await readBrowserContinuation(busyProof, 'uts_start')).toBeDefined();
-    }
-
-    // Expired unrotated end_all and expired issue reservations remain claimable by issue.
-    for (const reservationAction of ['end_all', 'issue'] as const) {
-      const reclaimable = await seedLiveAuthority({
-        user_id: subject,
-        reservation_hash: hash(`expired-${reservationAction}`),
-        reservation_action: reservationAction,
-        reservation_rotated: false,
-        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
-      });
-      const proof = await seedContinuation(reclaimable);
+      {
+        name: 'expired rotated end_all',
+        reservation: {
+          reservation_hash: hash('expired-rotated-end-all'),
+          reservation_action: 'end_all' as const,
+          reservation_rotated: true,
+          reservation_expires_at: past(),
+        },
+        pending: 'end_all',
+        claimable: false,
+      },
+      {
+        name: 'expired unrotated end_all',
+        reservation: {
+          reservation_hash: hash('expired-unrotated-end-all'),
+          reservation_action: 'end_all' as const,
+          reservation_rotated: false,
+          reservation_expires_at: past(),
+        },
+        pending: null,
+        claimable: true,
+      },
+      {
+        name: 'expired issue',
+        reservation: {
+          reservation_hash: hash('expired-issue'),
+          reservation_action: 'issue' as const,
+          reservation_rotated: false,
+          reservation_expires_at: past(),
+        },
+        pending: null,
+        claimable: true,
+      },
+    ] as const;
+    for (const { name, reservation, pending, claimable } of reservationStates) {
+      const seeded = await seedLiveAuthority({ user_id: subject, ...reservation });
+      expect({ name, pending: pendingBrowserEnd(seeded) }).toEqual({ name, pending });
+      const blockedByReaders =
+        browserReservationIsLive(seeded) || pendingBrowserEnd(seeded) !== null;
+      const proof = await seedContinuation(seeded);
       const operation = `op-${randomUUID()}`;
-      const reclaimed = await consumeBrowserContinuation(proof, reclaimable, 'uts_start', 'issue', {
+      const claimed = await consumeBrowserContinuation(proof, seeded, 'uts_start', 'issue', {
         operation,
         facts: null,
         userId: subject,
       });
-      expect(reclaimed?.proof_hash).toBe(hash(proof));
+      expect({ name, claimed: claimed !== undefined }).toEqual({ name, claimed: claimable });
+      expect({ name, claimed: claimed !== undefined }).toEqual({
+        name,
+        claimed: !blockedByReaders,
+      });
       const [after] = await db
         .select()
         .from(web_browser_authorities)
-        .where(eq(web_browser_authorities.binding_hash, reclaimable.binding_hash));
-      expect(after?.reservation_hash).toBe(hash(operation));
-      expect(after?.reservation_action).toBe('issue');
+        .where(eq(web_browser_authorities.binding_hash, seeded.binding_hash));
+      if (claimed === undefined) {
+        expect(await readBrowserContinuation(proof, 'uts_start')).toBeDefined();
+        expect(after?.reservation_hash).toBe(seeded.reservation_hash);
+      } else {
+        expect(claimed.proof_hash).toBe(hash(proof));
+        expect(after?.reservation_hash).toBe(hash(operation));
+        expect(after?.reservation_action).toBe('issue');
+      }
     }
   });
 

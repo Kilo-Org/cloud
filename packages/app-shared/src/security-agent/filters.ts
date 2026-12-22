@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export const SecuritySeverity = {
   CRITICAL: 'critical',
   HIGH: 'high',
@@ -17,6 +19,27 @@ export const SECURITY_SEVERITIES = [
 export function isSecuritySeverity(value: string): value is SecuritySeverity {
   return (SECURITY_SEVERITIES as readonly string[]).includes(value);
 }
+
+export const SecurityAutomationMinSeverity = {
+  CRITICAL: SecuritySeverity.CRITICAL,
+  HIGH: SecuritySeverity.HIGH,
+  MEDIUM: SecuritySeverity.MEDIUM,
+  ALL: 'all',
+} as const;
+
+export type SecurityAutomationMinSeverity =
+  (typeof SecurityAutomationMinSeverity)[keyof typeof SecurityAutomationMinSeverity];
+
+export const SECURITY_AUTOMATION_MIN_SEVERITIES = [
+  SecurityAutomationMinSeverity.CRITICAL,
+  SecurityAutomationMinSeverity.HIGH,
+  SecurityAutomationMinSeverity.MEDIUM,
+  SecurityAutomationMinSeverity.ALL,
+] as const;
+
+export const DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY: SecurityAutomationMinSeverity = 'high';
+
+export const SecurityAutomationMinSeveritySchema = z.enum(SECURITY_AUTOMATION_MIN_SEVERITIES);
 
 export const DependabotAlertState = {
   OPEN: 'open',

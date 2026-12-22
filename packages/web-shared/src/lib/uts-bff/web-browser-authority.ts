@@ -1178,6 +1178,30 @@ export function browserReservationIsLive(authority: BrowserAuthority): boolean {
 }
 
 /**
+ * The sign-out this browser still owes before it may sign in again: an expired plain `end`, or an
+ * expired `end_all` that already rotated the pepper and awaits UTS confirmation. Null otherwise.
+ *
+ * Together with `browserReservationIsLive`, this MUST stay the exact complement of the `'issue'`
+ * case in `claimableReservationSql`: a sign-in claims a reservation iff it is neither live nor a
+ * pending end. Only `/api/auth/uts/end` may settle a pending end, so a start that sends such a
+ * browser to UTS instead would leave its callback refusing the claim on every attempt.
+ */
+export function pendingBrowserEnd(
+  authority: BrowserAuthority,
+  now = Date.now()
+): 'end' | 'end_all' | null {
+  const reservation = browserReservation(authority);
+  if (reservation.kind === 'end' && reservation.expiresAt <= now) return 'end';
+  if (
+    reservation.kind === 'end_all' &&
+    reservation.phase === 'retire' &&
+    reservation.expiresAt <= now
+  )
+    return 'end_all';
+  return null;
+}
+
+/**
  * The single reservation-claimability rule shared by the Drizzle query-builder paths and the raw
  * continuation-claim CTEs: an idle reservation, or an expired one the effective action may take
  * over. A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so

@@ -92,6 +92,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 vi.mock('@kilocode/app-shared/security-agent', () => ({
   getSettingsDirtyState: () => 'clean',
+  SECURITY_AUTOMATION_MIN_SEVERITIES: ['critical', 'high', 'medium', 'all'],
 }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useSecurityAgentCapability: () => capability,

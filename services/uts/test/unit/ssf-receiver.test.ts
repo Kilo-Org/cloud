@@ -3,7 +3,6 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import {
   clearOidcJwksCache,
-  fetchIssuerJwks,
   fetchIssuerJwksWithStatus,
   type JwksDocument,
 } from '../../src/oidc-exchange/ssrf-jwks';
@@ -116,6 +115,7 @@ function harness(
       jwksRefreshes.push(forceRefresh);
       return {
         jwks,
+        issuer: ISSUER,
         refreshed: options.jwksFresh ? options.jwksFresh(forceRefresh) : true,
       };
     },
@@ -527,11 +527,11 @@ describe('SSF transmitter configuration and discovery', () => {
           : jwks
       );
     }) as typeof fetch;
-    const fetched = await fetchIssuerJwks(`${ISSUER}/tenant`, {
+    const fetched = await fetchIssuerJwksWithStatus(`${ISSUER}/tenant`, {
       fetcher,
       metadata: 'ssf-configuration',
     });
-    expect(fetched.keys).toHaveLength(1);
+    expect(fetched.jwks.keys).toHaveLength(1);
     expect(urls).toEqual([
       `${ISSUER}/.well-known/ssf-configuration/tenant`,
       `${ISSUER}/tenant/jwks`,

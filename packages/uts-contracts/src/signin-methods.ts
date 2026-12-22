@@ -25,6 +25,8 @@ export const UTS_OAUTH_PROVIDERS = [
   'discord',
   'linkedin',
 ] as const;
+/** Every provider an identity can sign in or be imported with: OAuth providers, WorkOS SSO, and email. */
+export const UTS_SIGN_IN_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 

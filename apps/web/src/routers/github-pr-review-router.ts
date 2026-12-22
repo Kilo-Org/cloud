@@ -11,7 +11,11 @@ import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/orga
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
-import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
+import {
+  prIntentFingerprint,
+  type PrLedgerIntent,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
 import {
   admitOperation,
@@ -675,7 +679,7 @@ type GraphQlReviewThreadNode = {
   startLine: number | null;
   originalLine: number | null;
   originalStartLine: number | null;
-  diffSide: 'LEFT' | 'RIGHT' | null;
+  diffSide: ReviewSide | null;
   comments: GraphQlCommentConnection;
 };
 

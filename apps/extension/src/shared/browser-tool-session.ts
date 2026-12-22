@@ -595,7 +595,11 @@ export interface BrowserToolSession {
    * the same attachment the tool calls use. Never attaches or detaches a second
    * debugger: the session owns the tab's one attachment.
    */
-  readonly evaluateInTab: (code: string, timeoutMs?: number) => Promise<EvalTabResult>;
+  readonly evaluateInTab: (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ) => Promise<EvalTabResult>;
   /**
    * The tool error for a tool this platform cannot run, or `undefined` when it
    * can. The wiring layer consults it before dispatching a tool, so the
@@ -4134,7 +4138,11 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const evaluateInTab = async (code: string, timeoutMs?: number): Promise<EvalTabResult> => {
+  const evaluateInTab = async (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ): Promise<EvalTabResult> => {
     if (disposed) {
       return { error: BROWSER_TOOL_SESSION_DISPOSED_ERROR, ok: false };
     }
@@ -4162,12 +4170,14 @@ export const createBrowserToolSession = ({
         code,
         scriptingApi,
         tabId,
+        ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
     }
 
     return evaluateTabCode({
       code,
+      ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
       isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -4204,8 +4214,11 @@ export const createBrowserToolSession = ({
     options,
     guard
   ) => trackOperation(() => captureViewportImage(format, options, guard));
-  const trackedEvaluateInTab: BrowserToolSession['evaluateInTab'] = (code, timeoutMs) =>
-    trackOperation(() => evaluateInTab(code, timeoutMs));
+  const trackedEvaluateInTab: BrowserToolSession['evaluateInTab'] = (
+    code,
+    timeoutMs,
+    expectedOrigin
+  ) => trackOperation(() => evaluateInTab(code, timeoutMs, expectedOrigin));
   const trackedResolveTarget = (
     targetText: string,
     refs: ReadonlyMap<string, BrowserToolRefEntry>

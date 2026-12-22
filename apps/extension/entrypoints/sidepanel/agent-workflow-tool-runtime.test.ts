@@ -990,6 +990,40 @@ describe('run_workflow', () => {
     expect(result).toStrictEqual({ error: 'Run stopped.', ok: false });
   });
 
+  it('forwards the workflow scope origin through the run evalInTab dependency', async () => {
+    const mockedRunWorkflow = runWorkflow as ReturnType<typeof vi.fn>;
+    mockedRunWorkflow.mockClear();
+    mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
+
+    const ctx = createBaseCtx({ mode: 'dangerous' });
+    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        approvedScriptHash: 'hash',
+        createdAt: 100,
+        description: 'desc',
+        id: 'wf-1',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return { done: true, result: 1 };',
+        updatedAt: 200,
+      },
+    ]);
+
+    await executeWorkflowToolCall(createToolCall('run_workflow', { workflowId: 'wf-1' }), ctx);
+    const runDeps = mockedRunWorkflow.mock.calls.at(-1)?.[0] as {
+      readonly evalInTab: (tabId: number, code: string, expectedOrigin: string) => Promise<unknown>;
+    };
+
+    await runDeps.evalInTab(1, 'return 1;', 'https://example.com');
+
+    expect(ctx.evalInTab).toHaveBeenCalledWith(
+      1,
+      'return 1;',
+      expect.objectContaining({ kind: 'workflow' }),
+      'https://example.com'
+    );
+  });
+
   it('runs in dangerous mode when workflow is found', async () => {
     const mockedRunWorkflow = runWorkflow as ReturnType<typeof vi.fn>;
     mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });

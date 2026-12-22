@@ -117,12 +117,14 @@ export const claimTab = async (
 export const evalInTab = async (
   tabId: number,
   code: string,
-  caller: BrowserCaller
+  caller: BrowserCaller,
+  expectedOrigin: string
 ): Promise<EvalTabResult> => {
   const parsedResponse = await sendTabDebuggerMessage(
     {
       caller,
       code,
+      expectedOrigin,
       tabId,
       timeoutMs: WORKFLOW_PAGE_EVAL_TIMEOUT_MS,
       type: EVAL_TAB_MESSAGE,

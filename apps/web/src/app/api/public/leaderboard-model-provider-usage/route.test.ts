@@ -236,6 +236,14 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ).toEqual(['valid']);
   });
 
+  test('answers 502 when every row resolves to an empty model', async () => {
+    await insertLeaderboardUsage([{ requested_model: ':nitro', input_tokens: 4_000_000 }]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+  });
+
   test('resolves latest aliases to their current gateway target', async () => {
     jest
       .mocked(resolveOpenRouterModelAlias)

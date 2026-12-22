@@ -143,7 +143,11 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
       if (modelProviderRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      return await aggregateUsage(modelProviderRows);
+      const usage = await aggregateUsage(modelProviderRows);
+      if (usage.length === 0) {
+        throw new Error('Leaderboard model provider usage has no reportable models');
+      }
+      return usage;
     },
     schema: modelProviderUsageSchema,
     source: 'public-leaderboard-model-provider-usage-api',

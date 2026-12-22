@@ -350,14 +350,14 @@ describe('UtsSignerDO cold start', () => {
       const storage = new FakeStorage();
       await seed(storage, state);
       const oidc = OidcEs384StateSchema.parse(storage.data.get(OIDC_ES384_STATE_KEY));
-      // Well-formed coordinates of a point that is not on the curve.
+      // Well-formed coordinates off the curve and a private scalar outside the valid range.
       const point = { x: 'A'.repeat(64), y: 'A'.repeat(64) };
       const broken = {
         ...oidc,
         [slot]: {
           ...oidc[slot],
           publicJwk: { ...oidc[slot].publicJwk, ...point },
-          privateJwk: { ...oidc[slot].privateJwk, ...point },
+          privateJwk: { ...oidc[slot].privateJwk, ...point, d: 'A'.repeat(64) },
         },
       };
       expect(OidcEs384StateSchema.safeParse(broken).success).toBe(true);

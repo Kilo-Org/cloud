@@ -244,11 +244,11 @@ export function newSignerKeysCache(): SignerKeysCache {
 }
 
 /** `answers` without the signer keys whose kid is a key of `kids`. */
-export function withoutKids(
+function withoutKids(
   answers: SignerAnswers,
-  kids: ReadonlyMap<string, unknown>
+  kids: ReadonlyMap<string, number> | undefined
 ): SignerAnswers {
-  if (kids.size === 0) return answers;
+  if (kids === undefined || kids.size === 0) return answers;
   return {
     signers: answers.signers.map(answer =>
       answer.status === 'fulfilled' && answer.value.status === 'ok'
@@ -497,7 +497,8 @@ function finishRead(
  */
 export async function signerKeysAnswer(
   cache: SignerKeysCache,
-  readSigners: ReadSigners
+  readSigners: ReadSigners,
+  evicted?: ReadonlyMap<string, number>
 ): Promise<SignerKeysAnswer> {
   const now = Date.now();
   if (cache.copy !== null && now - cache.copy.readAt < SIGNER_KEYS_COPY_MS) {
@@ -507,7 +508,7 @@ export async function signerKeysAnswer(
     return await waitForRead(cache, cache.read.startedAt);
   }
   cache.read = { status: 'reading', startedAt: now };
-  return finishRead(cache, now, await readSigners(now));
+  return finishRead(cache, now, withoutKids(await readSigners(now), evicted));
 }
 
 /**

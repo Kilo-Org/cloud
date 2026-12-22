@@ -293,6 +293,16 @@ describe('key set endpoint', () => {
       const kids = (await keysOf(response)).map(key => key.kid);
       expect(kids).not.toContain(OIDC_KEY.kid);
       expect(kids).toEqual(expect.arrayContaining(entry.keys.map(key => key.kid)));
+
+      // Another shard held the same key from a newer pre-removal read, but has not evicted it.
+      const staleAt = at + KEY_SET_MAX_SERVED_AGE_MS;
+      const stale = allSigners(0, staleAt);
+      stale[3] = { ...entry, readAt: T0 + 1, keys: [...entry.keys, OIDC_KEY] };
+      const peer = await get(
+        mintBinding(async () => answered(stale)),
+        staleAt
+      );
+      expect((await keysOf(peer)).map(key => key.kid)).not.toContain(OIDC_KEY.kid);
     }
   );
 

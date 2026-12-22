@@ -119,6 +119,7 @@ type FeedIsolate = {
   environment: UtsEnvironment;
   signers: ReadonlyArray<HeldSigner | null>;
   feeds: ReadonlyArray<HeldSigner | null>;
+  evictedOidcKids: Map<string, number>;
   /** The signers the latest read carried no fresh keys for, plus those whose hold has ended. */
   incomplete: ReadonlySet<number>;
   /** `startedAt` of the newest read that wrote `incomplete`, so a late older read never clobbers it. */
@@ -248,11 +249,13 @@ function merge<Entry extends SignerKeysEntry | FeedKeysEntry>(
 /** `held` without the evicted kids; every entry keeps its token keys and its read time. */
 function withoutEvicted(
   held: ReadonlyArray<HeldSigner | null>,
-  evicted: readonly string[]
+  evicted: ReadonlyMap<string, number>
 ): ReadonlyArray<HeldSigner | null> {
-  if (evicted.length === 0) return held;
+  if (evicted.size === 0) return held;
   return held.map(entry =>
-    entry === null ? null : { ...entry, keys: entry.keys.filter(key => !evicted.includes(key.kid)) }
+    entry?.keys.some(key => evicted.has(key.kid)) === true
+      ? { ...entry, keys: entry.keys.filter(key => !evicted.has(key.kid)) }
+      : entry
   );
 }
 
@@ -272,11 +275,17 @@ async function runRead(
   const result = await readFromMint(mint, config);
   let outcome: ReadState;
   if (result.status === 'answered') {
-    // A relying party learns of a removed OIDC key only from this set, so an evicted kid leaves
-    // also when the answer's keys for its signer are older than those held here.
+    // An overlapping read or a shard that has not confirmed eviction can still list the key.
+    const { evictedOidcKids } = state;
+    for (const [kid, until] of evictedOidcKids) {
+      if (until <= result.receivedAt) evictedOidcKids.delete(kid);
+    }
+    for (const kid of result.answer.evictedOidcKids ?? []) {
+      evictedOidcKids.set(kid, result.receivedAt + UTS_SIGNER_KEYS_HOLD_MS);
+    }
     state.signers = withoutEvicted(
       merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt),
-      result.answer.evictedOidcKids ?? []
+      evictedOidcKids
     );
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
     // Every signer whose keys this answer does not carry from its own read: the answer's own
@@ -363,6 +372,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       environment,
       signers: Array.from({ length: UTS_SIGNER_COUNT }, () => null),
       feeds: Array.from({ length: UTS_FEED_COUNT }, () => null),
+      evictedOidcKids: new Map(),
       incomplete: new Set(),
       incompleteStartedAt: -1,
       served: null,

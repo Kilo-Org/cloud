@@ -365,14 +365,14 @@ describe('the emergency key removal route', () => {
       await restartSigner(SIGNER);
       const warm = await freshRead();
       expect(warm.held).toBe(true);
-      expect(warm.evicted).toEqual([current.kid]);
+      expect(warm.evicted).toContain(current.kid);
       expect(warm.kids).toContain(next.kid);
       expect(warm.kids).not.toContain(current.kid);
 
       await resetKeySetShards();
       const restarted = await freshRead();
       expect(restarted.held).toBe(true);
-      expect(restarted.evicted).toEqual([current.kid]);
+      expect(restarted.evicted).toContain(current.kid);
       expect(restarted.kids).toContain(next.kid);
       expect(restarted.kids).not.toContain(current.kid);
     } finally {

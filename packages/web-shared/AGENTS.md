@@ -49,6 +49,13 @@ work, work after the upstream request starts, and exceptional paths may use it.
   acceptable for auth. Shared helpers keep their `fromDb = db` default for the
   web app; gateway callers must pass `readDb`, since omitting it selects the
   primary.
+- The `balance > 0` checks for paid inference and Enkrypt input scans are
+  admission guardrails, not guarantees against overdrafts. Where a check applies,
+  reject requests when the observed balance is zero or negative. A single request
+  can cost more than the remaining balance, and concurrent requests can see the
+  same positive balance before usage is billed asynchronously. We accept that
+  risk to avoid adding latency before inference. Do not add synchronous credit
+  reservations or `sfo1` -> `fra1` round trips solely to prevent overdrafts.
 - Settings that pick a request's route or payer (BYOK keys, Claude billing
   links, ChatGPT connections and the like) are read through `readDb` too. A
   settings change taking effect a moment late because of replica lag is an

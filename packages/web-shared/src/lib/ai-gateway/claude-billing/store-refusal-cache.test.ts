@@ -76,11 +76,27 @@ function mockUpdateResult(row: PayerIdentity | null): void {
 }
 
 function mockActiveGrants(
-  grants: Array<{ kilo_user_id: string | null; organization_id: string | null }>
+  grants: Array<{ kilo_user_id: string | null; organization_id: string | null }> | Error
 ): void {
-  mockDb.select.mockReturnValue({
+  mockDb.select.mockReturnValueOnce({
     from: jest.fn(() => ({
-      where: jest.fn(async () => grants),
+      where: jest.fn(async () => {
+        if (grants instanceof Error) throw grants;
+        return grants;
+      }),
+    })),
+  });
+}
+
+function mockConnectionLookup(payer: PayerIdentity | null | Error): void {
+  mockDb.select.mockReturnValueOnce({
+    from: jest.fn(() => ({
+      where: jest.fn(() => ({
+        limit: jest.fn(async () => {
+          if (payer instanceof Error) throw payer;
+          return payer ? [payer] : [];
+        }),
+      })),
     })),
   });
 }
@@ -160,15 +176,68 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(true) });
   });
 
-  it('skips invalidation when clear matches no row with a refusal', async () => {
+  it('invalidates payer scopes when clear matches no row with a refusal', async () => {
     mockUpdateResult(null);
+    mockConnectionLookup({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
+    mockActiveGrants([{ kilo_user_id: null, organization_id: ORGANIZATION_ID }]);
     seed(owner, true);
-    const generation = claudeBillingPayerStateCacheGeneration();
+    seed(organization, true);
+    seed(unrelatedOrganization, true);
 
     await clearClaudeBillingRefusal('uprof_owner', connectedAt);
 
-    expect(cached(owner)).toEqual({ hit: true, state: cacheState(true) });
-    expect(mockDb.select).not.toHaveBeenCalled();
-    expect(claudeBillingPayerStateCacheGeneration()).toBe(generation);
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(organization)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(true) });
+    expect(mockDb.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates all cached state when clear finds no connection for the profile', async () => {
+    mockUpdateResult(null);
+    mockConnectionLookup(null);
+    seed(owner, true);
+    seed(unrelatedOrganization, true);
+
+    await clearClaudeBillingRefusal('uprof_owner', connectedAt);
+
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: false });
+    expect(mockDb.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates all cached state when resolving the payer grants fails', async () => {
+    mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
+    mockActiveGrants(new Error('grants unavailable'));
+    seed(owner, false);
+    seed(unrelatedOrganization, false);
+    const generation = claudeBillingPayerStateCacheGeneration();
+
+    await expect(
+      recordClaudeBillingRefusal(
+        'uprof_owner',
+        'linked_organization_spend_limit_reached',
+        connectedAt
+      )
+    ).rejects.toThrow('grants unavailable');
+
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: false });
+    expect(claudeBillingPayerStateCacheGeneration()).toBe(generation + 1);
+  });
+
+  it('invalidates all cached state when the clear connection lookup fails', async () => {
+    mockUpdateResult(null);
+    mockConnectionLookup(new Error('lookup failed'));
+    seed(owner, true);
+    seed(unrelatedOrganization, true);
+    const generation = claudeBillingPayerStateCacheGeneration();
+
+    await expect(clearClaudeBillingRefusal('uprof_owner', connectedAt)).rejects.toThrow(
+      'lookup failed'
+    );
+
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: false });
+    expect(claudeBillingPayerStateCacheGeneration()).toBe(generation + 1);
   });
 });

@@ -1175,8 +1175,8 @@ type ConnectedClaudeBillingConnectionChange = Partial<
   Pick<ClaudeBillingConnectionRow, 'status' | 'last_refusal_at'>
 > & { last_refusal_code?: string | null | SQL };
 
-/** The updated payer identity, used to invalidate only its scopes. */
-type UpdatedClaudeBillingConnectionOwner = Pick<
+/** The payer identity, used to invalidate only its scopes. */
+type ClaudeBillingPayerIdentity = Pick<
   ClaudeBillingConnectionRow,
   'id' | 'kilo_user_id' | 'organization_id'
 >;
@@ -1192,7 +1192,7 @@ async function updateConnectedClaudeBillingConnection(
   change: ConnectedClaudeBillingConnectionChange,
   onDb: DrizzleConnection = db,
   extraWhere?: SQL
-): Promise<UpdatedClaudeBillingConnectionOwner | null> {
+): Promise<ClaudeBillingPayerIdentity | null> {
   const [updated] = await onDb
     .update(claude_billing_connections)
     .set({
@@ -1215,29 +1215,11 @@ async function updateConnectedClaudeBillingConnection(
   return updated ?? null;
 }
 
-/**
- * Invalidates the cached payer state of every scope that resolves this payer:
- * its active grantees, plus its own owner columns for a legacy ungranted row.
- * Scopes whose cached state already carries the new `has_refusal` value keep
- * their entry, so repeated refusals do not defeat the cache.
- */
-async function invalidateClaudeBillingPayerStateForPayer(
-  payer: UpdatedClaudeBillingConnectionOwner,
-  hasRefusal: boolean,
-  onDb: DrizzleConnection
-): Promise<void> {
-  const grants = await onDb
-    .select({
-      kilo_user_id: claude_billing_connection_grants.kilo_user_id,
-      organization_id: claude_billing_connection_grants.organization_id,
-    })
-    .from(claude_billing_connection_grants)
-    .where(
-      and(
-        eq(claude_billing_connection_grants.payer_connection_id, payer.id),
-        liveClaudeBillingGrantWhere()
-      )
-    );
+function invalidateClaudeBillingPayerStateOwnerColumns(
+  payer: ClaudeBillingPayerIdentity,
+  grants: readonly ClaudeBillingOwnerColumns[],
+  hasRefusal: boolean
+): void {
   const ownerKeys = new Set<string>();
   for (const columns of [payer, ...grants]) {
     const owner = ownerFromColumns(columns);
@@ -1247,6 +1229,61 @@ async function invalidateClaudeBillingPayerStateForPayer(
     const cached = readClaudeBillingPayerStateCache(ownerKey);
     if (cached.hit && cached.state !== null && cached.state.has_refusal === hasRefusal) continue;
     invalidateClaudeBillingPayerState(ownerKey);
+  }
+}
+
+/**
+ * Invalidates the cached payer state of every scope that resolves this payer:
+ * its active grantees, plus its own owner columns for a legacy ungranted row.
+ * Scopes whose cached state already carries the new `has_refusal` value keep
+ * their entry, so repeated refusals do not defeat the cache.
+ */
+async function invalidateClaudeBillingPayerStateForPayer(
+  payer: ClaudeBillingPayerIdentity,
+  hasRefusal: boolean,
+  onDb: DrizzleConnection
+): Promise<void> {
+  let grants: ClaudeBillingOwnerColumns[];
+  try {
+    grants = await onDb
+      .select({
+        kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+        organization_id: claude_billing_connection_grants.organization_id,
+      })
+      .from(claude_billing_connection_grants)
+      .where(
+        and(
+          eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+          liveClaudeBillingGrantWhere()
+        )
+      );
+  } catch (error) {
+    // The refusal write is already committed, so leave no stale cache behind
+    // when resolving the payer's scopes fails.
+    invalidateAllClaudeBillingPayerState();
+    throw error;
+  }
+  invalidateClaudeBillingPayerStateOwnerColumns(payer, grants, hasRefusal);
+}
+
+async function findClaudeBillingPayerIdentityByProfile(
+  userProfileId: string,
+  onDb: DrizzleConnection
+): Promise<ClaudeBillingPayerIdentity | null> {
+  try {
+    const [payer] = await onDb
+      .select({
+        id: claude_billing_connections.id,
+        kilo_user_id: claude_billing_connections.kilo_user_id,
+        organization_id: claude_billing_connections.organization_id,
+      })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+      .limit(1);
+    return payer ?? null;
+  } catch (error) {
+    invalidateAllClaudeBillingPayerState();
+    throw error;
   }
 }
 
@@ -1323,6 +1360,18 @@ export async function clearClaudeBillingRefusal(
       isNotNull(claude_billing_connections.last_refusal_at)
     )
   );
-  if (!updated) return;
-  await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
+  if (updated) {
+    await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
+    return;
+  }
+  // The update matches no row when another instance already cleared the
+  // refusal, a reconnect moved connected_at, or a lagging read cached the old
+  // refusal. Resolve the payer by profile anyway so its scopes do not keep a
+  // stale `has_refusal` until the cache TTL expires.
+  const payer = await findClaudeBillingPayerIdentityByProfile(userProfileId, onDb);
+  if (!payer) {
+    invalidateAllClaudeBillingPayerState();
+    return;
+  }
+  await invalidateClaudeBillingPayerStateForPayer(payer, false, onDb);
 }

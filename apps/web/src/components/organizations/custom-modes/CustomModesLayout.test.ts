@@ -1,10 +1,13 @@
 import React, { createElement } from 'react';
+import type * as ReactModule from 'react';
+import type * as ReactQuery from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
 } from '@/components/profile/account-query-retry';
+import type * as OrganizationHooks from '@/app/api/organizations/hooks';
 import type { CustomModesLayout as CustomModesLayoutComponent } from './CustomModesLayout';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -33,7 +36,7 @@ const mockErrorCard = jest.fn((_props: ErrorCardProps) => null);
 let CustomModesLayout: typeof CustomModesLayoutComponent;
 
 jest.mock('@tanstack/react-query', () => ({
-  ...jest.requireActual<typeof import('@tanstack/react-query')>('@tanstack/react-query'),
+  ...jest.requireActual<typeof ReactQuery>('@tanstack/react-query'),
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: () => ({ isPending: false, mutateAsync: jest.fn() }),
   useQueryClient: () => ({ invalidateQueries: jest.fn(), setQueryData: jest.fn() }),
@@ -67,8 +70,8 @@ jest.mock('@/components/SetPageTitle', () => ({
 jest.mock('../LockableContainer', () => ({
   LockableContainer: ({ children }: { children?: React.ReactNode }) =>
     jest
-      .requireActual<typeof import('react')>('react')
-      .createElement(jest.requireActual<typeof import('react')>('react').Fragment, null, children),
+      .requireActual<typeof ReactModule>('react')
+      .createElement(jest.requireActual<typeof ReactModule>('react').Fragment, null, children),
 }));
 
 jest.mock('../OrganizationContextWrapper', () => ({
@@ -90,26 +93,26 @@ jest.mock('sonner', () => ({
 jest.mock('motion/react', () => ({
   motion: {
     div: ({ children }: { children?: React.ReactNode }) =>
-      jest.requireActual<typeof import('react')>('react').createElement('div', null, children),
+      jest.requireActual<typeof ReactModule>('react').createElement('div', null, children),
   },
 }));
 
 jest.mock('@/components/ui/button', () => ({
   Button: ({ children }: { children?: React.ReactNode }) => {
-    const React = jest.requireActual<typeof import('react')>('react');
+    const React = jest.requireActual<typeof ReactModule>('react');
     return React.createElement('button', { type: 'button' }, children);
   },
 }));
 
 jest.mock('@/components/ui/badge', () => ({
   Badge: ({ children }: { children?: React.ReactNode }) => {
-    const React = jest.requireActual<typeof import('react')>('react');
+    const React = jest.requireActual<typeof ReactModule>('react');
     return React.createElement('span', null, children);
   },
 }));
 
 jest.mock('@/components/ui/card', () => {
-  const React = jest.requireActual<typeof import('react')>('react');
+  const React = jest.requireActual<typeof ReactModule>('react');
   const Wrapper = ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children);
   const Title = ({ children }: { children?: React.ReactNode }) =>
@@ -123,7 +126,7 @@ jest.mock('@/components/ui/card', () => {
 });
 
 jest.mock('@/components/ui/tooltip', () => {
-  const React = jest.requireActual<typeof import('react')>('react');
+  const React = jest.requireActual<typeof ReactModule>('react');
   const Wrapper = ({ children }: { children?: React.ReactNode }) =>
     React.createElement(React.Fragment, null, children);
   return {
@@ -202,7 +205,7 @@ describe('CustomModesLayout', () => {
   });
 
   it('queries organization modes unbatched with bounded transient retries', () => {
-    const actualHooks = jest.requireActual<typeof import('@/app/api/organizations/hooks')>(
+    const actualHooks = jest.requireActual<typeof OrganizationHooks>(
       '@/app/api/organizations/hooks'
     );
 

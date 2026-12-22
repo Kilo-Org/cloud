@@ -255,9 +255,10 @@ export function createServiceTokens(
   /** The attempt reads may still join; null once it is sent. */
   let open: Attempt | null = null;
   /**
-   * Attempts with an id below this ran under an identity STS has since rejected: an answer
-   * they return late never lands. The rejecting attempt itself stays at the boundary while
-   * its retry runs under a fresh identity, so a token that retry mints still lands.
+   * Attempts with an id below this ran under an identity STS has since rejected: a late
+   * issued token from them never lands. Other late answers still apply through their normal
+   * guards. The rejecting attempt itself stays at the boundary while its retry runs under a
+   * fresh identity, so a token that retry mints still lands.
    */
   let rejectedBeforeAttemptId = 0;
 
@@ -676,7 +677,8 @@ export function createServiceTokens(
       }
       const signal = options?.signal;
       // A fresh held token answers before any listener, race or ownership list is allocated. A
-      // held token implies no denial, and no attempt runs before its renewal point.
+      // held token implies no denial, and serving it stays valid while a coalesced renewal for
+      // it already runs early.
       const fresh = entry.held;
       if (fresh !== null && Date.now() < fresh.renewAt && signal?.aborted !== true) {
         entry.readSinceMint = true;
@@ -735,7 +737,8 @@ export function createServiceTokens(
         return { status: 'unavailable', error };
       }
       const at = Date.now();
-      // A held token implies no denial, and no attempt runs before its renewal point.
+      // A held token implies no denial, and serving it stays valid while a coalesced renewal
+      // for it already runs early.
       const fresh = entry.held;
       if (fresh !== null && at < fresh.renewAt) {
         entry.readSinceMint = true;

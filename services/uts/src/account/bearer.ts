@@ -2,6 +2,8 @@ import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCOUNT_AUDIENCE,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
@@ -100,9 +102,9 @@ export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
  * the key-set shard's own copy, so tokens under made-up kids cost at most one Durable Object call
  * per isolate per 5 seconds.
  */
-export const ACCESS_TOKEN_KEYS_RECHECK_MS = 5 * 1000;
+export const ACCESS_TOKEN_KEYS_RECHECK_MS = UTS_KEY_SET_COPY_MS;
 /** Matches `KEY_SET_SHARD_DEADLINE_MS` so an abandoned Workers request cannot leak a read slot. */
-export const ACCESS_TOKEN_KEYS_LEASE_MS = 8 * 1000;
+export const ACCESS_TOKEN_KEYS_LEASE_MS = UTS_KEY_SET_SHARD_DEADLINE_MS;
 /**
  * Hard ceiling for serving a warm copy while a healthy default-policy refresh is in flight: well
  * inside the 24-hour key-set hold and emergency `kid` revocation floor.
@@ -331,6 +333,15 @@ export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
   return imported;
 }
 
+/**
+ * A runtime that cannot import ML-DSA-87 keys rejects with a `NotSupportedError` DOMException.
+ * Only that failure means this verifier cannot check an AKP token; any other import error, and
+ * any OKP import error, makes the token invalid.
+ */
+export function isUnsupportedAkpImportError(kty: UtsPublicJwk['kty'], error: unknown): boolean {
+  return kty === 'AKP' && error instanceof DOMException && error.name === 'NotSupportedError';
+}
+
 export async function verifyUtsAccessToken(
   token: string,
   config: UtsConfig,
@@ -356,11 +367,7 @@ export async function verifyUtsAccessToken(
   try {
     importedKey = await importKeyCached(kid.data, found.key);
   } catch (error) {
-    if (
-      found.key.kty === 'AKP' &&
-      error instanceof DOMException &&
-      error.name === 'NotSupportedError'
-    ) {
+    if (isUnsupportedAkpImportError(found.key.kty, error)) {
       return { status: 'unavailable' };
     }
     return { status: 'invalid' };

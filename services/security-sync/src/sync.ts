@@ -43,8 +43,11 @@ import {
   type SecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
+  DEPENDABOT_ALERT_STATES,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SecurityFindingStatus,
   deriveSecurityFindingAuditEventKey,
+  mapDependabotAlertStateToFindingStatus,
   insertSecurityFindingAuditEvent,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
@@ -71,16 +74,9 @@ const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 const AUTH_INVALID_SHORT_CIRCUIT_MS = 60 * 60 * 1000;
 const AUTH_INVALID_WRITE_THROTTLE_MS = AUTH_INVALID_SHORT_CIRCUIT_MS;
 
-const SecurityFindingStatus = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  IGNORED: 'ignored',
-} as const;
-type SecurityFindingStatus = (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
-
 type SecuritySeverity = z.infer<typeof securitySeveritySchema>;
 
-const dependabotAlertStateSchema = z.enum(['open', 'fixed', 'dismissed', 'auto_dismissed']);
+const dependabotAlertStateSchema = z.enum(DEPENDABOT_ALERT_STATES);
 type DependabotAlertState = z.infer<typeof dependabotAlertStateSchema>;
 
 const dependabotAlertRawSchema = z.object({
@@ -1126,20 +1122,8 @@ function parseLinkNext(linkHeader: string | null): string | null {
   return match ? match[1] : null;
 }
 
-function mapDependabotStateToStatus(state: DependabotAlertState): SecurityFindingStatus {
-  switch (state) {
-    case 'open':
-      return SecurityFindingStatus.OPEN;
-    case 'fixed':
-      return SecurityFindingStatus.FIXED;
-    case 'dismissed':
-    case 'auto_dismissed':
-      return SecurityFindingStatus.IGNORED;
-  }
-}
-
 function parseDependabotAlert(alert: DependabotAlertRaw): ParsedSecurityFinding {
-  const status = mapDependabotStateToStatus(alert.state);
+  const status = mapDependabotAlertStateToFindingStatus(alert.state);
 
   return {
     source: SecurityFindingSource.DEPENDABOT,

@@ -288,7 +288,8 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
  * started once the scan is prepared, so the log-only scan gets what
  * the blocking scan leaves of it; a call with no time left is not made and fails, like any call that
  * runs out of time. The deadline and the scan size are the gateway configuration's Enkrypt limits,
- * and a call the Enkrypt rate limit refuses is not made and fails open. The log-only scan also runs when the blocking scan blocked the request, so the
+ * and a call the Enkrypt rate limit refuses is not made and fails closed as transient. The log-only
+ * scan also runs when the blocking scan blocked the request, so the
  * report still shows what its detectors would have flagged.
  *
  * Usage records are written in an `after()` callback registered now, so a request that returns
@@ -315,7 +316,7 @@ export function startEnkryptInputGuardrail(
     const store = verdictCacheStore(signal, stop);
     const requestLogs: Promise<EnkryptRequestLog>[] = [];
     const captureResponse = Promise.withResolvers<boolean>();
-    const calls = countEnkryptCalls();
+    const calls = countEnkryptCalls(undefined, undefined, resolved.organizationId);
     /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
     const refreshes: Promise<void>[] = [];
     let acquiredApiKey: string | undefined;
@@ -361,7 +362,8 @@ export function startEnkryptInputGuardrail(
         deadline,
         signal,
         maxScanCharacters: limits.max_scan_characters,
-        admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
+        admitCall: () =>
+          enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute, resolved.organizationId),
         store,
         onCacheEntries: entries => {
           const outcomes = rememberRequestVerdicts(entries, store);

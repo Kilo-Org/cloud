@@ -220,39 +220,39 @@ describe('AI adoption cache', () => {
   });
 
   test('renews the lock while compute outlives the lease', async () => {
+    jest.useFakeTimers();
     const computeStarted = createSignal();
     const computed = createDeferred<{ value: number }>();
     const compute = jest.fn(() => {
       computeStarted.resolve();
       return computed.promise;
     });
-    const renewed = createSignal();
     const evalMock = redisClient.eval as unknown as jest.Mock;
-    const baseEval = evalMock.getMockImplementation() as unknown as (
-      script: unknown,
-      keys: unknown,
-      args: unknown
-    ) => Promise<number>;
-    evalMock.mockImplementation(async (script: unknown, keys: unknown, args: unknown) => {
-      const result = await baseEval(script, keys, args);
-      if (typeof script === 'string' && script.includes('PEXPIRE')) renewed.resolve();
-      return result;
-    });
 
     const result = getOrComputeCachedAIAdoption(key, schema, compute, {
       lockTtlMs: 200,
       lockRenewMs: 20,
     });
-    await computeStarted.promise;
-    await renewed.promise;
-    await new Promise(resolve => setTimeout(resolve, 300));
+    try {
+      await computeStarted.promise;
+      await jest.advanceTimersByTimeAsync(300);
 
-    await expect(redisClient.get(lockKey)).resolves.toEqual(expect.any(String));
-    expect(compute).toHaveBeenCalledTimes(1);
-    computed.resolve({ value: 11 });
-    await expect(result).resolves.toEqual({ value: 11 });
-    expect(store.has(lockKey)).toBe(false);
-    expect(store.get(cacheKey)).toBe(JSON.stringify({ value: 11 }));
+      expect(
+        evalMock.mock.calls.some(
+          ([script]) => typeof script === 'string' && script.includes('PEXPIRE')
+        )
+      ).toBe(true);
+      await expect(redisClient.get(lockKey)).resolves.toEqual(expect.any(String));
+      expect(compute).toHaveBeenCalledTimes(1);
+      computed.resolve({ value: 11 });
+      await expect(result).resolves.toEqual({ value: 11 });
+      expect(store.has(lockKey)).toBe(false);
+      expect(store.get(cacheKey)).toBe(JSON.stringify({ value: 11 }));
+    } finally {
+      computed.resolve({ value: 11 });
+      await result.catch(() => undefined);
+      jest.useRealTimers();
+    }
   });
 
   test('releases a possibly-acquired lock after an ambiguous acquire failure', async () => {

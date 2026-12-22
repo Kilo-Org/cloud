@@ -11,6 +11,7 @@ import {
   GithubRepositoryNameSchema,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
@@ -1561,6 +1562,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
       identity.repository === 'Kilo-Org/bouncer' &&
+      identity.requireRefProtected === true &&
       identity.directWorkflow === true &&
       identity.repositoryId === '1395255492' &&
       sameList(identity.jobWorkflowRefs, [
@@ -1600,6 +1602,7 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
   if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
   if (
     identity.kind !== 'github-oidc' ||
+    identity.requireRefProtected !== true ||
     identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
     identity.environment !== 'production' ||
     !sameList(policy.environments, ['production'])
@@ -1917,6 +1920,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
     if (!isRegisteredStsScope(audience, scope, registry)) {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
+    if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
+      const allowedWorkloads: readonly string[] =
+        STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      if (!allowedWorkloads.includes(policy.workload)) {
+        problems.push(
+          `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
+        );
+      }
+    }
   }
   for (const audience of policy.audiences) {
     if (STS_RESERVED_SCOPES.some(scope => scopeAudience(scope) === audience)) {
@@ -2092,6 +2104,11 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (policy.environments.includes('production')) {
     if (identity.environment === undefined) {
       problems.push('a github-oidc policy that grants production must bind identity.environment');
+    }
+    if (identity.repoContextRef !== undefined && identity.requireRefProtected !== true) {
+      problems.push(
+        'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
+      );
     }
     const pinnedException = matchesPinnedPolicy(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {

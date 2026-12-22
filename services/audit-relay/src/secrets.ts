@@ -7,6 +7,7 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import { resolveAuditEnvironment } from './env';
 
 /**
  * A local run has no STS to call: `sts-local` would need a manager identity and Infisical access,
@@ -28,17 +29,14 @@ export type SecretsEnv = BrokerProofEnv & {
 };
 
 export function secretsFor(env: SecretsEnv): SecretReader {
-  if (env.AUDIT_ENVIRONMENT === 'development' && env.AUDIT_RELAY_LOCAL_SECRETS) {
+  const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
+  if (environment === 'development' && env.AUDIT_RELAY_LOCAL_SECRETS) {
     return localSecrets(env.AUDIT_RELAY_LOCAL_SECRETS);
   }
   // The shared client holds the bundle and its ETag, so every later batch, Durable Object request
   // and scheduled run in the isolate revalidates with `If-None-Match` instead of refetching it.
   return workerSecretsFor(env.STS, {
-    brokerProof: brokerProofFromEnv(
-      env,
-      'audit-relay',
-      env.AUDIT_ENVIRONMENT === 'development' ? 'development' : 'production'
-    ),
+    brokerProof: brokerProofFromEnv(env, 'audit-relay', environment),
   });
 }
 

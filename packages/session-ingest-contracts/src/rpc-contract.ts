@@ -9,10 +9,12 @@ import {
   type CloudAgentWorktreeId,
 } from './cloud-agent-worktree-scope';
 import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
-import { storedMessageIdSchema } from './message-id';
+import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
+import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
+import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
@@ -118,7 +120,7 @@ export type CanGenerateTitleForCloudAgentParams = z.infer<
 
 export const cloudAgentWorktreeLocationSchema = z
   .object({
-    sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
+    sandboxId: cloudAgentSandboxIdSchema,
     provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();
@@ -187,6 +189,23 @@ export function cloudAgentWorktreeProvider(
 ): CloudAgentWorktreeLocation['provider'] {
   return provider === 'aws-ec2' ? 'aws' : provider;
 }
+
+/**
+ * A `create_cloud` operation ledger's workspace allocation. Ledgers persist the
+ * raw sandbox provider (`aws-ec2` for AWS), while runtime locations store the
+ * normalized provider. One schema normalizes both readers of those ledgers so
+ * they cannot drift apart.
+ */
+export const cloudAgentWorktreeLedgerLocationSchema = z.object({
+  cloudAgentSessionId: z.string().min(1),
+  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+  sandboxProvider: z
+    .union([cloudAgentWorktreeLocationSchema.shape.provider, z.literal('aws-ec2')])
+    .transform(cloudAgentWorktreeProvider),
+});
+export type CloudAgentWorktreeLedgerLocation = z.infer<
+  typeof cloudAgentWorktreeLedgerLocationSchema
+>;
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';
@@ -1100,22 +1119,9 @@ export const kiloSdkMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type KiloSdkMessageInfo = z.infer<typeof kiloSdkMessageSchema>;
 
-/**
- * The native display part-id suffix grammar, declared once so every reader of a
- * native part id — the full-tail check, the sliced-suffix check and the schema —
- * cannot drift apart. A native part id is a stored message id, `_`, then this
- * suffix: six digits, then an optional `_summary` or `_file_<n>` marker.
- */
-const NATIVE_PART_ID_SUFFIX = '[0-9]{6}(?:_summary|_file_[0-9]+)?';
-
-/** The whole-part-id form: the message id, `_`, then the suffix. */
-const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
-/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
-const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
-
 /** A native v2 display part id: a stored message id plus the display suffix. */
 export const nativePartIdSchema = storedMessageIdSchema
-  .startsWith('msg_')
+  .startsWith(MESSAGE_ID_PREFIX)
   .regex(NATIVE_PART_ID_TAIL_PATTERN);
 
 /**
@@ -1137,7 +1143,7 @@ export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'mess
   if (part.id.startsWith(PART_ID_PREFIX)) return true;
   const prefix = `${part.messageID}_`;
   return (
-    part.messageID.startsWith('msg_') &&
+    part.messageID.startsWith(MESSAGE_ID_PREFIX) &&
     part.id.startsWith(prefix) &&
     NATIVE_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
   );

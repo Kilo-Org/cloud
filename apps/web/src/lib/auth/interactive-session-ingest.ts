@@ -105,6 +105,22 @@ function refusedCredential(operation: Operation): TRPCError {
   });
 }
 
+/**
+ * Select the credential a Session Ingest request should present for `operation`.
+ *
+ * When `organizationId` is non-null or `ctx.interactiveUtsBrowser` is not `true`, this
+ * returns the raw `ctx.user.id` string without minting a token. Otherwise the
+ * authenticated-browser path requires both `ctx.webSessionId` and `ctx.utsBrowserSession`;
+ * if either is missing it throws the stale-session error. That path reads
+ * `existingBrowserSessionSetup()`, requires `SESSION_INGEST_WORKER_URL` to match the
+ * configured environment origin for `SESSION_INGEST_AUDIENCE`, and mints a bearer scoped to
+ * the operation's target scope via `mintFromRequestSession`.
+ *
+ * Returns `{ token }` for a minted bearer. A `mintFromRequestSession` result of
+ * `invalid_session` throws the stale-session error, `retryable` throws the retryable
+ * unavailable error (preserving any `Retry-After`), `refused` throws forbidden for
+ * `denied` and a non-retryable failure error otherwise, and `issued` returns its token.
+ */
 export async function sessionIngestUserCredential(
   ctx: Pick<TRPCContext, 'user' | 'interactiveUtsBrowser' | 'webSessionId' | 'utsBrowserSession'>,
   organizationId: string | null,

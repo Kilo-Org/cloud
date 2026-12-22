@@ -135,6 +135,7 @@ import {
 } from '@/components/cloud-agent-next/repository-refresh';
 import { RepositoryProviderOnboardingPanel } from './RepositoryProviderOnboardingPanel';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 
 type Repository = {
   id: string | number;
@@ -1045,6 +1046,15 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     : true;
   const isIntegrationMissing =
     githubIntegrationMissing && gitlabIntegrationMissing && bitbucketIntegrationMissing;
+  const isRepositoryProviderOnboardingActive = isIntegrationMissing && !isPublicRepoDevEnabled;
+  const setRepositoryProviderOnboardingActive = useSetAtom(repositoryProviderOnboardingActiveAtom);
+  useEffect(() => {
+    setRepositoryProviderOnboardingActive(isRepositoryProviderOnboardingActive);
+  }, [isRepositoryProviderOnboardingActive, setRepositoryProviderOnboardingActive]);
+  useEffect(
+    () => () => setRepositoryProviderOnboardingActive(false),
+    [setRepositoryProviderOnboardingActive]
+  );
   const bitbucketIntegrationHref = organizationId
     ? `/organizations/${organizationId}/integrations/bitbucket`
     : null;

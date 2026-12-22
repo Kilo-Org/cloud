@@ -32,6 +32,7 @@ import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
+  MAX_MCP_TIMEOUT_MS,
   mcpCommandSchema,
   mcpEnvOrHeadersRecordSchema,
   mcpRemoteUrlSchema,
@@ -52,6 +53,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
+  isActiveAttachmentContentType,
 } from '@/lib/cloud-agent/constants';
 import {
   AttachmentsSchema,
@@ -62,6 +64,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -136,6 +139,12 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
           path: ['contentType'],
           message: 'contentType must match type/subtype',
         });
+      } else if (isActiveAttachmentContentType(data.contentType)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['contentType'],
+          message: 'contentType must not be an active markup type',
+        });
       }
     } else if (
       !(CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES as readonly string[]).includes(data.contentType)
@@ -193,7 +202,7 @@ const mcpLocalServerConfigSchema = z
     command: mcpCommandSchema,
     environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
+    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 
@@ -204,7 +213,7 @@ const mcpRemoteServerConfigSchema = z
     url: mcpRemoteUrlSchema,
     headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
+    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 
@@ -679,16 +688,6 @@ export const baseGetMessageResultNextSchema = z.object({
   messageId: messageIdNextSchema,
 });
 
-const sessionMessageCompletionSourceNextSchema = z.enum([
-  'assistant_message_event',
-  'manual_compact_summarize',
-  'idle_reconciliation',
-  'wrapper_failure',
-  'interrupt',
-  'delivery_failure',
-  'canceled',
-]);
-
 // Mirrors the Worker's public result contract without duplicating its strict
 // validation. Non-strict here keeps a rolling deploy's reads forward
 // compatible; the Worker remains the authority for the full shape.
@@ -700,7 +699,7 @@ export const baseGetMessageResultNextOutputSchema = z.object({
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
   terminalAt: z.number().optional(),
-  completionSource: sessionMessageCompletionSourceNextSchema.optional(),
+  completionSource: SessionMessageCompletionSourceSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
   gateResult: z.enum(['pass', 'fail']).optional(),
   branch: z.string().optional(),
@@ -897,8 +896,8 @@ export const basePreviewOptionsNextSchema = z.intersection(
  * one field; this narrows the union for the ownership check and ticket payload.
  */
 export function previewTargetFromInput(input: {
-  worktreeId?: `worktree_${string}`;
-  cloudAgentSessionId?: `workspace_${string}`;
+  worktreeId?: string;
+  cloudAgentSessionId?: string;
 }): PreviewTarget | null {
   if (input.worktreeId !== undefined) return { worktreeId: input.worktreeId };
   if (input.cloudAgentSessionId !== undefined) {

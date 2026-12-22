@@ -7,17 +7,17 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
+import {
+  API_METRICS_INGEST_PATH,
+  STREAM_OUTCOMES,
+  type ApiMetricsParams,
+  type ApiMetricsTokens,
+  type StreamOutcome,
+} from '@kilocode/app-shared/observability';
 import { isErrorFinishReason } from '../finishReason';
 
-/** Mirrors `StreamOutcomeSchema` in services/o11y/src/api-metrics-routes.ts (the wire contract). */
-export const STREAM_OUTCOMES = [
-  'completed',
-  'error_finish',
-  'upstream_error',
-  'empty',
-  'aborted',
-] as const;
-export type StreamOutcome = (typeof STREAM_OUTCOMES)[number];
+export { STREAM_OUTCOMES };
+export type { ApiMetricsParams, ApiMetricsTokens, StreamOutcome };
 
 export type StreamUsageStats = Pick<MicrodollarUsageStats, 'inference_provider'> &
   Partial<
@@ -65,34 +65,6 @@ export function deriveStreamOutcome(
   }
   return { statusCode, streamOutcome: 'completed' };
 }
-
-export type ApiMetricsTokens = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheWriteTokens?: number;
-  cacheHitTokens?: number;
-  totalTokens?: number;
-};
-
-export type ApiMetricsParams = {
-  kiloUserId: string;
-  organizationId?: string;
-  isAnonymous: boolean;
-  isStreaming: boolean;
-  userByok: boolean;
-  mode?: string;
-  provider: string;
-  inferenceProvider?: string;
-  requestedModel: string;
-  resolvedModel: string;
-  toolsAvailable: string[];
-  toolsUsed: string[];
-  ttfbMs: number;
-  completeRequestMs: number;
-  statusCode: number;
-  streamOutcome?: StreamOutcome;
-  tokens?: ApiMetricsTokens;
-};
 
 function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -237,7 +209,7 @@ export function getToolsUsed(request: GatewayRequest): string[] {
 const apiMetricsSender = (() => {
   const baseUrl = parseInternalServiceUrl(O11Y_SERVICE_URL);
   return resolveApiMetricsSender({
-    url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
+    url: baseUrl ? new URL(API_METRICS_INGEST_PATH, baseUrl) : null,
     runtime: process.env,
   });
 })();

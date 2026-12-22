@@ -4884,6 +4884,125 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ settlement_auth_attempt_id: null, status: 'approved_awaiting_write' });
   });
 
+  it('cold-start DDL creates the history index and history pagination avoids a temp sort', async () => {
+    const now = Date.now();
+    let stub = getSecretCrudStub(env, config);
+    // Simulate a fresh object: its cold-start DDL must create both the table and the new index.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE IF EXISTS secret_change_requests');
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_created_id');
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test fresh restart')).catch(
+      () => undefined
+    );
+    stub = getSecretCrudStub(env, config);
+    await expect(stub.list({ staffSub: 'requester-serve', now, limit: 10 })).resolves.toEqual({
+      requests: [],
+      activeHasMore: false,
+      activeCursor: null,
+    });
+
+    // Simulate a legacy object that has the table but not the new index.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP INDEX IF EXISTS idx_secret_change_created_id');
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test legacy restart')).catch(
+      () => undefined
+    );
+    stub = getSecretCrudStub(env, config);
+    await expect(stub.list({ staffSub: 'requester-serve', now, limit: 10 })).resolves.toEqual({
+      requests: [],
+      activeHasMore: false,
+      activeCursor: null,
+    });
+
+    const plans = await runInDurableObject(stub, (_instance, state) => {
+      const indexes = state.storage.sql
+        .exec<{ name: string; sql: string }>(
+          `SELECT name, sql FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'secret_change_requests'
+           ORDER BY name`
+        )
+        .toArray();
+      const explain = (query: string, ...args: (string | number)[]) =>
+        state.storage.sql
+          .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...args)
+          .toArray()
+          .map(row => row.detail);
+      const activeStatuses = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+      const historyPlan = explain(
+        `SELECT * FROM secret_change_requests
+         WHERE status NOT IN ${activeStatuses}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        10
+      );
+      const activePlan = explain(
+        `SELECT * FROM secret_change_requests
+         WHERE status IN ${activeStatuses}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        10
+      );
+      const activeCursorPlan = explain(
+        `SELECT * FROM secret_change_requests
+         WHERE status IN ${activeStatuses}
+           AND (created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        now,
+        now,
+        '00000000-0000-0000-0000-000000000000',
+        10
+      );
+      return { indexes, historyPlan, activePlan, activeCursorPlan };
+    });
+
+    expect(plans.indexes).toContainEqual({
+      name: 'idx_secret_change_created_id',
+      sql: 'CREATE INDEX idx_secret_change_created_id ON secret_change_requests (created_at, id)',
+    });
+    expect(plans.indexes).toContainEqual(
+      expect.objectContaining({ name: 'idx_secret_change_status_created' })
+    );
+    expect(plans.historyPlan.join('\n')).toContain(
+      'SCAN secret_change_requests USING INDEX idx_secret_change_created_id'
+    );
+    expect(plans.historyPlan.join('\n')).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+    expect(plans.activePlan.join('\n')).toContain(
+      'SEARCH secret_change_requests USING INDEX idx_secret_change_status_created'
+    );
+    expect(plans.activePlan.join('\n')).not.toContain(
+      'SCAN secret_change_requests USING INDEX idx_secret_change_created_id'
+    );
+    expect(plans.activeCursorPlan.join('\n')).toContain('idx_secret_change_status_created');
+
+    // Equal created_at timestamps paginate deterministically by descending id.
+    const equalTimestampIds = [
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000003',
+      '00000000-0000-0000-0000-000000000004',
+    ];
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const id of equalTimestampIds) {
+        state.storage.sql.exec(
+          `INSERT INTO secret_change_requests (
+             id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
+             created_at, updated_at
+           ) VALUES (?, 'update', '/workloads/fly-app', 'APP_SECRET', 'key_rotation', 'PR#1',
+             'requester-serve', 'executed', ?, ?)`,
+          id,
+          now,
+          now
+        );
+      }
+    });
+    const listed = await stub.list({ staffSub: 'requester-serve', now, limit: 2 });
+    if ('reason' in listed) throw new Error(`list refused: ${listed.reason}`);
+    expect(listed.requests.map(request => request.id)).toEqual([
+      equalTimestampIds[3],
+      equalTimestampIds[2],
+    ]);
+  });
+
   it('caps active requests per requester at five', async () => {
     const stub = getSecretCrudStub(env, config);
     let accepted = 0;

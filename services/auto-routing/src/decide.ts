@@ -17,6 +17,7 @@ import {
   type BenchmarkPair,
   type CustomRouterDefinition,
   type CustomRouterReference,
+  type DecisionTimingPhase,
   type MirrorPayload,
   type NormalizedClassifierInput,
   type RoutingConstraints,
@@ -161,12 +162,7 @@ function getClassifierFailureReason(error: unknown): string {
 // Per-request fields shared by every metrics write and log line for the
 // decision: the validated payload plus everything derived from it once.
 export type DecisionTimings = {
-  capabilitiesMs: number | null;
-  tableMs: number | null;
-  prepMs: number;
-  cacheReadMs: number | null;
-  classifierMs: number | null;
-  totalMs: number;
+  [K in DecisionTimingPhase]: K extends 'prepMs' | 'totalMs' ? number : number | null;
 };
 
 type DecisionContext = {

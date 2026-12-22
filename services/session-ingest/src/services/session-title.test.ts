@@ -2,6 +2,11 @@ import { drizzle } from 'drizzle-orm/pg-proxy';
 import { describe, expect, it } from 'vitest';
 
 import type { WorkerDb } from '@kilocode/db/client';
+import {
+  DEFAULT_SESSION_TITLE_PATTERN,
+  formatDefaultSessionTitle,
+  isDefaultSessionTitle,
+} from '@kilocode/session-ingest-contracts';
 
 import type { SessionEventDbRow } from '../session-events';
 import { applyReportedSessionTitle, type ReportedSessionTitleInput } from './session-title';
@@ -64,6 +69,24 @@ function makeDb(options: {
 
   return { db: db as unknown as Pick<WorkerDb, 'select' | 'update'>, queries };
 }
+
+describe('default session title contract', () => {
+  const instant = new Date('2026-01-01T00:00:00.000Z');
+
+  it.each(['root', 'child'] as const)(
+    'generates a %s placeholder that the detector recognizes',
+    kind => {
+      const title = formatDefaultSessionTitle(kind, instant);
+      expect(isDefaultSessionTitle(title)).toBe(true);
+    }
+  );
+
+  it('keeps a RegExp source compatible with the SQL placeholder check', () => {
+    expect(DEFAULT_SESSION_TITLE_PATTERN.source).toBe(
+      '^(New session - |Child session - )\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$'
+    );
+  });
+});
 
 const input = (title: string, generated: boolean): ReportedSessionTitleInput => ({
   title,

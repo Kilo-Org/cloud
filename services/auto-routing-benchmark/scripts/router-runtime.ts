@@ -48,12 +48,12 @@ import {
 } from 'miniflare';
 import * as z from 'zod';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { ISOLATION_VIOLATION_HEADER } from './router-isolation';
 
 const execFileAsync = promisify(execFile);
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptsDir, '../../..');
-const ISOLATION_VIOLATION_HEADER = 'x-benchmark-isolation-violations';
 
 // Must match services/auto-routing/wrangler.jsonc so the bundle runs under the production
 // compatibility settings.

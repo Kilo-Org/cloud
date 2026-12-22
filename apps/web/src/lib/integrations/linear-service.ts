@@ -13,7 +13,6 @@ import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
-import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
@@ -369,16 +368,6 @@ function isLinearWorkspaceUniqueViolation(error: unknown): boolean {
   );
 }
 
-export function getOwnerFromInstallation(integration: PlatformIntegration): Owner | null {
-  if (integration.owned_by_organization_id) {
-    return { type: 'org', id: integration.owned_by_organization_id };
-  }
-  if (integration.owned_by_user_id) {
-    return { type: 'user', id: integration.owned_by_user_id };
-  }
-  return null;
-}
-
 export type PreviousLinearWorkspace = {
   organizationId: string;
   accessToken: string | null;
@@ -679,16 +668,4 @@ export async function updateModel(
     .where(eq(platform_integrations.id, integration.id));
 
   return { success: true };
-}
-
-export async function getModel(owner: Owner): Promise<string | null> {
-  const integration = await getInstallation(owner);
-  if (!integration) return null;
-  const metadata = integration.metadata as { model_slug?: string } | null;
-  const storedModelSlug = metadata?.model_slug || null;
-  if (!storedModelSlug) return null;
-  return resolveOrganizationBotModel({
-    organizationId: owner.type === 'org' ? owner.id : null,
-    storedModelSlug,
-  });
 }

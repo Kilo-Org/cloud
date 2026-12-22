@@ -9,6 +9,7 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
  */
 
 import { captureException } from '@sentry/nextjs';
+import { optionalReviewBaseBranchSchema } from '@cloud-agent-shared/git-branch';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -151,6 +152,8 @@ export type SessionInput = {
   /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
   variant?: string;
   upstreamBranch: string;
+  /** Target branch to fetch alongside a synthetic pull or merge request ref. */
+  reviewBaseBranch?: string;
   /** GitHub installation token (for GitHub platform) */
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
@@ -981,6 +984,7 @@ export async function prepareReviewPayload(
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
+    const reviewBaseBranch = optionalReviewBaseBranchSchema.parse(review.base_ref);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -1010,6 +1014,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: gitlabCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
@@ -1033,6 +1038,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: githubCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };

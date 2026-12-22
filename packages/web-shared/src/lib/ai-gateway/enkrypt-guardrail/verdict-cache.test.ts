@@ -765,8 +765,9 @@ describe('scanRequestWithVerdictCache', () => {
     expect(scannedTexts(dependencies)).toEqual(
       [4, 3].map(index => renderSegment(conversation[index]))
     );
-    expect(result.verdict).toEqual({ action: 'fail_open' });
+    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'transient' });
     expect(result.report).toMatchObject({
+      decision: 'error_fail_closed',
       error: 'rate_limited',
       failed_calls_cached: 0,
       calls_cached: 2,
@@ -1178,7 +1179,6 @@ describe('scanRequestWithVerdictCache', () => {
 
   it.each<[string, () => Response]>([
     ['failed', () => new Response('unavailable', { status: 500 })],
-    ['detector error', () => enkryptResponse({ injection_attack: -1 })],
     ['invalid response', () => new Response('{}', { status: 200 })],
   ])('fails open and caches a short-lived allow for a %s request', async (_name, respond) => {
     const result = await scanConversation(makeRequest(conversation), deps(memoryStore(), respond));
@@ -1186,6 +1186,21 @@ describe('scanRequestWithVerdictCache', () => {
     expect(result.verdict).toEqual({ action: 'fail_open' });
     expect(result.report).toMatchObject({ decision: 'error_fail_open' });
     expect(result.cacheEntries).toEqual(allowedBriefly(keysFor(conversation)));
+  });
+
+  it('fails closed and caches no allow for a detector error', async () => {
+    const result = await scanConversation(
+      makeRequest(conversation),
+      deps(memoryStore(), () => enkryptResponse({ injection_attack: -1 }))
+    );
+
+    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(result.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'detector_error:injection_attack',
+      failed_calls_cached: 0,
+    });
+    expect(result.cacheEntries).toEqual([]);
   });
 
   it('caches an allow for the short TTL only for a failed scan, not for a genuine one', async () => {

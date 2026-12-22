@@ -196,15 +196,23 @@ async function linkDiscordAccount(kiloUserId: string, discordUserId: string): Pr
   });
 }
 
-function spawnToolCall(repository: string): OpenAI.Chat.Completions.ChatCompletionMessageToolCall {
+function spawnToolCallWithArguments(
+  args: string
+): OpenAI.Chat.Completions.ChatCompletionMessageToolCall {
   return {
     id: 'call_spawn_1',
     type: 'function',
     function: {
       name: 'spawn_cloud_agent',
-      arguments: JSON.stringify({ githubRepo: repository, prompt: 'Inspect the repository.' }),
+      arguments: args,
     },
   };
+}
+
+function spawnToolCall(repository: string): OpenAI.Chat.Completions.ChatCompletionMessageToolCall {
+  return spawnToolCallWithArguments(
+    JSON.stringify({ githubRepo: repository, prompt: 'Inspect the repository.' })
+  );
 }
 
 describe('processDiscordBotMessage session start authorization', () => {
@@ -466,8 +474,54 @@ describe('processDiscordBotMessage session start authorization', () => {
       githubRepo: CONNECTED_REPOSITORY,
       githubToken: 'github-installation-token',
       createdOnPlatform: 'discord',
+      mode: 'code',
     });
     expect(result.cloudAgentSessionId).toBe('cloud-session-1');
+  });
+
+  it.each([
+    { label: 'malformed JSON arguments', args: '{not-json' },
+    { label: 'missing githubRepo', args: JSON.stringify({ prompt: 'Inspect the repository.' }) },
+    { label: 'missing prompt', args: JSON.stringify({ githubRepo: CONNECTED_REPOSITORY }) },
+    {
+      label: 'an invalid githubRepo format',
+      args: JSON.stringify({ githubRepo: 'not-a-repository', prompt: 'Inspect the repository.' }),
+    },
+    {
+      label: 'an invalid mode',
+      args: JSON.stringify({
+        githubRepo: CONNECTED_REPOSITORY,
+        prompt: 'Inspect the repository.',
+        mode: 'unsupported',
+      }),
+    },
+  ])('rejects $label without starting a session', async ({ args }) => {
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    let modelFacingContent: string | undefined;
+    mockRunBot.mockImplementationOnce(async input => {
+      const toolResult = await input.toolExecutor(spawnToolCallWithArguments(args));
+      modelFacingContent = toolResult.content;
+      return {
+        response: toolResult.directResponse ?? toolResult.content,
+        toolCallsMade: ['spawn_cloud_agent'],
+      };
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(modelFacingContent).toContain(
+      'Error executing tool: Invalid arguments for spawn_cloud_agent'
+    );
+    expect(result.response).toBe(modelFacingContent);
+    expect(mockGetGitHubTokenForUser).not.toHaveBeenCalled();
+    expect(mockGetGitHubTokenForOrganization).not.toHaveBeenCalled();
+    expect(mockRunSessionToCompletion).not.toHaveBeenCalled();
+    expect(result.cloudAgentSessionId).toBeUndefined();
   });
 
   async function makeOrganizationOwned() {
@@ -753,6 +807,32 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(mockGetDiscordConversationContext).not.toHaveBeenCalled();
     expect(mockGetGitHubRepositoryContext).not.toHaveBeenCalled();
     expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
+  it('starts at most one Cloud Agent session per Discord message', async () => {
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    const toolResults: Array<{ content: string; directResponse?: string }> = [];
+    mockRunBot.mockImplementationOnce(async input => {
+      toolResults.push(await input.toolExecutor(spawnToolCall(CONNECTED_REPOSITORY)));
+      toolResults.push(await input.toolExecutor(spawnToolCall(CONNECTED_REPOSITORY)));
+      return {
+        response: toolResults.map(result => result.content).join('\n'),
+        toolCallsMade: ['spawn_cloud_agent', 'spawn_cloud_agent'],
+      };
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(mockRunSessionToCompletion).toHaveBeenCalledTimes(1);
+    expect(mockGetGitHubTokenForUser).toHaveBeenCalledTimes(1);
+    expect(toolResults[0].content).toBe('The session finished.');
+    expect(toolResults[1].content).toContain('Only one Cloud Agent session');
+    expect(result.cloudAgentSessionId).toBe('cloud-session-1');
   });
 
   it('does not load post-authorization context when auth fails', async () => {

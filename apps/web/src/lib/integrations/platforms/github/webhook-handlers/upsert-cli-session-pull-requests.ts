@@ -6,6 +6,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import type { PullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -62,9 +63,7 @@ const REVIEW_DECISION_PENDING_ACTIONS: ReadonlySet<string> = new Set([
   GITHUB_ACTION.SYNCHRONIZE,
 ]);
 
-type PrState = 'open' | 'closed' | 'merged' | 'draft';
-
-function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PrState {
+function derivePrState(pr: PullRequestPayload['pull_request'], action: string): PullRequestState {
   if (action === GITHUB_ACTION.CLOSED) {
     return pr.merged === true ? 'merged' : 'closed';
   }

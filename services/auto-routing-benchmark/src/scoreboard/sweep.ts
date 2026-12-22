@@ -5,6 +5,17 @@ import type { OfflineSweep } from './schema';
 
 type SweepResult = OfflineSweep['pairs'][number]['results'][number];
 
+/** Canonical sweep result error strings shared by producers, classifiers, and consumers. */
+export const SWEEP_ERRORS = {
+  budgetExhaustedBeforeRequest: 'Sweep budget exhausted before request',
+  usageMissing: 'usage_missing',
+  openRouterMissingAnswer: 'OpenRouter response is missing answer content',
+  openRouterTransportFailed: 'OpenRouter transport or body read failed',
+  containerMissingAnswer: 'Container response is missing answer content',
+  containerTransportFailed: 'Container transport or body read failed',
+  graderFailed: 'grader_failed',
+} as const;
+
 /** Same deterministic train/held-out split the offline sweep uses. */
 export function caseSplitForId(caseId: string): SweepResult['split'] {
   return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
@@ -181,14 +192,15 @@ export async function requestDirectSweepCompletion(input: {
     usage: { include: true },
   });
   const started = performance.now();
+  const failure = (error: string | null): DirectSweepCompletion => ({
+    output: null,
+    costUsd: null,
+    ttftMs: null,
+    latencyMs: performance.now() - started,
+    error,
+  });
   if (!input.budgetAvailable() || (input.beforeRequest && !(await input.beforeRequest()))) {
-    return {
-      output: null,
-      costUsd: null,
-      ttftMs: null,
-      latencyMs: performance.now() - started,
-      error: 'Sweep budget exhausted before request',
-    };
+    return failure(SWEEP_ERRORS.budgetExhaustedBeforeRequest);
   }
   let error: string | null = null;
   let completed: DirectSweepCompletion | null = null;
@@ -216,22 +228,16 @@ export async function requestDirectSweepCompletion(input: {
         latencyMs: performance.now() - started,
         error:
           result.output.length === 0
-            ? 'OpenRouter response is missing answer content'
+            ? SWEEP_ERRORS.openRouterMissingAnswer
             : result.costUsd === null
-              ? 'usage_missing'
+              ? SWEEP_ERRORS.usageMissing
               : null,
       };
     }
   } catch {
-    error = 'OpenRouter transport or body read failed';
+    error = SWEEP_ERRORS.openRouterTransportFailed;
   }
-  const outcome = completed ?? {
-    output: null,
-    costUsd: null,
-    ttftMs: null,
-    latencyMs: performance.now() - started,
-    error,
-  };
+  const outcome = completed ?? failure(error);
   input.onAttemptComplete?.(outcome);
   return outcome;
 }
@@ -280,9 +286,9 @@ export function isGradedSweepResult(
   return (
     result.score !== null &&
     (result.error === null ||
-      result.error === 'usage_missing' ||
-      result.error === 'OpenRouter response is missing answer content' ||
-      result.error === 'Container response is missing answer content')
+      result.error === SWEEP_ERRORS.usageMissing ||
+      result.error === SWEEP_ERRORS.openRouterMissingAnswer ||
+      result.error === SWEEP_ERRORS.containerMissingAnswer)
   );
 }
 export function summarizeSweepResults(results: readonly SweepResult[]) {

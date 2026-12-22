@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { referencedKiloSessionIdSchema as kiloSession } from '@kilocode/session-ingest-contracts';
 import {
-  lowercaseCloudAgentSessionIdSchema as workspace,
-  lowercaseCloudAgentWorktreeIdSchema as worktree,
-  lowercaseUuidSchema as uuid,
-  referencedKiloSessionIdSchema as kiloSession,
-} from '@kilocode/session-ingest-contracts';
+  grantSubjectSchema as subject,
+  grantUuidSchema as uuid,
+  grantWorkspaceSessionIdSchema as workspace,
+  grantWorktreeIdSchema as worktree,
+} from './grant-schemas';
 
 export const WORKTREE_CHAT_SCOPE = 'cloud-agent-next:worktrees.chat.create';
 export const WORKTREE_RUNTIME_SCOPE = 'cloud-agent-next:worktrees.runtime';
@@ -12,8 +13,6 @@ export const WORKTREE_GRANT_ACTOR = 'cloud-agent-next';
 export const WORKTREE_GRANT_PATH = '/internal/worktree-runtime-grants';
 export const WORKTREE_GRANT_TOKEN_SECONDS = 120;
 export const WORKTREE_GRANT_MAX_SECONDS = 24 * 60 * 60;
-
-const subject = z.string().min(1).max(255);
 
 export const WorktreeGrantDestinationSchema = z.strictObject({
   grantId: uuid,

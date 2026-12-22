@@ -9,6 +9,20 @@ import type * as utsAccountImportModule from '@/lib/auth/uts-account-import';
 
 const mockSecurityLog = jest.fn();
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const client = {
+    set: jest.fn(async () => 'OK'),
+    multi: jest.fn(() => {
+      const chain = {
+        set: () => chain,
+        exec: async () => ['OK', 'OK'],
+      };
+      return chain;
+    }),
+  };
+  return { getRedisClient: async () => client };
+});
+
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<typeof utilsModule>('@kilocode/web-shared/lib/utils.server'),
   sentryLogger:

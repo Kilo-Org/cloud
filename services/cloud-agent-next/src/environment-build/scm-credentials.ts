@@ -24,6 +24,7 @@ import {
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
+import { MANAGED_REPOSITORY_PROVIDERS } from '../shared/sandbox-provider.js';
 import type { Env } from '../types.js';
 import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
@@ -36,7 +37,7 @@ const buildScmShape = z
     sandboxId: z.string().min(1),
     userId: z.string().min(1),
     orgId: z.string().min(1).optional(),
-    provider: z.enum(['aws-ec2', 'cloudflare-containers']),
+    provider: z.enum(MANAGED_REPOSITORY_PROVIDERS),
     ...containedScmGrantFields,
     additionalRepositories: z.array(containedScmAdditionalRepositorySchema).optional(),
   })
@@ -77,6 +78,36 @@ export const buildScmGrantSchema = buildScmShape.superRefine((grant, ctx) => {
   addContainedScmEntryIssues(grant, ctx, 'Invalid build repository authority');
 });
 export type BuildScmGrant = z.infer<typeof buildScmGrantSchema>;
+
+/** The trusted build allocation and actor a persisted grant must belong to. */
+export type BuildScmGrantIdentity = Pick<
+  BuildScmGrant,
+  | 'provider'
+  | 'environmentId'
+  | 'buildId'
+  | 'allocationId'
+  | 'sandboxId'
+  | 'userId'
+  | 'orgId'
+  | 'outboundContainerId'
+>;
+
+/** Whether a persisted grant is bound to this build's allocation, actor, owner and outbound id. */
+export function buildScmGrantMatchesIdentity(
+  grant: BuildScmGrant,
+  identity: BuildScmGrantIdentity
+): boolean {
+  return (
+    grant.provider === identity.provider &&
+    grant.environmentId === identity.environmentId &&
+    grant.buildId === identity.buildId &&
+    grant.allocationId === identity.allocationId &&
+    grant.sandboxId === identity.sandboxId &&
+    grant.userId === identity.userId &&
+    grant.orgId === identity.orgId &&
+    grant.outboundContainerId === identity.outboundContainerId
+  );
+}
 
 /** The broker returns the canonical clone URL; an unusable one can never be issued. */
 function managedGitLabUrl(cloneUrl: string): string {

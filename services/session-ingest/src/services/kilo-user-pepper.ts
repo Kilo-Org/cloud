@@ -1,5 +1,7 @@
 import {
   findKiloUserPepper,
+  queryKiloUserPepperWithDeviceSession,
+  type KiloUserAuthWithDeviceSessionResult,
   type KiloUserPepperResult,
 } from '@kilocode/worker-utils/kilo-token-auth';
 
@@ -23,13 +25,33 @@ const USER_PEPPER_READ_ATTEMPTS = 2;
  * The account row a bearer is verified against. The read is idempotent, so a retryable transport
  * fault is repeated once; an invalid, blocked or stale-pepper answer is returned unchanged.
  */
-export async function readKiloUserPepper(
+export function readKiloUserPepper(
   connectionString: string,
   userId: string
 ): Promise<KiloUserPepperResult | null | undefined> {
+  return readAccountRow(() => findKiloUserPepper(connectionString, userId));
+}
+
+/**
+ * The account row and the device session's live state in one query, so a device bearer costs
+ * one connection. It shares the account read's repeat and its `kilo_user_pepper_read` label.
+ * The unscrubbed query is used so the repeat can classify the driver error; it is reported
+ * only through `reportDbFailureOnce`, which logs fixed fields.
+ */
+export function readKiloUserAuthWithDeviceSession(
+  connectionString: string,
+  userId: string,
+  deviceSessionId: string
+): Promise<KiloUserAuthWithDeviceSessionResult | null | undefined> {
+  return readAccountRow(() =>
+    queryKiloUserPepperWithDeviceSession(connectionString, userId, deviceSessionId)
+  );
+}
+
+async function readAccountRow<T>(read: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await findKiloUserPepper(connectionString, userId);
+      return await read();
     } catch (error) {
       if (attempt < USER_PEPPER_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
         console.warn({

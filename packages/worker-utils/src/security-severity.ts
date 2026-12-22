@@ -1,11 +1,6 @@
-import { SecuritySeverity } from '@kilocode/db/schema-types';
+import { SECURITY_SEVERITIES, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 
-export const SECURITY_SEVERITIES = [
-  SecuritySeverity.CRITICAL,
-  SecuritySeverity.HIGH,
-  SecuritySeverity.MEDIUM,
-  SecuritySeverity.LOW,
-] as const;
+export { SECURITY_SEVERITIES };
 
 export type SecuritySeverityRank = 0 | 1 | 2 | 3;
 

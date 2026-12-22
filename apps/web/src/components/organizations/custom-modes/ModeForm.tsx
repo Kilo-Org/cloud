@@ -25,15 +25,24 @@ import {
   isOrganizationAutoTargetModel,
   isOrganizationCustomRouterTarget,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
+import {
+  MODE_NAME_MAX_LENGTH,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+  type ModeToolGroup,
+  modeSlugFromName,
+} from '@kilocode/app-shared/organizations';
 
-const availableGroups = [
-  { value: 'read', label: 'Read Files' },
-  { value: 'edit', label: 'Edit Files' },
-  { value: 'browser', label: 'Use Browser' },
-  { value: 'command', label: 'Run Commands' },
-  { value: 'mcp', label: 'Use MCP' },
-] as const;
+const GROUP_LABELS = {
+  read: 'Read Files',
+  edit: 'Edit Files',
+  browser: 'Use Browser',
+  command: 'Run Commands',
+  mcp: 'Use MCP',
+} as const satisfies Record<ModeToolGroup, string>;
+
+const availableGroups = MODE_TOOL_GROUPS.map(value => ({ value, label: GROUP_LABELS[value] }));
 
 const noDefaultModelValue = '__no-mode-specific-default__';
 
@@ -41,12 +50,15 @@ const modeFormSchema = z.object({
   name: z
     .string()
     .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer'),
+    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`),
   slug: z
     .string()
     .min(1, 'Mode slug is required')
     .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
   roleDefinition: z.string().min(1, 'Role definition is required'),
   description: z.string().optional(),
   whenToUse: z.string().optional(),

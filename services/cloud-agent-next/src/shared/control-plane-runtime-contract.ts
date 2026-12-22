@@ -26,6 +26,9 @@ export const REVIEW_PUBLICATION_VERSION = '1';
 export const REVIEW_EXPECTED_HEAD_HEADER = 'x-kilo-review-expected-head';
 export const REVIEW_EXPECTED_HEAD_VERSION = '1';
 
+export const REVIEW_BASE_BRANCH_HEADER = 'x-kilo-review-base-branch';
+export const REVIEW_BASE_BRANCH_VERSION = '1';
+
 export const KILO_CLI_VERSION_HEADER = 'x-kilo-cli-version';
 export const WRAPPER_VERSION_HEADER = 'x-kilo-wrapper-version';
 

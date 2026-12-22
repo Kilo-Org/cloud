@@ -34,32 +34,6 @@ export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
 }
 
-/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
-export const CLOUD_AGENT_MODES = [
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
-  'custom',
-] as const;
-
-export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
-
-/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
-export const INTERNAL_CLOUD_AGENT_MODES = [
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'custom',
-] as const;
-
-export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
-
 /** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
 export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
 
@@ -69,7 +43,29 @@ export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
 export const LEGACY_AGENT_MODE_ALIASES = {
   build: 'code',
   architect: 'plan',
-} as const satisfies Partial<Record<CloudAgentMode, BuiltinAgentMode>>;
+} as const satisfies Record<string, BuiltinAgentMode>;
+
+const LEGACY_AGENT_MODE_SLUGS = Object.keys(LEGACY_AGENT_MODE_ALIASES) as Array<
+  keyof typeof LEGACY_AGENT_MODE_ALIASES
+>;
+
+/** Accepted Cloud Agent mode slugs except `custom`, including the legacy aliases. */
+export const DIRECT_CLOUD_AGENT_MODES = [
+  ...BUILTIN_AGENT_MODES,
+  ...LEGACY_AGENT_MODE_SLUGS,
+] as const;
+
+export type DirectCloudAgentMode = (typeof DIRECT_CLOUD_AGENT_MODES)[number];
+
+/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
+export const CLOUD_AGENT_MODES = [...DIRECT_CLOUD_AGENT_MODES, 'custom'] as const;
+
+export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
+
+/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
+export const INTERNAL_CLOUD_AGENT_MODES = [...BUILTIN_AGENT_MODES, 'custom'] as const;
+
+export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
 
 /**
  * Map a legacy mode alias to its canonical built-in slug. Every other value
@@ -233,4 +229,102 @@ export function mergePermissions(
     }
   }
   return Object.keys(base).length > 0 ? base : undefined;
+}
+
+export type ProfileConfigIndicatorKind =
+  | 'profile-active'
+  | 'profiles-active'
+  | 'custom-config-active'
+  | 'config-needs-attention';
+
+export type ProfileConfigIndicatorLayer =
+  | { kind: 'repo-profile'; profileName: string }
+  | { kind: 'selected-profile'; profileName: string }
+  | { kind: 'manual-overrides'; hasManualEnvVars: boolean; hasManualSetupCommands: boolean }
+  | { kind: 'repo-profile-attention' }
+  | { kind: 'profile-selection-attention' };
+
+export type ProfileConfigIndicatorState = {
+  kind: ProfileConfigIndicatorKind;
+  layers: ProfileConfigIndicatorLayer[];
+  needsAttention: boolean;
+};
+
+export type BuildProfileConfigIndicatorStateInput = {
+  selectedProfileName?: string | null;
+  repoBoundProfileName?: string | null;
+  hasManualEnvVars: boolean;
+  hasManualSetupCommands: boolean;
+  hasSelectedProfileId: boolean;
+  isProfilesLoading?: boolean;
+  hasProfileError?: boolean;
+  hasRepoBindingError?: boolean;
+};
+
+/**
+ * Copy-agnostic precedence state machine for the profile configuration
+ * indicator shared by web and mobile. Layer ordering, unique profile-name
+ * counting, attention precedence, profiles-loading suppression, and active-kind
+ * selection live here; each surface maps the semantic kinds and layers to its
+ * own labels and translation keys.
+ */
+export function buildProfileConfigIndicatorState({
+  selectedProfileName,
+  repoBoundProfileName,
+  hasManualEnvVars,
+  hasManualSetupCommands,
+  hasSelectedProfileId,
+  isProfilesLoading = false,
+  hasProfileError = false,
+  hasRepoBindingError = false,
+}: BuildProfileConfigIndicatorStateInput): ProfileConfigIndicatorState | null {
+  const hasManualConfig = hasManualEnvVars || hasManualSetupCommands;
+  const layers: ProfileConfigIndicatorLayer[] = [];
+
+  if (repoBoundProfileName) {
+    layers.push({ kind: 'repo-profile', profileName: repoBoundProfileName });
+  }
+  if (selectedProfileName) {
+    layers.push({ kind: 'selected-profile', profileName: selectedProfileName });
+  }
+  if (hasManualConfig) {
+    layers.push({ kind: 'manual-overrides', hasManualEnvVars, hasManualSetupCommands });
+  }
+
+  const selectedProfileNeedsAttention =
+    hasSelectedProfileId && !selectedProfileName && !isProfilesLoading;
+  const profileNames = new Set<string>();
+  if (repoBoundProfileName) profileNames.add(repoBoundProfileName);
+  if (selectedProfileName) profileNames.add(selectedProfileName);
+  const profileLayerCount = profileNames.size;
+  const hasKnownProfileOrSelection = profileLayerCount > 0 || hasSelectedProfileId;
+  const profileErrorNeedsAttention = hasProfileError && hasKnownProfileOrSelection;
+  const repoBindingNeedsAttention = hasRepoBindingError && !repoBoundProfileName;
+  const fallbackAttentionLayer: ProfileConfigIndicatorLayer = repoBindingNeedsAttention
+    ? { kind: 'repo-profile-attention' }
+    : { kind: 'profile-selection-attention' };
+
+  if (profileErrorNeedsAttention || repoBindingNeedsAttention || selectedProfileNeedsAttention) {
+    return {
+      kind: 'config-needs-attention',
+      layers: layers.length > 0 ? layers : [fallbackAttentionLayer],
+      needsAttention: true,
+    };
+  }
+
+  if (layers.length === 0) {
+    return null;
+  }
+  if (isProfilesLoading && !hasManualConfig) {
+    return null;
+  }
+
+  const kind: ProfileConfigIndicatorKind =
+    profileLayerCount > 1
+      ? 'profiles-active'
+      : profileLayerCount === 1 && !hasManualConfig
+        ? 'profile-active'
+        : 'custom-config-active';
+
+  return { kind, layers, needsAttention: false };
 }

@@ -15,6 +15,7 @@ import {
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -39,9 +40,9 @@ import {
   RuntimeKiloCommandsSchema,
 } from '../persistence/schemas.js';
 import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
-import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
+import { validateModeForRuntimeAgents } from '../agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
-import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
+import { SessionMessageCompletionSourceSchema } from '../shared/session-message-state.js';
 import {
   SAFE_FAILURE_MESSAGE_MAX_LENGTH,
   SafeFailureProjectionSchema,
@@ -125,7 +126,7 @@ export const ModeSlugSchema = z
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode slug must start with a letter');
 
 /** True when the slug is a built-in agent mode (including `custom`). */
-export { isBuiltinMode } from '../shared/agent-modes.js';
+export { isBuiltinMode } from '../agent-modes.js';
 
 /** Thinking-effort variant for a model; the shared bound lives in `../schema.js`. */
 export { AgentVariantSchema };
@@ -583,6 +584,7 @@ const PrepareSessionSharedFields = {
   upstreamBranch: branchNameSchema
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
+  reviewBaseBranch: optionalReviewBaseBranchSchema,
   ...StackedWorkspaceFields,
   autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   autoBranch: z

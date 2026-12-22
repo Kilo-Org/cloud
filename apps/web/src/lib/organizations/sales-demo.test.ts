@@ -2,6 +2,7 @@ import { getGravatarUrl } from '@/lib/gravatar';
 import { isAllowedSalesDemoEmail } from './sales-demo-email';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  SALES_DEMO_MEMBER_BLOCKED_REASON,
   SALES_DEMO_MEMBER_COUNT,
   ensureSalesDemoUsers,
   salesDemoMemberEmail,
@@ -65,7 +66,14 @@ describe('sales demo member helpers', () => {
       google_user_image_url: getGravatarUrl(email, 'identicon'),
       stripe_customer_id: 'cus_sales_demo_01',
       normalized_email: email,
+      blocked_at: expect.any(String),
+      blocked_reason: SALES_DEMO_MEMBER_BLOCKED_REASON,
     });
+    for (const row of rows) {
+      expect(row.blocked_at).toEqual(expect.any(String));
+      expect(row.blocked_reason).toBe(SALES_DEMO_MEMBER_BLOCKED_REASON);
+    }
+    expect(SALES_DEMO_MEMBER_BLOCKED_REASON).not.toMatch(/^(soft-deleted|deletion-in-progress)/);
     expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
     expect(onConflictDoUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -75,6 +83,8 @@ describe('sales demo member helpers', () => {
           google_user_name: expect.anything(),
           google_user_image_url: expect.anything(),
           normalized_email: expect.anything(),
+          blocked_at: expect.anything(),
+          blocked_reason: expect.anything(),
         }),
       })
     );

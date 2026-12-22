@@ -4,6 +4,11 @@ import {
   type BenchmarkConfig,
   type CandidatePricing,
 } from '@kilocode/auto-routing-contracts';
+import {
+  OpenRouterCatalogOpenCodeSchema,
+  OpenRouterCatalogPricingSchema,
+  OpenRouterClientCatalogModelSchema,
+} from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { exactPairKey } from './db';
 import type { ProfileFailure } from './profile-failure';
@@ -16,13 +21,38 @@ const CatalogTokenPriceSchema = z
   .nullable()
   .catch(null);
 
+const BenchmarkCatalogOpenCodeSchema = OpenRouterCatalogOpenCodeSchema.extend({
+  variants: BenchmarkCatalogVariantsSchema.optional(),
+  // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
+  reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
+  // The CLI's prompt and SDK choices for this model (see probe/family.ts).
+  prompt: z.string().nullish(),
+  ai_sdk_provider: z.string().nullable().catch(null).optional(),
+});
+
+const BenchmarkCatalogPricingSchema = OpenRouterCatalogPricingSchema.pick({
+  prompt: true,
+  completion: true,
+  input_cache_read: true,
+})
+  .extend({
+    prompt: CatalogTokenPriceSchema.optional(),
+    completion: CatalogTokenPriceSchema.optional(),
+    input_cache_read: CatalogTokenPriceSchema.optional(),
+  })
+  .nullable()
+  .catch(null)
+  .optional();
+
 export const BenchmarkModelCatalogSchema = z.object({
   data: z.array(
-    z.object({
+    OpenRouterClientCatalogModelSchema.pick({
+      id: true,
+      alias_target: true,
+      supported_parameters: true,
+    }).extend({
       id: z.string().trim().min(1),
-      alias_target: z.string().trim().min(1).optional(),
       description: z.string().optional(),
-      supported_parameters: z.array(z.string()).optional(),
       context_length: z.number().nullable().catch(null).optional(),
       max_completion_tokens: z.number().nullable().catch(null).optional(),
       top_provider: z
@@ -30,25 +60,8 @@ export const BenchmarkModelCatalogSchema = z.object({
         .nullable()
         .catch(null)
         .optional(),
-      opencode: z
-        .object({
-          variants: BenchmarkCatalogVariantsSchema.optional(),
-          // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          // The CLI's prompt and SDK choices for this model (see probe/family.ts).
-          prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-        })
-        .optional(),
-      pricing: z
-        .object({
-          prompt: CatalogTokenPriceSchema.optional(),
-          completion: CatalogTokenPriceSchema.optional(),
-          input_cache_read: CatalogTokenPriceSchema.optional(),
-        })
-        .nullable()
-        .catch(null)
-        .optional(),
+      opencode: BenchmarkCatalogOpenCodeSchema.optional(),
+      pricing: BenchmarkCatalogPricingSchema,
     })
   ),
 });

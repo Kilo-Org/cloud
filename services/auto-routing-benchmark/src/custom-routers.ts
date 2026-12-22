@@ -4,7 +4,6 @@ import {
   customRouterCandidateModel,
   customRouterEntryKey,
   linkedAvgCostUsd,
-  resolveEffectivePolicy,
   toCustomRouterEntryRef,
   type AutoRouter,
   type BenchmarkConfig,
@@ -26,7 +25,7 @@ import {
   type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
-import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { benchmarkProfiles } from './db-schema';
 import {
@@ -69,11 +68,12 @@ import {
   type ProfileStateRow,
 } from './profile-failure';
 import { loadSubscriptionSnapshot } from './subscriptions';
+import { hasMeasuringRun, measuringRunSql, READY_PROFILE_STATUS } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import {
   ACTIVE_MEASUREMENT_REVISION,
   CLIENT_EVAL_REVISION,
-  deciderCaseCountForRouter,
+  clientEvalCaseCountForRouter,
   PROBE_REVISION,
 } from './measurement-revision';
 import {
@@ -84,6 +84,7 @@ import {
 import {
   buildCustomRoutingTable,
   computeRegistryRoutingTableVersion,
+  routingTablePolicyKnobs,
 } from './routing-table-builder';
 
 type ModelCatalog = z.infer<typeof BenchmarkModelCatalogSchema>;
@@ -164,7 +165,9 @@ async function loadReadyProfileRowsForPairs(
         and(
           eq(benchmarkProfiles.router, router),
           inArray(benchmarkProfiles.model, chunk),
-          eq(benchmarkProfiles.status, 'ready')
+          sql`${benchmarkProfiles.status} = ${READY_PROFILE_STATUS} AND ${sql.raw(
+            measuringRunSql('benchmark_profiles')
+          )}`
         )
       );
     rows.push(...chunkRows);
@@ -190,8 +193,9 @@ async function loadReadyLinkedPairs(
         and(
           eq(benchmarkProfiles.router, router),
           inArray(benchmarkProfiles.model, chunk),
-          eq(benchmarkProfiles.status, 'ready'),
-          isNotNull(benchmarkProfiles.run_id)
+          sql`${benchmarkProfiles.status} = ${READY_PROFILE_STATUS} AND ${sql.raw(
+            measuringRunSql('benchmark_profiles')
+          )}`
         )
       );
     for (const row of rows) {
@@ -310,7 +314,7 @@ const platformMeasuredAt = (row: Pick<ProfileRow, 'completed_at' | 'updated_at'>
 const clientMeasuredAt = (row: ClientProfileRow) => row.updated_at;
 
 function clientProfileComplete(router: AutoRouter, repetitions: number) {
-  const planned = deciderCaseCountForRouter(router, CLIENT_EVAL_REVISION) * repetitions;
+  const planned = clientEvalCaseCountForRouter(router, CLIENT_EVAL_REVISION) * repetitions;
   return (row: ClientProfileRow) => row.results >= planned;
 }
 
@@ -324,11 +328,14 @@ function clientCandidatePricing(pricing: ClientModelPricing | null): CandidatePr
   };
 }
 
-function groupPlatformRows<T extends { model: string; variant: string }>(
-  rows: readonly T[]
-): Map<string, T[]> {
+function groupPlatformRows<
+  T extends { model: string; variant: string; status: string; run_id: string | null },
+>(rows: readonly T[]): Map<string, T[]> {
   const byPair = new Map<string, T[]>();
   for (const row of rows) {
+    // A ready platform row counts as serving evidence only when it names a measuring run, so
+    // every consumer derives its ready set from the same filtered rows.
+    if (row.status === READY_PROFILE_STATUS && !hasMeasuringRun(row.run_id)) continue;
     const key = benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) });
     const list = byPair.get(key);
     if (list) list.push(row);
@@ -406,11 +413,13 @@ async function resolveReadyPlatformRows(
         row => isCurrentBenchmarkProfile(row, current, pair),
         platformMeasuredAt
       );
-      if (!served?.row.run_id) continue;
+      if (!served) continue;
+      const runId = served.row.run_id;
+      if (!hasMeasuringRun(runId)) continue;
       sources.push({
         entry: item.entry,
         pair,
-        runId: served.row.run_id,
+        runId,
         stale: served.stale,
         pinned,
       });
@@ -584,7 +593,7 @@ export async function assembleCustomRouterTable(
           row => isCurrentLinkedProfile(row, current, linked, catalog),
           platformMeasuredAt
         );
-        if (served?.row.run_id) {
+        if (served && hasMeasuringRun(served.row.run_id)) {
           linkedReady.push({
             entry: linked,
             runId: served.row.run_id,
@@ -729,9 +738,8 @@ export async function assembleCustomRouterTable(
 
   const table = buildCustomRoutingTable({
     generatedAt: (source.now ?? new Date()).toISOString(),
-    router: context.baseRouter,
     engineIdentity: current.engineIdentity,
-    ...customRouterPolicyKnobs(config, context.baseRouter),
+    ...routingTablePolicyKnobs(config, context.baseRouter),
     prices,
     readyEntries: [
       // Source multiplicity is part of the deployed version hash: an alias and its own concrete
@@ -1388,28 +1396,9 @@ export async function computeCustomRouterReadinessVersion(
     ).map(ready => ({ runId: ready.runId, model: ready.candidate, variant: ready.pair.variant }));
   }
   return computeRegistryRoutingTableVersion(contributors, {
-    router: context.baseRouter,
     engineIdentity: current.engineIdentity,
-    ...customRouterPolicyKnobs(config, context.baseRouter),
+    ...routingTablePolicyKnobs(config, context.baseRouter),
   });
-}
-
-/** Effective saved policy mapped to the knobs shared by table assembly and readiness hashing. */
-function customRouterPolicyKnobs(config: BenchmarkConfig, router: AutoRouter) {
-  const policy = resolveEffectivePolicy(config);
-  return {
-    minAccuracy: Math.min(
-      1,
-      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-    ),
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
-  };
 }
 
 /**

@@ -765,6 +765,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     const deps = {
       config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
     } as never;
+    let storeCalls = 0;
     const response = await handleClientCredentialsGrant(
       new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
       paramsOf(
@@ -774,13 +775,103 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
         ])
       ),
       deps,
-      async work => work(fakeStore([policy()]).store)
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
     );
+    expect(storeCalls).toBe(0);
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ error: 'invalid_client' });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Pragma')).toBe('no-cache');
     expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+  });
+
+  it.each([
+    ['missing client_assertion_type', [['client_assertion', 'not-a-jwt']]],
+    ['missing client_assertion', [['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER]]],
+    [
+      'a repeated scope',
+      [
+        ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+        ['client_assertion', 'not-a-jwt'],
+        ['scope', 'kilo-gateway:inference'],
+        ['scope', 'kilo-gateway:inference'],
+      ],
+    ],
+  ])('refuses %s before any store access', async (_name, form) => {
+    const deps = {
+      config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
+    } as never;
+    let storeCalls = 0;
+    const response = await handleClientCredentialsGrant(
+      new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+      paramsOf(new URLSearchParams(form)),
+      deps,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(storeCalls).toBe(0);
+  });
+
+  it('holds no store connection across discovery, JWKS, membership status, or signing', async () => {
+    const { store } = fakeStore([policy()]);
+    const baseFetcher = jwksFetch();
+    let active = 0;
+    const activeDuringExternal: number[] = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      activeDuringExternal.push(active);
+      return baseFetcher(input, init);
+    }) as typeof fetch;
+    let storePhases = 0;
+    const withStore = async (work: (argument: never) => Promise<unknown>) => {
+      storePhases++;
+      active++;
+      try {
+        return await work(store);
+      } finally {
+        active--;
+      }
+    };
+    const trackedDeps = {
+      config: { environment: 'production', endpoints: { issuer: UTS_ISSUER } },
+      sign: async () => {
+        activeDuringExternal.push(active);
+        return { status: 'signed' as const, tokens: ['minted-token'] };
+      },
+      ports: {
+        orgs: async () => {
+          activeDuringExternal.push(active);
+          return { outcome: 'ok' as const, organizations: [{ id: ORG_ID }] };
+        },
+      },
+    } as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleClientCredentialsGrant(
+        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['client_assertion_type', UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER],
+            ['client_assertion', await clientAssertion()],
+          ])
+        ),
+        trackedDeps,
+        withStore as never
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ access_token: 'minted-token' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(storePhases).toBe(2);
+    expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...activeDuringExternal)).toBe(0);
   });
 });
 

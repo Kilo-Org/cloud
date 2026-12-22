@@ -39,10 +39,6 @@
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
-    "USER_TENANT_SESSIONS": "10000",
-    "USER_TENANT_BYTES": "107374182400",
-    "ORGANIZATION_TENANT_SESSIONS": "200000",
-    "ORGANIZATION_TENANT_BYTES": "2199023255552",
   },
   "services": [
     {
@@ -171,10 +167,6 @@
       "vars": {
         "SESSION_SYNC_LOCAL_SECRET_BINDINGS": "true",
         "ENVIRONMENT": "development",
-        "USER_TENANT_SESSIONS": "10000",
-        "USER_TENANT_BYTES": "107374182400",
-        "ORGANIZATION_TENANT_SESSIONS": "200000",
-        "ORGANIZATION_TENANT_BYTES": "2199023255552",
       },
       "ratelimits": [
         {

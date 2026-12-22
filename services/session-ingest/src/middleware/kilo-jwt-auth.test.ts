@@ -75,9 +75,20 @@ vi.mock('@kilocode/db/client', () => ({
               const accountFailure = dbState.accountFailures.shift();
               if (accountFailure !== undefined) throw accountFailure;
               if (dbState.fails) throw new Error('connection refused');
+              const withDevice = fields !== undefined && 'device_session_active' in fields;
+              if (withDevice) {
+                dbState.onDeviceQuery?.();
+                if (dbState.deviceFails) throw new Error('connection refused');
+              }
               const row = userRowByUserId.get('usr_123');
               if (!row) return [];
-              return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+              return [
+                {
+                  api_token_pepper: row.pepper,
+                  blocked_reason: row.blockedReason,
+                  ...(withDevice ? { device_session_active: dbState.deviceActive } : {}),
+                },
+              ];
             } finally {
               dbState.accountInFlight = false;
             }
@@ -1076,7 +1087,33 @@ describe('kiloJwtAuthMiddleware', () => {
       user_id: 'usr_123',
       device_session_id: '11111111-1111-4111-8111-111111111111',
     });
-    expect(dbState.queries).toBe(2);
+    // The account row and the device session share one connection and one query.
+    expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+    expect(dbState.queries).toBe(1);
+  });
+
+  it('repeats a device bearer read once after a dropped connection', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(failedAccountQuery({ code: 'ECONNRESET' }));
+    const token = await signDeviceUserToken('pepper-current');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        makeEnv(TEST_JWT_SECRET)
+      );
+
+      expect(res.status).toBe(200);
+      expect(getWorkerDbMock).toHaveBeenCalledTimes(2);
+      expect(dbState.queries).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'db_operation_retry', operation: 'kilo_user_pepper_read' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects a device token after its device session is revoked', async () => {
@@ -1100,19 +1137,31 @@ describe('kiloJwtAuthMiddleware', () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     dbState.deviceFails = true;
     const token = await signDeviceUserToken('pepper-current');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        makeEnv(TEST_JWT_SECRET)
+      );
 
-    const res = await makeApp().fetch(
-      new Request('http://local/api/me', {
-        headers: { Authorization: `Bearer ${token}` },
-      }),
-      makeEnv(TEST_JWT_SECRET)
-    );
-
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({
-      success: false,
-      error: 'Service temporarily unavailable',
-    });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        success: false,
+        error: 'Service temporarily unavailable',
+      });
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'session-ingest',
+          stage: 'legacy_auth',
+        })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('Auth infrastructure failure');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('forwards the device session from a web ticket to the request context', async () => {

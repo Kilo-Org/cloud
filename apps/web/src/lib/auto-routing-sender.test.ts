@@ -215,6 +215,42 @@ describe.each(EDGES)('the web sender on $name', edge => {
 });
 
 describe('the web sender', () => {
+  it('returns token_unavailable when the request aborts during a cold mint', async () => {
+    jest.resetModules();
+    const { createWebAutoRoutingSender } = await import('./auto-routing-sender');
+    const sender = createWebAutoRoutingSender(PRODUCTION);
+    const controller = new AbortController();
+    let mintStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      mintStarted = resolve;
+    });
+    let rejectMint!: (error: Error) => void;
+    fetchMock.mockImplementation(input => {
+      if (input === MINT_URL) {
+        mintStarted();
+        return new Promise<Response>((_, reject) => {
+          rejectMint = reject;
+        });
+      }
+      throw new Error('unexpected fetch');
+    });
+
+    const credential = sender('adminRead', {
+      url: new URL('/admin/classifier-model', mockWorkerUrl.value),
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+
+    await expect(credential).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'token_unavailable',
+    });
+    expect(workerCalls()).toHaveLength(0);
+    rejectMint(new Error('late mint failure'));
+    await Promise.resolve();
+  });
+
   it('refuses any https host other than the receiver origin', async () => {
     mockWorkerUrl.value = 'https://auto-routing.example.com';
     try {

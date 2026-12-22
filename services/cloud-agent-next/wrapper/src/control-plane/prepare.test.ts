@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { profileConfigPath } from './runtime-profile.js';
 import { describe, expect, it, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -43,6 +43,7 @@ import {
 import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
 import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
+import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 
 const NOW = 1_800_000_000_000;
 import {
@@ -1769,6 +1770,298 @@ describe('createPreparationManager', () => {
   });
 
   describe('Code Review clones', () => {
+    it('deepens just the target when the review fork predates the shallow boundary', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-history-'));
+      const env = {
+        PATH: process.env.PATH ?? '',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      };
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+      try {
+        git(root, 'init', '-q', '-b', 'main');
+        git(root, 'config', 'uploadpack.allowFilter', 'true');
+        // Build a long history in one process. Each provider head forks at a
+        // different distance from the tip, with no corresponding source branch.
+        const commit = (ref: string, mark: number, parent?: number, changes = '') =>
+          `commit ${ref}\nmark :${mark}\ncommitter Test <test@example.com> ${1700000000 + mark} +0000\ndata 1\nx\n${parent ? `from :${parent}\n` : ''}${changes}\n`;
+        const distances = [10, 250, 1200];
+        const tip = 1500;
+        // A file that exists only in the extended window must stay blobless.
+        const history = Array.from({ length: tip }, (_, i) =>
+          commit(
+            'refs/heads/stack/parent',
+            i + 1,
+            undefined,
+            i === 1100 ? 'M 100644 inline old.txt\ndata 3\nold\n' : i === 1101 ? 'D old.txt\n' : ''
+          )
+        ).join('');
+        const forks = distances
+          .map((distance, i) => commit(`refs/pull/${distance}/head`, tip + i + 1, tip - distance))
+          .join('');
+        execFileSync('git', ['fast-import', '--quiet'], {
+          cwd: root,
+          env,
+          input: history + forks + commit('refs/heads/main', tip + 4),
+        });
+        const historicalBlob = git(root, 'rev-parse', 'stack/parent~399:old.txt');
+        for (const distance of distances) {
+          const branch = `refs/pull/${distance}/head`;
+          const directory = path.join(root, `workspace-${distance}`);
+          const spec = routeSpec({
+            directory,
+            branch,
+            createdOnPlatform: 'code-review',
+            reviewBaseBranch: 'stack/parent',
+            git: { url: `file://${root}`, platform: 'github' },
+          });
+          const runGit = (args: string[], options?: ProcessOptions) =>
+            processUtils.git(args, { ...options, env, inheritEnv: false });
+          if (distance === 250) {
+            // Fail after clone but before the target alias and merge-base check.
+            const first = createHarness(timers({ cloneMs: 10_000 }));
+            first.setGit((args, options) =>
+              args[0] === 'show-ref' ? result(128) : runGit(args, options)
+            );
+            await first.manager.prepare(spec);
+            expect(lastFrame(first.frames)).toMatchObject({ type: 'session.failed' });
+          }
+          const harness = createHarness(timers({ cloneMs: 10_000 }), {
+            hasGit: existsSync(path.join(directory, '.git')),
+          });
+          harness.setGit(runGit);
+          await harness.manager.prepare(spec);
+          expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+          if (distance === 250)
+            expect(harness.gitCalls.some(args => args.includes('clone'))).toBe(false);
+          expect(git(directory, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe(
+            'refs/remotes/origin/stack/parent'
+          );
+          expect(git(directory, 'rev-parse', 'HEAD')).toBe(git(root, 'rev-parse', branch));
+          expect(git(directory, 'merge-base', 'origin/stack/parent', 'HEAD')).toBe(
+            git(root, 'rev-parse', `${branch}^`)
+          );
+          expect(git(directory, 'branch', '-r')).not.toContain('origin/main');
+          expect(
+            execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
+              cwd: directory,
+              env,
+              encoding: 'utf8',
+              input: `${historicalBlob}\n`,
+            }).trim()
+          ).toBe(`${historicalBlob} missing`);
+          const count = Number(git(directory, 'rev-list', '--count', 'origin/stack/parent'));
+          if (distance === 10) expect(count).toBe(201);
+          if (distance === 250) expect(count).toBeLessThan(tip);
+          for (const args of harness.gitCalls.filter(args =>
+            args.includes('--no-write-fetch-head')
+          )) {
+            expect(args).toContain('--progress');
+          }
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }, 30_000);
+
+    it.each(['github', 'gitlab'] as const)(
+      'keeps full merge history for a %s fork targeting a stacked branch, without unrelated refs',
+      async platform => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-refs-'));
+        const directory = path.join(root, 'workspace');
+        const branch = platform === 'github' ? 'refs/pull/42/head' : 'refs/merge-requests/42/head';
+        const env = {
+          PATH: process.env.PATH ?? '',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        const git = (cwd: string, ...args: string[]) =>
+          execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+        const seed = (...args: string[]) => git(root, ...args);
+        const local = (...args: string[]) => git(directory, ...args);
+        try {
+          seed('init', '-q', '-b', 'main');
+          seed('config', 'uploadpack.allowFilter', 'true');
+          seed('commit', '-q', '--allow-empty', '-m', 'main');
+          seed('checkout', '-q', '-b', 'stack/parent');
+          seed('commit', '-q', '--allow-empty', '-m', 'stacked base');
+          const mergeBase = seed('rev-parse', 'HEAD');
+          seed('commit', '-q', '--allow-empty', '-m', 'base moves');
+          seed('checkout', '-q', '--detach', mergeBase);
+          await fs.writeFile(path.join(root, 'review.txt'), 'only on the fork');
+          seed('add', 'review.txt');
+          seed('commit', '-q', '-m', 'fork change');
+          seed('update-ref', branch, 'HEAD');
+          const head = seed('rev-parse', 'HEAD');
+          seed('checkout', '-q', '-b', 'unrelated', 'main');
+          seed('commit', '-q', '--allow-empty', '-m', 'unrelated');
+          seed('tag', 'unrelated-tag');
+          const unrelated = seed('rev-parse', 'HEAD');
+          seed('checkout', '-q', 'main');
+
+          const prepare = async (reviewBaseBranch: string, expectedHeadSha?: string) => {
+            const harness = createHarness(timers({ cloneMs: 10_000 }), {
+              hasGit: existsSync(path.join(directory, '.git')),
+            });
+            harness.setGit((args, options) =>
+              processUtils.git(args, { ...options, env, inheritEnv: false })
+            );
+            await harness.manager.prepare(
+              routeSpec({
+                createdOnPlatform: 'code-review',
+                branch,
+                directory,
+                reviewBaseBranch,
+                expectedHeadSha,
+                git: { url: `file://${root}`, platform },
+              })
+            );
+            return lastFrame(harness.frames);
+          };
+          expect(await prepare('stack/parent')).toMatchObject({
+            type: 'session.ready',
+            reviewCheckout: { cloneScope: 'review_base' },
+          });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', '--is-shallow-repository')).toBe('false');
+          expect(local('merge-base', 'origin/stack/parent', 'HEAD')).toBe(mergeBase);
+          expect(local('diff', '--name-only', 'origin/stack/parent...HEAD')).toBe('review.txt');
+          expect(local('config', '--get', 'remote.origin.partialclonefilter')).toBe('blob:none');
+          const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+          expect(snapshot.summary.comparison).toMatchObject({
+            baseRef: 'refs/remotes/origin/stack/parent',
+            mergeBase,
+            head,
+          });
+          expect(snapshot.summary.files.map(file => file.path)).toEqual(['review.txt']);
+          expect(
+            local('for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/tags').split('\n')
+          ).toEqual(['refs/remotes/origin/HEAD', 'refs/remotes/origin/stack/parent']);
+          expect(
+            execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
+              cwd: directory,
+              env,
+              encoding: 'utf8',
+              input: `${unrelated}\n`,
+            }).trim()
+          ).toBe(`${unrelated} missing`);
+
+          await fs.rm(directory, { recursive: true });
+          expect(await prepare('deleted-base')).toMatchObject({
+            type: 'session.ready',
+            reviewCheckout: { cloneScope: 'default_branch' },
+          });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', 'origin/main')).toBe(seed('rev-parse', 'main'));
+          expect(local('branch', '-r')).not.toContain('origin/unrelated');
+          // A retry reuses this unstamped default-branch fallback. The target
+          // is still missing, so it must not trigger an all-heads fetch.
+          expect(await prepare('deleted-base')).toMatchObject({ type: 'session.ready' });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('branch', '-r')).not.toContain('origin/unrelated');
+          await fs.rm(directory, { recursive: true });
+          expect(await prepare('unrelated-tag')).toMatchObject({ type: 'session.ready' });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('rev-parse', 'origin/stack/parent')).toBe(seed('rev-parse', 'stack/parent'));
+          if (platform === 'github') {
+            await fs.rm(directory, { recursive: true });
+            seed('update-ref', '-d', branch);
+            // A failed preparation can leave the narrow clone unstamped. A
+            // retry must recover advertised commits even though it skips clone.
+            expect(await prepare('stack/parent')).toMatchObject({
+              type: 'session.failed',
+              subtype: 'git_branch_missing',
+            });
+            expect(await prepare('stack/parent', unrelated)).toMatchObject({
+              type: 'session.ready',
+              reviewCheckout: { expectedHeadFallback: 'used' },
+            });
+            expect(local('rev-parse', 'HEAD')).toBe(unrelated);
+          }
+        } finally {
+          await fs.rm(root, { recursive: true, force: true });
+        }
+      },
+      20_000
+    );
+
+    it.each([
+      ['clone', 'command'],
+      ['fetch', 'command'],
+      ['checkout', 'command'],
+      ['clone', 'shared_budget'],
+      ['fetch', 'shared_budget'],
+      ['checkout', 'shared_budget'],
+    ] as const)(
+      'attributes %s timeouts to the %s limit, including unfinished Git',
+      async (command, source) => {
+        const harness = createHarness(timers({ cloneMs: source === 'command' ? 2000 : 100 }));
+        harness.setGit(async (args, options) => {
+          if (args[0] === 'checkout') options?.onOutput?.('stderr', 'Updating files: 60%');
+          if (['clone', 'fetch', 'checkout'].includes(args[0])) await Bun.sleep(5);
+          if (args[0] !== command) return result(0);
+          if (source === 'command') return { ...result(124), terminationReason: 'hard_timeout' };
+          return new Promise<ExecResult>(resolve => {
+            // Test both a command that responds immediately to the deadline and
+            // commands that still haven't returned when the failure frame goes out.
+            if (command === 'fetch')
+              options?.signal?.addEventListener(
+                'abort',
+                () => resolve({ ...result(1), terminationReason: 'abort' }),
+                { once: true }
+              );
+          });
+        });
+        await harness.manager.prepare(
+          routeSpec({
+            createdOnPlatform: 'code-review',
+            git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+            branch: 'refs/pull/12/head',
+            reviewBaseBranch: 'private/target',
+            ...(command === 'fetch'
+              ? {
+                  roots: [
+                    {
+                      directory: '/tmp/prepare-test-worktree',
+                      repoFullName: 'acme/repo',
+                      git: { url: 'https://github.com/acme/repo.git', platform: 'github' as const },
+                      branch: 'refs/pull/12/head',
+                    },
+                  ],
+                }
+              : {}),
+          })
+        );
+        const frame = controlPlaneWrapperFrameSchema.parse(lastFrame(harness.frames));
+        expect(frame).toMatchObject({
+          type: 'session.failed',
+          step: command === 'clone' ? 'clone' : 'checkout',
+          subtype:
+            command === 'clone' || source === 'shared_budget'
+              ? 'git_clone_timeout'
+              : 'git_checkout_timeout',
+          reviewCheckout: {
+            reviewTimeoutPhase: command === 'fetch' ? 'review_ref_fetch' : command,
+            reviewTimeoutSource: source,
+            cloneScope: 'review_base',
+            ...(command === 'checkout' ? { checkoutPhase: 'updating_files' } : {}),
+          },
+        });
+        if (frame.type !== 'session.failed' || !frame.reviewCheckout)
+          throw new Error('missing timings');
+        const { cloneMs, reviewRefFetchMs, checkoutMs } = frame.reviewCheckout;
+        expect(cloneMs).toBeGreaterThan(0);
+        expect(reviewRefFetchMs > 0).toBe(command !== 'clone');
+        expect(checkoutMs > 0).toBe(command === 'checkout');
+        expect(JSON.stringify(frame)).not.toContain('private/target');
+      }
+    );
+
     it.each(['github', 'gitlab'] as const)(
       'uses a blobless clone and checks out the synthetic %s review ref directly',
       async platform => {
@@ -4680,6 +4973,26 @@ describe('createPreparationManager', () => {
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
+
+    it('keeps narrow review transfers on the URL-bound credential helper', async () => {
+      const harness = createHarness();
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url, token, platform: 'github' },
+          branch: 'refs/pull/12/head',
+          reviewBaseBranch: 'release/next',
+        })
+      );
+      const network = harness.gitCalls.filter(args => args[0] === '-c');
+      expect(network.map(args => args.slice(0, 5))).toEqual(
+        ['clone', 'fetch', 'checkout'].map(command => [...config, command])
+      );
+      expect(network[0]).toContain('--branch=release/next');
+      expect(network[0]).toContain(url);
+      expect(network[1]).toContain('refs/pull/12/head');
+      expect(JSON.stringify([harness.gitCalls, harness.logs, harness.frames])).not.toContain(token);
+    });
 
     it('scopes both options to cached review-ref fetch, not checkout or credential refresh', async () => {
       const harness = createHarness(FAST_TIMERS, { hasGit: true });

@@ -34,38 +34,6 @@ export const DEFAULT_GOOGLE_CAPABILITIES: readonly GoogleCapability[] = [
 ];
 
 /**
- * Parses a comma-separated capability list from query params.
- *
- * Empty/null values fall back to the default capability set.
- */
-export function parseGoogleCapabilities(
-  capabilitiesParam: string | null | undefined,
-  fallback: readonly GoogleCapability[] = DEFAULT_GOOGLE_CAPABILITIES
-): GoogleCapability[] {
-  if (!capabilitiesParam || capabilitiesParam.trim().length === 0) {
-    return [...fallback];
-  }
-
-  const raw = capabilitiesParam
-    .split(',')
-    .map(part => part.trim())
-    .filter(Boolean);
-
-  const unique = [...new Set(raw)];
-  const parsed = z.array(GoogleCapabilitySchema).safeParse(unique);
-
-  if (!parsed.success) {
-    throw new Error('Invalid Google capability selection');
-  }
-
-  if (parsed.data.length === 0) {
-    return [...fallback];
-  }
-
-  return parsed.data;
-}
-
-/**
  * Resolves concrete OAuth scopes for a capability set.
  *
  * Identity scopes are always included because callback identity verification

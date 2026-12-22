@@ -1,5 +1,17 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
+import {
+  JWKS_PATH,
+  SECRET_CRUD_PATHS,
+  STS_BUNDLE_HTTP_PATH,
+  STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
+  STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+  STS_FETCHED_AT_HEADER,
+  STS_GITHUB_APP_TOKEN_HTTP_PATH,
+  STS_STALE_HEADER,
+  STS_TOKEN_HTTP_PATH,
+} from '@kilocode/sts-contracts';
 import { JWKS_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -8,6 +20,7 @@ import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
 import { consumeGithubOidcJti, consumeOidcJti } from '../../src/dos/common';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
+  MANAGER_WEBHOOK_PATH,
   bundleResponse,
   dbMigrationLeaseResponse,
   deployTokenResponse,
@@ -15,7 +28,8 @@ import {
   mintResponse,
   readCappedText,
 } from '../../src/http';
-import { readConfig } from '../../src/env';
+import { MANAGER_JWKS_PATH, readConfig } from '../../src/env';
+import { JWKS_SNAPSHOT_PATH } from '../../src/jwks-snapshot';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { servedPolicies } from '../fixtures/served-policies';
 import { installManager, stubOfflineNetwork } from './manager';
@@ -122,6 +136,46 @@ describe('manager login key set', () => {
       `${config.issuer}/manager-auth/.well-known/openid-configuration`
     );
     expect(response.status).toBe(404);
+  });
+});
+
+describe('route method semantics', () => {
+  it.each([MANAGER_JWKS_PATH, JWKS_PATH])(
+    'serves HEAD for %s with GET status and headers and no body',
+    async path => {
+      const get = await SELF.fetch(`${config.issuer}${path}`);
+      const head = await SELF.fetch(`${config.issuer}${path}`, { method: 'HEAD' });
+      expect(get.status).toBe(200);
+      expect(head.status).toBe(get.status);
+      expect(head.headers.get('content-type')).toBe(get.headers.get('content-type'));
+      expect(head.headers.get('cache-control')).toBe(get.headers.get('cache-control'));
+      expect(await head.text()).toBe('');
+    }
+  );
+
+  it.each([MANAGER_JWKS_PATH, JWKS_PATH, JWKS_SNAPSHOT_PATH])(
+    'answers 405 with Allow: GET, HEAD for unsupported methods on %s',
+    async path => {
+      const response = await SELF.fetch(`${config.issuer}${path}`, { method: 'POST' });
+      expect(response.status).toBe(405);
+      expect(response.headers.get('allow')).toBe('GET, HEAD');
+    }
+  );
+
+  it.each([
+    STS_TOKEN_HTTP_PATH,
+    STS_BUNDLE_HTTP_PATH,
+    STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
+    STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
+    STS_GITHUB_APP_TOKEN_HTTP_PATH,
+    STS_DB_MIGRATION_LEASE_HTTP_PATH,
+    STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+    SECRET_CRUD_PATHS[0],
+    MANAGER_WEBHOOK_PATH,
+  ])('answers 405 with Allow: POST for unsupported methods on %s', async path => {
+    const response = await SELF.fetch(`${config.issuer}${path}`, { method: 'GET' });
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('POST');
   });
 });
 

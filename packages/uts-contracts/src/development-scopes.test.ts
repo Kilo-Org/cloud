@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { developmentScopeEntry, utsScopeEntry } from './scopes';
+import {
+  developmentScopeEntry,
+  SESSION_INGEST_DIFF_SCOPE,
+  SESSION_INGEST_LIVE_REGISTER_SCOPE,
+  SESSION_INGEST_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_SESSIONS_SHARE_SCOPE,
+  SESSION_INGEST_SESSIONS_WRITE_SCOPE,
+  utsScopeEntry,
+} from './scopes';
 
 describe('development scope overlay', () => {
   it('admits the web app and the CLI to the share scope in every environment', () => {
@@ -36,5 +44,37 @@ describe('development scope overlay', () => {
 
   it('returns null for a scope no registry lists', () => {
     expect(developmentScopeEntry('example:none')).toBeNull();
+  });
+});
+
+describe('the session-ingest scope constants', () => {
+  it('match the wire scopes and their registry entries', () => {
+    expect(SESSION_INGEST_SESSIONS_READ_SCOPE).toBe('session-ingest:sessions.read');
+    expect(SESSION_INGEST_SESSIONS_WRITE_SCOPE).toBe('session-ingest:sessions.write');
+    expect(SESSION_INGEST_SESSIONS_SHARE_SCOPE).toBe('session-ingest:sessions.share');
+    expect(SESSION_INGEST_DIFF_SCOPE).toBe('session-ingest:sessions.diff');
+    expect(SESSION_INGEST_LIVE_REGISTER_SCOPE).toBe('session-ingest:live.register');
+
+    expect(utsScopeEntry(SESSION_INGEST_SESSIONS_READ_SCOPE)).toMatchObject({
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
+    });
+    expect(utsScopeEntry(SESSION_INGEST_SESSIONS_WRITE_SCOPE)).toMatchObject({
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
+    });
+    expect(utsScopeEntry(SESSION_INGEST_SESSIONS_SHARE_SCOPE)).toMatchObject({
+      allowedClients: ['kilo-web', 'kilo-cli'],
+      requiresSession: true,
+    });
+    expect(utsScopeEntry(SESSION_INGEST_DIFF_SCOPE)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      forbidsOrgClaim: true,
+    });
+    expect(utsScopeEntry(SESSION_INGEST_LIVE_REGISTER_SCOPE)).toMatchObject({
+      allowedClients: ['kilo-cli'],
+      requiresSession: true,
+    });
   });
 });

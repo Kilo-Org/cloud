@@ -15,13 +15,13 @@ import type { Env } from '../env';
 import type { Principal } from '../protocol';
 import { testEnv } from '../../test/helpers';
 import { stsBinding } from '../../test/sts-fixture';
-import { sameTicket } from './protocol';
 import {
   LiveTicketError,
   forwardLiveTicket,
   issueCommandTicket,
   mintTicket,
   redeemLiveTicket,
+  sameTicket,
   verifyLiveTicket,
   verifyTicket,
   type LiveRole,
@@ -337,12 +337,15 @@ describe('live tickets', () => {
     const ticket = await verified(await sign(ticketClaims()));
     expect(sameTicket(ticket, { ...ticket, iat: ticket.iat + 1, exp: ticket.exp + 1 })).toBe(true);
     for (const change of [
+      { version: 2 },
       { aud: 'session-presence' as const },
       { env: 'production' },
       { tenant: { type: 'organization' as const, id: ORG } },
       { sessionID: 'ses_other' },
+      { runnerInstanceID: 'runner_other' },
       { userID: 'usr-other' },
       { role: 'controller' as const },
+      { sid: '22222222-2222-4222-8222-222222222222' },
     ]) {
       expect(sameTicket(ticket, { ...ticket, ...change } as LiveTicket)).toBe(false);
     }

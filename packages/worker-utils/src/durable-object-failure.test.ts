@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
@@ -96,6 +97,36 @@ describe('isTransientDurableObjectFailure', () => {
     expect(
       isTransientDurableObjectFailure('Durable Object is overloaded. Too much data queued.')
     ).toBe(false);
+  });
+});
+
+describe('isDurableObjectOverloaded', () => {
+  it('accepts the overload flag and documented overload texts', () => {
+    expect(isDurableObjectOverloaded(Object.assign(new Error('busy'), { overloaded: true }))).toBe(
+      true
+    );
+    expect(
+      isDurableObjectOverloaded(new Error('Durable Object is overloaded. Too much data queued.'))
+    ).toBe(true);
+    expect(
+      isDurableObjectOverloaded(
+        new Error(
+          'Your account is generating too much load on Durable Objects. Please back off and try again later.'
+        )
+      )
+    ).toBe(true);
+  });
+
+  it('rejects transient resets and application errors', () => {
+    expect(
+      isDurableObjectOverloaded(new Error('Durable Object reset because its code was updated.'))
+    ).toBe(false);
+    expect(isDurableObjectOverloaded(new Error('Network connection lost.'))).toBe(false);
+    expect(isDurableObjectOverloaded(new Error('Session not found'))).toBe(false);
+    expect(isDurableObjectOverloaded(null)).toBe(false);
+    expect(isDurableObjectOverloaded('Durable Object is overloaded. Too much data queued.')).toBe(
+      false
+    );
   });
 });
 

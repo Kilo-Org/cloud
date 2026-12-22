@@ -2,6 +2,10 @@ import 'server-only';
 
 import type { Octokit } from '@octokit/rest';
 import { z } from 'zod';
+import {
+  normalizeGitHubReviewDecision,
+  type ReviewDecision as SharedReviewDecision,
+} from '@kilocode/app-shared/cloud-agent';
 import { gitHubEgressFetchForInstallation } from './egress';
 import { createGitHubOctokit } from './octokit';
 import {
@@ -53,7 +57,7 @@ export type FetchPullRequestObservationsInput = {
   signal?: AbortSignal;
 };
 
-export type ReviewDecision = 'approved' | 'changes_requested' | 'review_required' | null;
+export type ReviewDecision = SharedReviewDecision | null;
 
 export type FetchPullRequestObservationsResult = {
   observations: PrObservations;
@@ -208,13 +212,6 @@ async function collectRestPages<T>(
   return { items, truncated: true };
 }
 
-function normalizeReviewDecision(value: string | null): ReviewDecision {
-  if (value === 'APPROVED') return 'approved';
-  if (value === 'CHANGES_REQUESTED') return 'changes_requested';
-  if (value === 'REVIEW_REQUIRED') return 'review_required';
-  return null;
-}
-
 async function fetchReviewPage(
   octokit: Octokit,
   params: { owner: string; repo: string; number: number },
@@ -273,7 +270,7 @@ async function readReviews(
 
   for (let pageIndex = 1; pageIndex <= MAX_PAGES; pageIndex += 1) {
     const page = await fetchReviewPage(octokit, params, after, state);
-    if (pageIndex === 1) reviewDecision = normalizeReviewDecision(page.reviewDecision);
+    if (pageIndex === 1) reviewDecision = normalizeGitHubReviewDecision(page.reviewDecision);
     for (const node of page.reviewThreads.nodes) {
       if (threads.length >= PR_OBSERVATION_LIMIT) {
         return { reviewDecision, threads, truncated: true };

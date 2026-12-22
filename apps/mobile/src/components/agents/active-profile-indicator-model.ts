@@ -1,10 +1,17 @@
 /**
- * Pure state for the active-profile indicator. Ports the web
- * `buildProfileConfigIndicatorState` (`apps/web/src/components/cloud-agent/
- * ProfileConfigIndicator.tsx`) to the mobile copy keys, so the two surfaces
- * agree on when a profile is active, when manual config is layered on top, and
- * when the configuration needs attention.
+ * Pure state for the active-profile indicator. Maps the shared profile
+ * configuration indicator state machine (`@kilocode/app-shared/agent-profile`)
+ * to the mobile copy keys, so web and mobile agree on when a profile is
+ * active, when manual config is layered on top, and when the configuration
+ * needs attention.
  */
+
+import {
+  buildProfileConfigIndicatorState,
+  type BuildProfileConfigIndicatorStateInput,
+  type ProfileConfigIndicatorKind,
+  type ProfileConfigIndicatorLayer,
+} from '@kilocode/app-shared/agent-profile';
 
 export const ACTIVE_PROFILE_INDICATOR_KEYS = {
   profileActive: 'agentChat.newSession.profileActive',
@@ -20,11 +27,7 @@ export const ACTIVE_PROFILE_INDICATOR_KEYS = {
   profileSelection: 'agentChat.newSession.profileSelection',
 } as const;
 
-type ActiveProfileIndicatorKind =
-  | 'profile-active'
-  | 'profiles-active'
-  | 'custom-config-active'
-  | 'config-needs-attention';
+type ActiveProfileIndicatorKind = ProfileConfigIndicatorKind;
 
 export type ActiveProfileIndicatorLayer = {
   /** i18n key for the layer's label. */
@@ -42,92 +45,59 @@ export type ActiveProfileIndicatorState = {
   needsAttention: boolean;
 };
 
-export type BuildActiveProfileIndicatorStateInput = {
-  selectedProfileName?: string | null;
-  repoBoundProfileName?: string | null;
-  hasManualEnvVars: boolean;
-  hasManualSetupCommands: boolean;
-  hasSelectedProfileId: boolean;
-  isProfilesLoading?: boolean;
-  hasProfileError?: boolean;
-  hasRepoBindingError?: boolean;
-};
+export type BuildActiveProfileIndicatorStateInput = BuildProfileConfigIndicatorStateInput;
 
 const K = ACTIVE_PROFILE_INDICATOR_KEYS;
 
-export function buildActiveProfileIndicatorState({
-  selectedProfileName,
-  repoBoundProfileName,
-  hasManualEnvVars,
-  hasManualSetupCommands,
-  hasSelectedProfileId,
-  isProfilesLoading = false,
-  hasProfileError = false,
-  hasRepoBindingError = false,
-}: BuildActiveProfileIndicatorStateInput): ActiveProfileIndicatorState | null {
-  const hasManualConfig = hasManualEnvVars || hasManualSetupCommands;
-  const layers: ActiveProfileIndicatorLayer[] = [];
+const LABEL_KEYS = {
+  'profile-active': K.profileActive,
+  'profiles-active': K.profilesActive,
+  'custom-config-active': K.customConfigActive,
+  'config-needs-attention': K.configNeedsAttention,
+} satisfies Record<ProfileConfigIndicatorKind, string>;
 
-  if (repoBoundProfileName) {
-    layers.push({ labelKey: K.repoProfile, detail: repoBoundProfileName });
-  }
-  if (selectedProfileName) {
-    layers.push({ labelKey: K.selectedProfile, detail: selectedProfileName });
-  }
-  if (hasManualConfig) {
-    const detailKeys: string[] = [];
-    if (hasManualEnvVars) {
-      detailKeys.push(K.manualEnvVars);
+function toIndicatorLayer(layer: ProfileConfigIndicatorLayer): ActiveProfileIndicatorLayer {
+  switch (layer.kind) {
+    case 'repo-profile': {
+      return { labelKey: K.repoProfile, detail: layer.profileName };
     }
-    if (hasManualSetupCommands) {
-      detailKeys.push(K.manualSetupCommands);
+    case 'selected-profile': {
+      return { labelKey: K.selectedProfile, detail: layer.profileName };
     }
-    layers.push({ labelKey: K.manualOverrides, detailKeys });
+    case 'manual-overrides': {
+      const detailKeys: string[] = [];
+      if (layer.hasManualEnvVars) {
+        detailKeys.push(K.manualEnvVars);
+      }
+      if (layer.hasManualSetupCommands) {
+        detailKeys.push(K.manualSetupCommands);
+      }
+      return { labelKey: K.manualOverrides, detailKeys };
+    }
+    case 'repo-profile-attention': {
+      return { labelKey: K.repoProfile, detailKeys: [K.openSettingsToReview] };
+    }
+    case 'profile-selection-attention': {
+      return { labelKey: K.profileSelection, detailKeys: [K.openSettingsToReview] };
+    }
+    default: {
+      const exhaustive: never = layer;
+      throw new Error(`Unhandled profile indicator layer: ${JSON.stringify(exhaustive)}`);
+    }
   }
+}
 
-  const selectedProfileNeedsAttention =
-    hasSelectedProfileId && !selectedProfileName && !isProfilesLoading;
-  const profileNames = new Set<string>();
-  if (repoBoundProfileName) {
-    profileNames.add(repoBoundProfileName);
-  }
-  if (selectedProfileName) {
-    profileNames.add(selectedProfileName);
-  }
-  const profileLayerCount = profileNames.size;
-  const hasKnownProfileOrSelection = profileLayerCount > 0 || hasSelectedProfileId;
-  const profileErrorNeedsAttention = hasProfileError && hasKnownProfileOrSelection;
-  const repoBindingNeedsAttention = hasRepoBindingError && !repoBoundProfileName;
-  const fallbackAttentionLayer: ActiveProfileIndicatorLayer = repoBindingNeedsAttention
-    ? { labelKey: K.repoProfile, detailKeys: [K.openSettingsToReview] }
-    : { labelKey: K.profileSelection, detailKeys: [K.openSettingsToReview] };
-
-  if (profileErrorNeedsAttention || repoBindingNeedsAttention || selectedProfileNeedsAttention) {
-    return {
-      kind: 'config-needs-attention',
-      labelKey: K.configNeedsAttention,
-      layers: layers.length > 0 ? layers : [fallbackAttentionLayer],
-      needsAttention: true,
-    };
-  }
-
-  if (layers.length === 0) {
+export function buildActiveProfileIndicatorState(
+  input: BuildActiveProfileIndicatorStateInput
+): ActiveProfileIndicatorState | null {
+  const state = buildProfileConfigIndicatorState(input);
+  if (state === null) {
     return null;
-  }
-  if (isProfilesLoading && !hasManualConfig) {
-    return null;
-  }
-
-  if (profileLayerCount > 1) {
-    return { kind: 'profiles-active', labelKey: K.profilesActive, layers, needsAttention: false };
-  }
-  if (profileLayerCount === 1 && !hasManualConfig) {
-    return { kind: 'profile-active', labelKey: K.profileActive, layers, needsAttention: false };
   }
   return {
-    kind: 'custom-config-active',
-    labelKey: K.customConfigActive,
-    layers,
-    needsAttention: false,
+    kind: state.kind,
+    labelKey: LABEL_KEYS[state.kind],
+    layers: state.layers.map(toIndicatorLayer),
+    needsAttention: state.needsAttention,
   };
 }

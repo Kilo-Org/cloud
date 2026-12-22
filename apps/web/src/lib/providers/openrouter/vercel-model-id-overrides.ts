@@ -20,6 +20,12 @@ function preferredModelId(current: string | undefined, candidate: string): strin
   return candidate < current ? candidate : current;
 }
 
+function vendorPrefix(modelId: string): string | undefined {
+  const slashIndex = modelId.indexOf('/');
+  if (slashIndex <= 0) return undefined;
+  return modelId.slice(0, slashIndex);
+}
+
 function compareByOpenRouterModelId(a: VercelModelIdOverride, b: VercelModelIdOverride): number {
   return a.openrouter_model_id < b.openrouter_model_id
     ? -1
@@ -84,7 +90,12 @@ export async function buildVercelModelIdOverrides(params: {
     const vercelModelId = vercelByCanonicalId.get(indexKey);
     if (!vercelModelId) continue;
     if (openrouterModelId === vercelModelId) continue;
-    if (mapResolvedModelIdToVercelWithoutOverrides(openrouterModelId) === vercelModelId) continue;
+    const builtinVercelModelId = mapResolvedModelIdToVercelWithoutOverrides(openrouterModelId);
+    if (builtinVercelModelId === vercelModelId) continue;
+    if (vercelModelIds.has(builtinVercelModelId)) continue;
+    const builtinPrefix = vendorPrefix(builtinVercelModelId);
+    const vercelPrefix = vendorPrefix(vercelModelId);
+    if (!builtinPrefix || !vercelPrefix || builtinPrefix !== vercelPrefix) continue;
     generatedOverrides.push({
       openrouter_model_id: openrouterModelId,
       vercel_model_id: vercelModelId,

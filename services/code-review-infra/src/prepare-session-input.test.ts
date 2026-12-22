@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildPrepareSessionInput } from './prepare-session-input';
-import type { SessionInput } from './types';
+import { SessionInputSchema, type SessionInput } from './types';
 
 const callbackTarget = {
   url: 'https://kilo.example/api/internal/code-review-status/review-1',
@@ -21,6 +21,23 @@ const sessionInput: SessionInput = {
 };
 
 describe('buildPrepareSessionInput', () => {
+  it('forwards the review target separately from the synthetic checkout ref', () => {
+    const input = buildPrepareSessionInput({
+      sessionInput: SessionInputSchema.parse({
+        ...sessionInput,
+        upstreamBranch: 'refs/pull/24/head',
+        reviewBaseBranch: 'release/2.x',
+      }),
+      prompt: 'attempt prompt',
+      callbackTarget,
+    });
+    expect(input).toMatchObject({
+      upstreamBranch: 'refs/pull/24/head',
+      reviewBaseBranch: 'release/2.x',
+    });
+    expect(input).not.toHaveProperty('baseBranch');
+  });
+
   it('forwards the saved compute allocation', () => {
     const input = buildPrepareSessionInput({
       sessionInput: { ...sessionInput, sandboxAllocation: 'aws-ec2-8g' },

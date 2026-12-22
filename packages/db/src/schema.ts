@@ -4204,6 +4204,10 @@ export const organizations = pgTable(
         sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
       )
       .concurrently(),
+    index('IDX_organizations_live_enterprise_id')
+      .on(table.id)
+      .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
+      .concurrently(),
   ]
 );
 
@@ -5286,19 +5290,9 @@ export const organization_user_usage = pgTable(
 
 export type OrganizationUserDailyUsage = typeof organization_user_usage.$inferSelect;
 
-// Keep this type in step with the provider's subscription status registry and
-// the stored value the seat-purchase writer records.
-type SubscriptionStatus =
-  | 'active'
-  | 'ended'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
-  | (string & {});
+// The provider's subscription statuses plus the additive `'ended'` sentinel the
+// seat-purchase writer stores.
+type SubscriptionStatus = StripeSubscriptionStatus | 'ended';
 export type BillingCycle = 'monthly' | 'yearly';
 
 export const organization_seats_purchases = pgTable(

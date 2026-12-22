@@ -17,7 +17,17 @@ import {
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
-import { enqueueUsage, type UsageEnqueueOutcome } from './usage-publisher';
+import {
+  enqueueUsage,
+  PUBLISHER_NOT_CONFIGURED_REASON,
+  type UsageEnqueueOutcome,
+} from './usage-publisher';
+import {
+  isNothingSentOutcome,
+  REGISTRATION_FAILED_REASON,
+  registrationFailedOutcome,
+  unexpectedRejection,
+} from './usage-publication-outcome';
 import {
   describeDatabaseError,
   isDependencyUnavailableError,
@@ -116,6 +126,7 @@ import {
   parseUsageWithRecovery,
   reportUpstreamStreamError,
   readResponseText,
+  appendResponseContent,
   REPORTED_MODEL_MAX_LENGTH,
   usageContextReportFields,
   openRouterUsageSchema,
@@ -454,11 +465,11 @@ async function enqueueUsageWithinLifetime(
 ): Promise<UsageEnqueueOutcome> {
   const start = Promise.withResolvers<boolean>();
   const publication = start.promise.then(async (registered): Promise<UsageEnqueueOutcome> => {
-    if (!registered) return { kind: 'unavailable', reason: 'registration_failed' };
+    if (!registered) return registrationFailedOutcome();
     try {
       return await enqueueUsage(payload, { retryTransientFailures: true });
-    } catch {
-      return { kind: 'unavailable', reason: 'unexpected_rejection' };
+    } catch (error) {
+      return unexpectedRejection(error);
     }
   });
   try {
@@ -514,34 +525,34 @@ async function logMicrodollarUsageWithTransport(
   if (transport === 'queue') {
     const outcome = await enqueueUsageWithinLifetime(payload);
     if (outcome.kind === 'accepted') {
-      console.info('usage accounting queued', {
+      console.debug('usage accounting queued', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
       });
       return { status: 'queued', usageId: core.id, createdAt: core.created_at };
     }
-    if (outcome.reason === 'publisher_not_configured') {
-      // Nothing was attempted, so a direct write cannot duplicate the event.
-      reportPublisherNotConfigured(core.id);
-      console.warn('usage accounting queue publisher not configured', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.reason === 'registration_failed') {
-      // No request scope or `waitUntil`, so `after()` could not track the publication.
-      // Nothing was published, so the direct write cannot duplicate it.
-      console.warn('usage accounting queue unavailable without a request lifetime', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        reason: outcome.reason,
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.kind === 'not_sent') {
+    if (isNothingSentOutcome(outcome)) {
+      if (outcome.reason === PUBLISHER_NOT_CONFIGURED_REASON) {
+        // Nothing was attempted, so a direct write cannot duplicate the event.
+        reportPublisherNotConfigured(core.id);
+        console.warn('usage accounting queue publisher not configured', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
+      if (outcome.reason === REGISTRATION_FAILED_REASON) {
+        // No request scope or `waitUntil`, so `after()` could not track the publication.
+        // Nothing was published, so the direct write cannot duplicate it.
+        console.warn('usage accounting queue unavailable without a request lifetime', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          reason: outcome.reason,
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
       // STS gave no token before any request was launched, so the direct write cannot duplicate it.
       console.warn('usage accounting queue sent nothing without an STS token', {
         usageId: core.id,
@@ -1789,7 +1800,10 @@ export async function parseMicrodollarUsageFromStream(
       json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
     finish_reason = choice?.finish_reason ?? finish_reason;
 
-    responseContent += chatContentText(choice?.delta?.content);
+    responseContent = appendResponseContent(
+      responseContent,
+      chatContentText(choice?.delta?.content)
+    );
 
     return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
   };

@@ -1,7 +1,9 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
+import { STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import {
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  KILO_PASS_SUBSCRIPTION_STATUSES,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
   isKiloPassSubscriptionEndedStatus,
@@ -9,6 +11,7 @@ import {
   resolvePurchasePresentation,
   type PurchasePresentationCta,
 } from './purchase-presentation';
+import { STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES } from './index';
 
 describe('resolvePurchasePresentation', () => {
   it('marks iOS credits unavailable with no CTA', () => {
@@ -172,6 +175,11 @@ describe('mapKiloPassStatusToClass', () => {
 });
 
 describe('canonical commerce literals', () => {
+  it('derives Kilo Pass statuses from the canonical Stripe catalog', () => {
+    expect(KILO_PASS_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
+    expect(COMMERCE_STRIPE_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
+  });
+
   it('keeps the ended statuses exactly canceled, unpaid, and incomplete_expired', () => {
     expect(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES).toEqual([
       'canceled',

@@ -1,7 +1,7 @@
 import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
-import { and, asc, eq, gt, inArray, like, ne, not, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, like, ne, not, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import {
@@ -46,11 +46,15 @@ export type AdmitPendingUploadParams = {
  * presigned URL may still be valid so a late PUT is still attributable, a
  * reaper claim sets 'reaped' before its DeleteObject runs, so a PUT to the old
  * key could land before that delete, and a 'linked' key holds an attachment a
- * dispatched message refers to. Only 'pending' rows count against the
- * per-message and per-account ceilings, so neither 'released' nor 'reaped'
- * rows hold quota. The row is later flipped to 'linked' by linkPendingUploads
- * before the message is dispatched, or deleted by the reaper in every
- * non-linked state.
+ * dispatched message refers to. 'pending' and 'released' rows both count
+ * against the per-account ceiling until the reaper deletes their object and
+ * marks them 'reaped', because a released row's presigned PUT URL stays valid
+ * for its full TTL. The per-message ceiling counts only 'pending' rows, so a
+ * removed attachment still leaves room for a replacement while the account
+ * remains bounded. A 'released' row never gets the same-attachment retry
+ * exemption, because admitting after a release inserts a fresh key. The row is
+ * later flipped to 'linked' by linkPendingUploads before the message is
+ * dispatched, or deleted by the reaper in every non-linked state.
  */
 export async function admitPendingUpload({
   kiloUserId,
@@ -82,10 +86,18 @@ export async function admitPendingUpload({
       eq(cloud_agent_pending_uploads.message_uuid, messageUuid)
     );
     const messageCountCondition = and(
+      eq(cloud_agent_pending_uploads.status, 'pending'),
       eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
       not(sameAttachment ?? sql`false`)
     );
-    const accountCountCondition = not(sameAttachmentInMessage ?? sql`false`);
+    const accountCountCondition =
+      or(
+        eq(cloud_agent_pending_uploads.status, 'released'),
+        and(
+          eq(cloud_agent_pending_uploads.status, 'pending'),
+          not(sameAttachmentInMessage ?? sql`false`)
+        )
+      ) ?? sql`false`;
     const countRows = await tx
       .select({
         messagePendingCount: sql<number>`(count(*) filter (where ${messageCountCondition}))::int`,
@@ -95,7 +107,7 @@ export async function admitPendingUpload({
       .where(
         and(
           eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-          eq(cloud_agent_pending_uploads.status, 'pending')
+          inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])
         )
       );
     const messagePendingCount = countRows[0]?.messagePendingCount ?? 0;
@@ -163,6 +175,7 @@ type WorkingRow = {
   attachment_id: string;
   object_key: string;
   message_uuid: string;
+  status: 'pending' | 'released';
   sourceIndex?: number;
 };
 
@@ -225,18 +238,22 @@ export async function admitPendingUploads(
         attachment_id: cloud_agent_pending_uploads.attachment_id,
         object_key: cloud_agent_pending_uploads.object_key,
         message_uuid: cloud_agent_pending_uploads.message_uuid,
+        status: cloud_agent_pending_uploads.status,
       })
       .from(cloud_agent_pending_uploads)
       .where(
         and(
           eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-          eq(cloud_agent_pending_uploads.status, 'pending')
+          inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])
         )
       );
 
     // Track the rows this transaction has admitted so each item is counted
     // against the same bounds an earlier item in the batch consumed.
-    const workingRows: WorkingRow[] = pendingRows.map(row => ({ ...row }));
+    const workingRows: WorkingRow[] = pendingRows.map(row => ({
+      ...row,
+      status: row.status === 'released' ? 'released' : 'pending',
+    }));
     const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
     const results: (AdmitPendingUploadsResultItem | undefined)[] = uploads.map(() => undefined);
     const refreshSlots: { index: number; rowId: string; params: AdmitPendingUploadParams }[] = [];
@@ -253,7 +270,8 @@ export async function admitPendingUploads(
         row.attachment_id === upload.attachmentId && row.object_key.endsWith(suffix);
 
       const messagePendingCount = workingRows.filter(
-        row => row.message_uuid === upload.messageUuid && !matchesSame(row)
+        row =>
+          row.status === 'pending' && row.message_uuid === upload.messageUuid && !matchesSame(row)
       ).length;
       if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
         results[index] = {
@@ -264,7 +282,9 @@ export async function admitPendingUploads(
       }
 
       const accountPendingCount = workingRows.filter(
-        row => !(matchesSame(row) && row.message_uuid === upload.messageUuid)
+        row =>
+          row.status === 'released' ||
+          !(matchesSame(row) && row.message_uuid === upload.messageUuid)
       ).length;
       if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
         results[index] = {
@@ -281,7 +301,8 @@ export async function admitPendingUploads(
       }
 
       const refreshRow = workingRows.find(
-        row => row.message_uuid === upload.messageUuid && matchesSame(row)
+        row =>
+          row.status === 'pending' && row.message_uuid === upload.messageUuid && matchesSame(row)
       );
       if (refreshRow) {
         if (refreshRow.sourceIndex !== undefined) {
@@ -296,6 +317,7 @@ export async function admitPendingUploads(
           attachment_id: upload.attachmentId,
           object_key: upload.objectKey,
           message_uuid: upload.messageUuid,
+          status: 'pending',
           sourceIndex: index,
         };
         workingRows.push(syntheticRow);
@@ -718,11 +740,16 @@ async function claimAndDeleteUploadObjects(
 }
 
 /**
- * Release a set of pending rows out of the per-message and per-account quota
+ * Claim a set of pending rows out of the per-message and per-account quota
  * when the caller abandons the files before sending (e.g. removes them from
  * the composer). Only the caller's own 'pending' rows are claimed, by flipping
  * them to 'released'; 'linked' rows (already sent) and other users' rows stay
  * untouched.
+ *
+ * The claim takes the per-user advisory lock in a transaction that commits
+ * before the R2 delete, so a concurrent admission sees the claimed row in the
+ * quota count and cannot insert past the per-account bound between the count
+ * and its in-place refresh.
  *
  * The claim extends each row's `expires_at` to the presigned-URL TTL, so the
  * key stays on the row while the URL a client already holds can still accept a
@@ -741,21 +768,46 @@ export async function releasePendingUploads(
     Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
   ).toISOString();
 
-  const claimed = await db
-    .update(cloud_agent_pending_uploads)
-    .set({ status: 'released', expires_at: releasedAt })
-    .where(
-      and(
-        eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-        eq(cloud_agent_pending_uploads.status, 'pending'),
-        inArray(cloud_agent_pending_uploads.object_key, objectKeys)
+  const claimed = await db.transaction(async tx => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`cloud-agent-pending-upload-user:${kiloUserId}`}))`
+    );
+    return tx
+      .update(cloud_agent_pending_uploads)
+      .set({ status: 'released', expires_at: releasedAt })
+      .where(
+        and(
+          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+          eq(cloud_agent_pending_uploads.status, 'pending'),
+          inArray(cloud_agent_pending_uploads.object_key, objectKeys)
+        )
       )
-    )
-    .returning({ object_key: cloud_agent_pending_uploads.object_key });
+      .returning({ object_key: cloud_agent_pending_uploads.object_key });
+  });
 
   if (claimed.length === 0) return;
 
   await deletePendingUploadObjects(claimed.map(row => row.object_key));
+}
+
+/**
+ * Discard server-only pending rows and their objects. The Kilo Bot path never
+ * issues presigned PUT URLs, so its rows hold quota only until their object is
+ * deleted and the row is marked 'reaped'. A failed delete returns the row to
+ * 'pending' for the reaper to retry, never freeing capacity early.
+ */
+export async function discardServerPendingUploads(
+  kiloUserId: string,
+  objectKeys: string[]
+): Promise<{ claimed: number; deleted: number }> {
+  if (objectKeys.length === 0) return { claimed: 0, deleted: 0 };
+  return claimAndDeleteUploadObjects(
+    and(
+      eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+      eq(cloud_agent_pending_uploads.status, 'pending'),
+      inArray(cloud_agent_pending_uploads.object_key, objectKeys)
+    )
+  );
 }
 
 /**

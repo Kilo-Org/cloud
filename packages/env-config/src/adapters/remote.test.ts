@@ -1604,6 +1604,45 @@ vars:
     expect(pagesChange?.plan?.updates).toEqual([]);
     expect(pagesChange?.plan?.hasChanges).toBe(false);
   });
+
+  it('fails closed on duplicate wrangler blocks whose effective vars drifted', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-duplicate-blocks-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'services/demo'), { recursive: true });
+    const wranglerSource = `{
+  "name": "demo",
+  "vars": { "APP_URL": "https://app.kilo.ai" },
+  "vars": { "APP_URL": "https://drifted.example" },
+}
+`;
+    const wranglerFile = path.join(dir, 'services/demo/wrangler.jsonc');
+    fs.writeFileSync(wranglerFile, wranglerSource, 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+vars:
+  APP_URL:
+    description: App URL.
+    production: https://app.kilo.ai
+    targets: [worker:demo]
+`,
+      'utf8'
+    );
+    const io = {
+      stdout: () => undefined,
+      stderr: () => undefined,
+    };
+    await expect(runCli(['check-files', '--repo-root', dir], io)).rejects.toThrow(
+      /wrangler\.jsonc/
+    );
+    await expect(runCli(['sync-files', '--repo-root', dir], io)).rejects.toThrow(/wrangler\.jsonc/);
+    expect(fs.readFileSync(wranglerFile, 'utf8')).toBe(wranglerSource);
+  });
 });
 
 describe('reconcileRemoteTargets bounded parallel remote reads', () => {

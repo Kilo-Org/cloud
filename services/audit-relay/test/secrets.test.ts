@@ -154,4 +154,15 @@ describe('local secrets', () => {
     await expect(secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN')).resolves.toBe('sts-token');
     expect(sts.getBundle).toHaveBeenCalledTimes(1);
   });
+
+  it('resolves an unrecognized environment to production and never reads local values', async () => {
+    const sts = binding(okBundle({ AUDIT_RELAY_AXIOM_TOKEN: { value: 'sts-token', version: 1 } }));
+    const env = envWith(sts, {
+      AUDIT_ENVIRONMENT: 'staging',
+      AUDIT_RELAY_LOCAL_SECRETS: '{"AUDIT_RELAY_AXIOM_TOKEN":"local-token"}',
+    });
+
+    await expect(secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN')).resolves.toBe('sts-token');
+    expect(sts.getBundle).toHaveBeenCalledTimes(1);
+  });
 });

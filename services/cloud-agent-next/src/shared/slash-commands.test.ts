@@ -84,7 +84,11 @@ describe('slash command catalog bounds', () => {
   });
 
   it('keeps workspace package imports type-only for the isolated wrapper build', () => {
-    for (const name of ['slash-commands.ts', 'default-slash-commands.generated.ts']) {
+    for (const name of [
+      'slash-commands.ts',
+      'default-slash-commands.generated.ts',
+      'agent-modes.ts',
+    ]) {
       const file = fileURLToPath(new URL(name, import.meta.url));
       const specifiers = runtimeImportSpecifiers(file, readFileSync(file, 'utf8'));
       expect(

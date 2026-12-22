@@ -7,7 +7,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
 import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
@@ -19,6 +18,8 @@ import {
   isWorkloadExtAuthScope,
   mintForTrustPolicies,
   namesWorkloadTarget,
+  storeAccessOf,
+  type WorkloadStoreAccessSource,
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
@@ -109,16 +110,17 @@ function clientAssertionLifetimeRefusal(
   return null;
 }
 
-export async function exchangeClientCredentialsAssertion(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  environment: UtsEnvironment;
-  request: ClientCredentialsRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, environment, request } = params;
+export async function exchangeClientCredentialsAssertion(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: ClientCredentialsRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, environment, request } = params;
 
   if (request.clientAssertionType !== UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER) {
     return refusal(
@@ -189,9 +191,10 @@ export async function exchangeClientCredentialsAssertion(params: {
   }
 
   const claimsSchema = clientAssertionClaimsSchema(utsIssuer);
-  const policies = await listActiveOidcPoliciesForBot(store, serviceAccountId);
+  const access = storeAccessOf(params);
+  const policies = await access(store => listActiveOidcPoliciesForBot(store, serviceAccountId));
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
     token: request.clientAssertion,
     serviceAccountId,

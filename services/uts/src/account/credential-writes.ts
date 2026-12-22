@@ -4,6 +4,8 @@ import {
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  audienceOfScope,
+  requestedPatScopes,
 } from '@kilocode/uts-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -135,8 +137,6 @@ async function recordCreate(
   ssoOrg?: string | null;
 }> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
-  const patScopes =
-    kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const key = credentialCreatedKey(kind, row.id);
@@ -157,9 +157,9 @@ async function recordCreate(
       ...identifier,
       org: orgId,
       ...(kind === 'pat' ? { patRef: ref } : { botKeyRef: ref }),
-      audience: scope.split(':', 1)[0],
+      audience: audienceOfScope(scope),
       scope,
-      ...(patScopes === undefined ? {} : { scopes: [...patScopes] }),
+      ...('scopes' in input && input.scopes !== undefined ? { scopes: [...input.scopes] } : {}),
       ...(kind === 'pat' && ssoOrg ? { ssoOrg } : {}),
       expiresAt: expiresAt.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       lifetimeDays,
@@ -191,7 +191,7 @@ export async function createPat(
   authorityVersion?: number
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
-  const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
+  const { accountId, orgId, name, tokenHash, lastFour, lifetimeDays } = input;
   if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
@@ -246,10 +246,7 @@ export async function createPat(
   const counts = QuotaCounts.parse(quotaRows[0]);
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
-  const patScopes = [
-    ...new Set(input.scopes && input.scopes.length > 0 ? input.scopes : [scope]),
-  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const primaryScope = patScopes[0] ?? scope;
+  const patScopes = requestedPatScopes(input);
   // Stamp WorkOS SSO provenance ONLY when `patAdmission` verified a live SSO authority for `orgId`
   // via `proofMatches` above, so a session signed into Org A never stamps Org A's WorkOS ID onto
   // a PAT bound to a non-SSO Org B.
@@ -261,14 +258,14 @@ export async function createPat(
     insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,
       token_hash, last_four, scope, scopes, audience, gate_pass_id, expires_at)
     values (${accountId}, ${orgId}, ${ssoOrganizationId}, ${ssoConnectionId}, ${name},
-      ${byteaParameter(tokenHash)}, ${lastFour}, ${primaryScope},
-      ${`{${patScopes.join(',')}}`}::text[], ${primaryScope.split(':', 1)[0]},
+      ${byteaParameter(tokenHash)}, ${lastFour}, ${patScopes[0]},
+      ${`{${patScopes.join(',')}}`}::text[], ${audienceOfScope(patScopes[0])},
       ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(
     tx,
-    { ...input, scope: primaryScope, scopes: [primaryScope, ...patScopes.slice(1)] },
+    { ...input, scope: patScopes[0], scopes: patScopes },
     held,
     'pat',
     CreatedRow.parse(rows[0]),
@@ -347,7 +344,7 @@ export async function createBotKey(
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at, bot_user_id)
     values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
+      ${audienceOfScope(scope)}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}), ${input.botUserId ?? null})
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(tx, input, held, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);

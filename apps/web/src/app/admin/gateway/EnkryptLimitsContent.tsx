@@ -34,7 +34,7 @@ const FIELDS: readonly {
     min: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.min,
     max: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.max,
     description:
-      'This approximate limit applies across the gateway. Once it’s reached, requests continue without an Enkrypt scan until the next minute.',
+      'This approximate limit applies to each organization across the gateway, so total calls can reach this limit for each active organization. Once it’s reached, requests that need a blocking Enkrypt scan are rejected until the next minute.',
   },
   {
     key: 'timeoutSeconds',

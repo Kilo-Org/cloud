@@ -34,8 +34,6 @@ import {
   Plus,
   Info,
   Lock,
-  ChevronDown,
-  ChevronRight,
   FlaskConical,
   AlertTriangle,
   ArrowUp,
@@ -52,6 +50,7 @@ import {
   structuredCredentialSchema,
 } from '@kilocode/app-shared/byok-credentials';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
 import { formatByokDate } from '@/lib/byok/format-date';
@@ -65,7 +64,8 @@ import {
   isPrivateModelInCatalogMode,
 } from '@/lib/byok/private-provider-form';
 import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
-import type { BYOKApiKeyResponse } from '@/lib/byok/types';
+import type { BYOKApiKeyResponse, ByokModel } from '@/lib/byok/types';
+import { ByokModelsTable, KeyModelsDialog } from './ByokModels';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 import type { BYOKKeyTestResult } from '@/lib/byok/types';
@@ -107,12 +107,16 @@ function keyObjectLabel(key: NamedKey): string {
     : apiKeyObjectLabel(keyDisplayName(key));
 }
 
-function privateModelLabels(key: BYOKApiKeyResponse): string[] {
+function privateModels(key: BYOKApiKeyResponse): ByokModel[] {
   return (key.private_provider?.models ?? []).map(model => {
     const id = isPrivateModelInCatalogMode(model, key.serve_catalog_models)
       ? model.id
       : `${key.provider_id}/${model.id}`;
-    return model.name ? `${model.name} (${id})` : id;
+    return {
+      id,
+      name: model.name ?? id,
+      costTracking: !!model.pricing,
+    };
   });
 }
 
@@ -175,32 +179,6 @@ function BYOKSetupGuideLink() {
     >
       View the BYOK setup guide
     </a>
-  );
-}
-
-function SupportedModelsList({ models }: { models: string[] }) {
-  const [expanded, setExpanded] = useState(false);
-
-  if (models.length === 0) return null;
-
-  return (
-    <div className="mt-1">
-      <button
-        type="button"
-        onClick={() => setExpanded(v => !v)}
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 flex items-center gap-1 rounded-sm text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
-      >
-        {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        {models.length} supported model{models.length !== 1 ? 's' : ''}
-      </button>
-      {expanded && (
-        <ul className="text-muted-foreground mt-1 ml-4 space-y-0.5 text-xs">
-          {models.map(model => (
-            <li key={model}>{model}</li>
-          ))}
-        </ul>
-      )}
-    </div>
   );
 }
 
@@ -430,9 +408,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const keysErrorCode = keysError?.data?.code;
   const keysErrorNonRetryable = keysErrorCode === 'UNAUTHORIZED' || keysErrorCode === 'FORBIDDEN';
 
-  const { data: supportedModels } = useQuery(trpc.byok.listSupportedModels.queryOptions());
+  const { data: supportedModels } = useQuery(
+    trpc.byok.listModelDetails.queryOptions({ catalogMode: false })
+  );
   const { data: catalogModeSupportedModels } = useQuery(
-    trpc.byok.listCatalogModeSupportedModels.queryOptions()
+    trpc.byok.listModelDetails.queryOptions({ catalogMode: true })
   );
   const { data: privateProvidersEnabled = false } = useQuery(
     trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
@@ -819,7 +799,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const canReorder = listedKeyIds.length > 1;
 
   // A key in catalog mode serves catalog ids instead of the provider's prefixed ids.
-  const getProviderModels = (providerId: string, serveCatalogModels = false): string[] => {
+  const getProviderModels = (providerId: string, serveCatalogModels = false): ByokModel[] => {
     const models = serveCatalogModels ? catalogModeSupportedModels : supportedModels;
     return models?.[providerId] ?? [];
   };
@@ -943,10 +923,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                               {getCodingPlanManagedKeyLabel(displayName)}
                             </p>
                           ) : null}
-                          <SupportedModelsList
+                          <KeyModelsDialog
+                            provider={displayName}
+                            subscription={isLikelySubscription(key.provider_id, isManaged)}
                             models={
                               isByokPrivateProviderId(key.provider_id)
-                                ? privateModelLabels(key)
+                                ? privateModels(key)
                                 : getProviderModels(key.provider_id, key.serve_catalog_models)
                             }
                           />
@@ -1293,15 +1275,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
               {dialogModels.length > 0 && (
                 <div className="space-y-2">
                   <Label>Supported Models</Label>
-                  <div className="text-muted-foreground rounded-md border p-3 text-sm">
-                    <ul className="max-h-32 space-y-0.5 overflow-y-auto">
-                      {dialogModels.map(model => (
-                        <li key={model} className="text-xs">
-                          {model}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                  <ByokModelsTable
+                    key={selectedProvider}
+                    models={dialogModels}
+                    subscription={isLikelySubscription(selectedProvider)}
+                    compact
+                  />
                 </div>
               )}
 

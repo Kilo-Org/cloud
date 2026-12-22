@@ -668,10 +668,12 @@ export async function terminateCodingPlanImmediately(
 // next available one from the pool for the same plan/provider, then queues
 // the vacated credential for manual upstream revocation. Unlike
 // replaceInventoryCredential, this never requires an admin to supply key
-// material: the pooled credential is decrypted server-side and re-encrypted
-// straight into the existing installed BYOK row, so plaintext never leaves
-// the transaction. Nothing here touches billing fields (cost, period dates,
-// renewal, status) on coding_plan_subscriptions.
+// material: the pooled credential is decrypted server-side (prepared before
+// the transaction, or under the inventory row lock when the prepared
+// candidate is stale or unavailable) and re-encrypted into the existing
+// installed BYOK row, so plaintext is never persisted or returned. Nothing
+// here touches billing fields (cost, period dates, renewal, status) on
+// coding_plan_subscriptions.
 export async function reassignSubscriptionCredential(
   subscriptionId: string,
   adminUserId: string

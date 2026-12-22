@@ -26,6 +26,7 @@ import {
   GITHUB_OIDC_ISSUER,
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
+import type { IssuerClaims, PolicyIndex } from '../policy/load';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
@@ -315,6 +316,23 @@ function claim(payload: JWTPayload, name: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+/** The verified token claims used to select candidate policies before parsing any of them. */
+function issuerClaims(payload: JWTPayload): IssuerClaims {
+  return {
+    sub: claim(payload, 'sub'),
+    org_id: claim(payload, 'org_id'),
+    app_id: claim(payload, 'app_id'),
+    owner_id: claim(payload, 'owner_id'),
+    project_id: claim(payload, 'project_id'),
+    repository_owner_id: claim(payload, 'repository_owner_id'),
+    repository_id: claim(payload, 'repository_id'),
+    environment: claim(payload, 'environment'),
+    job_workflow_ref:
+      payload.job_workflow_ref === undefined ? undefined : claim(payload, 'job_workflow_ref'),
+    workflow_ref: claim(payload, 'workflow_ref'),
+  };
+}
+
 /** GitHub's run ids are decimal; anything else (or longer than 20 digits) is left out. */
 const RUN_NUMBER = /^[0-9]{1,20}$/;
 
@@ -506,6 +524,10 @@ export class IdentityVerifier {
   private readonly untrustedJwksUntil = new Map<string, number>();
   private readonly policiesByIssuer = new Map<string, Policy[]>();
   private readonly policiesForIssuer: ((issuer: string) => Policy[]) | null;
+  private readonly policyIndex: Pick<
+    PolicyIndex,
+    'hasIssuer' | 'byIssuerClaims' | 'matchedGithubRepository'
+  > | null;
 
   constructor(
     private readonly options: {
@@ -521,14 +543,29 @@ export class IdentityVerifier {
        * never parses policies for other issuers.
        */
       | { policiesForIssuer: (issuer: string) => Policy[] }
+      /**
+       * Resolves candidate policies from verified token claims after the issuer check and
+       * signature verification, parsing only the policies whose raw binding matches.
+       */
+      | {
+          policyIndex: Pick<
+            PolicyIndex,
+            'hasIssuer' | 'byIssuerClaims' | 'matchedGithubRepository'
+          >;
+        }
     )
   ) {
     if (options.audience.length === 0) {
       throw new Error('IdentityVerifier requires an audience');
     }
-    if ('policiesForIssuer' in options) {
+    if ('policyIndex' in options) {
+      this.policyIndex = options.policyIndex;
+      this.policiesForIssuer = null;
+    } else if ('policiesForIssuer' in options) {
+      this.policyIndex = null;
       this.policiesForIssuer = options.policiesForIssuer;
     } else {
+      this.policyIndex = null;
       this.policiesForIssuer = null;
       for (const policy of options.policies) {
         const issuer = issuerForPolicyIdentity(policy.identity);
@@ -740,9 +777,19 @@ export class IdentityVerifier {
     const issuer = claim(unverified, 'iss');
     if (issuer === null) return { status: 'denied', reason: 'identity_rejected' };
 
-    const candidates = this.policiesForIssuer?.(issuer) ?? this.policiesByIssuer.get(issuer) ?? [];
-    if (candidates.length === 0) {
-      return { status: 'denied', reason: 'identity_rejected' };
+    let candidates: Policy[] | null = null;
+    if (this.policyIndex !== null) {
+      // Check the issuer from raw document metadata only: an unknown issuer is refused before
+      // any provider fetch or policy parse, while a known issuer waits for signature verification
+      // before any candidate policy is Zod-parsed.
+      if (!this.policyIndex.hasIssuer(issuer)) {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
+    } else {
+      candidates = this.policiesForIssuer?.(issuer) ?? this.policiesByIssuer.get(issuer) ?? [];
+      if (candidates.length === 0) {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
     }
 
     const provider = providerFor(issuer);
@@ -827,10 +874,19 @@ export class IdentityVerifier {
         return rejected(null, 'identity_rejected');
       }
     }
+    if (this.policyIndex !== null) {
+      candidates = this.policyIndex.byIssuerClaims(issuer, issuerClaims(payload));
+    }
     let mismatchedWorkload: string | null = null;
     // A GitHub token named a policy's repository but no policy for its environment and workflow.
-    let unmatchedRepository = false;
-    for (const policy of candidates) {
+    let unmatchedRepository =
+      this.policyIndex !== null &&
+      provider === 'github' &&
+      this.policyIndex.matchedGithubRepository(
+        claim(payload, 'repository_owner_id') ?? '',
+        claim(payload, 'repository_id') ?? ''
+      );
+    for (const policy of candidates ?? []) {
       const identity = policy.identity;
       switch (identity.kind) {
         case 'fly-oidc': {

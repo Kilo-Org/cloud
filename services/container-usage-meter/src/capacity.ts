@@ -5,7 +5,11 @@ import {
   type WorkerDb,
 } from '@kilocode/db';
 import { and, eq, gt, like, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
-import type { RecordStartInput } from '@kilocode/container-usage';
+import {
+  DEFAULT_BILLING_HEARTBEAT_SECONDS,
+  DEFAULT_STALE_INTERVAL_GRACE_SECONDS,
+  type RecordStartInput,
+} from '@kilocode/container-usage';
 
 export const USER_CONTAINER_LIMIT = 20;
 export const LOW_BALANCE_CONTAINER_LIMIT = 3;
@@ -16,7 +20,11 @@ export const ORGANIZATION_CONTAINER_LIMIT = 50;
  * A live container heartbeats every 300 s in production. Two missed heartbeats
  * plus margin excludes intervals the 15-minute stale sweep has not closed yet.
  */
-const LIVE_INTERVAL_WINDOW = sql`now() - interval '11 minutes'`;
+const LIVE_INTERVAL_WINDOW_SECONDS = Math.min(
+  2 * DEFAULT_BILLING_HEARTBEAT_SECONDS + 60,
+  DEFAULT_STALE_INTERVAL_GRACE_SECONDS
+);
+const LIVE_INTERVAL_WINDOW = sql`now() - make_interval(secs => ${LIVE_INTERVAL_WINDOW_SECONDS})`;
 const CLOUD_AGENT_SERVICE_PATTERN = 'cloud-agent-next-%';
 const CODE_REVIEW_SERVICE_PATTERN = '%code-review%';
 

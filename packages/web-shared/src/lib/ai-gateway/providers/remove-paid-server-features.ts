@@ -27,6 +27,18 @@ function getServerToolType(tool: unknown): string | null {
   return tool.type === 'function' || tool.type === 'custom' ? null : tool.type;
 }
 
+const GENERATE_CONTENT_CLIENT_TOOL_KEY = 'functionDeclarations';
+
+/** Gemini `generateContent` server tools are Tool keys other than `functionDeclarations`. */
+function getGenerateContentServerToolKeys(tool: unknown): string[] {
+  if (!isRecord(tool)) {
+    return [];
+  }
+  return Object.keys(tool).filter(
+    key => key !== GENERATE_CONTENT_CLIENT_TOOL_KEY && tool[key] !== undefined
+  );
+}
+
 // An array is used as is and a single value is wrapped, so the predicate and the mutator always
 // inspect the same list.
 function toPluginArray(value: unknown): unknown[] {
@@ -36,11 +48,19 @@ function toPluginArray(value: unknown): unknown[] {
 /** Whether the request asks for a plugin or server tool that a gateway bills separately. */
 export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
-  const body: { tools?: unknown; plugins?: unknown } = request.body;
+  const body: { tools?: unknown; plugins?: unknown; web_search_options?: unknown } = request.body;
   const plugins = toPluginArray(body.plugins);
+  const requestsPaidTools =
+    Array.isArray(body.tools) &&
+    body.tools.some(tool =>
+      request.kind === 'generate_content'
+        ? getGenerateContentServerToolKeys(tool).length > 0
+        : getServerToolType(tool) !== null
+    );
   return (
     plugins.some(plugin => !isFreePlugin(plugin)) ||
-    (Array.isArray(body.tools) && body.tools.some(tool => getServerToolType(tool) !== null))
+    requestsPaidTools ||
+    (body.web_search_options !== undefined && body.web_search_options !== null)
   );
 }
 
@@ -59,7 +79,12 @@ export function removePaidServerFeatures(
   userId: string
 ) {
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
-  const body: { tools?: unknown; tool_choice?: unknown } = requestToMutate.body;
+  const body: {
+    tools?: unknown;
+    tool_choice?: unknown;
+    toolConfig?: unknown;
+    web_search_options?: unknown;
+  } = requestToMutate.body;
   const { tools, tool_choice } = body;
   const requestedPlugins = toPluginArray(requestToMutate.body.plugins);
   const keptPlugins = requestedPlugins.filter(isFreePlugin);
@@ -71,26 +96,62 @@ export function removePaidServerFeatures(
     delete requestToMutate.body.plugins;
   }
 
-  const removedToolTypes = Array.isArray(tools)
-    ? tools.map(getServerToolType).filter(type => type !== null)
-    : [];
-  if (Array.isArray(tools) && removedToolTypes.length > 0) {
-    const keptTools = tools.filter(tool => getServerToolType(tool) === null);
-    if (keptTools.length > 0) {
-      body.tools = keptTools;
-    } else {
-      delete body.tools;
+  let removedToolCount = 0;
+  if (requestToMutate.kind === 'generate_content') {
+    if (Array.isArray(tools)) {
+      const keptTools: unknown[] = [];
+      for (const tool of tools) {
+        const serverKeys = getGenerateContentServerToolKeys(tool);
+        if (serverKeys.length === 0) {
+          keptTools.push(tool);
+          continue;
+        }
+        removedToolCount += serverKeys.length;
+        const functionDeclarations = (tool as Record<string, unknown>)[
+          GENERATE_CONTENT_CLIENT_TOOL_KEY
+        ];
+        if (functionDeclarations !== undefined) {
+          keptTools.push({ [GENERATE_CONTENT_CLIENT_TOOL_KEY]: functionDeclarations });
+        }
+      }
+      if (removedToolCount > 0) {
+        if (keptTools.length > 0) {
+          body.tools = keptTools;
+        } else {
+          delete body.tools;
+          delete body.toolConfig;
+        }
+      }
     }
-    const forcesRemovedTool =
-      isRecord(tool_choice) &&
-      typeof tool_choice.type === 'string' &&
-      removedToolTypes.includes(tool_choice.type);
-    if (keptTools.length === 0 || forcesRemovedTool) {
-      delete body.tool_choice;
+  } else {
+    const removedToolTypes = Array.isArray(tools)
+      ? tools.map(getServerToolType).filter(type => type !== null)
+      : [];
+    removedToolCount = removedToolTypes.length;
+    if (Array.isArray(tools) && removedToolTypes.length > 0) {
+      const keptTools = tools.filter(tool => getServerToolType(tool) === null);
+      if (keptTools.length > 0) {
+        body.tools = keptTools;
+      } else {
+        delete body.tools;
+      }
+      const forcesRemovedTool =
+        isRecord(tool_choice) &&
+        typeof tool_choice.type === 'string' &&
+        removedToolTypes.includes(tool_choice.type);
+      if (keptTools.length === 0 || forcesRemovedTool) {
+        delete body.tool_choice;
+      }
     }
   }
 
-  if (removedPluginCount === 0 && removedToolTypes.length === 0) {
+  const removedWebSearchOptions =
+    body.web_search_options !== undefined && body.web_search_options !== null;
+  if (removedWebSearchOptions) {
+    delete body.web_search_options;
+  }
+
+  if (removedPluginCount === 0 && removedToolCount === 0 && !removedWebSearchOptions) {
     return;
   }
   console.warn(
@@ -100,7 +161,8 @@ export function removePaidServerFeatures(
       model: requestedModel,
       requestKind: requestToMutate.kind,
       removedPluginCount,
-      removedToolCount: removedToolTypes.length,
+      removedToolCount,
+      ...(removedWebSearchOptions ? { removedWebSearchOptions: true } : {}),
     }
   );
 }

@@ -7,7 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   cloudAgentWorktreeIdSchema,
-  cloudAgentWorktreeLocationSchema,
+  cloudAgentWorktreeLedgerLocationSchema,
   worktreeSessionManifestEntrySchema,
   type CloudAgentWorktreeLocation,
   type WorktreeSessionManifestEntry,
@@ -86,11 +86,7 @@ function ownedRootSessions(tx: DrizzleTransaction, scope: SidebarScope, worktree
     .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
 }
 
-const worktreeRuntimeAllocationSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
-  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
-  sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
-});
+const worktreeRuntimeAllocationSchema = cloudAgentWorktreeLedgerLocationSchema;
 
 /**
  * Runtime locations for a worktree materialized from a standalone session.

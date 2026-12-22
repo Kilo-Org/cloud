@@ -77,6 +77,7 @@ async function deleteExpiredBatch(
 export function auditLogRetentionCron(params: {
   jobName: string;
   deletedCountField: string;
+  retentionDays?: number;
   source: AuditLogRetentionTable;
 }): (request: Request) => Promise<Response> {
   return async function GET(request: Request) {
@@ -90,7 +91,8 @@ export function auditLogRetentionCron(params: {
 
     try {
       const startedAt = Date.now();
-      const cutoffDate = new Date(startedAt - RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString();
+      const retentionDays = params.retentionDays ?? RETENTION_DAYS;
+      const cutoffDate = new Date(startedAt - retentionDays * 24 * 60 * 60 * 1_000).toISOString();
       const deadline = startedAt + TIME_BUDGET_MS;
 
       let deletedCount = 0;

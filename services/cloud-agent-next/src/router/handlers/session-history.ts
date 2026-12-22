@@ -1,5 +1,8 @@
 import { TRPCError } from '@trpc/server';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  toolPartDetailRequestSchema,
+} from '@kilocode/session-ingest-contracts';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
@@ -9,10 +12,7 @@ import {
   decodeSessionHistoryCursor,
   sessionHistoryPageInputSchema,
 } from '../../control-plane/session/history.js';
-import {
-  toolPartDetailInputSchema,
-  type ToolPartDetail,
-} from '../../control-plane/session/tool-detail.js';
+import type { ToolPartDetail } from '../../control-plane/session/tool-detail.js';
 import type { TRPCContext } from '../../types.js';
 
 function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undefined) {
@@ -101,10 +101,12 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
  */
 export const getSessionToolPartDetail = cloudAgentManagedProcedure
   .input(
-    toolPartDetailInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
-      sessionId: cloudAgentSessionIdSchema,
-      organizationId: canonicalOrganizationIdSchema.optional(),
-    })
+    toolPartDetailRequestSchema
+      .extend({
+        sessionId: cloudAgentSessionIdSchema,
+        organizationId: canonicalOrganizationIdSchema.optional(),
+      })
+      .strict()
   )
   .query(async ({ input, ctx }) => {
     const access = await requireCurrentSessionAccess({

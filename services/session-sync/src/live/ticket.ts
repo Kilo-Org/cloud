@@ -34,7 +34,7 @@ import {
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
-import { requireWebSocketUpgrade, sameTicket, socketTicket } from './protocol';
+import { requireWebSocketUpgrade, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
 export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
@@ -77,6 +77,35 @@ export const ticketSchema = z
   );
 
 export type LiveTicket = z.infer<typeof ticketSchema>;
+const TICKET_IDENTITY_KEYS = (Object.keys(ticketSchema.shape) as (keyof LiveTicket)[]).filter(
+  key => key !== 'iat' && key !== 'exp'
+);
+
+function sameClaimValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameClaimValue(value, b[index]))
+    );
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(key => Object.hasOwn(bRecord, key) && sameClaimValue(aRecord[key], bRecord[key]))
+  );
+}
+
+/** Reauthorization can extend expiry, never change the socket's identity or capability. */
+export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
+  return TICKET_IDENTITY_KEYS.every(key => sameClaimValue(a[key], b[key]));
+}
 
 export class LiveTicketError extends Error {
   constructor(

@@ -25,15 +25,6 @@ from text_tariffs import resolve_variant
 
 
 MANIFEST = "router-study-manifest.json"
-SPEC_VERSION = 6
-# Legacy ledger ceiling from imported metadata; never by itself permission.
-CAP = Decimal("250")
-# Nested capped-exploration ceilings inside the cumulative new authorization.
-PILOT_CAP_USD = Decimal("60")
-RUN_CAP_USD = Decimal("60")
-MODES = ("efficient", "frontier")
-GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
-ROUTING_TABLE_KEYS = {"efficient": "routing_table_v1", "frontier": "routing_table_frontier_v1"}
 PRICING_MAX_AGE_SECONDS = 7200
 LEASE_MARGIN_SECONDS = 600
 SAFE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
@@ -53,6 +44,15 @@ def helper(name):
 
 
 CAMPAIGN = helper("router-ledger")
+SPEC_VERSION = CAMPAIGN.MANIFEST_VERSION
+# Legacy ledger ceiling from imported metadata; never by itself permission.
+CAP = CAMPAIGN.CAP
+# Nested capped-exploration ceilings inside the cumulative new authorization.
+PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
+RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
+MODES = CAMPAIGN.MODES
+GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
+ROUTING_TABLE_KEYS = {"efficient": "routing_table_v1", "frontier": "routing_table_frontier_v1"}
 
 
 def campaign_path(out):

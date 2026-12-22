@@ -86,6 +86,13 @@ describe('classifyTerminalCreateError', () => {
         message: 'Terminal is only available after the workspace is prepared',
       })
     ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE' },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for terminal' });
   });
 
   it('surfaces a real terminal RPC failure instead of retrying it', () => {
@@ -133,6 +140,28 @@ describe('classifyTerminalCreateError', () => {
     ).toEqual({
       kind: 'sleeping',
       statusText: 'The sandbox is sleeping. Send a message to resume.',
+    });
+  });
+
+  it('stops retrying legacy permanent codes even with retryable message wording', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'FORBIDDEN' },
+        message: 'Terminal is unavailable',
+      })
+    ).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal is unavailable',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'NOT_FOUND' },
+        message: 'Sandbox is not available',
+      })
+    ).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal session was not found',
     });
   });
 

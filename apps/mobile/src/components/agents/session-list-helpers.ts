@@ -39,74 +39,18 @@ export function sessionSectionAccessibilityLabel(title: string, count: number): 
   });
 }
 
-/** Platform buckets offered by the session filters, in display order. */
-export const PLATFORM_FILTERS = [
-  'cloud-agent',
-  'extension',
-  'desktop',
-  'cli',
-  'slack',
-  'github',
-  'linear',
-  'other',
-] as const;
+export {
+  expandPlatformFilter,
+  knownPlatformBucket,
+  normalisePlatformSelection,
+  PLATFORM_FILTERS,
+} from '@kilocode/app-shared/platforms';
 
 /** One repository the session filters can select. */
 export type ProjectFilterOption = {
   gitUrl: string;
   displayName: string;
 };
-
-const platformExpansion: ReadonlyMap<string, string[]> = new Map([
-  ['cloud-agent', ['cloud-agent', 'cloud-agent-web']],
-  ['extension', ['vscode', 'agent-manager']],
-]);
-
-export function expandPlatformFilter(filter: string[]): string[] {
-  return filter.flatMap(p => platformExpansion.get(p) ?? [p]);
-}
-
-// Inverse of `expandPlatformFilter` for the UI buckets, so the live list and the
-// filter sheet speak the same vocabulary ('cloud-agent' covers
-// 'cloud-agent-web', 'extension' covers 'vscode' and 'agent-manager'). Built
-// from `expandPlatformFilter` so the mapping stays in one place.
-const BUCKET_BY_PLATFORM = new Map<string, string>(
-  PLATFORM_FILTERS.filter(bucket => bucket !== 'other').flatMap(bucket =>
-    expandPlatformFilter([bucket]).map(platform => [platform, bucket] as const)
-  )
-);
-
-const PLATFORM_BUCKETS = new Set<string>(PLATFORM_FILTERS);
-
-/**
- * Inverse of `expandPlatformFilter` for the UI buckets: a platform variant
- * maps to its bucket (`cloud-agent-web` -> `cloud-agent`, `vscode` and
- * `agent-manager` -> `extension`), a bucket maps to itself, and anything else
- * returns null. Used to collapse a persisted variant into the single row the
- * filter sheet offers for its bucket.
- */
-export function knownPlatformBucket(platform: string): string | null {
-  if (PLATFORM_BUCKETS.has(platform)) {
-    return platform;
-  }
-  return BUCKET_BY_PLATFORM.get(platform) ?? null;
-}
-
-/**
- * Collapse a persisted platform selection into the bucket rows the filter sheet
- * renders: a stored variant maps to its bucket (`cloud-agent-web` ->
- * `cloud-agent`, `vscode` and `agent-manager` -> `extension`), a bucket maps to
- * itself, and an unknown platform keeps its own value. Deduplicated, so a
- * bucket saved alongside one of its variants is one entry.
- *
- * The badge count and the sheet already speak this vocabulary; the live-list
- * comparison and the history query use this so a legacy selection behaves the
- * same way everywhere: one checked row means one active filter that covers each
- * of that row's raw platforms.
- */
-export function normalisePlatformSelection(filter: readonly string[]): string[] {
-  return [...new Set(filter.map(platform => knownPlatformBucket(platform) ?? platform))];
-}
 
 /**
  * Identity of a repository filter option: the visible label, trimmed and

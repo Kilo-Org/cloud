@@ -1,6 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
-  CloudAgentCallbackFailureSchema,
+  ExecutionCallbackPayloadSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -40,17 +40,7 @@ import type {
 
 type CallbackFailure = CloudAgentSafeFailure;
 
-export const SecurityAnalysisCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  failure: CloudAgentCallbackFailureSchema,
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
+export const SecurityAnalysisCallbackPayloadSchema = ExecutionCallbackPayloadSchema;
 
 export type SecurityAnalysisCallbackPayload = z.infer<typeof SecurityAnalysisCallbackPayloadSchema>;
 

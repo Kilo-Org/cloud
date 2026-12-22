@@ -183,12 +183,35 @@ describe('EnkryptReportSection rate limit', () => {
     const text = scanCardText(report(rateLimitedScan, ['block']));
 
     expect(text).toContain(
-      "Rate limited: 9 calls were not sent. Kilo's limit on calls to Enkrypt, shared by all requests, was reached for this minute."
+      "Rate limited: 9 calls were not sent. Kilo's limit on calls to Enkrypt for this organization, shared across the gateway, was reached for this minute."
     );
     expect(text).not.toContain('Timed out');
   });
 
-  it('names the rate limit as why the request failed open', () => {
+  it('shows a rate-limited blocking scan as blocking the request', () => {
+    const scan: EnkryptInputScanReport = {
+      ...rateLimitedScan,
+      decision: 'error_fail_closed',
+      call_outcomes: { ...rateLimitedScan.call_outcomes!, allowed: 0 },
+    };
+    const text = scanCardText(report(scan, ['block']));
+
+    expect(text).toContain('Rate limited, request blocked');
+    expect(text).toContain(
+      "Rate limited: 9 calls were not sent. Kilo's limit on calls to Enkrypt for this organization, shared across the gateway, was reached for this minute."
+    );
+
+    const section = sectionText({
+      ...report(scan, ['block']),
+      verdict: 'unavailable',
+      unavailable_reason: 'transient',
+    });
+    expect(section).toContain('Unavailable');
+    expect(section).toContain('Transient error');
+    expect(section).not.toContain('allowed unscanned');
+  });
+
+  it('names the rate limit as why an older report failed open', () => {
     const text = sectionText({
       ...report(
         {
@@ -202,7 +225,7 @@ describe('EnkryptReportSection rate limit', () => {
 
     expect(text).toContain('Rate limited, allowed unscanned');
     expect(text).toContain(
-      "Kilo's limit on calls to Enkrypt was reached, so the guardrail failed open: the request was sent without a complete scan."
+      "Kilo's limit on calls to Enkrypt for this organization was reached, so the guardrail failed open: the request was sent without a complete scan."
     );
     expect(text).not.toContain('5 minutes');
     expect(text).not.toContain('Enkrypt failed');

@@ -5,6 +5,11 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
+  KILO_WEB_KID_PREFIX,
+  UTS_ATTEST_JWT_CLIENT_AUTH,
+  UTS_CLIENT_ASSERTION_TYPE,
+  UTS_CLIENT_ATTESTATION_HEADERS,
   AuthorizationServerMetadataSchema,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
@@ -23,7 +28,15 @@ import {
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
-import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
+import {
+  SignJWT,
+  calculateJwkThumbprint,
+  createLocalJWKSet,
+  decodeJwt,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
 import type {
@@ -33,7 +46,9 @@ import type {
   IssueCodeInput,
 } from '../../src/grants/store';
 import { handleRequest } from '../../src/http';
+import { webClientKeys } from '../../src/bff/client-auth';
 import { signerForGrant } from '../../src/keys/signer-choice';
+import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import type { AuthorizationHandoff, PendingAuthorization } from '../../src/oauth/authorize';
 import { type OAuthDeps, handleOAuthRequest } from '../../src/oauth/routes';
 import {
@@ -2045,17 +2060,19 @@ describe('revocation endpoint', () => {
     expect(unknown.status).toBe(400);
   });
 
-  it('refuses a token of another client with 400 invalid_client while answering unknown tokens 200', async () => {
+  it('answers 200 for another client token (no oracle) and for unknown tokens without publishing feed entries', async () => {
     const mismatchGrants = fakeGrants({
       revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
     });
+    const mismatchFeed = recordingPublisher();
     const mismatch = await call(
       formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
-      oauthDeps(mismatchGrants.access)
+      oauthDeps(mismatchGrants.access, { publish: mismatchFeed.publish })
     );
     expect(mismatchGrants.calls).toHaveLength(1);
-    expect(mismatch.status).toBe(400);
-    expect(await errorOf(mismatch)).toBe('invalid_client');
+    expect(mismatch.status).toBe(200);
+    expect(await mismatch.text()).toBe('');
+    expect(mismatchFeed.batches).toHaveLength(0);
 
     const unknownGrants = fakeGrants({
       revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
@@ -2100,6 +2117,130 @@ describe('revocation endpoint', () => {
       );
       expect(response.status).toBe(status);
     }
+  });
+
+  it('authenticates kilo-web via single-use private_key_jwt and supports attest_jwt_client_auth on /revoke', async () => {
+    const pair = await generateKeyPair('Ed25519', { extractable: true });
+    const pub = await exportJWK(pair.publicKey);
+    const kid = `${KILO_WEB_KID_PREFIX}${await calculateJwkThumbprint(pub)}`;
+    const jwksRaw = JSON.stringify({ keys: [{ ...pub, kid, alg: 'EdDSA', use: 'sig' }] });
+    const keys = await webClientKeys({ KILO_WEB_CLIENT_JWKS: jwksRaw });
+    const now = Math.floor(Date.now() / 1000);
+    const jti = `revoke-assertion-${crypto.randomUUID()}`;
+    const assertion = await new SignJWT({
+      iss: KILO_WEB_CLIENT_ID,
+      sub: KILO_WEB_CLIENT_ID,
+      aud: config.endpoints.issuer,
+      iat: now,
+      exp: now + 60,
+      jti,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', kid, typ: 'client-authentication+jwt' })
+      .sign(pair.privateKey);
+
+    const seenJtis = new Set<string>();
+    const revokedClients: string[] = [];
+    const grants = fakeGrants({
+      consumeJti: async use => {
+        if (seenJtis.has(use.jti)) return false;
+        seenJtis.add(use.jti);
+        return true;
+      },
+      revoke: async input => {
+        revokedClients.push(input.clientId);
+        return { outcome: 'revoked', feedEntries: [] };
+      },
+    });
+    const depsWithWeb = oauthDeps(grants.access, {
+      web: { ...oauthDeps(grants.access).web, keys: async () => keys },
+    });
+
+    const ok = await call(
+      formRequest('/revoke', {
+        token: randomCredential(),
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: assertion,
+      }),
+      depsWithWeb
+    );
+    expect(ok.status).toBe(200);
+
+    // Replaying the same client assertion jti fails closed with 400 invalid_client (RFC 6749 §5.2).
+    const replay = await call(
+      formRequest('/revoke', {
+        token: randomCredential(),
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: assertion,
+      }),
+      depsWithWeb
+    );
+    expect(replay.status).toBe(400);
+    expect(await errorOf(replay)).toBe('invalid_client');
+
+    // Valid attest_jwt_client_auth on /revoke authenticates the client and calls grants.revoke.
+    const attesterPair = await generateKeyPair('ES256', { extractable: true });
+    const instancePair = await generateKeyPair('ES256', { extractable: true });
+    const instancePub = await exportJWK(instancePair.publicKey);
+    const attesterIssuer = 'https://attester.example.com';
+    const attJwt = await new SignJWT({ cnf: { jwk: instancePub } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt', kid: 'att-1' })
+      .setIssuer(attesterIssuer)
+      .setSubject(KILO_MOBILE_CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(attesterPair.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setIssuer(KILO_MOBILE_CLIENT_ID)
+      .setAudience(config.endpoints.issuer)
+      .setIssuedAt()
+      .sign(instancePair.privateKey);
+    const attesterDeps = oauthDeps(grants.access, {
+      clientAttesters: () => ({
+        status: 'ready',
+        keyOf: iss => (iss === attesterIssuer ? () => attesterPair.publicKey : null),
+      }),
+    });
+    const revokesBefore = revokedClients.length;
+    const okAttest = await call(
+      formRequest(
+        '/revoke',
+        { token: randomCredential(), client_id: KILO_MOBILE_CLIENT_ID },
+        {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+        }
+      ),
+      attesterDeps
+    );
+    expect(okAttest.status).toBe(200);
+    expect(revokedClients.length).toBe(revokesBefore + 1);
+    expect(revokedClients.at(-1)).toBe(KILO_MOBILE_CLIENT_ID);
+
+    // Invalid client attestation header on /revoke is refused with 401 invalid_client.
+    const badAttest = await call(
+      formRequest(
+        '/revoke',
+        { token: randomCredential(), client_id: KILO_MOBILE_CLIENT_ID },
+        { [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt' }
+      ),
+      attesterDeps
+    );
+    expect(badAttest.status).toBe(401);
+    expect(await errorOf(badAttest)).toBe('invalid_client');
+
+    // RFC 8414 metadata advertises private_key_jwt and attest_jwt_client_auth for revocation.
+    const meta = authorizationServerMetadata(
+      config,
+      { kind: 'ready', deps: attesterDeps },
+      { webClientReady: true, deviceServed: false, parServed: false }
+    );
+    expect(meta.revocation_endpoint_auth_methods_supported).toEqual([
+      'none',
+      'private_key_jwt',
+      UTS_ATTEST_JWT_CLIENT_AUTH,
+    ]);
+    expect(meta.revocation_endpoint_auth_signing_alg_values_supported).toContain('EdDSA');
   });
 });
 

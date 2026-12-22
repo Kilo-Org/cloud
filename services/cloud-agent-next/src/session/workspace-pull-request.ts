@@ -1,4 +1,10 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import {
+  normalizePullRequestState,
+  normalizeReviewDecision,
+  pullRequestSummaryStateSchema,
+  workspaceReviewDecisionSchema,
+} from '@kilocode/app-shared/cloud-agent';
 import { getPrObservationSummary } from '@kilocode/worker-utils/pr-observations';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -24,7 +30,7 @@ export const workspacePullRequestSummarySchema = z
   .object({
     url: z.string().min(1).max(2048),
     number: z.number().int().positive(),
-    state: z.enum(['open', 'draft', 'merged', 'closed', 'unknown']),
+    state: pullRequestSummaryStateSchema,
     title: z.string().max(1024).nullable(),
     headSha: z
       .string()
@@ -33,7 +39,7 @@ export const workspacePullRequestSummarySchema = z
     lastSyncedAt: z.string().min(1),
     review: z
       .object({
-        decision: z.enum(['none', 'review_required', 'approved', 'changes_requested']).nullable(),
+        decision: workspaceReviewDecisionSchema.nullable(),
         available: z.boolean(),
         pending: z.boolean(),
       })
@@ -82,19 +88,11 @@ export type WorkspacePullRequestCacheRow = {
   review_decision_pending: boolean | null;
 };
 
-const PR_STATES = new Set(['open', 'draft', 'merged', 'closed']);
-const REVIEW_DECISIONS = new Set(['approved', 'changes_requested', 'review_required']);
 const HEAD_SHA = /^[a-f\d]{40}$/i;
 
 function toIsoTimestamp(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
-}
-
-function prState(value: string | null): WorkspacePullRequestSummary['state'] {
-  return value && PR_STATES.has(value)
-    ? (value as WorkspacePullRequestSummary['state'])
-    : 'unknown';
 }
 
 function reviewSummary(row: WorkspacePullRequestCacheRow): WorkspacePullRequestSummary['review'] {
@@ -104,12 +102,9 @@ function reviewSummary(row: WorkspacePullRequestCacheRow): WorkspacePullRequestS
   if (row.pr_review_decision === null) {
     return { decision: 'none', available: true, pending: false };
   }
-  if (REVIEW_DECISIONS.has(row.pr_review_decision)) {
-    return {
-      decision: row.pr_review_decision as WorkspacePullRequestSummary['review']['decision'],
-      available: true,
-      pending: false,
-    };
+  const decision = normalizeReviewDecision(row.pr_review_decision);
+  if (decision !== null) {
+    return { decision, available: true, pending: false };
   }
   return { decision: null, available: false, pending: false };
 }
@@ -131,7 +126,7 @@ export function summarizeWorkspacePullRequest(
   return {
     url: row.pr_url,
     number: row.pr_number,
-    state: prState(row.pr_state),
+    state: normalizePullRequestState(row.pr_state),
     title: row.pr_title,
     headSha: row.pr_head_sha && HEAD_SHA.test(row.pr_head_sha) ? row.pr_head_sha : null,
     lastSyncedAt: toIsoTimestamp(row.pr_last_synced_at),

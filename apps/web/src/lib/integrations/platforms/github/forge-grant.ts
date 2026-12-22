@@ -114,7 +114,6 @@ export async function githubForgeGrantRetirementPending(input: {
   generation: string;
   environment: UtsEnvironment;
 }): Promise<boolean> {
-  if (process.env.GITHUB_USER_FORGE_RETIREMENTS !== 'on') return false;
   const [row] = await db
     .select({ id: grants.grant_id })
     .from(grants)
@@ -130,9 +129,32 @@ export async function githubForgeGrantRetirementPending(input: {
   return row !== undefined;
 }
 
+/**
+ * Queue a minted grant whose identity commit did not bind it. The random authorization and
+ * generation never match a live connection, so retirement treats the row as retired. The grant
+ * primary key conflict is ignored so a lost commit acknowledgement cannot retire a live binding.
+ */
+export async function retireAbandonedGitHubForgeGrant(consent: Consent): Promise<void> {
+  const abandonedAuthorizationId = crypto.randomUUID();
+  try {
+    await db
+      .insert(grants)
+      .values({
+        grant_id: consent.grantId,
+        authorization_id: abandonedAuthorizationId,
+        connection_generation: crypto.randomUUID(),
+        environment: consent.environment,
+      })
+      .onConflictDoNothing({ target: grants.grant_id });
+  } catch {
+    console.warn('github_forge_grant.abandoned_queue_unavailable');
+    return;
+  }
+  await retireGitHubForgeGrants(abandonedAuthorizationId);
+}
+
 /** Retire exact grants after a connection changes; the cron retries rows left by outages. */
 export async function retireGitHubForgeGrants(authorizationId?: string): Promise<void> {
-  if (process.env.GITHUB_USER_FORGE_RETIREMENTS !== 'on') return;
   try {
     const connection = await gitForgeUtsConnection();
     if (!connection) throw new Error('GitHub forge issuer is not configured');

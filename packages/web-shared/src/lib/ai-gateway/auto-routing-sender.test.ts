@@ -10,6 +10,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
   BENCHMARK_ALIAS_PROMOTION_PATH,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
   CUSTOM_ROUTER_EPOCH_PATH,
@@ -24,6 +26,19 @@ import {
   PAID_BENCHMARK_PATH,
   PLATFORM_MEASUREMENTS_PATH,
 } from '@kilocode/auto-routing-contracts';
+import type {
+  AliasPromotionRequest,
+  AutoRoutingModeOwnerQuery,
+  BenchmarkConfig,
+  BenchmarkPair,
+  BenchmarkQueueSelector,
+  CustomRouterBenchmarkContext,
+  CustomRouterBlockedModelsRequest,
+  CustomRouterReference,
+  PaidBenchmarkWorkerRequest,
+  UpdateAutoRoutingModeRequest,
+} from '@kilocode/auto-routing-contracts';
+import { isAutoRoutingReceiverOrigin } from './auto-routing-sender';
 import type {
   AutoRoutingCredential,
   AutoRoutingSender,
@@ -157,6 +172,75 @@ function senderAnswering(credential: AutoRoutingCredential): AutoRoutingSender {
   return async () => credential;
 }
 
+const modeOwner: AutoRoutingModeOwnerQuery = { ownerType: 'user', ownerId: 'user-1' };
+const modeUpdate: UpdateAutoRoutingModeRequest = { ...modeOwner, mode: null };
+const benchmarkConfig: BenchmarkConfig = {
+  router: 'efficient',
+  classifierModels: ['classifier/model'],
+  deciderModels: [{ id: 'decider/model' }],
+  minAccuracy: 0.7,
+  accuracyNoiseBand: 0.05,
+  benchmarkUserId: null,
+  benchmarkOrgId: null,
+  productionTokenProfile: null,
+  switchHorizonTurns: null,
+  updatedAt: null,
+  updatedBy: null,
+};
+const benchmarkPair: BenchmarkPair = { model: 'm', variant: null };
+const queueSelector: BenchmarkQueueSelector = 'both';
+const customRouterContext: CustomRouterBenchmarkContext = {
+  ownerType: 'org',
+  ownerId: 'org-1',
+  baseRouter: 'efficient',
+  entries: [{ kind: 'gateway', model: 'm' }],
+  clientEvalEntryKeys: [],
+};
+const customRouterReference: CustomRouterReference = { scope: 'org', slug: 'team' };
+const blockedModelsRequest: CustomRouterBlockedModelsRequest = {
+  router: 'efficient',
+  models: ['m'],
+};
+const paidRef = {
+  ownerType: 'org' as const,
+  ownerId: 'org-1',
+  routerId: '00000000-0000-4000-8000-000000000001',
+};
+const paidPlan = {
+  ...paidRef,
+  poolSlug: 'team',
+  poolVersion: 'v1',
+  context: customRouterContext,
+};
+const paidQuoteRequest: Extract<PaidBenchmarkWorkerRequest, { action: 'quote' }> = {
+  action: 'quote',
+  ...paidPlan,
+};
+const paidStartRequest: Extract<PaidBenchmarkWorkerRequest, { action: 'start' }> = {
+  action: 'start',
+  ...paidPlan,
+  quoteId: '00000000-0000-4000-8000-000000000003',
+  actorUserId: 'user-1',
+};
+const paidProgressRequest: Extract<PaidBenchmarkWorkerRequest, { action: 'progress' }> = {
+  action: 'progress',
+  ...paidRef,
+};
+const paidPauseRequest: Extract<PaidBenchmarkWorkerRequest, { action: 'pause' }> = {
+  action: 'pause',
+  ...paidRef,
+};
+const aliasPromotionToken = '00000000-0000-4000-8000-000000000002';
+const acquireAliasPromotionRequest: Extract<AliasPromotionRequest, { action: 'acquire' }> = {
+  action: 'acquire',
+  token: aliasPromotionToken,
+  models: ['m'],
+};
+const releaseAliasPromotionRequest: Extract<AliasPromotionRequest, { action: 'release' }> = {
+  action: 'release',
+  token: aliasPromotionToken,
+};
+
 describe('every admin call names the route family its receiver governs', () => {
   it('pins each call to the scope family of GOVERNED_ROUTES', async () => {
     let lastRoute: AutoRoutingSenderRoute | undefined;
@@ -174,23 +258,17 @@ describe('every admin call names the route family its receiver governs', () => {
       }
       return Response.json({ error: 'x' }, { status: 404 });
     });
-    const context = {
-      ownerType: 'org',
-      ownerId: 'org-1',
-      baseRouter: 'efficient',
-      entries: [],
-      clientEvalEntryKeys: [],
-    } as unknown as Parameters<typeof benchmark.getCustomRouterStatus>[0];
-    const paid = { ownerType: 'org', ownerId: 'org-1', routerId: 'router-1' } as const;
+    const context = customRouterContext;
+    const paid = paidRef;
 
     const calls: (() => Promise<unknown>)[] = [
       () => admin.getAutoRoutingClassifierModel(),
       () => admin.updateAutoRoutingClassifierModel(null),
       () => admin.getAutoRoutingClassifierAnalytics('7d'),
-      () => admin.getAutoRoutingMode({ ownerType: 'user', ownerId: 'user-1' } as never),
-      () => admin.updateAutoRoutingMode({ ownerType: 'user', ownerId: 'user-1' } as never),
+      () => admin.getAutoRoutingMode(modeOwner),
+      () => admin.updateAutoRoutingMode(modeUpdate),
       () => benchmark.getBenchmarkConfig('efficient'),
-      () => benchmark.updateBenchmarkConfig({ router: 'efficient' } as never, 'a@kilocode.ai'),
+      () => benchmark.updateBenchmarkConfig(benchmarkConfig, 'a@kilocode.ai'),
       () => benchmark.getBenchmarkSchedulerConfig(),
       () =>
         benchmark.updateBenchmarkSchedulerConfig(
@@ -199,10 +277,10 @@ describe('every admin call names the route family its receiver governs', () => {
         ),
       () => benchmark.listBenchmarkRuns(),
       () => benchmark.getBenchmarkRunSummaries('run-1'),
-      () => benchmark.startBenchmarkRun('classifier', false, 'all' as never),
+      () => benchmark.startBenchmarkRun('classifier', false, queueSelector),
       () => benchmark.getBenchmarkRegistry(),
-      () => benchmark.requeueBenchmarkRegistry('all' as never),
-      () => benchmark.readmitBenchmarkProfile({ model: 'm', provider: 'p' } as never),
+      () => benchmark.requeueBenchmarkRegistry(queueSelector),
+      () => benchmark.readmitBenchmarkProfile(benchmarkPair),
       () => benchmark.getBenchmarkRoutingTable('efficient'),
       () =>
         benchmark.registerOwnerBenchmarkProfiles({
@@ -214,11 +292,11 @@ describe('every admin call names the route family its receiver governs', () => {
       () => benchmark.getCustomRouterStatus(context),
       () => benchmark.getCustomRouterStatusesBatch([context]),
       () => benchmark.getCustomRouterTable(context),
-      () => benchmark.lookupCustomRouterBlockedModels({} as never).catch(() => null),
-      () => benchmark.requestPaidBenchmarkQuote({ action: 'quote', ...paid } as never),
-      () => benchmark.startPaidBenchmark({ action: 'start', ...paid } as never),
-      () => benchmark.getPaidBenchmarkProgress({ action: 'progress', ...paid } as never),
-      () => benchmark.pausePaidBenchmark({ action: 'pause', ...paid } as never),
+      () => benchmark.lookupCustomRouterBlockedModels(blockedModelsRequest).catch(() => null),
+      () => benchmark.requestPaidBenchmarkQuote(paidQuoteRequest),
+      () => benchmark.startPaidBenchmark(paidStartRequest),
+      () => benchmark.getPaidBenchmarkProgress(paidProgressRequest),
+      () => benchmark.pausePaidBenchmark(paidPauseRequest),
       () => benchmark.pausePoolBenchmark(paid),
       () => benchmark.getPlatformMeasurements('efficient'),
       () => benchmark.cancelBenchmarkRun('run-1'),
@@ -226,8 +304,8 @@ describe('every admin call names the route family its receiver governs', () => {
       () => benchmark.getPaidBenchmarkAdminProgress('request-1'),
       () => benchmark.pausePaidBenchmarkAdminRequest('request-1'),
       () => benchmark.getPaidBenchmarkAdminRoutingTable('request-1'),
-      () => benchmark.acquireAliasPromotion({ action: 'acquire' } as never),
-      () => benchmark.releaseAliasPromotion({ action: 'release' } as never),
+      () => benchmark.acquireAliasPromotion(acquireAliasPromotionRequest),
+      () => benchmark.releaseAliasPromotion(releaseAliasPromotionRequest),
     ];
     for (const call of calls) await call();
 
@@ -308,10 +386,9 @@ describe('the clients without a token', () => {
   });
 
   it('answers a paid request 503 token_unavailable, or 504 timeout past its deadline', async () => {
-    const paid = { action: 'quote', ownerType: 'org', ownerId: 'org-1', routerId: 'r' } as never;
     const fresh = await loadClients(tokenUnavailable);
 
-    await expect(fresh.benchmark.requestPaidBenchmarkQuote(paid)).resolves.toEqual({
+    await expect(fresh.benchmark.requestPaidBenchmarkQuote(paidQuoteRequest)).resolves.toEqual({
       ok: false,
       status: 503,
       error: {
@@ -324,7 +401,9 @@ describe('the clients without a token', () => {
       .spyOn(AbortSignal, 'timeout')
       .mockImplementation(() => AbortSignal.abort(new DOMException('spent', 'TimeoutError')));
     const spent = await loadClients(tokenUnavailable);
-    await expect(spent.benchmark.requestPaidBenchmarkQuote(paid)).resolves.toMatchObject({
+    await expect(
+      spent.benchmark.requestPaidBenchmarkQuote(paidQuoteRequest)
+    ).resolves.toMatchObject({
       ok: false,
       status: 504,
       error: { code: 'timeout' },
@@ -355,6 +434,34 @@ describe('the clients without a token', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('validates production destinations against the shared origin constants', () => {
+    expect(AUTO_ROUTING_PRODUCTION_ORIGIN).toBe('https://auto-routing.kiloapps.io');
+    expect(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN).toBe(
+      'https://auto-routing-benchmark.kiloapps.io'
+    );
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'decide',
+        new URL('https://auto-routing.kiloapps.io/decide'),
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'benchmarkAdminRead',
+        new URL('https://auto-routing-benchmark.kiloapps.io/admin/config'),
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      isAutoRoutingReceiverOrigin(
+        'benchmarkAdminRead',
+        new URL('https://auto-routing.kiloapps.io/admin/config'),
+        'production'
+      )
+    ).toBe(false);
+  });
+
   it('leaves the decide worker uncalled and reports a failure reason once', async () => {
     const onError = jest.fn();
     const { decision } = await loadClients(tokenUnavailable);
@@ -364,7 +471,7 @@ describe('the clients without a token', () => {
     ).resolves.toBeNull();
     await expect(
       decision.fetchCustomRouterDecision(
-        { ...decideParams, customRouter: { ownerType: 'org', slug: 'team' } as never },
+        { ...decideParams, customRouter: customRouterReference },
         { onError }
       )
     ).resolves.toEqual({ kind: 'unavailable' });

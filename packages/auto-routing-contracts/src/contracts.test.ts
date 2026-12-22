@@ -9,6 +9,7 @@ import {
   AutoRoutingModeResponseSchema,
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  DECISION_TIMING_PHASES,
   MirrorPayloadSchema,
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
@@ -45,6 +46,20 @@ import {
   MAX_CUSTOM_ROUTER_ENTRIES,
   poolAliasTargets,
 } from './custom-router';
+
+describe('decision timing phases', () => {
+  it('exposes the canonical ordered phase keys without duplicates', () => {
+    expect(DECISION_TIMING_PHASES).toEqual([
+      'capabilitiesMs',
+      'tableMs',
+      'prepMs',
+      'cacheReadMs',
+      'classifierMs',
+      'totalMs',
+    ]);
+    expect(new Set(DECISION_TIMING_PHASES).size).toBe(DECISION_TIMING_PHASES.length);
+  });
+});
 
 describe('platform routing mode contracts', () => {
   it.each(['user', 'org'] as const)(

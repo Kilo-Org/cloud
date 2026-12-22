@@ -95,7 +95,11 @@ describe('Factory personal API admission', () => {
         headers: { authorization: 'Bearer personal-token', cookie: 'session=abc' },
       });
 
-      await expect(admit(request)).resolves.toEqual({ allowed: true, ownerId });
+      await expect(admit(request)).resolves.toEqual({
+        allowed: true,
+        ownerId,
+        credential: credential === 'human_bearer' ? 'bearer' : 'browser',
+      });
 
       expect(mockGetUserFromAuth).toHaveBeenCalledWith({
         adminOnly: false,
@@ -116,7 +120,11 @@ describe('Factory personal API admission', () => {
       })
     );
 
-    await expect(admit(new Request(contentUrl))).resolves.toEqual({ allowed: true, ownerId });
+    await expect(admit(new Request(contentUrl))).resolves.toEqual({
+      allowed: true,
+      ownerId,
+      credential: 'browser',
+    });
     expect(mockGetFactoryAccess).toHaveBeenCalledWith(ownerId);
   });
 
@@ -141,7 +149,11 @@ describe('Factory personal API admission', () => {
       headers: { 'x-owner-id': 'oauth/other', 'x-user-id': 'oauth/other' },
     });
 
-    await expect(admit(request)).resolves.toEqual({ allowed: true, ownerId });
+    await expect(admit(request)).resolves.toEqual({
+      allowed: true,
+      ownerId,
+      credential: 'bearer',
+    });
     expect(mockGetFactoryAccess).toHaveBeenCalledWith(ownerId);
   });
 
@@ -192,7 +204,11 @@ describe('Factory personal API admission', () => {
       body: JSON.stringify({ ownerId: 'other', payload: 'private text' }),
     });
 
-    await expect(admit(request)).resolves.toEqual({ allowed: true, ownerId });
+    await expect(admit(request)).resolves.toEqual({
+      allowed: true,
+      ownerId,
+      credential: 'bearer',
+    });
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();

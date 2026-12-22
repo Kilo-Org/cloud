@@ -214,9 +214,9 @@ These rules extend rules 8-12 and take effect from `PAID_CREDIT_EXPIRATION_EFFEC
     with resolvable payment details. A later-period invoice MUST NOT replace the earliest issuance reason.
 23. Non-null reasons other than `settlement_unresolved` MUST remain unchanged.
 24. A Stripe welcome promo MUST apply only when the user is a first-time subscriber and the stored reason is
-    `first_payment_fingerprint_claim`, `missing_fingerprint`, or `no_supported_fingerprint`.
-25. `fingerprint_previously_claimed`, `no_positive_settlement`, and `settlement_unresolved` MUST disqualify the Stripe
-    welcome promo.
+    `first_payment_fingerprint_claim`.
+25. `fingerprint_previously_claimed`, `missing_fingerprint`, `no_supported_fingerprint`, `no_positive_settlement`, and
+    `settlement_unresolved` MUST disqualify the Stripe welcome promo.
 26. A Stripe subscription with no stored reason MUST use first-time subscriber status alone as a legacy fallback.
 27. A store subscription MUST use first-time subscriber status alone; store flows do not record a payment-fingerprint
     eligibility reason.

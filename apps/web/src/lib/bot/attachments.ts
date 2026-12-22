@@ -11,8 +11,8 @@ import {
 } from '@/lib/cloud-agent/constants';
 import {
   admitPendingUploads,
+  discardServerPendingUploads,
   linkAttachmentsForDispatch,
-  releasePendingUploads,
   releaseUnadmittedUploads,
   updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
@@ -192,8 +192,14 @@ async function readAttachmentUrl(
     return undefined;
   }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('text/html')) {
+  const mediaType =
+    (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (
+    mediaType === 'text/html' ||
+    mediaType === 'application/json' ||
+    mediaType === 'text/json' ||
+    mediaType.endsWith('+json')
+  ) {
     await response.body?.cancel().catch(() => undefined);
     return undefined;
   }
@@ -559,7 +565,7 @@ export async function extractAndUploadAttachments(
 /** Delete pending ledger rows and their objects, never throwing. */
 async function discardPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
   try {
-    await releasePendingUploads(kiloUserId, objectKeys);
+    await discardServerPendingUploads(kiloUserId, objectKeys);
   } catch (error) {
     logAttachmentFailure('discard-bot-attachments', error);
   }

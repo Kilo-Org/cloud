@@ -300,6 +300,21 @@ describe('environment build run', () => {
     expect(h.lines).toContain(`Default branch main at ${tip}`);
   });
 
+  it('creates the XDG runtime directory with mode 0700 before setup commands run', async () => {
+    const h = harness();
+    const result = await h.run(
+      buildInput({
+        commands: ['printf ready > "$XDG_RUNTIME_DIR/probe"'],
+      })
+    );
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    const home = directoryHome(directory, homeRoot);
+    const runtimeDirectory = path.join(home, '.run');
+    expect(await fs.readFile(path.join(runtimeDirectory, 'probe'), 'utf8')).toBe('ready');
+    expect((await fs.stat(runtimeDirectory)).mode & 0o777).toBe(0o700);
+  });
+
   it('clones every repository of a V2 build, runs setup once at the cwd and stamps each root', async () => {
     const second = await secondOrigin();
     const input = v2Input(

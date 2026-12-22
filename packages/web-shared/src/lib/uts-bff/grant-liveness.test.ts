@@ -38,6 +38,20 @@ describe('UTS grant liveness on the web app', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  test('cancels an unread non-200 response body without changing the null answer', async () => {
+    const { liveness, fetchImpl } = livenessIn({
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    const cancel = jest.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    fetchImpl.mockResolvedValueOnce(new Response(body, { status: 503 }));
+
+    await expect(liveness([PAIR], new AbortController().signal)).resolves.toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   test('asks the production UTS with a production token in production', async () => {
     const { liveness, mint, fetchImpl } = livenessIn({
       VERCEL: '1',

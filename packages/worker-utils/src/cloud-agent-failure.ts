@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
+import { ClientErrorSchema } from './client-error';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
@@ -230,6 +231,27 @@ export function toAdmissionFailureCode(code: string | undefined): CloudAgentAdmi
     ? (code as CloudAgentAdmissionFailureCode)
     : 'UNKNOWN';
 }
+
+/**
+ * Canonical session-establishment failure contract shared by producers, report
+ * storage, and telemetry. The stage/code pairs are closed, and an
+ * `initial_admission` failure must carry the bounded admission code so the
+ * classifier can attribute the rejection.
+ */
+export const CloudAgentSessionFailureSchema = z.discriminatedUnion('stage', [
+  z.object({
+    stage: z.literal('sandbox_identity'),
+    code: z.literal('sandbox_id_derivation_failed'),
+  }),
+  z.object({ stage: z.literal('registration'), code: z.literal('do_registration_rejected') }),
+  z.object({
+    stage: z.literal('initial_admission'),
+    code: z.enum(['initial_admission_rejected', 'initial_queue_full', 'invalid_initial_intent']),
+    admissionCode: CloudAgentAdmissionFailureCodeSchema,
+  }),
+  z.object({ stage: z.literal('transport'), code: z.literal('do_rpc_outcome_unknown') }),
+]);
+export type CloudAgentSessionFailure = z.infer<typeof CloudAgentSessionFailureSchema>;
 
 export const CloudAgentFailureResponsibilitySchema = z.enum(CLOUD_AGENT_FAILURE_RESPONSIBILITIES);
 
@@ -651,6 +673,61 @@ export const CloudAgentCallbackFailureSchema = z.preprocess(failure => {
   const parsed = CloudAgentSafeFailureSchema.safeParse(failure);
   return parsed.success ? parsed.data : undefined;
 }, CloudAgentSafeFailureSchema.optional());
+
+export const CallbackTextTruncationSchema = z
+  .object({
+    originalUtf8ByteLength: z.number().int().nonnegative(),
+    retainedUtf8ByteLength: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export type CallbackTextTruncation = z.infer<typeof CallbackTextTruncationSchema>;
+
+const ModelNotFoundRuntimeDiagnosticsSchema = z.object({
+  requestedModel: z.string(),
+  availableModelCount: z.number().int().nonnegative(),
+  availableModels: z.array(z.string()),
+  suggestedModels: z.array(z.string()),
+  suggestionSource: z.enum(['fuzzy', 'first-five', 'none']),
+});
+
+export const ExecutionCallbackPayloadSchema = z.object({
+  sessionId: z.string().min(1),
+  cloudAgentSessionId: z.string().min(1),
+  /** Deprecated compatibility alias for messageId. */
+  executionId: z.string().optional(),
+  /** Message ID correlated with this execution. */
+  messageId: z.string().optional(),
+  status: z.enum(['completed', 'failed', 'interrupted']),
+  errorMessage: z.string().optional(),
+  failure: CloudAgentCallbackFailureSchema,
+  modelNotFoundRuntimeDiagnostics: ModelNotFoundRuntimeDiagnosticsSchema.optional(),
+  failureStage: CloudAgentFailureStageSchema.optional(),
+  clientError: ClientErrorSchema.optional(),
+  /** Present when errorMessage was shortened to fit the callback queue. */
+  errorMessageTruncation: CallbackTextTruncationSchema.optional(),
+  lastSeenBranch: z.string().optional(),
+  kiloSessionId: z.string().optional(),
+  /** Gate result reported by the agent when gate_threshold is active */
+  gateResult: z.enum(['pass', 'fail']).optional(),
+  /**
+   * Concatenated text of the latest assistant message at the time of callback.
+   * Undefined when no assistant message has been recorded yet.
+   */
+  lastAssistantMessageText: z.string().optional(),
+  /** Partial chronological activity, at most 12,000 JS chars: assistant text and tool names/statuses only. */
+  recentActivity: z.string().optional(),
+  /** Present when lastAssistantMessageText was omitted to fit the callback queue. */
+  lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
+  /**
+   * Deterministic idempotency key based on messageId.
+   * Receivers can use this to safely deduplicate retried callbacks after a
+   * DO crash between queue.send() and callbackEnqueuedAt persistence.
+   */
+  idempotencyKey: z.string().optional(),
+});
+
+export type ExecutionCallbackPayload = z.infer<typeof ExecutionCallbackPayloadSchema>;
 
 export function isWorkspaceFailureSubtype(value: unknown): value is WorkspaceFailureSubtype {
   return WorkspaceFailureSubtypeSchema.safeParse(value).success;

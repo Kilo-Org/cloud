@@ -390,7 +390,7 @@ describe('environment service statement work', () => {
         ],
         sandboxAllocation: 'aws-ec2-8g',
       },
-      networkSecretWrites(aws)
+      networkSecretWrites(aws, ORG_OWNER)
     );
 
     const ssmIndex = fake.state.events.indexOf('ssm-put');
@@ -730,6 +730,199 @@ describe('environment service statement work', () => {
     );
   });
 
+  test.each([null, 'unrestricted'] as const)(
+    'updateEnvironment clears unapproved stored required hosts when switching %s egress to allowlist',
+    async egressMode => {
+      const fake = createFakeDatabase({
+        select: ({ table }) =>
+          table === cloud_agent_environments
+            ? [
+                environmentRow({
+                  egress_mode: egressMode,
+                  egress_allowlist: null,
+                  egress_required_hosts: ['agent.example.com'],
+                }),
+              ]
+            : [],
+        update: ({ table }) =>
+          table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+      });
+
+      const result = await updateEnvironment(fake.db, publicKeyBase64, {
+        owner: USER_OWNER,
+        environmentId: ENV_ID,
+        egressMode: 'allowlist',
+        egressAllowlist: ['allowed.example.com'],
+      });
+
+      expect(result).toEqual({ configurationRevision: 2 });
+      const update = fake.state.statements.find(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      ) as { values: Record<string, unknown> } | undefined;
+      expect(update?.values).toEqual({
+        egress_mode: 'allowlist',
+        egress_allowlist: ['allowed.example.com'],
+        egress_required_hosts: [],
+        configuration_revision: expect.anything(),
+      });
+    }
+  );
+
+  test('updateEnvironment switching to allowlist with no stored required hosts does not bump the revision', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              environmentRow({
+                egress_mode: 'unrestricted',
+                egress_required_hosts: [],
+              }),
+            ]
+          : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 1 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      egressMode: 'allowlist',
+      egressAllowlist: ['allowed.example.com'],
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    const update = fake.state.statements.find(
+      statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+    ) as { values: Record<string, unknown> } | undefined;
+    expect(update?.values).toEqual({
+      egress_mode: 'allowlist',
+      egress_allowlist: ['allowed.example.com'],
+    });
+  });
+
+  test('updateEnvironment switching to allowlist applies explicit required hosts', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              environmentRow({
+                egress_mode: 'unrestricted',
+                egress_required_hosts: ['old.example.com'],
+              }),
+            ]
+          : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      egressMode: 'allowlist',
+      egressAllowlist: ['allowed.example.com'],
+      requiredHosts: ['new.example.com'],
+    });
+
+    const update = fake.state.statements.find(
+      statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+    ) as { values: Record<string, unknown> } | undefined;
+    expect(update?.values.egress_required_hosts).toEqual(['new.example.com']);
+  });
+
+  test('updateEnvironment preserves stored required hosts when already in allowlist mode', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              environmentRow({
+                egress_mode: 'allowlist',
+                egress_allowlist: ['allowed.example.com'],
+                egress_required_hosts: ['required.example.com'],
+              }),
+            ]
+          : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 1 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      egressMode: 'allowlist',
+      egressAllowlist: ['allowed.example.com', 'new.example.com'],
+    });
+
+    const update = fake.state.statements.find(
+      statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+    ) as { values: Record<string, unknown> } | undefined;
+    expect(update?.values).toEqual({
+      egress_mode: 'allowlist',
+      egress_allowlist: ['allowed.example.com', 'new.example.com'],
+    });
+  });
+
+  test('updateEnvironment rejects an allowlist edit whose union with stored required hosts exceeds the limit', async () => {
+    const allowlist = Array.from({ length: 60 }, (_, index) => `allowed-${index}.example.com`);
+    const requiredHosts = Array.from({ length: 41 }, (_, index) => `required-${index}.example.com`);
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              environmentRow({
+                egress_mode: 'allowlist',
+                egress_allowlist: allowlist,
+                egress_required_hosts: requiredHosts,
+              }),
+            ]
+          : [],
+    });
+
+    await expect(
+      updateEnvironment(fake.db, publicKeyBase64, {
+        owner: USER_OWNER,
+        environmentId: ENV_ID,
+        egressMode: 'allowlist',
+        egressAllowlist: [...allowlist, 'extra.example.com'],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+  });
+
+  test('updateEnvironment preserves stored required hosts when switching to unrestricted', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              environmentRow({
+                egress_mode: 'allowlist',
+                egress_allowlist: ['allowed.example.com'],
+                egress_required_hosts: ['required.example.com'],
+              }),
+            ]
+          : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 1 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      egressMode: 'unrestricted',
+    });
+
+    const update = fake.state.statements.find(
+      statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+    ) as { values: Record<string, unknown> } | undefined;
+    expect(update?.values).toEqual({
+      egress_mode: 'unrestricted',
+      egress_allowlist: null,
+    });
+  });
+
   test('updateEnvironment does no UPDATE or variable count scan for a no-op edit', async () => {
     const fake = createFakeDatabase({
       select: ({ table }) =>
@@ -793,7 +986,7 @@ describe('environment service statement work', () => {
         removed.push(...parameters);
       },
     };
-    const writes = networkSecretWrites(aws);
+    const writes = networkSecretWrites(aws, ORG_OWNER);
 
     await expect(
       writes.settle(fake.db, () =>

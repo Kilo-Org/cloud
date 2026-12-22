@@ -180,6 +180,8 @@ const turnstileFailureCode = {
   missing: 'TURNSTILE_REQUIRED',
   invalid: 'INVALID_VERIFICATION',
   ip_mismatch: 'IP_MISMATCH',
+  replayed: 'INVALID_VERIFICATION',
+  unavailable: 'SIGNUP-UNAVAILABLE',
 } as const satisfies Record<Exclude<TurnstileJwtVerification, { ok: true }>['reason'], string>;
 
 const warnInSentry = sentryLogger('user.server', 'warning');
@@ -1722,11 +1724,14 @@ const baseAuthOptions = {
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
+            const userCookies = await cookies();
             const captcha = await verifyTurnstileJwtValue(
-              (await cookies()).get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
-              attempt.request.headers
+              userCookies.get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
+              attempt.request.headers,
+              'auth'
             );
             if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
+            userCookies.delete?.(TURNSTILE_VERIFICATION_COOKIE_NAME);
             captchaGuid = captcha.payload.guid;
           }
           const existingId = await findUserIdByAuthProvider(
@@ -1974,7 +1979,8 @@ const baseAuthOptions = {
 
           const verification = await verifyTurnstileJwtValue(
             turnstileJwtCookie?.value,
-            requestHeaders
+            requestHeaders,
+            'auth'
           );
           if (!verification.ok) {
             if (verification.reason === 'missing') {
@@ -1984,6 +1990,13 @@ const baseAuthOptions = {
                 provider: accountInfo.provider,
                 outcome: 'invalid_token',
               });
+            } else if (verification.reason === 'replayed') {
+              sentryLogger('turnstile-auth')('SECURITY: Replayed Turnstile JWT', {
+                provider: accountInfo.provider,
+                outcome: 'replayed_token',
+              });
+            } else if (verification.reason === 'unavailable') {
+              warnInSentry('SECURITY: Turnstile verification unavailable');
             } else {
               sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
                 provider: accountInfo.provider,

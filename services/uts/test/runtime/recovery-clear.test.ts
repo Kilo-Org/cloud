@@ -44,7 +44,7 @@ type Recorded = {
 function deps(
   overrides: {
     staff?: () => Promise<StaffCheck>;
-    outcome?: ClearCredentialRecoveryOutcome | 'throws' | 'unbound';
+    outcome?: ClearCredentialRecoveryOutcome | 'throws';
     published?: 'published' | 'unpublished';
   } = {}
 ) {
@@ -57,14 +57,11 @@ function deps(
     route: {
       callers: developmentServiceTokens,
       staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
-      record:
-        outcome === 'unbound'
-          ? null
-          : async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
-              recorded.push(input);
-              if (outcome === 'throws') throw new Error('connection reset');
-              return outcome;
-            },
+      record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+        recorded.push(input);
+        if (outcome === 'throws') throw new Error('connection reset');
+        return outcome;
+      },
       publish: async (entries: readonly FeedEntry[]) => {
         published.push([...entries]);
         return overrides.published ?? ('published' as const);
@@ -130,23 +127,46 @@ describe('the credential-recovery clear route', () => {
   });
 
   it.each([
-    ['missing', '', 401, 'staff_token_required', { status: 'missing' as const }],
-    ['invalid', 'Bearer forged', 401, 'invalid_staff_token', { status: 'invalid' as const }],
-    ['not_staff', 'Bearer staff-token', 403, 'staff_required', { status: 'not_staff' as const }],
+    [
+      'missing',
+      '',
+      401,
+      'staff_token_required',
+      'Bearer realm="uts"',
+      { status: 'missing' as const },
+    ],
+    [
+      'invalid',
+      'Bearer forged',
+      401,
+      'invalid_staff_token',
+      'Bearer realm="uts", error="invalid_token"',
+      { status: 'invalid' as const },
+    ],
+    [
+      'not_staff',
+      'Bearer staff-token',
+      403,
+      'staff_required',
+      null,
+      { status: 'not_staff' as const },
+    ],
     [
       'unavailable',
       'Bearer staff-token',
       503,
       'temporarily_unavailable',
+      null,
       { status: 'unavailable' as const },
     ],
   ] as const)(
     'refuses a staff token that is %s, writing nothing',
-    async (_name, staffHeader, expectedStatus, expectedError, check) => {
+    async (_name, staffHeader, expectedStatus, expectedError, expectedChallenge, check) => {
       const { recorded, published, route } = deps({ staff: async () => check });
       const response = await handleClearCredentialRecovery(post(TOKEN, BODY, staffHeader), route);
       expect(response.status).toBe(expectedStatus);
       expect(await response.json()).toEqual({ error: expectedError });
+      expect(response.headers.get('WWW-Authenticate')).toBe(expectedChallenge);
       if (expectedStatus === 503) expect(response.headers.get('Retry-After')).toBe('5');
       expect(recorded).toEqual([]);
       expect(published).toEqual([]);
@@ -169,15 +189,6 @@ describe('the credential-recovery clear route', () => {
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
     expect(recorded).toEqual([]);
-    expect(published).toEqual([]);
-  });
-
-  it('fails closed with a retryable 503 while the operator store is unbound', async () => {
-    const { published, route } = deps({ outcome: 'unbound' });
-    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     expect(published).toEqual([]);
   });
 

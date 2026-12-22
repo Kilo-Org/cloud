@@ -54,6 +54,17 @@ function publishPreparedEnkryptBenchmark(
   };
 }
 
+/**
+ * Publishes a stored Enkrypt benchmark as a fresh/stale snapshot view.
+ *
+ * Rejects benchmarks that fail schema validation, have a non-finite `now`, or
+ * were ingested after `now`. A verification is accepted only when it is
+ * schema-valid, its `checkedAt` is at least the benchmark's `ingestedAt` and at
+ * most `now`, and its `scoreHash` matches the benchmark score fingerprint.
+ * Otherwise `lastCheckedAt` falls back to `ingestedAt`. Freshness is
+ * `now < lastCheckedAt + ENKRYPT_STALE_AFTER_MS`; a verified check updates
+ * freshness without implying re-evaluation. Inputs are not mutated.
+ */
 export function publishEnkryptBenchmark(
   value: unknown,
   now = Date.now(),
@@ -74,6 +85,11 @@ export function publishEnkryptBenchmark(
 type PublicModel = Pick<ModelStats, 'openrouterId' | 'isActive' | 'isStealth'>;
 type StatModel = PublicModel & Pick<ModelStats, 'benchmarks' | 'openrouterData'>;
 
+/**
+ * Returns whether a model may publish Enkrypt data: it must be active
+ * (`isActive === true`), non-stealth (`isStealth === false`), and its lowercased
+ * `openrouterId` must not appear in `customLlmIds` (already lowercased).
+ */
 export function isEnkryptPublicModel(
   model: PublicModel,
   customLlmIds: ReadonlySet<string>
@@ -237,6 +253,10 @@ function statEntryFor(
   return entry;
 }
 
+/**
+ * Clears every cached snapshot publication. Registered as a model-stats cache
+ * invalidation listener so publications stay coherent with the stats cache.
+ */
 export function invalidateEnkryptPublicationCache(): void {
   publicationCaches.clear();
 }
@@ -252,6 +272,17 @@ type PublishedModelStats<T extends StatModel> = Omit<T, 'openrouterData' | 'benc
   benchmarks: PublishedBenchmarks<T['benchmarks']>;
 };
 
+/**
+ * Returns `stat` with stored `enkrypt` data stripped from `openrouterData` and
+ * with a published `benchmarks.enkrypt` view when publication is eligible.
+ *
+ * Publication requires a fresh snapshot, a benchmark-bearing stat, an eligible
+ * public model, and a schema-valid benchmark not ingested after `now`.
+ * Per-snapshot and per-stat variants are cached within
+ * `MODEL_STATS_CACHE_TTL_MS` (bounded to `MAX_CACHED_SNAPSHOTS` snapshots and
+ * `MAX_ENTRIES_PER_SNAPSHOT` entries); when ineligible, the stripped stat is
+ * returned. Inputs are not mutated.
+ */
 export function publishEnkryptModelStats<
   T extends PublicModel & Pick<ModelStats, 'benchmarks' | 'openrouterData'>,
 >(stat: T, snapshot: ModelStatsCacheMetadata, verification?: unknown): PublishedModelStats<T> {

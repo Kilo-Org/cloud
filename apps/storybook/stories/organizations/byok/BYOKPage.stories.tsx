@@ -16,7 +16,7 @@ type QueryData<Key> = Key extends DataTag<unknown, infer Data, unknown> ? Data :
 type Outputs = {
   byok: {
     list: QueryData<ReturnType<Trpc['byok']['list']['queryKey']>>;
-    listSupportedModels: QueryData<ReturnType<Trpc['byok']['listSupportedModels']['queryKey']>>;
+    listModelDetails: QueryData<ReturnType<Trpc['byok']['listModelDetails']['queryKey']>>;
   };
   models: { selectorList: QueryData<ReturnType<Trpc['models']['selectorList']['queryKey']>> };
   claudeBilling: { status: QueryData<ReturnType<Trpc['claudeBilling']['status']['queryKey']>> };
@@ -64,9 +64,15 @@ const keys: Outputs['byok']['list'] = [
   },
 ];
 
-const supportedModels: Outputs['byok']['listSupportedModels'] = {
-  anthropic: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5'],
-  openai: ['openai/gpt-6.1-terra', 'openai/gpt-6-luna'],
+const supportedModels: Outputs['byok']['listModelDetails'] = {
+  anthropic: [
+    { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', costTracking: true },
+    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: true },
+  ],
+  openai: [
+    { id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra', costTracking: true },
+    { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna', costTracking: true },
+  ],
 };
 
 function modelEntry(id: string, name: string): Outputs['models']['selectorList']['data'][number] {
@@ -126,8 +132,27 @@ function SeededQueries({
   useState(() => {
     const scope = { organizationId };
     queryClient.setQueryData(trpc.byok.list.queryKey(organizationId ? scope : {}), keys);
-    queryClient.setQueryData(trpc.byok.listSupportedModels.queryKey(), supportedModels);
-    queryClient.setQueryData(trpc.byok.listCatalogModeSupportedModels.queryKey(), supportedModels);
+    queryClient.setQueryData(
+      trpc.byok.listModelDetails.queryKey({ catalogMode: false }),
+      supportedModels
+    );
+    queryClient.setQueryData(
+      trpc.byok.listModelDetails.queryKey({ catalogMode: true }),
+      supportedModels
+    );
+    queryClient.setQueryData(
+      trpc.byok.listConnectionModels.queryKey({ connection: 'claude' }),
+      supportedModels.anthropic.map(model => ({ ...model, costTracking: false }))
+    );
+    queryClient.setQueryData(trpc.byok.listConnectionModels.queryKey({ connection: 'chatgpt' }), [
+      ...supportedModels.openai.map(model => ({ ...model, costTracking: false, available: true })),
+      {
+        id: 'openai/gpt-5.6-luna-pro',
+        name: 'GPT-5.6 Luna Pro',
+        costTracking: false,
+        available: false,
+      },
+    ]);
     queryClient.setQueryData(
       trpc.byok.privateProvidersEnabled.queryKey(organizationId ? scope : {}),
       false

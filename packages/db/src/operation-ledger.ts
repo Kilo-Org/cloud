@@ -77,6 +77,26 @@ export type TerminalOperationStatus = (typeof OPERATION_TERMINAL_STATUSES)[numbe
 
 export const OPERATION_NON_TERMINAL_STATUSES = ['admitted', 'reconcile_pending'] as const;
 
+/** Intent for a hosted session delete recorded in the shared operation ledger. */
+export const HOSTED_DELETE_INTENT = 'delete_hosted_session';
+
+const HOSTED_DELETE_OPERATION_KEY_PREFIX = 'delete_hosted:';
+
+/** The operation key names the deleted chat; it never collides with a create or managed erase. */
+export function hostedDeleteOperationKey(sessionId: string): string {
+  return `${HOSTED_DELETE_OPERATION_KEY_PREFIX}${sessionId}`;
+}
+
+/**
+ * Recovers the chat session id from a hosted-delete operation key. Legacy rows may store an
+ * unprefixed key, which already is the session id.
+ */
+export function parseHostedDeleteOperationKey(operationKey: string): string {
+  return operationKey.startsWith(HOSTED_DELETE_OPERATION_KEY_PREFIX)
+    ? operationKey.slice(HOSTED_DELETE_OPERATION_KEY_PREFIX.length)
+    : operationKey;
+}
+
 export function isTerminalOperationStatus(status: string): status is TerminalOperationStatus {
   return (OPERATION_TERMINAL_STATUSES as readonly string[]).includes(status);
 }

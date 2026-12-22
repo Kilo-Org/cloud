@@ -5,7 +5,7 @@ import type { Config } from 'jest';
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.(t|j|mj)sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -36,6 +36,7 @@ const config: Config = {
     '^@kilocode/worker-uts-auth$': '<rootDir>/../../packages/worker-uts-auth/src/index.ts',
     '^@kilocode/app-shared/(.*)$': '<rootDir>/../../packages/app-shared/src/$1',
     '^@kilocode/web-shared/(.*)$': '<rootDir>/../../packages/web-shared/src/$1',
+    '^@kilocode/uts-contracts$': '<rootDir>/../../packages/uts-contracts/src/index.ts',
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',
     '^@cloud-agent-shared$':
       '<rootDir>/../../services/cloud-agent-next/src/shared/slash-commands.ts',
@@ -52,6 +53,7 @@ const config: Config = {
   ],
   testMatch: [
     '**/src/**/*.test.ts',
+    '<rootDir>/../ai-gateway/**/*.test.mjs',
     '<rootDir>/../../packages/db/src/**/*.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
   ],

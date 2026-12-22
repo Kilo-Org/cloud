@@ -44,11 +44,20 @@ import {
   type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
+import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
   SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
 } from './scheduler';
+import {
+  deciderRunScopeSql,
+  minimumPromptRevisionFloorSql,
+  pendingOutputUngradedSql,
+  profileInvalidationFenceSql,
+  reusablePendingOutputPayloadSql,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import {
   livePendingRecoveryCondition,
   recoverablePendingOutputPayloadSql,
@@ -427,6 +436,60 @@ export function liveRequestCaseRunJoinSql(requestCaseAlias: string, runAlias: st
     AND ${run}.rep = ${rc}.rep
     AND ${run}.case_id = ${rc}.case_id
     AND (${rc}.generation IS NULL OR ${rc}.generation <= ${run}.generation)`;
+}
+
+/**
+ * Shared guard for a display row a case-run-driven writer may still move: the row is still
+ * live (`queued`/`running`), its owning request is live (`preparing`/`active`/`paused`), and
+ * its recorded generation is null or not newer than the canonical generation. A recorded
+ * `done`/`reused`/`paused` row, a frozen terminal-request row, and a newer-generation row are
+ * never overwritten by a late or replayed transition. `rowStatusesSql` lets the late-result
+ * promotion target its recorded `failed` rows while reusing the same request/generation guard.
+ */
+export function mutableRequestCaseDisplayGuardSql(
+  requestCaseAlias: string,
+  canonicalGenerationSql: string,
+  rowStatusesSql: string = `('queued', 'running')`
+): string {
+  const rc = requestCaseAlias;
+  return `${rc}.status IN ${rowStatusesSql}
+    AND (${rc}.generation IS NULL OR ${rc}.generation <= ${canonicalGenerationSql})
+    AND EXISTS (
+      SELECT 1 FROM paid_benchmark_requests AS req
+      WHERE req.id = ${rc}.request_id AND req.status IN ${LIVE_REQUEST_CASE_STATUSES_SQL}
+    )`;
+}
+
+/** Shared SET clause for a canonical display transition, paired with its guard. */
+export function canonicalRequestCaseDisplayTransitionSql(input: {
+  requestCaseAlias: string;
+  canonicalGenerationSql: string;
+  statusSql: string;
+  reasonSql: string;
+  updatedAtSql: string;
+  rowStatusesSql?: string;
+}): { setSql: string; guardSql: string } {
+  return {
+    setSql: `SET status = ${input.statusSql}, reason = ${input.reasonSql}, updated_at = ${input.updatedAtSql}`,
+    guardSql: mutableRequestCaseDisplayGuardSql(
+      input.requestCaseAlias,
+      input.canonicalGenerationSql,
+      input.rowStatusesSql
+    ),
+  };
+}
+
+/** Canonical status/reason expressions for a terminal `benchmark_case_runs` row. */
+export function canonicalTerminalRequestCaseValuesSql(
+  runAlias: string,
+  unusableReasonSql: string
+): { statusSql: string; reasonSql: string } {
+  const run = runAlias;
+  return {
+    statusSql: `CASE WHEN ${run}.result_usable = 1 THEN 'done' ELSE 'failed' END`,
+    reasonSql: `CASE WHEN ${run}.result_usable = 1 THEN NULL
+      ELSE COALESCE(${run}.failure_reason, ${unusableReasonSql}) END`,
+  };
 }
 
 /**
@@ -839,31 +902,41 @@ export function enqueuePaidCaseBatchStatements(
   // Revision/invalidation compatibility stays the controller's check; this predicate
   // only refuses to advertise a case that has no valid evidence at all.
   const minimumRevisions = JSON.stringify(input.eligibility?.minimumRevisions ?? {});
+  // Eligibility is optional for focused callers: without it the router scope is omitted
+  // rather than filtered against an unbound router, while the revision floor stays empty
+  // and the invalidation fence anchors to the source run's own router.
+  const reuseBinds = input.eligibility
+    ? [minimumRevisions, input.eligibility.router]
+    : [minimumRevisions];
   const reused = `(run.result_usable = 1
     AND run.status IN ('settled', 'cancelled', 'failed')
     AND EXISTS (
       SELECT 1 FROM case_results AS stored
       CROSS JOIN benchmark_runs AS source
       WHERE source.id = stored.run_id
-        AND source.engine_identity = run.engine_identity
-        AND source.kind = 'decider' AND source.status IN ('completed', 'failed')
         AND stored.model = run.model AND stored.variant = run.variant
         AND stored.case_id = run.case_id AND stored.rep = run.rep
-        AND stored.error IS NULL AND stored.timed_out = 0 AND stored.exit_code = 0
+        AND ${usableGradedResultSql('stored')}
         -- Same revision floor the reuse query applied.
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(?) AS minimum
-          WHERE minimum.key = stored.case_id AND stored.prompt_revision < minimum.value
-        )
+        AND ${minimumPromptRevisionFloorSql({
+          sourceCaseIdSql: 'stored.case_id',
+          sourcePromptRevisionSql: 'stored.prompt_revision',
+          minimumRevisionsSql: '?',
+        })}
+        AND ${deciderRunScopeSql({
+          runAlias: 'source',
+          routerSql: input.eligibility ? '?' : undefined,
+          engineIdentitySql: 'run.engine_identity',
+        })}
         -- Same invalidation fence: a draw taken before the pair was invalidated at this
-        -- engine identity is not reusable, however valid the row looks.
-        AND NOT EXISTS (
-          SELECT 1 FROM benchmark_profiles AS profile
-          WHERE profile.router = ? AND profile.engine_identity = source.engine_identity
-            AND profile.model = stored.model AND profile.variant = stored.variant
-            AND profile.invalidated_at IS NOT NULL
-            AND source.started_at < profile.invalidated_at
-        )
+        -- engine identity and repetition count is not reusable, however valid the row looks.
+        AND ${profileInvalidationFenceSql({
+          runAlias: 'source',
+          routerSql: 'source.router',
+          engineIdentitySql: 'source.engine_identity',
+          sourceModelSql: 'stored.model',
+          sourceVariantSql: 'stored.variant',
+        })}
     ))`;
   return [
     db
@@ -991,12 +1064,10 @@ export function enqueuePaidCaseBatchStatements(
       )
       .bind(
         input.requestId,
-        minimumRevisions,
-        input.eligibility?.router ?? '',
         // The reused predicate is evaluated in both the status and reason CASEs, so its
-        // two placeholders bind twice in the same left-to-right order.
-        minimumRevisions,
-        input.eligibility?.router ?? '',
+        // placeholders bind twice in the same left-to-right order.
+        ...reuseBinds,
+        ...reuseBinds,
         PAID_CASE_UNUSABLE_REASON,
         at,
         plan
@@ -1109,27 +1180,22 @@ export function markPaidCasesReusedBatchStatements(
               WHERE source.model = selected.model AND source.variant = selected.variant
                 AND source.rep = selected.rep AND source.case_id = selected.case_id
                 AND source.rep < (SELECT repetitions FROM evidence_scope)
-                AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-                AND run.router = (SELECT router FROM evidence_scope)
-                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
-                AND NOT EXISTS (
-                  SELECT 1 FROM benchmark_profiles AS profile
-                  WHERE profile.router = run.router
-                    AND profile.engine_identity = run.engine_identity
-                    AND profile.repetitions = run.repetitions
-                    AND profile.model = source.model
-                    AND profile.variant = source.variant
-                    AND profile.invalidated_at IS NOT NULL
-                    AND run.started_at < profile.invalidated_at
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(
-                    (SELECT minimum_revisions FROM evidence_scope)
-                  ) AS minimum
-                  WHERE minimum.key = source.case_id
-                    AND source.prompt_revision < minimum.value
-                )
+                AND ${usableGradedResultSql('source')}
+                AND ${deciderRunScopeSql({
+                  routerSql: '(SELECT router FROM evidence_scope)',
+                  engineIdentitySql: '(SELECT engine_identity FROM evidence_scope)',
+                })}
+                AND ${profileInvalidationFenceSql({
+                  routerSql: 'run.router',
+                  engineIdentitySql: 'run.engine_identity',
+                  sourceModelSql: 'source.model',
+                  sourceVariantSql: 'source.variant',
+                })}
+                AND ${minimumPromptRevisionFloorSql({
+                  sourceCaseIdSql: 'source.case_id',
+                  sourcePromptRevisionSql: 'source.prompt_revision',
+                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
+                })}
             )
             OR EXISTS (
               SELECT 1 FROM pending_decider_outputs AS source
@@ -1137,38 +1203,23 @@ export function markPaidCasesReusedBatchStatements(
               WHERE source.model = selected.model AND source.variant = selected.variant
                 AND source.rep = selected.rep AND source.case_id = selected.case_id
                 AND source.rep < (SELECT repetitions FROM evidence_scope)
-                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-                AND run.router = (SELECT router FROM evidence_scope)
-                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
-                AND NOT EXISTS (
-                  SELECT 1 FROM benchmark_profiles AS profile
-                  WHERE profile.router = run.router
-                    AND profile.engine_identity = run.engine_identity
-                    AND profile.repetitions = run.repetitions
-                    AND profile.model = source.model
-                    AND profile.variant = source.variant
-                    AND profile.invalidated_at IS NOT NULL
-                    AND run.started_at < profile.invalidated_at
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(
-                    (SELECT minimum_revisions FROM evidence_scope)
-                  ) AS minimum
-                  WHERE minimum.key = source.case_id
-                    AND source.prompt_revision < minimum.value
-                )
-                AND CASE WHEN json_valid(source.payload) THEN
-                  json_type(source.payload, '$.result.exitCode') = 'integer'
-                  AND json_extract(source.payload, '$.result.exitCode') = 0
-                  AND json_type(source.payload, '$.result.timedOut') = 'false'
-                  AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-                ELSE 0 END
-                AND NOT EXISTS (
-                  SELECT 1 FROM case_results AS graded
-                  WHERE graded.run_id = source.run_id AND graded.model = source.model
-                    AND graded.variant = source.variant AND graded.case_id = source.case_id
-                    AND graded.rep = source.rep
-                )
+                AND ${deciderRunScopeSql({
+                  routerSql: '(SELECT router FROM evidence_scope)',
+                  engineIdentitySql: '(SELECT engine_identity FROM evidence_scope)',
+                })}
+                AND ${profileInvalidationFenceSql({
+                  routerSql: 'run.router',
+                  engineIdentitySql: 'run.engine_identity',
+                  sourceModelSql: 'source.model',
+                  sourceVariantSql: 'source.variant',
+                })}
+                AND ${minimumPromptRevisionFloorSql({
+                  sourceCaseIdSql: 'source.case_id',
+                  sourcePromptRevisionSql: 'source.prompt_revision',
+                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
+                })}
+                AND ${reusablePendingOutputPayloadSql('source')}
+                AND ${pendingOutputUngradedSql('source')}
             )
           )
         ON CONFLICT DO NOTHING`
@@ -1228,8 +1279,7 @@ export function markServingPairReusedStatements(
     SELECT 1 FROM benchmark_profiles AS serving
     WHERE serving.router = ? AND serving.engine_identity = ? AND serving.repetitions = ?
       AND serving.model = rc.model AND serving.variant = rc.variant
-      AND serving.status = 'ready'
-      AND serving.run_id IS NOT NULL AND serving.run_id <> ''
+      AND ${readyProfileSql('serving')}
   )`;
   return [
     db
@@ -1352,7 +1402,7 @@ export function failUnreconciledServingPairStatements(
         AND serving.repetitions = ?
         AND serving.model = json_extract(wanted.value, '$.model')
         AND serving.variant = json_extract(wanted.value, '$.variant')
-        AND serving.status = 'ready' AND serving.run_id IS NOT NULL AND serving.run_id <> ''
+        AND ${readyProfileSql('serving')}
     )
   )`;
   return guardedPaidRequestFailStatements(db, {
@@ -2266,6 +2316,13 @@ function terminalTransitionStatements(
   const runStatus = `(SELECT status FROM benchmark_case_runs WHERE ${caseKeyPredicate()})`;
   const runSettlement = `(SELECT settlement_id FROM benchmark_case_runs
     WHERE ${caseKeyPredicate()})`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: '?',
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2317,12 +2374,25 @@ function terminalTransitionStatements(
       ),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = ?, reason = ?, updated_at = ?
-        WHERE ${caseKeyPredicate()}
-          AND COALESCE(${runSettlement}, '') = ?`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(input.requestCaseStatus, input.reason, at, ...key, ...key, input.transitionId),
+      .bind(
+        input.requestCaseStatus,
+        input.reason,
+        at,
+        ...key,
+        input.transitionId,
+        input.generation.generation
+      ),
   ];
 }
 
@@ -2436,6 +2506,13 @@ export function pausePaidUnfundedCaseStatements(
       AND (mine.status IN ('queued', 'running')
         OR (mine.status = 'paused' AND mine.reason = 'no_funds'))
   )`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: "'paused'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2509,17 +2586,19 @@ export function pausePaidUnfundedCaseStatements(
       ),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'paused', reason = ?, updated_at = ?
-        WHERE ${caseKeyPredicate()} AND status IN ('queued', 'running')
-          AND EXISTS (
-            SELECT 1 FROM benchmark_case_runs AS stopped
-            WHERE stopped.engine_identity = ? AND stopped.model = ?
-              AND stopped.variant = ? AND stopped.rep = ? AND stopped.case_id = ?
-              AND stopped.status = 'paused' AND stopped.settlement_id = ?
-          )`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.status = 'paused'
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(reason, at, ...key, ...key, input.transitionId),
+      .bind(reason, at, ...key, input.transitionId, input.generation.generation),
     db
       .prepare(
         `UPDATE paid_benchmark_requests
@@ -2738,6 +2817,13 @@ export function terminalizeCaseGenerationStatements(
       AND stopped.rep = ? AND stopped.case_id = ?
       AND stopped.status = 'cancelled' AND stopped.settlement_id = ?
   )`;
+  const transition = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    statusSql: "'failed'",
+    reasonSql: '?',
+    updatedAtSql: '?',
+  });
   return [
     db
       .prepare(
@@ -2768,13 +2854,19 @@ export function terminalizeCaseGenerationStatements(
       .bind(at, ...key, input.generation.generation, ...key, input.transitionId),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases
-        SET status = 'failed', reason = ?, updated_at = ?
-        WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-          AND status IN ('queued', 'running')
-          AND ${stopped}`
+        `UPDATE paid_benchmark_request_cases AS rc
+        ${transition.setSql}
+        FROM benchmark_case_runs AS run
+        WHERE ${caseKeyPredicate('rc')}
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND run.status = 'cancelled'
+          AND run.settlement_id = ?
+          AND run.generation = ?
+          AND ${transition.guardSql}`
       )
-      .bind(input.reason, at, ...key, ...key, input.transitionId),
+      .bind(input.reason, at, ...key, input.transitionId, input.generation.generation),
   ];
 }
 
@@ -2976,7 +3068,7 @@ export const CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL = `
       AND request_case.variant = case_run.variant
       AND request_case.rep = case_run.rep
       AND request_case.case_id = case_run.case_id
-      AND request_case.status IN ('queued', 'running')
+      AND ${mutableRequestCaseDisplayGuardSql('request_case', 'case_run.generation')}
   )
 `;
 
@@ -3185,14 +3277,16 @@ export const CLOSE_DISCARDED_PAYERS_SQL = `
 export const CLOSE_DISCARDED_REQUEST_CASES_SQL = `
   UPDATE paid_benchmark_request_cases
   SET status = 'failed', reason = ?1, updated_at = ?2
-  WHERE engine_identity = ?3 AND model = ?4 AND variant = ?5 AND rep = ?6 AND case_id = ?7
-    AND status IN ('queued', 'running')
-    AND EXISTS (
-      SELECT 1 FROM benchmark_case_runs AS case_run
-      WHERE case_run.engine_identity = ?3 AND case_run.model = ?4
-        AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
-        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
-    )
+  FROM benchmark_case_runs AS case_run
+  WHERE paid_benchmark_request_cases.engine_identity = ?3
+    AND paid_benchmark_request_cases.model = ?4
+    AND paid_benchmark_request_cases.variant = ?5
+    AND paid_benchmark_request_cases.rep = ?6
+    AND paid_benchmark_request_cases.case_id = ?7
+    AND case_run.engine_identity = ?3 AND case_run.model = ?4
+    AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
+    AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    AND ${mutableRequestCaseDisplayGuardSql('paid_benchmark_request_cases', 'case_run.generation')}
 `;
 
 /**
@@ -3780,12 +3874,13 @@ export function syncPaidRequestCaseDisplayStatements(
   const at = iso(input.now ?? Date.now());
   const caseKeyJoin = `run.engine_identity = rc.engine_identity
     AND run.model = rc.model AND run.variant = rc.variant
-    AND run.rep = rc.rep AND run.case_id = rc.case_id
-    AND (rc.generation IS NULL OR rc.generation <= run.generation)
-    AND EXISTS (
-      SELECT 1 FROM paid_benchmark_requests AS req
-      WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
-    )`;
+    AND run.rep = rc.rep AND run.case_id = rc.case_id`;
+  const terminal = canonicalRequestCaseDisplayTransitionSql({
+    requestCaseAlias: 'rc',
+    canonicalGenerationSql: 'run.generation',
+    ...canonicalTerminalRequestCaseValuesSql('run', '?'),
+    updatedAtSql: '?',
+  });
   return [
     // A terminal row whose measurement later proves usable. Only `failed` is a candidate, and
     // only a usable run matches, so a settled row is never touched again.
@@ -3795,22 +3890,20 @@ export function syncPaidRequestCaseDisplayStatements(
         SET status = 'done', reason = NULL, updated_at = ?
         FROM benchmark_case_runs AS run
         WHERE ${caseKeyJoin}
-          AND rc.request_id = ? AND rc.status = 'failed'
-          AND run.status IN ('settled', 'failed') AND run.result_usable = 1`
+          AND rc.request_id = ? AND run.status IN ('settled', 'failed')
+          AND run.result_usable = 1
+          AND ${mutableRequestCaseDisplayGuardSql('rc', 'run.generation', "('failed')")}`
       )
       .bind(at, input.requestId),
     // A live display row whose canonical run is already terminal.
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
-          reason = CASE WHEN run.result_usable = 1 THEN NULL
-            ELSE COALESCE(run.failure_reason, ?) END,
-          updated_at = ?
+        ${terminal.setSql}
         FROM benchmark_case_runs AS run
         WHERE ${caseKeyJoin}
-          AND rc.request_id = ? AND rc.status IN ('queued', 'running')
-          AND run.status IN ('settled', 'failed')`
+          AND rc.request_id = ? AND run.status IN ('settled', 'failed')
+          AND ${terminal.guardSql}`
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];
@@ -4106,7 +4199,7 @@ export function closeTerminalIncompletePaidRequestStatements(
           AND EXISTS (
             SELECT 1 FROM benchmark_runs AS executor_run
             WHERE executor_run.id = pending_run.executor_run_id
-              AND executor_run.status = 'running'
+              AND ${liveBenchmarkRunSql('executor_run')}
           )
         )
         OR (
@@ -4119,7 +4212,7 @@ export function closeTerminalIncompletePaidRequestStatements(
               AND owning_profile.model = pending_run.model
               AND owning_profile.variant = pending_run.variant
               AND owning_profile.status IN ('running', 'failed')
-              AND owner_run.status = 'running'
+              AND ${liveBenchmarkRunSql('owner_run')}
           )
         )
         OR (
@@ -4127,7 +4220,7 @@ export function closeTerminalIncompletePaidRequestStatements(
           AND EXISTS (
             SELECT 1 FROM scheduler_chunks AS live_chunk
             JOIN benchmark_runs AS chunk_run ON chunk_run.id = live_chunk.run_id
-            WHERE chunk_run.status = 'running'
+            WHERE ${liveBenchmarkRunSql('chunk_run')}
               AND chunk_run.router = ?
               AND chunk_run.engine_identity = pending_run.engine_identity
               AND live_chunk.model = pending_run.model

@@ -14,6 +14,7 @@ import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { platformRegistryEntries, type BenchmarkModelCatalogSchema } from './platform-models';
 import { getBenchmarkConfig } from './config';
 import { listReadyCurrentProfilesForEntries } from './db';
+import { hasMeasuringRun } from './profile-readiness';
 import { platformCoverageStatements } from './paid-case-store';
 import { variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
@@ -690,7 +691,7 @@ export async function servingSubscriptionSnapshot(
   );
   const readyKeys = new Set(
     ready
-      .filter(entry => entry.run_id)
+      .filter(entry => hasMeasuringRun(entry.run_id))
       .map(entry => benchmarkPairKey({ model: entry.model, variant: entry.variant || null }))
   );
   const promoted = snapshot.map(entry => {

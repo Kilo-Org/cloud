@@ -38,6 +38,8 @@ import {
   type NeedsInputAttentionKind,
   needsInputAttentionKindForStatus,
   needsInputCategoryId,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  type NotificationPreviews,
   type PushData,
 } from '@kilocode/notifications';
 import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
@@ -63,7 +65,7 @@ import {
  * — the server's default, and the fallback here — shows the shared generic
  * copy.
  */
-export type NotificationPreviews = 'generic' | 'full';
+export type { NotificationPreviews };
 
 /** One published notification, as the next plan remembers it. */
 export type NeedsInputNotificationRow = {
@@ -268,7 +270,8 @@ export function planNeedsInputNotifications({
     // posts the server's own default, `generic`: the fallback then matches what
     // the server push would show, and unlike the attention gate it never
     // withholds a post the user still wants.
-    const copyPreviews: NotificationPreviews = previews ?? 'generic';
+    const copyPreviews: NotificationPreviews =
+      previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     for (const [sessionId, { row, kind }] of attention) {
       const notifiedRow = alreadyNotified.has(sessionId)
         ? previous.find(previousRow => previousRow.sessionId === sessionId)

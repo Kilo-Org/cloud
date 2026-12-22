@@ -4,6 +4,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { requireSupportWriteUseStepUp } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
@@ -187,6 +188,15 @@ export function organizationRestAccessContext(
   userBearerFamily?: 'uts';
   organizationId?: string;
 } {
+  const hasBrowserSession =
+    isBrowserSessionCredential(auth.credential) ||
+    (auth.credential === undefined &&
+      auth.userBearerFamily !== 'uts' &&
+      (auth.webSessionId !== undefined ||
+        auth.browserSessionFamily === 'uts' ||
+        auth.ssoSourceOrganizationId !== undefined ||
+        auth.browserSessionSsoOrganization !== undefined));
+
   return {
     user: auth.user,
     tokenSource: auth.tokenSource,
@@ -205,7 +215,7 @@ export function organizationRestAccessContext(
         utsInteractiveSso: auth.utsInteractiveSso,
       }),
     }),
-    ...(auth.webSessionId !== undefined &&
+    ...(hasBrowserSession &&
       auth.userBearerFamily !== 'uts' && {
         browserSso: {
           ...(auth.ssoSourceOrganizationId !== undefined && {

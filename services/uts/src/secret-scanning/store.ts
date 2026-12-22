@@ -1,6 +1,6 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, ne, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { type AuditWrite, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import {
   IdentityStoreError,
@@ -43,8 +43,9 @@ export type LeakOutcome = {
 };
 
 /**
- * Revokes every leak, one outcome per leak in order. Leaks commit in chunks, each leak in its own
- * savepoint, so one refused leak or one failed chunk never undoes the others; a failed leak
+ * Revokes every leak, one outcome per leak in order. Leaks commit in chunks; a chunk runs as one
+ * batch of bulk statements and falls back to per-leak savepoints only when a permanent refusal
+ * needs isolating, so one refused leak or one failed chunk never undoes the others; a failed leak
  * answers `failed`. Throws only on an error that is not the identity store's.
  */
 export type LeakRevocation = (leaks: readonly Leak[]) => Promise<LeakOutcome[]>;
@@ -114,6 +115,321 @@ async function recordRevocation(
     feedEntries: StatementFeedEntriesSchema.parse(rows),
     noticeId: noticeRows[0]?.id ?? null,
   };
+}
+
+type RevokedCredential = {
+  kind: Leak['kind'];
+  hash: string;
+  id: string;
+  accountId: string;
+  orgId: string | null;
+};
+
+function hashKey(hash: Uint8Array): string {
+  let key = '';
+  for (const byte of hash) key += byte.toString(16).padStart(2, '0');
+  return key;
+}
+
+function leakKey(leak: Pick<Leak, 'kind' | 'hash'>): string {
+  return `${leak.kind}:${hashKey(leak.hash)}`;
+}
+
+function auditWriteFor(
+  environment: UtsEnvironment,
+  leak: Leak,
+  row: RevokedCredential
+): AuditWrite {
+  return {
+    environment,
+    type: `ai.kilo.uts.${leak.kind}.revoked`,
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId: row.accountId,
+    actor: ACTOR,
+    attributes:
+      leak.kind === 'pat'
+        ? { patId: row.id, patRef: leak.reference, reason: REASON, source: leak.source }
+        : {
+            botKeyId: row.id,
+            botKeyRef: leak.reference,
+            org: row.orgId,
+            reason: REASON,
+            source: leak.source,
+          },
+  };
+}
+
+function noticeDetailsFor(leak: Leak, row: RevokedCredential): Record<string, unknown> {
+  return leak.kind === 'pat'
+    ? { credential: 'pat', patId: row.id }
+    : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+}
+
+/**
+ * Revokes a whole chunk in O(1) statements: bulk credential updates, one multi-row revocation
+ * insert, one multi-row audit insert, one multi-row notice insert and batched live-entry reads.
+ * The credential lifecycle trigger checks at COMMIT; a refusal rolls the transaction back and
+ * `identityStoreLeakRevocation` falls back to per-leak savepoints.
+ */
+async function revokeChunk(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  leaks: readonly Leak[]
+): Promise<LeakOutcome[]> {
+  const unique = new Map<string, Leak>();
+  for (const leak of leaks) {
+    const key = leakKey(leak);
+    if (!unique.has(key)) unique.set(key, leak);
+  }
+
+  const patLeaks: Leak[] = [];
+  const botLeaks: Leak[] = [];
+  for (const leak of unique.values()) {
+    if (leak.kind === 'pat') patLeaks.push(leak);
+    else botLeaks.push(leak);
+  }
+
+  const updated: RevokedCredential[] = [];
+  if (patLeaks.length > 0) {
+    const pats = personalAccessTokens;
+    const rows = await tx
+      .update(pats)
+      .set({ status: 'revoked', revokedAt: now, revokeReason: 'admin_revoke' })
+      .where(
+        and(
+          inArray(
+            pats.tokenHash,
+            patLeaks.map(leak => byteaParameter(leak.hash))
+          ),
+          eq(pats.status, 'active')
+        )
+      )
+      .returning({
+        id: pats.id,
+        accountId: pats.accountId,
+        orgId: pats.orgId,
+        tokenHash: pats.tokenHash,
+      });
+    for (const row of rows) {
+      updated.push({
+        kind: 'pat',
+        hash: hashKey(row.tokenHash),
+        id: row.id,
+        accountId: row.accountId,
+        orgId: row.orgId,
+      });
+    }
+  }
+  if (botLeaks.length > 0) {
+    const keys = orgBotKeys;
+    const rows = await tx
+      .update(keys)
+      .set({ status: 'revoked', revokedAt: now, revokedBy: null })
+      .where(
+        and(
+          inArray(
+            keys.tokenHash,
+            botLeaks.map(leak => byteaParameter(leak.hash))
+          ),
+          ne(keys.status, 'revoked')
+        )
+      )
+      .returning({
+        id: keys.id,
+        accountId: keys.createdBy,
+        orgId: keys.orgId,
+        tokenHash: keys.tokenHash,
+      });
+    for (const row of rows) {
+      updated.push({
+        kind: 'bot_key',
+        hash: hashKey(row.tokenHash),
+        id: row.id,
+        accountId: row.accountId,
+        orgId: row.orgId,
+      });
+    }
+  }
+
+  const updatedByKey = new Map<string, RevokedCredential>();
+  for (const row of updated) updatedByKey.set(`${row.kind}:${row.hash}`, row);
+
+  const outcomes = new Map<string, LeakOutcome>();
+  if (updated.length > 0) {
+    const revocationValues = sql.join(
+      updated.map(
+        row => sql`(${row.kind}::uts.revocation_kind, ${row.id}, now() + interval '15 minutes')`
+      ),
+      sql`, `
+    );
+    const { rows: revocationRows } = await tx.execute(sql`
+      insert into ${revocations} (kind, subject_id, feed_expires_at)
+      values ${revocationValues}
+      on conflict (kind, subject_id) do nothing
+      returning kind, subject_id as id, null as revoked_before,
+        floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
+        floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+    `);
+    const feedEntries = StatementFeedEntriesSchema.parse(revocationRows);
+    const feedBySubject = new Map(
+      feedEntries.map(entry => [`${entry.kind}:${entry.id}`, entry] as const)
+    );
+
+    const auditInputs: AuditWrite[] = updated.map(row => {
+      const leak = unique.get(`${row.kind}:${row.hash}`);
+      if (leak === undefined) throw new Error('revoked credential has no matching leak');
+      return auditWriteFor(environment, leak, row);
+    });
+    const eventIds = await writeAuditEvents(tx, auditInputs);
+
+    const pendingNotices = updated.map((row, index) => {
+      const leak = unique.get(`${row.kind}:${row.hash}`);
+      if (leak === undefined) throw new Error('revoked credential has no matching leak');
+      return {
+        credentialKey: `${row.kind}:${row.hash}`,
+        accountId: row.accountId,
+        auditEventId: eventIds[index] ?? '',
+        details: noticeDetailsFor(leak, row),
+      };
+    });
+    // `uts_app` holds column-level INSERT grants on `notices` that exclude `id`, so let the
+    // table default assign it and key the returned ids by the audit event they link to.
+    const noticeValues = sql.join(
+      pendingNotices.map(
+        notice =>
+          sql`(${notice.accountId}::uts.account_id,
+            ${notice.auditEventId}::uuid, ${JSON.stringify(notice.details)}::jsonb)`
+      ),
+      sql`, `
+    );
+    const { rows: noticeRows } = await tx.execute<{ id: string; audit_event_id: string }>(sql`
+      insert into ${notices} (account_id, kind, audit_event_id, details)
+      select candidate.account_id, 'credential_leaked'::uts.notice_kind,
+        candidate.audit_event_id, candidate.details
+      from (values ${noticeValues}) as candidate(account_id, audit_event_id, details)
+      where exists (select 1 from ${accounts} where ${accounts.id} = candidate.account_id)
+      returning id, audit_event_id
+    `);
+    const createdNotices = new Map(noticeRows.map(row => [row.audit_event_id, row.id]));
+    for (const notice of pendingNotices) {
+      const row = updatedByKey.get(notice.credentialKey);
+      if (row === undefined) continue;
+      const feedEntry = feedBySubject.get(`${row.kind}:${row.id}`);
+      outcomes.set(notice.credentialKey, {
+        status: 'revoked',
+        feedEntries: feedEntry === undefined ? [] : [feedEntry],
+        noticeId: createdNotices.get(notice.auditEventId) ?? null,
+      });
+    }
+  }
+
+  const foundByKey = new Map<string, string>();
+  const readUnmatched = async (kind: Leak['kind'], unmatched: readonly Leak[]) => {
+    if (unmatched.length === 0) return;
+    const hashes = unmatched.map(leak => byteaParameter(leak.hash));
+    if (kind === 'pat') {
+      const pats = personalAccessTokens;
+      const rows = await tx
+        .select({ id: pats.id, tokenHash: pats.tokenHash })
+        .from(pats)
+        .where(inArray(pats.tokenHash, hashes));
+      for (const row of rows) foundByKey.set(`pat:${hashKey(row.tokenHash)}`, row.id);
+      return;
+    }
+    const keys = orgBotKeys;
+    const rows = await tx
+      .select({ id: keys.id, tokenHash: keys.tokenHash })
+      .from(keys)
+      .where(inArray(keys.tokenHash, hashes));
+    for (const row of rows) foundByKey.set(`bot_key:${hashKey(row.tokenHash)}`, row.id);
+  };
+
+  const unmatchedPats = patLeaks.filter(leak => !updatedByKey.has(leakKey(leak)));
+  const unmatchedBots = botLeaks.filter(leak => !updatedByKey.has(leakKey(leak)));
+  await readUnmatched('pat', unmatchedPats);
+  await readUnmatched('bot_key', unmatchedBots);
+
+  for (const leak of [...unmatchedPats, ...unmatchedBots]) {
+    const key = leakKey(leak);
+    const existingId = foundByKey.get(key);
+    outcomes.set(
+      key,
+      existingId === undefined
+        ? { status: 'not_found', feedEntries: [], noticeId: null }
+        : { status: 'already_revoked', feedEntries: [], noticeId: null }
+    );
+  }
+
+  const feedIds: Record<Leak['kind'], Set<string>> = {
+    pat: new Set<string>(),
+    bot_key: new Set<string>(),
+  };
+  for (const [key, outcome] of outcomes) {
+    if (outcome.status !== 'already_revoked') continue;
+    const [kind, hash] = key.split(':') as [Leak['kind'], string];
+    const id = foundByKey.get(`${kind}:${hash}`);
+    if (id !== undefined) feedIds[kind].add(id);
+  }
+  const seen = new Set<string>();
+  const duplicateKeys = new Set<string>();
+  for (const leak of leaks) {
+    const key = leakKey(leak);
+    if (seen.has(key)) {
+      duplicateKeys.add(key);
+      continue;
+    }
+    seen.add(key);
+  }
+  for (const key of duplicateKeys) {
+    const outcome = outcomes.get(key);
+    if (outcome?.status !== 'revoked' && outcome?.status !== 'already_revoked') continue;
+    const credential = updatedByKey.get(key);
+    const id = credential?.id ?? foundByKey.get(key);
+    if (id !== undefined && credential !== undefined) feedIds[credential.kind].add(id);
+    else {
+      const kind = key.slice(0, key.indexOf(':')) as Leak['kind'];
+      if (id !== undefined) feedIds[kind].add(id);
+    }
+  }
+
+  const liveBySubject = new Map<string, FeedEntry[]>();
+  for (const kind of ['pat', 'bot_key'] as const) {
+    const ids = [...feedIds[kind]];
+    if (ids.length === 0) continue;
+    const entries = await liveFeedEntries(tx, kind, ids);
+    for (const entry of entries) {
+      const subject = `${entry.kind}:${entry.id}`;
+      const held = liveBySubject.get(subject) ?? [];
+      held.push(entry);
+      liveBySubject.set(subject, held);
+    }
+  }
+  const liveFor = (kind: Leak['kind'], id: string) => liveBySubject.get(`${kind}:${id}`) ?? [];
+
+  const returned = new Set<string>();
+  return leaks.map(leak => {
+    const key = leakKey(leak);
+    const base = outcomes.get(key);
+    if (base === undefined) return { status: 'not_found', feedEntries: [], noticeId: null };
+    const first = !returned.has(key);
+    returned.add(key);
+    if (first) {
+      if (base.status !== 'already_revoked') return base;
+      const id = foundByKey.get(key);
+      return { ...base, feedEntries: id === undefined ? [] : liveFor(leak.kind, id) };
+    }
+    if (base.status === 'revoked' || base.status === 'already_revoked') {
+      const id = updatedByKey.get(key)?.id ?? foundByKey.get(key);
+      return {
+        status: 'already_revoked',
+        feedEntries: id === undefined ? [] : liveFor(leak.kind, id),
+        noticeId: null,
+      };
+    }
+    return base;
+  });
 }
 
 /** Revokes the credential stored under `leak.hash`, if any; repeating it changes nothing. */
@@ -246,17 +562,36 @@ export function identityStoreLeakRevocation(
         const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
         try {
           const chunkOutcomes = await session.access(store =>
-            store.transaction(async tx => {
-              const committed: LeakOutcome[] = [];
-              for (const leak of chunk) {
-                committed.push(await isolatedLeak(tx, environment, leak));
-              }
-              return committed;
-            })
+            store.transaction(async tx => revokeChunk(tx, environment, chunk))
           );
           outcomes.push(...chunkOutcomes);
         } catch (error) {
           if (!(error instanceof IdentityStoreError)) throw error;
+          if (error.failure === 'retryable') {
+            console.error(
+              JSON.stringify({
+                event: 'uts.secret_scanning.chunk_failed',
+                leaks: chunk.length,
+                failure: error.failure,
+                sqlState: error.sqlState,
+              })
+            );
+            outcomes.push(...chunk.map(() => FAILED));
+            break;
+          }
+          const only = chunk.length === 1 ? chunk[0] : undefined;
+          if (only !== undefined) {
+            console.error(
+              JSON.stringify({
+                event: 'uts.secret_scanning.leak_refused',
+                kind: only.kind,
+                sqlState: error.sqlState,
+                constraint: error.constraint,
+              })
+            );
+            outcomes.push(FAILED);
+            continue;
+          }
           console.error(
             JSON.stringify({
               event: 'uts.secret_scanning.chunk_failed',
@@ -265,8 +600,30 @@ export function identityStoreLeakRevocation(
               sqlState: error.sqlState,
             })
           );
-          outcomes.push(...chunk.map(() => FAILED));
-          if (error.failure === 'retryable') break;
+          try {
+            const fallback = await session.access(store =>
+              store.transaction(async tx => {
+                const committed: LeakOutcome[] = [];
+                for (const leak of chunk) {
+                  committed.push(await isolatedLeak(tx, environment, leak));
+                }
+                return committed;
+              })
+            );
+            outcomes.push(...fallback);
+          } catch (fallbackError) {
+            if (!(fallbackError instanceof IdentityStoreError)) throw fallbackError;
+            console.error(
+              JSON.stringify({
+                event: 'uts.secret_scanning.chunk_failed',
+                leaks: chunk.length,
+                failure: fallbackError.failure,
+                sqlState: fallbackError.sqlState,
+              })
+            );
+            outcomes.push(...chunk.map(() => FAILED));
+            if (fallbackError.failure === 'retryable') break;
+          }
         }
       }
       while (outcomes.length < leaks.length) outcomes.push(FAILED);

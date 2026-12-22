@@ -227,6 +227,20 @@ describe('free models in catalog mode', () => {
 });
 
 describe('direct BYOK model lists in catalog mode', () => {
+  test('does not publish token rates for a coding plan with synced list prices', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ 'zai-coding': false }));
+    jest
+      .mocked(provider('zai-coding').models)
+      .mockResolvedValueOnce([{ ...mockModel('glm-5.2'), pricing: [mockTier(0, 1, 2, {})] }]);
+    expect(await getDirectByokModelsForUser('user-id')).toMatchObject([
+      {
+        id: 'zai-coding/glm-5.2',
+        isFree: false,
+        pricing: { prompt: '0.0000000', completion: '0.0000000' },
+      },
+    ]);
+  });
+
   test('publishes Synthetic rates per token for bespoke ids and keeps unpriced models listed', async () => {
     mockedKeys.mockResolvedValueOnce(keys({ synthetic: false }));
     jest.mocked(provider('synthetic').models).mockResolvedValueOnce([

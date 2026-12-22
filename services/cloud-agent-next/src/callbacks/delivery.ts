@@ -34,7 +34,7 @@ function shouldRetry(status?: number): boolean {
 export type DeliveryResult =
   | { type: 'success' }
   | { type: 'retry'; delaySeconds: number }
-  | { type: 'failed'; error: string };
+  | { type: 'failed'; error: string; deadLetter?: boolean };
 
 /** Access and input errors cannot recover through redelivery. */
 export function classifyCallbackError(
@@ -254,10 +254,9 @@ export function classifyCallbackDelivery(
     return { type: 'success' };
   }
 
-  if (
-    attempts < CALLBACK_DELIVERY_MAX_ATTEMPTS &&
-    (result.retryable === true || shouldRetry(result.status))
-  ) {
+  const retryable = result.retryable === true || shouldRetry(result.status);
+
+  if (attempts < CALLBACK_DELIVERY_MAX_ATTEMPTS && retryable) {
     const delaySeconds = BASE_BACKOFF_SECONDS * 2 ** (attempts - 1);
     logger
       .withFields({
@@ -280,12 +279,13 @@ export function classifyCallbackDelivery(
       kiloSessionId: payload.kiloSessionId,
       messageId: payload.messageId,
       attempts,
-      resultType: 'failed',
+      resultType: retryable ? 'dead_letter' : 'failed',
       status: result.status,
     })
     .error('Callback delivery classified');
   return {
     type: 'failed',
     error: `Callback delivery failed after ${attempts} attempts: ${errorMsg}`,
+    ...(retryable ? { deadLetter: true } : {}),
   };
 }

@@ -47,6 +47,24 @@ describe('dedicated stream ticket secret', () => {
   });
 });
 
+describe('stream ticket audience derivation', () => {
+  it('signs with the shared UTS stream audience', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/uts-contracts', () => ({
+      ...jest.requireActual('@kilocode/uts-contracts'),
+      CLOUD_AGENT_STREAM_TICKET_AUDIENCE: 'sentinel-stream-audience',
+    }));
+    try {
+      const fresh = await import('./stream-ticket');
+      const { ticket } = await fresh.signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' });
+      expect((jwt.decode(ticket) as jwt.JwtPayload).aud).toBe('sentinel-stream-audience');
+    } finally {
+      jest.dontMock('@kilocode/uts-contracts');
+      jest.resetModules();
+    }
+  });
+});
+
 describe('signStreamTicket', () => {
   it('keeps the stream audience for explicit and unspecified stream purposes', async () => {
     const explicit = decode(

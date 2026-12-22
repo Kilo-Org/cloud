@@ -531,6 +531,12 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const existingUser = joined.user;
   assert(existingUser, `User not found for kiloUserId: ${providerRow.kilo_user_id}`);
 
+  // A refused account must not take the incoming identity's profile fields.
+  // The caller refuses the sign-in from the returned row.
+  if (refusesAccountSignIn(existingUser)) {
+    return existingUser;
+  }
+
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const userEditedAvatar = existingUser.avatar_edited_at !== null;
@@ -1132,6 +1138,18 @@ export async function announceWorkosSettlement(
   );
 }
 
+const SALES_DEMO_MEMBER_ID_PREFIX = 'sales-demo-member-';
+
+/**
+ * Whether an existing account must not complete sign-in or receive a provider
+ * row through matching. Synthetic sales-demo members are shared rows with
+ * external display emails and no auth providers, so they stay non-authenticating
+ * even when a legacy row has not been stamped blocked yet.
+ */
+function refusesAccountSignIn(user: Pick<User, 'id' | 'blocked_at' | 'blocked_reason'>): boolean {
+  return isBlockedAccount(user) || user.id.startsWith(SALES_DEMO_MEMBER_ID_PREFIX);
+}
+
 export async function createOrUpdateUser(
   args: CreateOrUpdateUserArgs,
   turnstile_guid: UUID | undefined,
@@ -1185,6 +1203,7 @@ export async function createOrUpdateUser(
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
+    if (refusesAccountSignIn(existingUser)) return failureResult('BLOCKED');
     let verifiedSsoAuthority: SsoDomainAuthority | undefined;
     if (options.forbidSsoRequiredDomain) {
       const domain = getLowerDomainFromEmail(existingUser.google_user_email);
@@ -1249,6 +1268,7 @@ export async function createOrUpdateUser(
         : undefined));
   if (userByEmail) {
     if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
+    if (refusesAccountSignIn(userByEmail)) return failureResult('BLOCKED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -1296,7 +1316,7 @@ export async function createOrUpdateUser(
       let linkedUser = userByEmail;
       let verifiedSsoAuthority: SsoDomainAuthority | undefined;
       if (args.provider === 'workos') {
-        if (isBlockedAccount(userByEmail)) {
+        if (refusesAccountSignIn(userByEmail)) {
           return failureResult('BLOCKED');
         }
         if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
@@ -1318,7 +1338,7 @@ export async function createOrUpdateUser(
             .from(kilocode_users)
             .where(eq(kilocode_users.id, userByEmail.id))
             .for('update');
-          if (!locked || isBlockedAccount(locked)) return { outcome: 'refused' } as const;
+          if (!locked || refusesAccountSignIn(locked)) return { outcome: 'refused' } as const;
           const fence = await deletionFenceVerdict({
             email: locked.google_user_email,
             userId: locked.id,
@@ -1384,11 +1404,13 @@ export async function createOrUpdateUser(
               .select({
                 id: kilocode_users.id,
                 google_user_email: kilocode_users.google_user_email,
+                blocked_at: kilocode_users.blocked_at,
+                blocked_reason: kilocode_users.blocked_reason,
               })
               .from(kilocode_users)
               .where(eq(kilocode_users.id, userByEmail.id))
               .limit(1);
-            if (!locked) return false;
+            if (!locked || refusesAccountSignIn(locked)) return false;
             const currentProviders = await tx
               .select({
                 provider: user_auth_provider.provider,
@@ -2229,7 +2251,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - credit_campaigns (created_by_kilo_user_id anonymized)
  * - payment_methods (soft-deleted, address/name/IP fields nulled)
  * - App Store account token and retained Kilo Pass store purchase/event token fields
- * - user_feedback (FK nulled)
+ * - user_feedback (deleted, including feedback text and context JSON)
  * - cloud_agent_feedback (deleted, including feedback text and recent messages)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
@@ -3420,12 +3442,8 @@ export async function anonymizeCloudUserData(
       )
     );
 
-  // ── 4. Nullify FK references ─────────────────────────────────────────
-  await tx
-    .update(user_feedback)
-    .set({ kilo_user_id: null })
-    .where(eq(user_feedback.kilo_user_id, userId));
-
+  // ── 4. Delete owned content and nullify FK references ───────────────
+  await tx.delete(user_feedback).where(eq(user_feedback.kilo_user_id, userId));
   await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
   await tx
     .update(stripe_early_fraud_warning_cases)
@@ -3576,6 +3594,22 @@ export async function findUserIdByAuthProvider(
     columns: { kilo_user_id: true },
   });
   return result?.kilo_user_id ?? null;
+}
+
+export type AuthProviderUserLookup = { userId: string; user: User | null };
+
+/**
+ * Resolves a provider identity to its user in one primary LEFT JOIN. A dangling provider row (a
+ * method whose user was deleted) still resolves its user id beside a null user, matching the
+ * serial provider-then-user reads without treating the provider as unlinked.
+ */
+export async function findUserByAuthProvider(
+  provider: AuthProviderId,
+  providerAccountId: string
+): Promise<AuthProviderUserLookup | null> {
+  const joined = await findProviderUserJoin(provider, providerAccountId);
+  if (!joined) return null;
+  return { userId: joined.kiloUserId, user: (joined.user as User | null) ?? null };
 }
 
 /**
@@ -3891,7 +3925,7 @@ export async function linkAuthProviderToUser(
       .from(kilocode_users)
       .where(eq(kilocode_users.id, kiloUserId))
       .for('update');
-    if (!locked || isBlockedAccount(locked)) return null;
+    if (!locked || refusesAccountSignIn(locked)) return null;
     const fence = await deletionFenceVerdict({
       email: authProviderData.email,
       userId: kiloUserId,

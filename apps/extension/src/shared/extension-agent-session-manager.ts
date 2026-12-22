@@ -1,7 +1,14 @@
 /* eslint-disable max-lines -- factory function assembles all SDK callbacks; splitting would scatter related transport logic across files */
 import type { createTRPCClient } from '@trpc/client';
 import { z } from 'zod';
-import { createBrowserLifecycleHooks, createSessionManager } from '@kilocode/cloud-agent-sdk';
+import {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  createBrowserLifecycleHooks,
+  createSessionManager,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+} from '@kilocode/cloud-agent-sdk';
 import type {
   CloudAgentSessionId,
   FetchedSessionData,
@@ -697,34 +704,28 @@ export function createExtensionAgentSessionManager({
       sessionId: CloudAgentSessionId
     ): Promise<{ ticket: string; expiresAt: number }> => {
       const token = await getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
-      const body = {
-        cloudAgentSessionId: sessionId,
-        ...(organizationId === null ? {} : { organizationId }),
-      };
-      const response = await fetch(`${apiBaseUrl}/api/cloud-agent-next/sessions/stream-ticket`, {
-        body: JSON.stringify(body),
+      const response = await fetch(`${apiBaseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+        body: JSON.stringify(buildStreamTicketRequestBody(sessionId, organizationId ?? undefined)),
         headers: {
           'Content-Type': 'application/json',
           ...(token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` }),
         },
         method: 'POST',
       });
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- fetch json is untyped
-      const data = (await response.json()) as {
-        ticket?: string;
-        expiresAt?: number;
-        error?: string;
-      };
       if (!response.ok) {
-        throw new Error(data.error ?? 'Failed to get stream ticket');
+        throw new Error(
+          (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
+        );
       }
-      if (data.ticket === undefined) {
-        throw new Error('Missing ticket in stream-ticket response');
+      const parsed = parseStreamTicketResponse(await response.json());
+      if (!parsed.ok) {
+        throw new Error(
+          parsed.reason === 'ticket'
+            ? 'Missing ticket in stream-ticket response'
+            : 'Missing expiresAt in stream-ticket response'
+        );
       }
-      if (data.expiresAt === undefined) {
-        throw new Error('Missing expiresAt in stream-ticket response');
-      }
-      return { expiresAt: data.expiresAt, ticket: data.ticket };
+      return { expiresAt: parsed.expiresAt, ticket: parsed.ticket };
     },
 
     initiate: async input => {

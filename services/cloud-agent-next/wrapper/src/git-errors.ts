@@ -17,7 +17,7 @@ const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
 // a branch or ref the remote does not have. Callers previously matched divergent
 // subsets of these phrasings, so the same refusal could classify differently.
 export const MISSING_REMOTE_REF_PATTERN =
-  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|no such remote ref|remote ref .*?(?:not found|does not exist)/i;
+  /(?:couldn['’]t|could not|cannot|can['’]t|unable to) find remote ref|no such remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 // One owner for the "real HTTP 429 status token" shape: it drives both the
 // git_rate_limited subtype and the provenance's http field, so a change to one

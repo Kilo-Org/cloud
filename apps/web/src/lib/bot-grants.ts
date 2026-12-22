@@ -17,6 +17,7 @@ import {
   UTS_ENDPOINTS,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
+  type BotRuntimePlatform,
   type BotSessionApplication,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
@@ -39,7 +40,7 @@ import {
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
-export type BotPlatform = 'slack' | 'github' | 'discord';
+export type BotPlatform = BotRuntimePlatform;
 
 type Installation = {
   platform: BotPlatform;

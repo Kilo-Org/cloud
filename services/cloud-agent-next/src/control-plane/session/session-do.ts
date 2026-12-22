@@ -1,4 +1,9 @@
 import {
+  CONTROL_PLANE_STORAGE_GENERATION,
+  CONTROL_PLANE_STORAGE_GENERATION_KEY,
+  storageRequiresGenerationWipe,
+} from '../storage-generation.js';
+import {
   factoryOperationReceipt,
   factoryOperationSchema,
   factoryQuestionReceipt,
@@ -576,8 +581,6 @@ import { readSentryIdentity } from '../../sentry-identity.js';
 /** Where a committed message transition came from (legacy diagnostic field). */
 type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_result';
 
-const GENERATION_KEY = 'control_plane_generation';
-const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
 const DELETE_GENERATION_KEY = 'personal_delete_generation';
 const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
@@ -1817,14 +1820,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async initializeStorage(): Promise<void> {
-    const generation = await this.ctx.storage.get<unknown>(GENERATION_KEY);
-    if (generation !== GENERATION) {
+    const generation = await this.ctx.storage.get<unknown>(CONTROL_PLANE_STORAGE_GENERATION_KEY);
+    if (storageRequiresGenerationWipe(generation)) {
       // Old-plane or first-access instance: wipe before anything reads it, then
       // write the generation so this is one-time (Contracts, "Storage cutover").
       await this.ctx.storage.deleteAll();
       this.reportOutbox.invalidate();
       this.messageCallbacks.invalidate();
-      await this.ctx.storage.put(GENERATION_KEY, GENERATION);
+      await this.ctx.storage.put(
+        CONTROL_PLANE_STORAGE_GENERATION_KEY,
+        CONTROL_PLANE_STORAGE_GENERATION
+      );
       await migrate(this.db, migrations);
       this.botRuntime.invalidate();
       return;
@@ -7429,7 +7435,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
     await this.ctx.storage.deleteAll();
-    await this.ctx.storage.put(GENERATION_KEY, GENERATION);
+    await this.ctx.storage.put(
+      CONTROL_PLANE_STORAGE_GENERATION_KEY,
+      CONTROL_PLANE_STORAGE_GENERATION
+    );
     await migrate(this.db, migrations);
     this.clearSessionInMemoryState();
   }
@@ -7445,8 +7454,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const retainFactoryStop = this.factoryTermination()?.cleanup != null;
     runTransactionalWipe({
       storage: this.ctx.storage,
-      generationKey: GENERATION_KEY,
-      generation: GENERATION,
+      generationKey: CONTROL_PLANE_STORAGE_GENERATION_KEY,
+      generation: CONTROL_PLANE_STORAGE_GENERATION,
       locatorKey: WIPE_LOCATOR_KEY,
       locator,
       ...(consumedBotLaunch ? { retained: { [BOT_LAUNCH_CONSUMED_KEY]: true } } : {}),

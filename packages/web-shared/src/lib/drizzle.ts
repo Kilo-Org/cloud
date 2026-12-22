@@ -924,7 +924,10 @@ const cleanupRoots = drizzleSql`
 export const SEEDED_CLEANUP_TABLES = ['legacy_device_auth_issuance'] as const;
 
 const VACUUM_TRUNCATE_ATTEMPTS = 50;
-const VACUUM_TRUNCATE_RETRY_MS = 100;
+const VACUUM_TRUNCATE_RETRY_MS = 25;
+// Bound total truncation retries well below Jest's 5s default hook timeout so a background reader
+// (such as Postgres autovacuum) cannot turn this best-effort shrink into a hook timeout.
+const VACUUM_TRUNCATE_BUDGET_MS = 1_500;
 
 export type CleanupVacuumAttempt = {
   /** Zero-based attempt number; the first VACUUM is attempt 0. */
@@ -978,9 +981,11 @@ async function vacuumEmptyHeaps(
   if (tables.length === 0) return;
   // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
   const seeded = new Set(SEEDED_CLEANUP_TABLES.map(name => `public.${name}`));
+  const deadline = Date.now() + VACUUM_TRUNCATE_BUDGET_MS;
   let pending = [...tables];
   for (let attempt = 0; attempt < VACUUM_TRUNCATE_ATTEMPTS; attempt++) {
     if (attempt > 0) {
+      if (attempt > 1 && Date.now() >= deadline) return;
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
       await promise;

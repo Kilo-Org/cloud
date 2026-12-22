@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { budgetLimits } from './perf-budget.mjs';
 import { profiles } from './perf-profiles.mjs';
 import {
   nativeSHA,
@@ -8,6 +9,7 @@ import {
   sha256,
   validateTarget,
   validateCloudAdmission,
+  workloadDefaults,
 } from './perf-common.mjs';
 import {
   assertGenerator,
@@ -119,7 +121,9 @@ const approval = {
   profile,
   nodes: [],
   budgetHash: sha256(readFileSync(manifest.budgetFile)),
-  hardLimitUSD: JSON.parse(readFileSync(manifest.budgetFile, 'utf8')).hardLimitUSD ?? 50,
+  hardLimitUSD:
+    JSON.parse(readFileSync(manifest.budgetFile, 'utf8')).hardLimitUSD ??
+    budgetLimits.hardLimitDefaultUSD,
 };
 const nodes = [];
 for (let index = 0; index < generators.length; index++) {
@@ -166,13 +170,13 @@ for (let index = 0; index < generators.length; index++) {
       instrumentSDK: false,
       keysFile: `${node.root}/keys.json`,
       ...shape,
-      sourceTrafficMode: 'all-streaming-sources',
+      sourceTrafficMode: workloadDefaults.sourceTrafficMode,
       shard,
       shards,
-      warmSeconds: 10,
-      measuredSeconds: 45,
-      drainSeconds: 10,
-      checkpointSeconds: 5,
+      warmSeconds: workloadDefaults.warmSeconds,
+      measuredSeconds: workloadDefaults.measuredSeconds,
+      drainSeconds: workloadDefaults.drainSeconds,
+      checkpointSeconds: workloadDefaults.checkpointSeconds,
       startAt: manifest.teardownAt - 70000,
       stopAt: manifest.teardownAt,
       maxRequests:
@@ -180,10 +184,10 @@ for (let index = 0; index < generators.length; index++) {
         Math.ceil((shape.sdkViewers + (shape.rawViewers ?? 0) * (shape.rawCopies ?? 1)) / shards) *
           8 +
         100,
-      requestConcurrency: 512,
-      pendingLimit: 100000,
-      pendingTTLms: 10000,
-      maxBufferedBytes: 1048576,
+      requestConcurrency: workloadDefaults.requestConcurrency,
+      pendingLimit: workloadDefaults.pendingLimit,
+      pendingTTLms: workloadDefaults.pendingTTLms,
+      maxBufferedBytes: workloadDefaults.maxBufferedBytes,
       audience: 'staging',
       targetManifest: `${node.root}/target.json`,
       budgetStage: {
@@ -225,14 +229,14 @@ const cluster = {
   stopAt: manifest.teardownAt,
   sessions: shape.sessions,
   streamingSources: shape.streamingSources,
-  sourceTrafficMode: 'all-streaming-sources',
+  sourceTrafficMode: workloadDefaults.sourceTrafficMode,
   watched: shape.watched,
   viewerConnections: shape.sdkViewers + (shape.rawViewers ?? 0) * (shape.rawCopies ?? 1),
   sdkViewers: shape.sdkViewers,
   eventHz: shape.eventHz,
-  warmSeconds: 10,
-  measuredSeconds: 45,
-  drainSeconds: 10,
+  warmSeconds: workloadDefaults.warmSeconds,
+  measuredSeconds: workloadDefaults.measuredSeconds,
+  drainSeconds: workloadDefaults.drainSeconds,
   rampDeadlineSeconds: 30,
   clockErrorBoundMs: manifest.clockErrorBoundMs,
   clockEvidenceFile: manifest.clockEvidenceFile,

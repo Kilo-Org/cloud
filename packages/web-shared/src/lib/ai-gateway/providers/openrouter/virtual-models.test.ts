@@ -270,6 +270,26 @@ describe('injectVirtualModels', () => {
     ]);
   });
 
+  test('skips unavailable variants covered by a bare unavailable entry', () => {
+    const providerModelData = [{ provider: provider('typesafe'), models: [snapshotModel(SONNET)] }];
+
+    injectVirtualModels({
+      providerModelData,
+      catalogModels: [
+        catalogModel('typesafe/jev-router:free', 'TypeSafe: Jev Router (free)', {
+          prompt: '0',
+          completion: '0',
+        }),
+      ],
+      storedModels: {},
+      unavailableModelIds: new Set(['typesafe/jev-router']),
+    });
+
+    expect(providerModelData).toEqual([
+      { provider: provider('typesafe'), models: [snapshotModel(SONNET)] },
+    ]);
+  });
+
   test('keeps models that providers already list and skips batch variants', () => {
     const providerModelData = [
       { provider: provider('anthropic'), models: [snapshotModel(SONNET)] },

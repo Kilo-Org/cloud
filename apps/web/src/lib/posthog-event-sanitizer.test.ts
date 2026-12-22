@@ -230,6 +230,36 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe('https://app.kilo.ai/cloud/sessions');
   });
 
+  it('redacts audit log actor email and search filters from pageview payloads', () => {
+    const actorEmail = 'canary.actor@example.invalid';
+    const fuzzySearch = 'canary-search-marker-4b2f';
+    const url = `https://app.kilo.ai/organizations/acme/audit-logs?${new URLSearchParams({
+      action: 'session.create',
+      actorEmail,
+      fuzzySearch,
+      startTime: '2026-01-01T00:00:00.000Z',
+    }).toString()}`;
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$pageview',
+      properties: {
+        $current_url: url,
+        $pathname: '/organizations/acme/audit-logs',
+        $referrer: url,
+        $elements: [{ tag_name: 'a', attr__href: url }],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(actorEmail);
+    expect(JSON.stringify(event)).not.toContain(fuzzySearch);
+    expect(event.properties.$current_url).toBe(
+      'https://app.kilo.ai/organizations/acme/audit-logs?action=session.create&startTime=2026-01-01T00%3A00%3A00.000Z'
+    );
+    expect(event.properties.$referrer).toBe(event.properties.$current_url);
+    expect(event.properties.$elements[0].attr__href).toBe(event.properties.$current_url);
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

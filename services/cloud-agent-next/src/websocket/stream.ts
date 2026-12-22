@@ -27,7 +27,7 @@ import type {
 } from '../shared/protocol.js';
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
-import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
+import type { CloudMessageFailedPayload } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { ConnectionModelsDialog } from './ByokModels';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -414,10 +415,11 @@ export function OpenAiChatGptCardView(props: OpenAiChatGptCardViewProps) {
             <CardIndicator status={props.status} />
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           <div className={CARD_BODY_CLASS}>
             <CardBody {...props} />
           </div>
+          <ConnectionModelsDialog connection="chatgpt" />
         </CardContent>
       </Card>
       {props.status?.usageLimit && !props.isUsageLimitDismissed ? (

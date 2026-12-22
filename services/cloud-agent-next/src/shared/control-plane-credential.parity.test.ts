@@ -1,3 +1,4 @@
+import * as contracts from '@kilocode/session-ingest-contracts';
 import * as worker from '@kilocode/worker-utils/control-plane-credential';
 import { describe, expect, it } from 'vitest';
 import * as shared from './control-plane-credential.js';
@@ -44,8 +45,21 @@ describe('control-plane credential copies', () => {
     );
   });
 
-  it('classifies sandbox ids the same way as the shared copy', () => {
-    for (const sandboxId of ['sbx_test', 'sbx-test:1.2', '.', '..', 'a b', '', 'a'.repeat(257)])
-      expect(worker.isSafeSandboxId(sandboxId)).toBe(shared.isSafeSandboxId(sandboxId));
+  it('classifies sandbox ids the same way as the canonical contract and shared copy', () => {
+    for (const sandboxId of [
+      'sbx_test',
+      'sbx-test:1.2',
+      'sbx.test',
+      '.',
+      '..',
+      'a b',
+      '',
+      'a'.repeat(257),
+    ]) {
+      const expected = contracts.isSafeSandboxId(sandboxId);
+      expect(worker.isSafeSandboxId(sandboxId)).toBe(expected);
+      expect(shared.isSafeSandboxId(sandboxId)).toBe(expected);
+      expect(contracts.cloudAgentSandboxIdSchema.safeParse(sandboxId).success).toBe(expected);
+    }
   });
 });

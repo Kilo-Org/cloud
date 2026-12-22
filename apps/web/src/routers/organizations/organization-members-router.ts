@@ -3,6 +3,7 @@ import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-co
 import {
   cleanupRemovedMemberInstances,
   organizationMembershipRemoval,
+  OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
   type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
@@ -872,7 +873,14 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role },
         },
         async () => {
-          const result = await removeUserFromOrganization(organizationId, memberId, user.id);
+          const result = await removeUserFromOrganization(organizationId, memberId, user.id).catch(
+            (error: unknown) => {
+              if (error instanceof OrganizationMembershipRemovalLimitError) {
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+              }
+              throw error;
+            }
+          );
           if (result.rowCount === 0) {
             throw new TRPCError({
               code: 'NOT_FOUND',

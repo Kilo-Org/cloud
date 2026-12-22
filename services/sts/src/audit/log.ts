@@ -592,7 +592,7 @@ export class AuditLog {
       .get();
     const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
     const rows = this.db
-      .select({ seq: auditEvent.seq, event: auditEvent.event })
+      .select({ seq: auditEvent.seq, eventText: sql<string>`${auditEvent.event}` })
       .from(auditEvent)
       .where(or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)))
       .orderBy(asc(auditEvent.seq))
@@ -618,9 +618,26 @@ export class AuditLog {
     const capped = rows.length > 5_000;
     for (const row of rows) {
       if (row.seq > watermark) unrelayedCount += 1;
-      if (capped || row.event.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
+      if (capped) continue;
+      const raw = row.eventText;
+      // Every stored event is a JSON object. A plain object that cannot mention the delivery
+      // type or use a `\u` escape cannot be a delivery event, so skip the parse entirely.
+      if (
+        (raw === '{}' || (raw.startsWith('{"') && raw.endsWith('}'))) &&
+        !raw.includes(BUNDLE_DELIVERED_EVENT_TYPE) &&
+        !raw.includes('\\u')
+      ) {
+        continue;
+      }
       try {
-        const projected = projectBundleDeliveredKeys(row.event);
+        const event: unknown = JSON.parse(raw);
+        if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+          allWellFormed = false;
+          continue;
+        }
+        const typed = event as AuditEvent;
+        if (typed.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
+        const projected = projectBundleDeliveredKeys(typed);
         if (
           projected.some(entry => entry.key === key && (!ownFolderOnly || entry.ownFolder === 1))
         ) {

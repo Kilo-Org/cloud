@@ -174,6 +174,8 @@ import {
 import {
   SignerKeysAnswerSchema,
   SignerKeysReadSchema,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_SIGNER_KEYS_HOLD_MS,
   type FeedKeysEntry,
@@ -181,7 +183,13 @@ import {
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
-import { UTS_TICKET_SCOPE_MAPPING, ticketMappingOfAudience } from './signin';
+import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  cloudAgentEntryTicketScopeAndAudience,
+  ticketMappingOfAudience,
+  UTS_TICKET_SCOPE_MAPPING,
+} from './signin';
 import {
   BOT_EMAIL_DOMAIN,
   DEFAULT_BENCHMARK_BOT_SLUG,
@@ -641,6 +649,8 @@ describe('SignerKeysAnswerSchema', () => {
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
+    expect(UTS_KEY_SET_COPY_MS).toBe(5 * 1000);
+    expect(UTS_KEY_SET_SHARD_DEADLINE_MS).toBe(8 * 1000);
     const answer = { signers: signers(), feeds: feeds() };
     expect(SignerKeysReadSchema.parse({ status: 'answered', answer })).toEqual({
       status: 'answered',
@@ -3291,6 +3301,23 @@ describe('ticket scope mapping grants', () => {
       grant: { clients: ['kilo-mobile'], scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite },
     });
     expect(ticketMappingOfAudience('cloud-agent-preview')?.grant).toBeUndefined();
+  });
+
+  it('derives Cloud Agent entry-ticket audiences from the canonical scope mapping and scopes', () => {
+    expect(CLOUD_AGENT_STREAM_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream']?.audience
+    );
+    expect(CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal']?.audience
+    );
+    expect(cloudAgentEntryTicketScopeAndAudience('stream')).toEqual({
+      scope: 'cloud-agent-next:stream',
+      audience: CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+    });
+    expect(cloudAgentEntryTicketScopeAndAudience('terminal')).toEqual({
+      scope: 'cloud-agent-next:terminal',
+      audience: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+    });
   });
 });
 

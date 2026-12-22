@@ -6,15 +6,13 @@ import {
   cloud_agent_sessions,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
-import {
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
-  type CloudAgentFailureResponsibility,
-} from '@kilocode/app-shared/cloud-agent';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CloudAgentFailureCodeSchema,
   classifyCloudAgentFailure,
   type CloudAgentFailureReason,
+  type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';

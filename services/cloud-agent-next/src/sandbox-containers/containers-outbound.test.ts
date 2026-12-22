@@ -20,6 +20,8 @@ import {
   FRESH_ALLOCATION_HEADER,
   FRESH_ALLOCATION_VERSION,
   KILO_CLI_VERSION_HEADER,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
   REVIEW_PUBLICATION_HEADER,
@@ -48,6 +50,11 @@ import {
   RUNTIME_PROXY_ORIGIN_HEADER,
   runtimeProxyOriginProof,
 } from '../runtime-credential-proxy-origin.js';
+import {
+  ISOLATED_INFERENCE_TIMEOUT_MS,
+  ISOLATED_OUTBOUND_TIMEOUT_MS,
+  ISOLATED_SESSION_SYNC_TIMEOUT_MS,
+} from './isolated-repository-outbound.js';
 
 function outbound(props: ContainersOutboundProps, env: Partial<ContainersOutboundEnv> = {}) {
   return new ContainersOutbound(
@@ -86,6 +93,8 @@ describe('isolated repository egress boundary', () => {
     Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString(
       'base64url'
     ) + '.fixture.signature';
+  const wrapperAuthorization = ['Bearer', 'wrapper-grant'].join(' ');
+  const runtimeAuthorization = ['Bearer', runtimeHandle].join(' ');
 
   it('challenges the exact repository locally without any anonymous upstream', async () => {
     const upstream = vi.fn();
@@ -271,6 +280,7 @@ describe('isolated repository egress boundary', () => {
       [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
       [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
       [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
+      [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION,
       [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
       [RUNTIME_HARNESS_HEADER]: 'kilo2',
       [KILO_CLI_VERSION_HEADER]: '1.0.0',
@@ -364,6 +374,413 @@ describe('isolated repository egress boundary', () => {
     expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
     expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral"}');
     expect(bodies[0]).not.toBe(bodies[1]);
+  });
+
+  it('propagates caller cancellation to rewritten inference requests without masking it as a 504', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled inference');
+    let forwarded: Request | undefined;
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>((resolve, reject) => {
+        const late = setTimeout(
+          () => resolve(new Response('late upstream response')),
+          ISOLATED_INFERENCE_TIMEOUT_MS + 1
+        );
+        const onAbort = () => {
+          clearTimeout(late);
+          reject(request.signal.reason);
+        };
+        if (request.signal.aborted) onAbort();
+        else request.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${runtimeHandle}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+        signal: controller.signal,
+      })
+    );
+
+    await upstreamCalled;
+    expect(forwarded?.url).toBe(`${workerUrl}/api/isolated-repository-inference/chat/completions`);
+    expect(forwarded?.signal.aborted).toBe(false);
+    controller.abort(reason);
+    const rejection = expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+    await rejection;
+    expect(forwarded?.signal.aborted).toBe(true);
+  });
+
+  it('rejects already-aborted isolated requests before any outbound dispatch', async () => {
+    const controller = new AbortController();
+    const reason = new Error('already aborted');
+    controller.abort(reason);
+    const upstream = vi.fn(async (_request: Request) => new Response('unexpected'));
+    vi.stubGlobal('fetch', upstream);
+    const sessionSync = vi.fn(async (_request: Request) => new Response('unexpected'));
+    const worker = outbound(props, {
+      WORKER_URL: workerUrl,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+
+    await expect(
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+          signal: controller.signal,
+        })
+      )
+    ).rejects.toBe(reason);
+    await expect(
+      worker.fetch(
+        new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${runtimeHandle}` },
+          signal: controller.signal,
+        })
+      )
+    ).rejects.toBe(reason);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(sessionSync).not.toHaveBeenCalled();
+  });
+
+  it('returns 504 when outbound fetch never produces headers and cancels a late response body', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    let forwarded: Request | undefined;
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/models`, {
+        headers: { Authorization: `Bearer ${runtimeHandle}` },
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('closes a late WebSocket upgrade response after outbound timeout', async () => {
+    vi.useFakeTimers();
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve({
+            status: 101,
+            webSocket: socket,
+            body: null,
+          } as unknown as Response);
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: {
+          Authorization: wrapperAuthorization,
+          Upgrade: 'websocket',
+        },
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    await Promise.resolve();
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a late WebSocket upgrade response after caller abort', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const socket = { accept: vi.fn(), close: vi.fn() };
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve({
+            status: 101,
+            webSocket: socket,
+            body: null,
+          } as unknown as Response);
+        }, ISOLATED_OUTBOUND_TIMEOUT_MS);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: {
+          Authorization: wrapperAuthorization,
+          Upgrade: 'websocket',
+        },
+        signal: controller.signal,
+      })
+    );
+
+    await upstreamCalled;
+    const reason = new Error('caller cancelled upgrade');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS);
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 504 when Session Sync never produces headers and cancels a late response body', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    const originEnv = { WORKER_URL: workerUrl, NEXTAUTH_SECRET: 'origin-test-secret' };
+    let markSessionSyncCalled!: () => void;
+    const sessionSyncCalled = new Promise<void>(resolve => {
+      markSessionSyncCalled = resolve;
+    });
+    let forwardedRequest: Request | undefined;
+    const sessionSync = vi.fn((request: Request) => {
+      forwardedRequest = request;
+      markSessionSyncCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_SESSION_SYNC_TIMEOUT_MS + 1);
+      });
+    });
+    const worker = outbound(props, {
+      ...originEnv,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    const pending = worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${runtimeHandle}` },
+      })
+    );
+
+    await sessionSyncCalled;
+    const forwarded = sessionSync.mock.calls[0]?.[0];
+    expect(forwarded?.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(originEnv, props.containerId)
+    );
+    await vi.advanceTimersByTimeAsync(ISOLATED_SESSION_SYNC_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwardedRequest?.signal.aborted).toBe(true);
+    expect((forwardedRequest?.signal.reason as DOMException | undefined)?.name).toBe(
+      'TimeoutError'
+    );
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(sessionSync).toHaveBeenCalledOnce();
+  });
+
+  it('times out blackholed inference upstreams with 504 and aborts the upstream signal', async () => {
+    vi.useFakeTimers();
+    const canceled = vi.fn();
+    let forwarded: Request | undefined;
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      markUpstreamCalled();
+      return new Promise<Response>(resolve => {
+        setTimeout(() => {
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel: canceled,
+              })
+            )
+          );
+        }, ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const pending = worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: runtimeAuthorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      })
+    );
+
+    await upstreamCalled;
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS - 1);
+    expect(forwarded?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect((forwarded?.signal.reason as DOMException | undefined)?.name).toBe('TimeoutError');
+    await Promise.resolve();
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('clears the inference header timeout after headers while keeping caller abort wired to SSE', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let forwarded: Request | undefined;
+    const chunk = new TextEncoder().encode('event: message\ndata: {"delta":"ok"}\n\n');
+    const upstream = vi.fn((request: Request) => {
+      forwarded = request;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const response = await worker.fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${runtimeHandle}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+        signal: controller.signal,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+    expect(forwarded?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(ISOLATED_INFERENCE_TIMEOUT_MS + 1);
+    expect(forwarded?.signal.aborted).toBe(false);
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('"delta":"ok"');
+    controller.abort(new Error('caller stopped streaming'));
+    expect(forwarded?.signal.aborted).toBe(true);
+    await reader.cancel();
+  });
+
+  it('does not leak an unhandled rejection when a timed-out upstream fetch rejects late', async () => {
+    vi.useFakeTimers();
+    let markUpstreamCalled!: () => void;
+    const upstreamCalled = new Promise<void>(resolve => {
+      markUpstreamCalled = resolve;
+    });
+    const upstream = vi.fn((_request: Request) => {
+      markUpstreamCalled();
+      return new Promise<Response>((_, reject) => {
+        setTimeout(
+          () => reject(new Error('late upstream failure')),
+          ISOLATED_OUTBOUND_TIMEOUT_MS + 1
+        );
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const worker = outbound(props, { WORKER_URL: workerUrl });
+      const pending = worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/models`, {
+          headers: { Authorization: `Bearer ${runtimeHandle}` },
+        })
+      );
+      await upstreamCalled;
+      await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 

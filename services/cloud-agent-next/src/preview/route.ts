@@ -2,6 +2,7 @@ import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/au
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import {
+  PreviewTicketSchema,
   PreviewTicketTargetSchema,
   UTS_PREVIEW_OPEN_PATH,
   UTS_PREVIEW_SESSION_PREFIX,
@@ -65,7 +66,6 @@ import {
 
 export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
 const UTS_ENTRY_MARKER = 'uts';
-const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
 
 function previewTransportAllowed(url: URL, environment: string | undefined): boolean {
   if (url.protocol === 'https:') return true;
@@ -660,7 +660,7 @@ export async function handlePreviewOpen(
       targetId: url.searchParams.get('target'),
       port: Number(url.searchParams.get('port')),
     });
-    if (target.success && ticket && OPAQUE_ENTRY_TICKET.test(ticket)) {
+    if (target.success && ticket && PreviewTicketSchema.safeParse(ticket).success) {
       label = previewLabel(target.data.targetId, target.data.port);
     }
   } else {
@@ -717,7 +717,7 @@ async function handleEntry(
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
   if (selected === UTS_ENTRY_MARKER) {
-    if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
+    if (!rawTicket || !PreviewTicketSchema.safeParse(rawTicket).success) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     const result = await inspectUtsPreviewEntry(env, match, rawTicket, ctx);

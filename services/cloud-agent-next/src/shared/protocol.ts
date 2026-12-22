@@ -11,44 +11,48 @@ import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-comman
  *   All of the above, plus wrapper_disconnected, wrapper_reconnected, preparing,
  *   cloud.message.queued, cloud.message.sent, cloud.message.completed, cloud.message.failed
  */
-export type StreamEventType =
+export const STREAM_EVENT_TYPES = [
   // Wrapper -> DO (execution lifecycle)
-  | 'started' // Execution began
-  | 'kilocode' // Parsed JSON from kilocode stdout
-  | 'output' // Raw stdout/stderr
-  | 'status' // Status message (e.g., "Auto-committing...")
-  | 'heartbeat' // Keep-alive during idle periods
-  | 'pong' // Response to ping command from DO
-  | 'error' // Error occurred { error: string, fatal: boolean, errorSource?: 'assistant', failureCode?: WrapperTerminalFailureCode, modelNotFoundRuntimeDiagnostics?: unknown }
-  | 'interrupted' // User/signal interrupt { reason?: string, interruptionSource?: 'container_shutdown' }
-  | 'complete' // Execution finished { exitCode, currentBranch?, messageIds }
-  | 'wrapper_finalizing' // Wrapper sealed the current run batch before post-processing
-  | 'wrapper_resumed' // Wrapper reconnected after disconnect (may have lost events)
-  | 'autocommit_started' // Auto-commit process began
-  | 'autocommit_completed' // Auto-commit finished (success, skip, or failure)
+  'started', // Execution began
+  'kilocode', // Parsed JSON from kilocode stdout
+  'output', // Raw stdout/stderr
+  'status', // Status message (e.g., "Auto-committing...")
+  'heartbeat', // Keep-alive during idle periods
+  'pong', // Response to ping command from DO
+  'error', // Error occurred { error: string, fatal: boolean, errorSource?: 'assistant', failureCode?: WrapperTerminalFailureCode, modelNotFoundRuntimeDiagnostics?: unknown }
+  'interrupted', // User/signal interrupt { reason?: string, interruptionSource?: 'container_shutdown' }
+  'complete', // Execution finished { exitCode, currentBranch?, messageIds }
+  'wrapper_finalizing', // Wrapper sealed the current run batch before post-processing
+  'wrapper_resumed', // Wrapper reconnected after disconnect (may have lost events)
+  'autocommit_started', // Auto-commit process began
+  'autocommit_completed', // Auto-commit finished (success, skip, or failure)
   // Wrapper -> DO (internal size-safety signal, not persisted or broadcast)
-  | 'wrapper_event_truncated' // A wrapper ingest event was compacted/replaced to fit the frame budget
+  'wrapper_event_truncated', // A wrapper ingest event was compacted/replaced to fit the frame budget
   // DO -> /stream clients (connection status)
-  | 'wrapper_disconnected' // Wrapper WebSocket closed unexpectedly
-  | 'wrapper_reconnected' // Wrapper reconnected successfully
+  'wrapper_disconnected', // Wrapper WebSocket closed unexpectedly
+  'wrapper_reconnected', // Wrapper reconnected successfully
   // DO -> /stream clients (async preparation progress)
-  | 'preparing' // Lazy workspace preparation step progress
+  'preparing', // Lazy workspace preparation step progress
   // DO -> /stream clients (cloud infrastructure lifecycle)
-  | 'cloud.status' // Cloud infrastructure status (preparing/ready/finalizing/error)
-  | 'cloud.hosted.status' // Hosted session storage state (limit refused / restored)
-  | 'cloud.sandbox.status'
-  | 'cloud.worktree.changes.ready'
-  | 'cloud.workspace.artifacts.changed'
-  | 'cloud.workspace.preparation.settled'
+  'cloud.status', // Cloud infrastructure status (preparing/ready/finalizing/error)
+  'cloud.hosted.status', // Hosted session storage state (limit refused / restored)
+  'cloud.sandbox.status',
+  'cloud.worktree.changes.ready',
+  'cloud.workspace.artifacts.changed',
+  'cloud.workspace.preparation.settled',
   // DO -> /stream clients (session message queue)
-  | 'cloud.message.queued' // User message accepted into the pending queue
-  | 'cloud.message.sent' // Queued user message delivered to Kilo
-  | 'cloud.message.completed' // Accepted user message completed execution
-  | 'cloud.message.failed' // User message delivery failed or was canceled before completion
-  | 'connected' // Sent on WebSocket connect with current service state
-  | 'bootstrap.complete'
+  'cloud.message.queued', // User message accepted into the pending queue
+  'cloud.message.sent', // Queued user message delivered to Kilo
+  'cloud.message.completed', // Accepted user message completed execution
+  'cloud.message.failed', // User message delivery failed or was canceled before completion
+  'connected', // Sent on WebSocket connect with current service state
+  'bootstrap.complete',
   // Wrapper -> DO -> /stream clients (slash command catalog)
-  | 'commands.available'; // Catalog of kilo slash commands available in this session
+  'commands.available', // Catalog of kilo slash commands available in this session
+] as const;
+
+/** Types of events that can flow through the streaming system. */
+export type StreamEventType = (typeof STREAM_EVENT_TYPES)[number];
 
 /**
  * Event envelope sent by wrapper to DO via /ingest WebSocket.

@@ -251,6 +251,30 @@ describe('getHostedWorkspaceStatus', () => {
     expect(test.prepare).not.toHaveBeenCalled();
   });
 
+  it('projects additive payer, actor, and on-behalf-of fields from a newer billing record', async () => {
+    const test = fixture({
+      runtime: {
+        sandbox: sleepSnapshot,
+        billing: {
+          payer: { type: 'org', id: 'org-1', futurePayer: 'extra' },
+          actor: { type: 'bot', id: 'bot-1', futureActor: 'extra' },
+          onBehalfOf: { type: 'org', id: 'org-1', futureOnBehalfOf: 'extra' },
+          sku: 'cloud-agent-standard',
+          blocked: false,
+          enforcementRequested: true,
+          intervalStartedAt: null,
+          meterInstanceId: 'sbx-meter',
+        },
+      },
+    });
+
+    const result = await test.caller.getHostedWorkspaceStatus({ workspaceId });
+
+    expect(result.billing.payer).toEqual({ type: 'org', id: 'org-1' });
+    expect(result.billing.actor).toEqual({ type: 'bot', id: 'bot-1' });
+    expect(result.billing.onBehalfOf).toEqual({ type: 'org', id: 'org-1' });
+  });
+
   it('reports a blocked payer as wake-unavailable without waking the workspace', async () => {
     const test = fixture({
       runtime: {

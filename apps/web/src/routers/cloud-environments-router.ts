@@ -127,6 +127,7 @@ function environmentNetworkSecretWrites(
     awsNetworkSecretStore(
       owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id }
     ),
+    owner,
     pins === undefined
       ? undefined
       : async candidates => {

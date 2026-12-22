@@ -1376,6 +1376,148 @@ describe('workload OIDC grant form (RFC 8693)', () => {
     expect(await response.json()).toMatchObject({ error: 'invalid_target' });
     expect(storeCalls).toBe(0);
   });
+
+  it('refuses a missing subject_token before any store access', async () => {
+    let storeCalls = 0;
+    const response = await handleWorkloadOidcGrant(
+      new Request('https://uts.kiloapps.io/token', { method: 'POST' }),
+      paramsOf(
+        new URLSearchParams([['subject_token_type', 'urn:ietf:params:oauth:token-type:jwt']])
+      ),
+      undefined as never,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(storeCalls).toBe(0);
+  });
+
+  it('holds no store connection across discovery, JWKS, membership status, or signing', async () => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const issuer = 'https://oidc-grant-release.example.com';
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const utsIssuer = 'https://uts.kiloapps.io';
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+    const now = Math.floor(Date.now() / 1000);
+    const signingInput = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url(
+      {
+        iss: issuer,
+        sub: 'repo:acme/app:main',
+        aud: utsIssuer,
+        iat: now,
+        exp: now + 300,
+      }
+    )}`;
+    const signature = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const token = `${signingInput}.${bytesToBase64Url(new Uint8Array(signature))}`;
+    let active = 0;
+    const activeDuringExternal: number[] = [];
+    const fetcher = (async (url: string | URL | Request) => {
+      activeDuringExternal.push(active);
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+    const rows = [
+      {
+        id: 'pol-grant-release',
+        orgId,
+        botUserId,
+        name: 'pol-grant-release',
+        issuer,
+        audience: null,
+        subjectPattern: 'repo:acme/*',
+        extraClaims: {},
+        maxTtlSeconds: 300,
+        status: 'active',
+        createdBy: 'u1',
+        createdAt: new Date(0).toISOString(),
+        lastUsedAt: null,
+        revokedAt: null,
+      },
+    ];
+    let executes = 0;
+    const db = {
+      select: () => ({ from: () => ({ where: async () => rows }) }),
+      execute: async () => {
+        executes++;
+        if (executes === 1) return { rows: [] };
+        if (executes === 2) {
+          return { rows: [{ authority_fenced: false, subject_revoked: false }] };
+        }
+        return {
+          rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        };
+      },
+    };
+    const store = {
+      drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+      transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
+    } as never;
+    let storePhases = 0;
+    const withStore = async (work: (argument: never) => Promise<unknown>) => {
+      storePhases++;
+      active++;
+      try {
+        return await work(store);
+      } finally {
+        active--;
+      }
+    };
+    const deps = {
+      config: { endpoints: { issuer: utsIssuer }, environment: 'production' },
+      sign: async () => {
+        activeDuringExternal.push(active);
+        return { status: 'signed' as const, tokens: ['minted-jwt'] };
+      },
+      ports: {
+        orgs: async () => {
+          activeDuringExternal.push(active);
+          return { outcome: 'ok' as const, organizations: [{ id: orgId }] };
+        },
+      },
+    } as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleWorkloadOidcGrant(
+        new Request(`${utsIssuer}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['subject_token', token],
+            ['subject_token_type', 'urn:ietf:params:oauth:token-type:jwt'],
+            ['service_account_id', botUserId],
+          ])
+        ),
+        deps,
+        withStore as never
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ access_token: 'minted-jwt' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(storePhases).toBe(2);
+    expect(activeDuringExternal.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...activeDuringExternal)).toBe(0);
+  });
 });
 
 describe('touchOidcPolicyLastUsed throttling', () => {

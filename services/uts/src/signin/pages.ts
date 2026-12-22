@@ -6,6 +6,8 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -46,8 +48,8 @@ export { escapeHtml };
  */
 
 /** Shared Web admin secrets destination and re-auth fallback path. */
-export const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
-export const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
+export const PRODUCTION_SECRETS_PATH = ADMIN_SECRETS_PRODUCTION_PATH;
+export { PRODUCTION_SECRETS_REAUTH_PATH };
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';

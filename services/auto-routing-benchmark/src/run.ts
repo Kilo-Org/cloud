@@ -155,6 +155,7 @@ import {
   buildRoutingTable,
   computeRegistryRoutingTableVersion,
   filterSummariesByProvenance,
+  routingTablePolicyKnobs,
 } from './routing-table-builder';
 import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
@@ -181,6 +182,7 @@ import {
   warmUpCliContainer,
   type PaidLaunchExecutionKey,
 } from './cli-runner';
+import { hasMeasuringRun, liveBenchmarkRunSql, unrankedReadyProfileSql } from './profile-readiness';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
   benchmarkPairUnavailability,
@@ -195,6 +197,7 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   isValidNewCaseResult,
   settleProfileRunAttempts,
@@ -461,8 +464,6 @@ export async function failRunAndDrain(
   for (const router of AUTO_ROUTERS) await drainQueues(env, 'both', undefined, router, { ctx });
 }
 
-const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
-
 // Fails any run still 'running' past the stale threshold (queue retries
 // exhausted / dead-lettered). Called before starting a run and by the
 // per-minute cron, so a wedged run is recovered without depending on a new run
@@ -475,7 +476,7 @@ const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
 // they do not stay stuck in `running`.
 export async function sweepStaleRuns(env: Env, ctx?: SecretsExecutionContext): Promise<string[]> {
   const db = env.BENCH_DB;
-  const olderThanIso = new Date(Date.now() - STALE_RUN_MAX_AGE_MS).toISOString();
+  const olderThanIso = settledPendingRecoveryCutoffIso(Date.now());
   // Capture ids before the bulk status flip so profile claims can be settled.
   const stale = await listStaleRunningDeciderRuns(db, olderThanIso).catch(
     () => [] as Array<{ id: string; purpose: BenchmarkRunPurpose }>
@@ -1041,21 +1042,12 @@ export async function publishPlatformRoutingTable(
     reasoningEffort: null,
   }));
   const policy = resolveEffectivePolicy(config);
-  const minAccuracy = Math.min(
-    1,
-    policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-  );
+  const policyKnobs = routingTablePolicyKnobs(config, router);
   const table = buildRoutingTable({
     version: generatedAt,
     generatedAt,
-    minAccuracy,
-    accuracyNoiseBand: policy.accuracyNoiseBand,
     accuracyShrinkK: policy.accuracyShrinkK,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    ...policyKnobs,
     prices,
     deciderModels,
     summaries: tableSummaries,
@@ -1069,17 +1061,9 @@ export async function publishPlatformRoutingTable(
   table.version = `${computeRegistryRoutingTableVersion(
     readyEntries.map(r => ({ runId: r.runId, model: r.entry.model, variant: r.entry.variant })),
     {
-      router,
       engineIdentity: current.engineIdentity,
-      accuracyNoiseBand: policy.accuracyNoiseBand,
       accuracyShrinkK: policy.accuracyShrinkK,
-      frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-      minAccuracy,
-      switchCostFactor: policy.switchCostFactor,
-      bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-      productionTokenProfile: policy.productionTokenProfile,
-      switchHorizonTurns: policy.switchHorizonTurns,
-      lowConfidenceThreshold: policy.lowConfidenceThreshold,
+      ...policyKnobs,
       prices,
       summaries: tableSummaries,
       effortByComplexity: table.effortByComplexity,
@@ -6195,7 +6179,7 @@ function reopenUnrankedReadyPairStatements(
         `UPDATE benchmark_profiles
         SET status = 'pending', run_id = NULL, completed_at = NULL, updated_at = ?1
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
-          AND status = 'ready' AND (run_id IS NULL OR run_id = '')
+          AND ${unrankedReadyProfileSql('benchmark_profiles')}
           AND variant IN (SELECT value FROM json_each(?6))`
       )
       .bind(
@@ -6257,19 +6241,15 @@ function reopenRetryableFailedPairStatements(
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_runs AS owner_run
             WHERE owner_run.id = benchmark_profiles.run_id
-              AND owner_run.status = 'running'
+              AND ${liveBenchmarkRunSql('owner_run')}
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM scheduler_chunks AS live_chunk
-            JOIN benchmark_runs AS live_run ON live_run.id = live_chunk.run_id
-            WHERE live_run.router = benchmark_profiles.router
-              AND live_run.kind = 'decider'
-              AND live_run.engine_identity = benchmark_profiles.engine_identity
-              AND live_run.repetitions = benchmark_profiles.repetitions
-              AND live_chunk.model = benchmark_profiles.model
-              AND live_chunk.variant = benchmark_profiles.variant
-              AND live_chunk.status IN ('queued', 'active')
-          )`
+          AND NOT ${liveBenchmarkChunksExistSql({
+            router: 'benchmark_profiles.router',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            repetitions: 'benchmark_profiles.repetitions',
+          })}`
       )
       .bind(
         nowIso,
@@ -6432,7 +6412,7 @@ export async function startPaidRequestRun(
   // through the same helper, or a default-variant pair never matches its own registry row.
   const readyKeys = new Set(
     readyRows
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
   const entryKey = (entry: { model: string; variant: string | null }) =>

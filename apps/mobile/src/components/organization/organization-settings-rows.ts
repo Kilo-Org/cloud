@@ -1,3 +1,4 @@
+import { type AppShellTarget } from '@kilocode/app-shared/auth';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
@@ -19,7 +20,6 @@ import {
   UsersRound,
 } from '@/components/ui/icons';
 import { i18n } from '@/i18n';
-import { type AppShellTarget } from '@/lib/app-shell-handoff';
 import { providerKeysHref } from '@/lib/byok/provider-key-scope';
 import { WEB_BASE_URL } from '@/lib/config';
 

@@ -4,6 +4,7 @@ export { withCallScope, stubRetryForDeadline } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
@@ -231,11 +232,17 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
+
+export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 
 export {
   BILLING_FLOW,
@@ -269,6 +276,7 @@ export { ttlCached } from './ttl-cache.js';
 export type { TtlCache } from './ttl-cache.js';
 
 export {
+  CloudAgentFailedRunDiagnosticSchema,
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,
   CloudAgentRunFailureClassifications,
@@ -342,6 +350,12 @@ export {
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
 
+export {
+  classifySlaNotificationKindSql,
+  getSecurityNotificationSeverityRankSql,
+  meetsSecurityNotificationSeverityMinimumSql,
+} from './security-notification-policy-sql.js';
+
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
 
@@ -354,6 +368,12 @@ export type {
 
 export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
 
+export {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from './callback-capability.js';
+
 export { serveFavicon } from './serve-favicon.js';
 
 export * from './audit-outbox.js';
@@ -365,3 +385,9 @@ export {
   scheduleAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
+
+export {
+  SessionSnapshotSchema,
+  extractLastAssistantText,
+} from '@kilocode/session-ingest-contracts';
+export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';

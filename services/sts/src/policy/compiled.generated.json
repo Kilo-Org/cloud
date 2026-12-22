@@ -263,6 +263,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml@refs/heads/main"
       ],
@@ -411,6 +412,7 @@
       "jobWorkflowRefs": [
         "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
       ],
+      "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
         "push"
@@ -825,7 +827,8 @@
         "push",
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "secrets": [],
     "dynamic": [
@@ -947,7 +950,8 @@
         "push",
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "secrets": [],
     "dynamic": [
@@ -1369,6 +1373,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/kilo-review.yml@refs/heads/main"
       ],
@@ -1396,6 +1401,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/sync-wauzers-owners.yml@refs/heads/main"
       ],
@@ -1423,6 +1429,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/handbook/.github/workflows/weekly-digest.yml@refs/heads/main"
       ],
@@ -1758,6 +1765,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/build.yml@refs/heads/main"
       },
@@ -1788,6 +1796,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1820,6 +1829,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1851,6 +1861,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1880,6 +1891,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "repoContextRef": {
         "callerWorkflowRef": "Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main"
       },
@@ -1990,6 +2002,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main"
@@ -2041,6 +2054,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/community-sweep.yml@refs/heads/main"
       ],
@@ -2106,6 +2120,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/outdated-kilo-deps.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main",
@@ -2302,6 +2317,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/security-findings-notify.yml@refs/heads/main"
       ],
@@ -3191,6 +3207,36 @@
       }
     ]
   },
+  "kwf-incident-tick.yaml": {
+    "workload": "kwf-incident-tick",
+    "environments": [
+      "production"
+    ],
+    "sharedFolder": "/workloads/kwf",
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-incident-tick@kilocode.iam.gserviceaccount.com",
+      "subject": "104246656482200768197"
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_AXIOM_ANNOTATIONS_READ_TOKEN"
+    ],
+    "scopes": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-readonly",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "read"
+        },
+        "maxPerHour": 60
+      }
+    ]
+  },
   "kwf-publisher.yaml": {
     "workload": "kwf-publisher",
     "environments": [
@@ -3336,7 +3382,10 @@
       "subject": "106228513654147855689"
     },
     "secrets": [
-      "KWF_GITHUB_WEBHOOK_SECRET"
+      "KWF_GITHUB_WEBHOOK_SECRET",
+      "KWF_AXIOM_INTAKE_TOKEN",
+      "KWF_O11Y_INTAKE_TOKEN",
+      "KWF_SENTRY_INTAKE_SECRET"
     ],
     "scopes": []
   },
@@ -3399,7 +3448,9 @@
     "secrets": [
       "O11Y_SLACK_WEBHOOK_PAGE",
       "O11Y_SLACK_WEBHOOK_TICKET",
-      "O11Y_CF_CONTAINERS_API_TOKEN"
+      "O11Y_CF_CONTAINERS_API_TOKEN",
+      "O11Y_AXIOM_QUERY_TOKEN",
+      "KWF_O11Y_INTAKE_TOKEN"
     ],
     "environmentGrants": {
       "production": {

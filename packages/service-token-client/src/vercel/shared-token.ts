@@ -64,10 +64,11 @@
  *    write is cut short, at the deadline at the latest.
  *
  * Cache cost per request: a memory hit reads nothing; a cache hit is 1 read; a miss that reaches
- * the claim is 4 reads (read, read after jitter, claim check, read-back) and 1 write (the marker;
- * for the exchanger 1 more read, the refusal marker, and 1 more write, the token), then 2 reads
- * per poll step (claim check and token read; 3 reads and 1 write in the step where the marker has
- * expired and it claims again). `invalidate` adds 1 write for a token this instance exchanged, and
+ * the claim is 5 reads (read, read after jitter, claim check, token read, marker read-back) and
+ * 1 write (the marker; for the exchanger 1 more read, the refusal marker, and 1 more write, the
+ * token), then 2 concurrent reads per poll step (claim check and token read), plus 1 more read
+ * after the token read when the claim sample is not a live marker (3 reads and 1 write in the
+ * step where it claims again). `invalidate` adds 1 write for a token this instance exchanged, and
  * 1 or 2 reads and at most 1 delete for one it took from the cache. A custom environment (step
  * 2b) makes no cache call.
  */
@@ -207,18 +208,29 @@ function deploymentOf(claims: Record<string, unknown> | null): string | null {
   return parts.join('\n');
 }
 
+function asEntryFromClaims(
+  token: string,
+  claims: Record<string, unknown> | null,
+  deployment: string,
+  audience: string
+): Entry | null {
+  if (claims === null || claims.aud !== audience) return null;
+  if (typeof claims.exp !== 'number') return null;
+  if (deploymentOf(claims) !== deployment) return null;
+  if (!isVercelExchangedFunctionToken(claims)) return null;
+  return { token, exp: claims.exp };
+}
+
 function asEntry(value: unknown, deployment: string, audience: string): Entry | null {
   if (typeof value !== 'object' || value === null) return null;
   if (!('token' in value) || typeof value.token !== 'string') return null;
   if (!('exp' in value) || typeof value.exp !== 'number') return null;
   const claims = claimsOf(value.token);
-  if (claims === null || claims.aud !== audience || claims.exp !== value.exp) return null;
-  if (deploymentOf(claims) !== deployment) return null;
-  if (!isVercelExchangedFunctionToken(claims)) return null;
-  return { token: value.token, exp: value.exp };
+  if (claims === null || claims.exp !== value.exp) return null;
+  return asEntryFromClaims(value.token, claims, deployment, audience);
 }
 
-function isClaim(value: unknown): value is { owner: string } {
+function isClaim(value: unknown): value is { owner: string; until?: unknown } {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -259,6 +271,15 @@ async function cacheKey(deployment: string, audience: string): Promise<string> {
   return `sts-exchange:${hex.join('')}`;
 }
 
+type BaseTokenIdentity = {
+  claims: Record<string, unknown> | null;
+  deployment: string | null;
+  memoryOnly: boolean;
+};
+
+const MEMO_MAX_ENTRIES = 256;
+const MEMO_TTL_MS = 60_000;
+
 /**
  * The exchanged-token source of one instance. Keep one per instance (module scope): its memory
  * holds finished tokens only; the one pending acquisition per deployment and audience is shared
@@ -293,6 +314,74 @@ export class SharedExchangedToken {
   private readonly pending = new Map<string, Promise<SharedTokenResult>>();
   /** Per-key invalidation epoch; a cache read started before a drop never restores an old token. */
   private readonly keyVersion = new Map<string, number>();
+  /** Decoded base-token identity per token string, bounded and TTL-expiring. */
+  private readonly baseTokenMemo = new Map<string, { value: BaseTokenIdentity; untilMs: number }>();
+  /** Hashed Runtime Cache key per plain deployment/audience key, bounded and TTL-expiring. */
+  private readonly cacheKeyMemo = new Map<string, { key: string; untilMs: number }>();
+
+  private baseIdentity(baseToken: string): BaseTokenIdentity {
+    const now = this.clock.now();
+    const cached = this.baseTokenMemo.get(baseToken);
+    if (cached !== undefined) {
+      if (cached.untilMs > now) return cached.value;
+      this.baseTokenMemo.delete(baseToken);
+    }
+    const claims = claimsOf(baseToken);
+    const value: BaseTokenIdentity = {
+      claims,
+      deployment: deploymentOf(claims),
+      memoryOnly: claims !== null && isVercelCustomEnvironment(claims),
+    };
+    this.evictExpired(this.baseTokenMemo, now);
+    if (this.baseTokenMemo.size >= MEMO_MAX_ENTRIES) {
+      const oldest = this.baseTokenMemo.keys().next().value;
+      if (oldest !== undefined) this.baseTokenMemo.delete(oldest);
+    }
+    this.baseTokenMemo.set(baseToken, { value, untilMs: now + MEMO_TTL_MS });
+    return value;
+  }
+
+  private async cacheKeyFor(deployment: string, audience: string): Promise<string> {
+    const plainKey = `${deployment}\n${audience}`;
+    const now = this.clock.now();
+    const cached = this.cacheKeyMemo.get(plainKey);
+    if (cached !== undefined) {
+      if (cached.untilMs > now) return cached.key;
+      this.cacheKeyMemo.delete(plainKey);
+    }
+    const key = await cacheKey(deployment, audience);
+    const after = this.clock.now();
+    this.evictExpired(this.cacheKeyMemo, after);
+    if (this.cacheKeyMemo.size >= MEMO_MAX_ENTRIES) {
+      const oldest = this.cacheKeyMemo.keys().next().value;
+      if (oldest !== undefined) this.cacheKeyMemo.delete(oldest);
+    }
+    this.cacheKeyMemo.set(plainKey, { key, untilMs: after + MEMO_TTL_MS });
+    return key;
+  }
+
+  private evictExpired<T extends { untilMs: number }>(map: Map<string, T>, now: number): void {
+    for (const [key, value] of map) if (value.untilMs <= now) map.delete(key);
+  }
+
+  private memoryHit(entry: Entry): SharedTokenResult {
+    return {
+      status: 'ok',
+      token: entry.token,
+      exp: entry.exp,
+      report: {
+        source: 'memory',
+        timeToTokenMs: 0,
+        waitedMs: 0,
+        exchangeAttempts: 0,
+        rateLimited: 0,
+        claimed: false,
+        cacheReads: 0,
+        cacheReadMsMax: 0,
+        cacheWrites: 0,
+      },
+    };
+  }
 
   private remember(key: string, entry: Entry, shared: boolean): void {
     if (this.refusedTokens.has(entry.token)) return;
@@ -338,41 +427,54 @@ export class SharedExchangedToken {
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
     if (deployment === null || typeof audience !== 'string') return false;
+    const plainKey = `${deployment}\n${audience}`;
+    const memoryOnly = claims !== null && isVercelCustomEnvironment(claims);
+    this.cacheKeyMemo.delete(plainKey);
+    this.baseTokenMemo.clear();
     // A caller after this refusal must not join an acquisition started before it: delete before
     // the `cacheKey` await opens a microtask window for a concurrent `get`.
-    this.pending.delete(`${deployment}\n${audience}`);
-    const key = await cacheKey(deployment, audience);
-    const remembered = this.memory.get(key);
+    this.pending.delete(plainKey);
+    let cacheKeyName: string | undefined;
+    const getKey = async (): Promise<string> =>
+      (cacheKeyName ??= await cacheKey(deployment, audience));
+    const remembered = this.memory.get(plainKey);
     if (remembered === undefined) {
       // Another request already dropped this token and is deleting its cache entry. Its caller
       // must ask again once that settles, so it never reads the dropped token from the cache.
-      const dropped = this.dropped.get(key);
-      if (dropped?.token !== token) return false;
-      await dropped.done;
-      return !(await this.readRefusedMarker(key));
+      const dropped = this.dropped.get(plainKey);
+      if (dropped?.token === token) {
+        await dropped.done;
+      } else if (!this.refusedTokens.has(token)) {
+        // Not a token this instance dropped: nothing to answer for.
+        return false;
+      }
+      if (memoryOnly) return true;
+      return !(await this.readRefusedMarker(await getKey()));
     }
     if (remembered.token !== token) {
       // A concurrent request dropped the refused token first and this instance holds its
       // replacement: the caller may ask once more for that one, unless STS refuses this
       // deployment's freshly exchanged tokens (a live refusal marker, step 2a).
-      if (claims !== null && isVercelCustomEnvironment(claims)) return true;
-      return !(await this.readRefusedMarker(key));
+      if (memoryOnly) return true;
+      return !(await this.readRefusedMarker(await getKey()));
     }
+    if (memoryOnly) return false;
     // A cache that fails keeps no marker and no deletion; this instance still exchanges no more.
     if (!remembered.shared) {
-      if (claims !== null && isVercelCustomEnvironment(claims)) return false;
+      const key = await getKey();
       await this.cache
         .set(`${key}:refused`, { refused: true }, { ttl: this.settings.refusedTtlSeconds })
         .catch(() => undefined);
       return false;
     }
+    const key = await getKey();
     if (await this.readRefusedMarker(key)) return false;
     // Another request may have dropped this token first and installed its replacement while the
     // refusal lookup ran: never delete a token this call did not refuse. When that request is
     // still deleting the cache entry, answer only once it settles, so the caller's retry cannot
     // read the dropped token from the cache.
-    if (this.memory.get(key)?.token !== token) {
-      const dropped = this.dropped.get(key);
+    if (this.memory.get(plainKey)?.token !== token) {
+      const dropped = this.dropped.get(plainKey);
       if (dropped?.token === token) await dropped.done;
       return !(await this.readRefusedMarker(key));
     }
@@ -381,10 +483,10 @@ export class SharedExchangedToken {
       if (oldest !== undefined) this.refusedTokens.delete(oldest);
     }
     this.refusedTokens.add(token);
-    this.keyVersion.set(key, (this.keyVersion.get(key) ?? 0) + 1);
+    this.keyVersion.set(plainKey, (this.keyVersion.get(plainKey) ?? 0) + 1);
     const deleted = Promise.withResolvers<void>();
-    this.dropped.set(key, { token, done: deleted.promise });
-    this.memory.delete(key);
+    this.dropped.set(plainKey, { token, done: deleted.promise });
+    this.memory.delete(plainKey);
     let timedOut = false;
     const bound = Promise.withResolvers<void>();
     const timer = setTimeout(() => {
@@ -404,6 +506,7 @@ export class SharedExchangedToken {
       // A cache that fails keeps the entry until its TTL; this instance no longer serves it.
     } finally {
       clearTimeout(timer);
+      if (this.dropped.get(plainKey)?.token === token) this.dropped.delete(plainKey);
       deleted.resolve();
     }
     return true;
@@ -417,21 +520,21 @@ export class SharedExchangedToken {
    * counts, and a cache read past the deadline counts as not held.
    */
   async peek(baseToken: string, audience: string): Promise<boolean> {
-    const claims = claimsOf(baseToken);
-    const deployment = deploymentOf(claims);
+    const { claims, deployment, memoryOnly } = this.baseIdentity(baseToken);
     if (claims === null || deployment === null) return false;
-    const key = await cacheKey(deployment, audience);
-    const remembered = this.memory.get(key);
+    const plainKey = `${deployment}\n${audience}`;
+    const remembered = this.memory.get(plainKey);
     if (
       remembered !== undefined &&
       remembered.untilMs > this.clock.now() &&
       !this.refusedTokens.has(remembered.token) &&
-      this.dropped.get(key)?.token !== remembered.token
+      this.dropped.get(plainKey)?.token !== remembered.token
     ) {
       return true;
     }
-    if (isVercelCustomEnvironment(claims) || this.dropped.has(key)) return false;
-    const version = this.keyVersion.get(key) ?? 0;
+    if (memoryOnly || this.dropped.has(plainKey)) return false;
+    const key = await this.cacheKeyFor(deployment, audience);
+    const version = this.keyVersion.get(plainKey) ?? 0;
     const bound = Promise.withResolvers<unknown>();
     const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
     let value: unknown;
@@ -440,25 +543,25 @@ export class SharedExchangedToken {
     } finally {
       clearTimeout(timer);
     }
-    if ((this.keyVersion.get(key) ?? 0) !== version) return false;
+    if ((this.keyVersion.get(plainKey) ?? 0) !== version) return false;
     const entry = asEntry(value, deployment, audience);
     const expSeconds = Math.floor(this.clock.now() / 1000);
     if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= expSeconds) return false;
-    if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(key)?.token) {
+    if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(plainKey)?.token) {
       return false;
     }
     // A concurrent acquire() may have installed its own freshly exchanged token (`shared: false`)
     // while this probe read the cache: keep that provenance intact.
-    const current = this.memory.get(key);
+    const current = this.memory.get(plainKey);
     if (
       current !== undefined &&
       current.untilMs > this.clock.now() &&
       !this.refusedTokens.has(current.token) &&
-      this.dropped.get(key)?.token !== current.token
+      this.dropped.get(plainKey)?.token !== current.token
     ) {
       return true;
     }
-    this.remember(key, entry, true);
+    this.remember(plainKey, entry, true);
     return true;
   }
 
@@ -468,11 +571,20 @@ export class SharedExchangedToken {
    * identity cannot key the map, so it goes straight to the acquisition, which refuses it.
    */
   get(baseToken: string, audience: string, exchange: Exchange): Promise<SharedTokenResult> {
-    const deployment = deploymentIdentityOf(baseToken);
+    const { deployment } = this.baseIdentity(baseToken);
     if (deployment === null) return this.acquire(baseToken, audience, exchange);
     const key = `${deployment}\n${audience}`;
     const running = this.pending.get(key);
     if (running !== undefined) return running;
+    const remembered = this.memory.get(key);
+    if (
+      remembered !== undefined &&
+      remembered.untilMs > this.clock.now() &&
+      !this.refusedTokens.has(remembered.token) &&
+      this.dropped.get(key)?.token !== remembered.token
+    ) {
+      return Promise.resolve(this.memoryHit(remembered));
+    }
     const acquisition = this.acquire(baseToken, audience, exchange).finally(() => {
       if (this.pending.get(key) === acquisition) this.pending.delete(key);
     });
@@ -533,20 +645,42 @@ export class SharedExchangedToken {
       report.waitedMs += capped;
     };
     // A cache that throws counts as a miss; one that cannot write leaves the token in memory only.
-    // A read the deadline cuts short is a miss too.
-    const read = async (key: string): Promise<unknown> => {
-      if (clock.now() >= deadline) return null;
+    // A read the deadline cuts short is a miss too. `cancel` abandons a read whose result is no
+    // longer needed: its deadline timer is aborted and it never mutates the report afterwards.
+    const startRead = (cacheKeyName: string): { result: Promise<unknown>; cancel: () => void } => {
+      if (clock.now() >= deadline) return { result: Promise.resolve(null), cancel: () => {} };
       const readStarted = clock.now();
       report.cacheReads += 1;
-      try {
-        const value = await beforeDeadline(async () => await cache.get(key));
-        return value === LATE ? null : value;
-      } catch {
-        return null;
-      } finally {
-        report.cacheReadMsMax = Math.max(report.cacheReadMsMax, clock.now() - readStarted);
-      }
+      const settled = new AbortController();
+      let abandoned = false;
+      const left = deadline - clock.now();
+      const result = (async () => {
+        if (left <= 0) return null;
+        try {
+          const value = await Promise.race([
+            (async () => await cache.get(cacheKeyName))(),
+            clock.sleep(left, settled.signal).then((): typeof LATE => LATE),
+          ]);
+          return value === LATE ? null : value;
+        } catch {
+          return null;
+        } finally {
+          settled.abort();
+        }
+      })().finally(() => {
+        if (!abandoned) {
+          report.cacheReadMsMax = Math.max(report.cacheReadMsMax, clock.now() - readStarted);
+        }
+      });
+      return {
+        result,
+        cancel: () => {
+          abandoned = true;
+          settled.abort();
+        },
+      };
     };
+    const read = (cacheKeyName: string): Promise<unknown> => startRead(cacheKeyName).result;
     const write = async (key: string, value: unknown, ttl: number): Promise<void> => {
       if (clock.now() >= deadline) return;
       report.cacheWrites += 1;
@@ -557,25 +691,15 @@ export class SharedExchangedToken {
       }
     };
 
-    const baseClaims = claimsOf(baseToken);
-    const deployment = deploymentOf(baseClaims);
+    const { claims: baseClaims, deployment, memoryOnly } = this.baseIdentity(baseToken);
     if (baseClaims === null || deployment === null) {
       return fail('the base token lacks a deployment claim');
     }
-    const memoryOnly = isVercelCustomEnvironment(baseClaims);
-    const key = await cacheKey(deployment, audience);
-    const claimKey = `${key}:claim`;
-    const owner = crypto.randomUUID();
+    const plainKey = `${deployment}\n${audience}`;
     const isRefusedValue = (token: string): boolean =>
-      this.refusedTokens.has(token) || token === this.dropped.get(key)?.token;
-    const readShared = async (): Promise<{ entry: Entry; version: number } | null> => {
-      const version = this.keyVersion.get(key) ?? 0;
-      const entry = asEntry(await read(key), deployment, audience);
-      if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
-      return { entry, version };
-    };
+      this.refusedTokens.has(token) || token === this.dropped.get(plainKey)?.token;
 
-    const remembered = this.memory.get(key);
+    const remembered = this.memory.get(plainKey);
     if (remembered !== undefined && remembered.untilMs > clock.now()) {
       return finish('memory', remembered);
     }
@@ -585,20 +709,28 @@ export class SharedExchangedToken {
       found: { entry: Entry; version: number } | null
     ): SharedTokenResult | null => {
       if (found === null) return null;
-      if ((this.keyVersion.get(key) ?? 0) !== found.version || isRefusedValue(found.entry.token)) {
+      if (
+        (this.keyVersion.get(plainKey) ?? 0) !== found.version ||
+        isRefusedValue(found.entry.token)
+      ) {
         return null;
       }
       // The margin is recomputed at the answer: a read that settled slowly can leave a cached
       // token inside the 60 s STS refuses, and that is a miss, not a token to present.
       const ttl = cacheTtlSeconds(found.entry.exp, nowSeconds());
       if (ttl === null) return null;
-      this.remember(key, found.entry, true);
+      this.remember(plainKey, found.entry, true);
       return finish(source, found.entry);
     };
     // A token this request exchanged: checked like a cached one, then kept in memory and, unless
     // memory-only, in the cache.
     const adopt = async (token: string): Promise<SharedTokenResult> => {
-      const exchanged = asEntry({ token, exp: expOf(token) }, deployment, audience);
+      const tokenClaims = claimsOf(token);
+      const exp = tokenClaims?.exp;
+      if (typeof exp !== 'number') {
+        return fail('the exchanged token is not one STS accepts for this deployment and audience');
+      }
+      const exchanged = asEntryFromClaims(token, tokenClaims, deployment, audience);
       if (exchanged === null) {
         return fail('the exchanged token is not one STS accepts for this deployment and audience');
       }
@@ -607,98 +739,191 @@ export class SharedExchangedToken {
       }
       const ttl = cacheTtlSeconds(exchanged.exp, nowSeconds());
       if (ttl === null) return fail('the exchanged token expires within 60 seconds');
-      this.remember(key, exchanged, false);
+      this.remember(plainKey, exchanged, false);
       // The write ends at the deadline at the latest; the token in hand is valid either way.
-      if (!memoryOnly) await write(key, exchanged, ttl);
+      if (!memoryOnly) await write(await this.cacheKeyFor(deployment, audience), exchanged, ttl);
       // The awaited write may have consumed the last of the margin: answer a retryable identity
       // failure instead of presenting an attestation STS refuses, and drop the memory copy too, so
       // a read inside the final second before its deadline cannot serve it.
       if (cacheTtlSeconds(exchanged.exp, nowSeconds()) === null) {
-        if (this.memory.get(key)?.token === exchanged.token) this.memory.delete(key);
+        if (this.memory.get(plainKey)?.token === exchanged.token) this.memory.delete(plainKey);
         return fail('the exchanged token expires within 60 seconds');
       }
       return finish('exchanged', exchanged);
     };
-    const dropped = memoryOnly ? undefined : this.dropped.get(key);
+    const dropped = memoryOnly ? undefined : this.dropped.get(plainKey);
     if (dropped !== undefined) {
       const settled = await beforeDeadline(async () => {
         await dropped.done;
         return true;
       });
       if (settled === LATE) return fail('no token before the deadline');
-      const afterDrop = this.memory.get(key);
+      const afterDrop = this.memory.get(plainKey);
       if (afterDrop !== undefined && afterDrop.untilMs > clock.now()) {
         return finish('memory', afterDrop);
       }
     }
-    let kept = memoryOnly ? null : keep('cache', await readShared());
-    if (kept !== null) return kept;
+    let kept: SharedTokenResult | null = null;
+    if (!memoryOnly) {
+      const key = await this.cacheKeyFor(deployment, audience);
+      const readShared = async (): Promise<{ entry: Entry; version: number } | null> => {
+        const version = this.keyVersion.get(plainKey) ?? 0;
+        const entry = asEntry(await read(key), deployment, audience);
+        if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
+        return { entry, version };
+      };
+      const sharedFromValue = (
+        value: unknown,
+        version: number
+      ): { entry: Entry; version: number } | null => {
+        const entry = asEntry(value, deployment, audience);
+        if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
+        return { entry, version };
+      };
+      kept = keep('cache', await readShared());
+      if (kept !== null) return kept;
+      const baseExp = baseClaims.exp;
+      if (typeof baseExp !== 'number') return fail('the base token has no exp');
+      if (baseExp - MIN_REMAINING_SECONDS <= nowSeconds()) {
+        return fail('the base token expires within 60 seconds');
+      }
+      await wait(Math.floor(clock.random() * settings.jitterMs));
+      kept = keep('cache_after_jitter', await readShared());
+      if (kept !== null) return kept;
+
+      const claimKey = `${key}:claim`;
+      const refusedKey = `${key}:refused`;
+      let nextExchangeAt = clock.now();
+      let markerMissing = false;
+      let prefetchedClaim: { present: boolean; value: unknown; fresh: boolean } = {
+        present: false,
+        value: null,
+        fresh: false,
+      };
+      let owner: string | null = null;
+      const ownOwner = (): string => (owner ??= crypto.randomUUID());
+      // A claim marker carries the time it expires: a prefetched sample that still lives cannot be
+      // overwritten, while one whose lifetime elapsed is re-read before any decision.
+      const isLiveClaimSnapshot = (value: unknown): boolean => {
+        if (!isClaim(value)) return false;
+        return typeof value.until === 'number' && value.until > clock.now();
+      };
+      const takeClaim = async (): Promise<unknown> => {
+        if (prefetchedClaim.present) {
+          const { value, fresh } = prefetchedClaim;
+          prefetchedClaim = { present: false, value: null, fresh: false };
+          if (fresh || isLiveClaimSnapshot(value)) return value;
+          return await read(claimKey);
+        }
+        return await read(claimKey);
+      };
+      const pollStep = async (): Promise<{
+        kept: SharedTokenResult | null;
+        claim?: unknown;
+        claimFresh?: boolean;
+      }> => {
+        if (!settings.claim) {
+          return { kept: keep('poll', await readShared()) };
+        }
+        const version = this.keyVersion.get(plainKey) ?? 0;
+        const tokenRead = startRead(key);
+        const claimRead = startRead(claimKey);
+        const value = await tokenRead.result;
+        const found = sharedFromValue(value, version);
+        const result = found === null ? null : keep('poll', found);
+        if (result !== null) {
+          claimRead.cancel();
+          return { kept: result };
+        }
+        // Only a still-live marker can be trusted from the overlapping sample: absence, an
+        // expired marker, or anything else is re-read after the token read before it decides.
+        const sample = await claimRead.result;
+        if (isLiveClaimSnapshot(sample)) return { kept: null, claim: sample, claimFresh: false };
+        return { kept: null, claim: await read(claimKey), claimFresh: true };
+      };
+      const mayExchange = async (): Promise<SharedTokenResult | boolean> => {
+        if (!settings.claim) return clock.now() >= nextExchangeAt;
+        // A marker, this request's own after a 429 included, means someone holds the claim.
+        if (isClaim(await takeClaim())) return false;
+        const own = ownOwner();
+        await write(
+          claimKey,
+          { owner: own, until: clock.now() + settings.claimTtlSeconds * 1000 },
+          settings.claimTtlSeconds
+        );
+        await wait(settings.settleMs);
+        // Read the token first: one that landed during the settle window returns now instead of
+        // sleeping a poll backoff and exchanging again. The marker is read after it, so a slow
+        // token read cannot leave the ownership decision on a marker another instance overwrote.
+        const version = this.keyVersion.get(plainKey) ?? 0;
+        const value = await startRead(key).result;
+        const found = sharedFromValue(value, version);
+        if (found !== null) {
+          const result = keep('poll', found);
+          if (result !== null) return result;
+        }
+        const marker = await read(claimKey);
+        markerMissing = marker === null;
+        if (markerMissing) return clock.now() >= nextExchangeAt;
+        report.claimed ||= isClaim(marker) && marker.owner === own;
+        return isClaim(marker) && marker.owner === own;
+      };
+
+      let pollMs = settings.pollStartMs;
+      while (clock.now() < deadline) {
+        const decision = await mayExchange();
+        if (typeof decision !== 'boolean') return decision;
+        if (decision && clock.now() < deadline) {
+          // Step 2a: no exchange while STS refuses this deployment's freshly exchanged token.
+          if (isRefused(await read(refusedKey))) {
+            return fail('STS refused a token freshly exchanged for this deployment and audience');
+          }
+          report.exchangeAttempts += 1;
+          nextExchangeAt = clock.now() + settings.exchangeRetryMs;
+          const attempt = await beforeDeadline(
+            async signal => await exchange(baseToken, audience, signal)
+          );
+          if (attempt === LATE) break;
+          if (attempt.kind === 'failed') return fail(attempt.detail);
+          if (attempt.kind === 'rate_limited') {
+            report.rateLimited += 1;
+            // Degraded mode: the cache keeps nothing, so polling it cannot bring a token.
+            if (markerMissing) {
+              return fail('the exchange answered 429 and the shared cache keeps nothing');
+            }
+          } else {
+            return await adopt(attempt.token);
+          }
+        }
+        await wait(Math.floor(pollMs / 2 + clock.random() * (pollMs / 2)));
+        pollMs = Math.min(pollMs * 2, settings.pollMaxMs);
+        const step = await pollStep();
+        if (step.kept !== null) return step.kept;
+        if (settings.claim) {
+          prefetchedClaim = {
+            present: true,
+            value: step.claim,
+            fresh: step.claimFresh ?? false,
+          };
+        }
+      }
+      return fail('no token before the deadline');
+    }
     const baseExp = baseClaims.exp;
     if (typeof baseExp !== 'number') return fail('the base token has no exp');
     if (baseExp - MIN_REMAINING_SECONDS <= nowSeconds()) {
       return fail('the base token expires within 60 seconds');
     }
-    if (memoryOnly) {
-      report.exchangeAttempts += 1;
-      const attempt = await beforeDeadline(
-        async signal => await exchange(baseToken, audience, signal)
-      );
-      if (attempt === LATE) return fail('no token before the deadline');
-      if (attempt.kind === 'failed') return fail(attempt.detail);
-      if (attempt.kind === 'rate_limited') {
-        report.rateLimited += 1;
-        return fail('the exchange answered 429 and a custom environment shares no token');
-      }
-      return await adopt(attempt.token);
+    report.exchangeAttempts += 1;
+    const attempt = await beforeDeadline(
+      async signal => await exchange(baseToken, audience, signal)
+    );
+    if (attempt === LATE) return fail('no token before the deadline');
+    if (attempt.kind === 'failed') return fail(attempt.detail);
+    if (attempt.kind === 'rate_limited') {
+      report.rateLimited += 1;
+      return fail('the exchange answered 429 and a custom environment shares no token');
     }
-    await wait(Math.floor(clock.random() * settings.jitterMs));
-    kept = keep('cache_after_jitter', await readShared());
-    if (kept !== null) return kept;
-
-    let nextExchangeAt = clock.now();
-    let markerMissing = false;
-    const mayExchange = async (): Promise<boolean> => {
-      if (!settings.claim) return clock.now() >= nextExchangeAt;
-      // A marker, this request's own after a 429 included, means someone holds the claim.
-      if (isClaim(await read(claimKey))) return false;
-      await write(claimKey, { owner }, settings.claimTtlSeconds);
-      await wait(settings.settleMs);
-      const marker = await read(claimKey);
-      markerMissing = marker === null;
-      if (markerMissing) return clock.now() >= nextExchangeAt;
-      report.claimed ||= isClaim(marker) && marker.owner === owner;
-      return isClaim(marker) && marker.owner === owner;
-    };
-
-    let pollMs = settings.pollStartMs;
-    while (clock.now() < deadline) {
-      if ((await mayExchange()) && clock.now() < deadline) {
-        // Step 2a: no exchange while STS refuses this deployment's freshly exchanged token.
-        if (isRefused(await read(`${key}:refused`))) {
-          return fail('STS refused a token freshly exchanged for this deployment and audience');
-        }
-        report.exchangeAttempts += 1;
-        nextExchangeAt = clock.now() + settings.exchangeRetryMs;
-        const attempt = await beforeDeadline(
-          async signal => await exchange(baseToken, audience, signal)
-        );
-        if (attempt === LATE) break;
-        if (attempt.kind === 'failed') return fail(attempt.detail);
-        if (attempt.kind === 'rate_limited') {
-          report.rateLimited += 1;
-          // Degraded mode: the cache keeps nothing, so polling it cannot bring a token.
-          if (markerMissing) {
-            return fail('the exchange answered 429 and the shared cache keeps nothing');
-          }
-        } else {
-          return await adopt(attempt.token);
-        }
-      }
-      await wait(Math.floor(pollMs / 2 + clock.random() * (pollMs / 2)));
-      pollMs = Math.min(pollMs * 2, settings.pollMaxMs);
-      kept = keep('poll', await readShared());
-      if (kept !== null) return kept;
-    }
-    return fail('no token before the deadline');
+    return await adopt(attempt.token);
   }
 }

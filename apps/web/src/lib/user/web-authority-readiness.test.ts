@@ -34,6 +34,23 @@ async function seedUser() {
   return user.id;
 }
 
+async function seedIntent(
+  subject: string,
+  phase: 'reserved' | 'prepared' | 'committed' | 'aborted',
+  recoveryRequired: boolean
+) {
+  await db.insert(uts_web_authority_intents).values({
+    subject,
+    intent_id: randomUUID(),
+    phase,
+    request: {},
+    batch_digest: 'readiness-fixture-digest',
+    lease_id: randomUUID(),
+    due_at: new Date().toISOString(),
+    recovery_required: recoveryRequired,
+  });
+}
+
 function retireRows(subject: string) {
   return [
     {
@@ -86,6 +103,36 @@ it('waits for a live row of the same subject', async () => {
   ).resolves.toBe(false);
   expect(heartbeat).not.toHaveBeenCalled();
 });
+
+it('treats a committed recovery-required hold intent as settled', async () => {
+  const subject = await seedUser();
+  await seedIntent(subject, 'committed', true);
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+  ).resolves.toBe(true);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['reserved', false],
+  ['prepared', true],
+  ['aborted', false],
+  ['committed', false],
+] as const)(
+  'blocks readiness on a %s intent with recovery_required = %s',
+  async (phase, recoveryRequired) => {
+    const subject = await seedUser();
+    await seedIntent(subject, phase, recoveryRequired);
+    const heartbeat = jest.fn(async () => 'accepted' as const);
+
+    await expect(
+      renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+    ).resolves.toBe(false);
+    expect(heartbeat).not.toHaveBeenCalled();
+  }
+);
 
 it.each([
   ['credential_recovery_required', true],

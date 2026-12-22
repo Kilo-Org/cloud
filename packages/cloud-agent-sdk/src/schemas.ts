@@ -11,7 +11,10 @@ export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
 import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
-import { mutationCursorSchema } from './cloud-conversation-schemas';
+import {
+  cloudMessageFailedPayloadSchema,
+  mutationCursorSchema,
+} from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
 import {
   SLASH_COMMAND_CATALOG_MAX_COMMANDS,
@@ -1270,16 +1273,12 @@ export const cloudMessageCompletedDataSchema = z
   .passthrough();
 export type CloudMessageCompletedData = z.infer<typeof cloudMessageCompletedDataSchema>;
 
-export const cloudMessageFailedDataSchema = z
-  .object({
-    messageId: z.string(),
-    executionId: z.string().optional(),
+export const cloudMessageFailedDataSchema = cloudMessageFailedPayloadSchema
+  .extend({
+    // Live events still accept legacy structured error objects, and a malformed
+    // acceptance value drops instead of rejecting the whole event.
     error: z.unknown().optional(),
-    reason: z.string().optional(),
-    delivery: z.enum(['queued', 'sent']).optional(),
-    attempts: z.number().optional(),
-    status: z.string().optional(),
-    billingFailure: customerBillingFailureSchema.optional().catch(undefined),
+    accepted: z.boolean().optional().catch(undefined),
   })
   .passthrough();
 export type CloudMessageFailedData = z.infer<typeof cloudMessageFailedDataSchema>;

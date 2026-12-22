@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
   cloudAgentSessionIdSchema,
@@ -185,7 +186,7 @@ const scopedPrepareSessionSchema = z
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),
     model: z.string().min(1).max(200),
-    mode: z.enum(['code', 'plan', 'debug', 'orchestrator', 'ask', 'build', 'architect']),
+    mode: z.enum(DIRECT_CLOUD_AGENT_MODES),
     prompt: cloudAgentPromptSchema,
     variant: z.string().min(1).max(50).optional(),
     upstreamBranch: z.string().min(1).max(500).optional(),

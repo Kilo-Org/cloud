@@ -40,6 +40,10 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import type { StaffBrowserContext, StaffCredentials } from '@/lib/admin/staff-credentials';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
   StsConfirmationExpiredError,
@@ -69,10 +73,10 @@ import { MAX_DEV_EXPORT_FOLDERS } from '@/lib/admin-secrets/dotenv';
 /** Maps one STS client failure to the tRPC refusal the admin page renders. */
 function toTrpcError(error: unknown): never {
   if (error instanceof StsStaffStepUpRequiredError) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: STEP_UP_REQUIRED_ERROR });
   }
   if (error instanceof StsConfirmationExpiredError) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'approval_confirmation_expired' });
+    throw new TRPCError({ code: 'CONFLICT', message: APPROVAL_CONFIRMATION_EXPIRED_ERROR });
   }
   if (error instanceof StsSecretCrudError) {
     const { result } = error;
@@ -82,7 +86,7 @@ function toTrpcError(error: unknown): never {
       throw new TRPCError({
         code: secretCrudResultHttpStatus(result) === 403 ? 'FORBIDDEN' : 'CONFLICT',
         message:
-          result.reason === 'step_up_stale' ? 'approval_confirmation_expired' : result.reason,
+          result.reason === 'step_up_stale' ? APPROVAL_CONFIRMATION_EXPIRED_ERROR : result.reason,
       });
     }
     if (result.status === 'identity_rejected') {

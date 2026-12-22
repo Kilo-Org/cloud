@@ -1,12 +1,17 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  appendResponseContent,
   computeUsageQuote,
   drainSseStream,
+  MAX_JSON_RESPONSE_BYTES,
+  MAX_RESPONSE_CONTENT_CHARS,
+  MAX_SSE_EVENT_BYTES,
   parseUsageWithRecovery,
   processSseUsageStream,
   readResponseText,
   selectUsageCostFields,
+  UpstreamResponseTooLargeError,
   vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
@@ -244,6 +249,153 @@ describe('drainSseStream', () => {
 
     stream.getReader().releaseLock();
   });
+
+  test('aborts an oversized SSE event without waiting for cancellation', async () => {
+    jest.mocked(captureException).mockClear();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_SSE_EVENT_BYTES + 1).fill(0x61));
+      },
+      cancel: upstreamCancel,
+    });
+    const endSpan: Span['end'] = jest.fn();
+
+    const result = await Promise.race([
+      drainSseStream(
+        stream,
+        () => true,
+        { end: endSpan } as Span,
+        0,
+        'test.time_to_first_token_ms',
+        () => ({ usageId: 'usage-id' })
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('drainSseStream waited for cancellation')), 1000);
+      }),
+    ]);
+
+    expect(result).toEqual({
+      wasAborted: true,
+      malformedEventCount: 0,
+      timing: { latency: null, generation_time: null },
+    });
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+    expect(endSpan).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Unable to read upstream usage stream' }),
+      {
+        tags: { source: 'usage_stream_parsing' },
+        extra: { usageId: 'usage-id', errorName: 'UpstreamResponseTooLargeError' },
+      }
+    );
+  }, 20_000);
+
+  test('aborts an SSE event that grows across chunks', async () => {
+    const chunk = new Uint8Array(Math.floor(MAX_SSE_EVENT_BYTES / 2) + 1).fill(0x61);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+      },
+    });
+
+    const endSpan: Span['end'] = jest.fn();
+    const result = await drainSseStream(
+      stream,
+      () => true,
+      { end: endSpan } as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(true);
+    expect(stream.locked).toBe(false);
+  }, 20_000);
+
+  test('counts valid events independently when one chunk spans an event boundary', async () => {
+    const encoder = new TextEncoder();
+    const firstPrefix = encoder.encode('data: ');
+    const firstSuffix = encoder.encode('\n\n');
+    const firstFillLength = MAX_SSE_EVENT_BYTES - 1024;
+    const second = encoder.encode(`data: ${'b'.repeat(2048)}\n\n`);
+    const chunk = new Uint8Array(
+      firstPrefix.byteLength + firstFillLength + firstSuffix.byteLength + second.byteLength
+    );
+    chunk.set(firstPrefix);
+    chunk.fill(0x61, firstPrefix.byteLength, firstPrefix.byteLength + firstFillLength);
+    const firstSuffixStart = firstPrefix.byteLength + firstFillLength;
+    chunk.set(firstSuffix, firstSuffixStart);
+    chunk.set(second, firstSuffixStart + firstSuffix.byteLength);
+    expect(chunk.byteLength).toBeGreaterThan(MAX_SSE_EVENT_BYTES);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const received: string[] = [];
+    const endSpan: Span['end'] = jest.fn();
+
+    const result = await drainSseStream(
+      stream,
+      event => {
+        received.push(event.data);
+        return true;
+      },
+      { end: endSpan } as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(false);
+    expect(received).toHaveLength(2);
+    expect(received[0]).toHaveLength(firstFillLength);
+    expect(received[1]).toBe('b'.repeat(2048));
+  }, 20_000);
+
+  test('aborts an event that crosses the limit after a boundary in an earlier chunk', async () => {
+    const encoder = new TextEncoder();
+    const first = encoder.encode('data: {"first":1}\n\n');
+    const eventPrefix = encoder.encode('data: "');
+    const eventSuffix = encoder.encode('"\n\n');
+    const totalSecondLength = MAX_SSE_EVENT_BYTES + 128;
+    const second = new Uint8Array(totalSecondLength);
+    second.set(eventPrefix);
+    second.fill(0x62, eventPrefix.byteLength, totalSecondLength - eventSuffix.byteLength);
+    second.set(eventSuffix, totalSecondLength - eventSuffix.byteLength);
+    const secondPrefixLength = 128;
+    const firstChunk = new Uint8Array(first.byteLength + secondPrefixLength);
+    firstChunk.set(first);
+    firstChunk.set(second.subarray(0, secondPrefixLength), first.byteLength);
+    const secondChunk = second.subarray(secondPrefixLength);
+    expect(secondChunk.byteLength).toBe(MAX_SSE_EVENT_BYTES);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(firstChunk);
+        controller.enqueue(secondChunk);
+        controller.close();
+      },
+    });
+    const received: string[] = [];
+    const endSpan: Span['end'] = jest.fn();
+
+    const result = await drainSseStream(
+      stream,
+      event => {
+        received.push(event.data);
+        return true;
+      },
+      { end: endSpan } as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(true);
+    expect(received).toEqual(['{"first":1}']);
+    expect(stream.locked).toBe(false);
+  }, 20_000);
 
   test.each(['AbortError', 'ResponseAborted', 'TimeoutError'])(
     'treats a %s read failure as aborted without reporting it',
@@ -515,6 +667,38 @@ describe('readResponseText', () => {
     });
 
     await expect(readResponseText(body, 0)).rejects.toBe(error);
+  });
+
+  test('rejects an oversized body without waiting for cancellation', async () => {
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_JSON_RESPONSE_BYTES + 1));
+      },
+      cancel: upstreamCancel,
+    });
+
+    const result = readResponseText(body, 0);
+    await expect(
+      Promise.race([
+        result,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('readResponseText waited for cancellation')), 1000);
+        }),
+      ])
+    ).rejects.toBeInstanceOf(UpstreamResponseTooLargeError);
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  }, 20_000);
+});
+
+describe('appendResponseContent', () => {
+  test('caps response content at the character limit while preserving non-empty content', () => {
+    expect(appendResponseContent('', 'Hello')).toBe('Hello');
+    expect(appendResponseContent('Hello', '')).toBe('Hello');
+    const full = 'a'.repeat(MAX_RESPONSE_CONTENT_CHARS);
+    expect(appendResponseContent('', full + 'overflow')).toBe(full);
+    expect(appendResponseContent(full, 'more')).toBe(full);
   });
 });
 

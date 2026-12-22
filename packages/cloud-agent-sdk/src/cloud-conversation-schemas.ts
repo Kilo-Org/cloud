@@ -237,6 +237,29 @@ export const preparationAttemptPageSchema = z.object({
 });
 
 /**
+ * The failure payload shared by queued-message snapshots and live
+ * `cloud.message.failed` events. Both boundaries derive from this declaration
+ * so a field or its optionality cannot drift between replay and live delivery.
+ */
+export const cloudMessageFailedPayloadSchema = z.object({
+  messageId: z.string(),
+  // Historically live payloads passed `completionSource` through unchecked and
+  // snapshots stripped unknown keys, so a malformed scalar drops itself instead
+  // of failing the whole event or snapshot page.
+  executionId: z.string().optional().catch(undefined),
+  status: z.string().optional(),
+  delivery: z.enum(['queued', 'sent']).optional(),
+  accepted: z.boolean().optional(),
+  completionSource: z.string().optional().catch(undefined),
+  reason: z.string().optional(),
+  attempts: z.number().optional().catch(undefined),
+  error: z.string().optional(),
+  failure: z.unknown().optional(),
+  billingFailure: customerBillingFailureSchema.optional().catch(undefined),
+});
+export type CloudMessageFailedPayload = z.infer<typeof cloudMessageFailedPayloadSchema>;
+
+/**
  * The page's copy of one queued or failed turn. The shape is closed: the page
  * type it becomes has no index signature, so a loose object would not be
  * assignable to it under exact optional property types.
@@ -248,18 +271,7 @@ export const queuedMessageSnapshotSchema = z.object({
   delivery: z.enum(['queued', 'sent']).optional(),
   turnType: z.literal('command').optional(),
   completedAt: z.number().optional(),
-  terminalFailure: z
-    .object({
-      messageId: z.string(),
-      status: z.string().optional(),
-      delivery: z.enum(['queued', 'sent']).optional(),
-      accepted: z.boolean().optional(),
-      error: z.string().optional(),
-      reason: z.string().optional(),
-      billingFailure: customerBillingFailureSchema.optional().catch(undefined),
-      timestamp: z.number(),
-    })
-    .optional(),
+  terminalFailure: cloudMessageFailedPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
 
 const cloudV1MessagesPageWireSchema = z.object({

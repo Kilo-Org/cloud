@@ -289,9 +289,9 @@ export function routingTableKvKey(router: AutoRouter = DEFAULT_AUTO_ROUTER): str
   return ROUTING_TABLE_KV_KEY_BY_ROUTER[router];
 }
 
-const LATENCY_WEIGHT = 1.5;
+export const LATENCY_WEIGHT = 1.5;
 export const LATENCY_TOTAL_WEIGHT = 0.15;
-const ACCURACY_WEIGHT = 15;
+export const ACCURACY_WEIGHT = 15;
 // Part of every registry table version: a policy change must republish tables
 // built from unchanged measurements.
 export const RANKING_POLICY_VERSION = 'value-ttft-prodcost-request-pairs-v6';

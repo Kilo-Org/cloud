@@ -1,0 +1,19 @@
+# The */5 KWF incident tick processes intake signals, proves deploys by GitHub compare, and pages
+# via Slack.
+workload: kwf-incident-tick
+environments: [production]
+sharedFolder: /workloads/kwf
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-incident-tick@kilocode.iam.gserviceaccount.com
+  subject: '104246656482200768197'
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL, KWF_AXIOM_ANNOTATIONS_READ_TOKEN]
+scopes: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories:
+      - Kilo-Org/cloud
+    permissions:
+      contents: read
+    maxPerHour: 60

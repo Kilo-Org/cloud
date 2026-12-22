@@ -1,14 +1,52 @@
+import { UTS_SUBJECT_OPERATIONS } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeAuditEvent, writeAuditEvents } from '../../src/audit/write';
 import type { UtsDb } from '../../src/db/client';
+import type * as RevocationStoreModule from '../../src/revocation/store';
+import type * as AuthorityLocksModule from '../../src/subjects/authority-locks';
+import type * as HeldEffectsModule from '../../src/subjects/held-effects';
+import type * as OperationReceiptsModule from '../../src/subjects/operation-receipts';
 import {
+  SSF_SIGNAL,
+  applySubjectOperation,
   botKeyStopsAt,
   flagBotKeys,
+  operationAllowed,
   revokeEverything,
   revokePats,
 } from '../../src/subjects/revoke-store';
+import type { OperationInput } from '../../src/subjects/store';
+
+const storeMocks = vi.hoisted(() => ({
+  lockSubject: vi.fn(async () => undefined),
+  beginAuthorityEffect: vi.fn(async () => ({ kind: 'unheld' }) as const),
+  repeatedOperation: vi.fn(async () => null),
+  recordOperation: vi.fn(async () => undefined),
+  feedEntriesOfTransaction: vi.fn(async () => []),
+}));
+
+vi.mock('../../src/subjects/authority-locks', async importOriginal => ({
+  ...(await importOriginal<typeof AuthorityLocksModule>()),
+  lockSubject: storeMocks.lockSubject,
+}));
+
+vi.mock('../../src/subjects/held-effects', async importOriginal => ({
+  ...(await importOriginal<typeof HeldEffectsModule>()),
+  beginAuthorityEffect: storeMocks.beginAuthorityEffect,
+}));
+
+vi.mock('../../src/subjects/operation-receipts', async importOriginal => ({
+  ...(await importOriginal<typeof OperationReceiptsModule>()),
+  repeatedOperation: storeMocks.repeatedOperation,
+  recordOperation: storeMocks.recordOperation,
+}));
+
+vi.mock('../../src/revocation/store', async importOriginal => ({
+  ...(await importOriginal<typeof RevocationStoreModule>()),
+  feedEntriesOfTransaction: storeMocks.feedEntriesOfTransaction,
+}));
 
 type Compiled = { text: string; params: unknown[] };
 type Row = Record<string, unknown>;
@@ -421,6 +459,9 @@ function revokeEverythingTx() {
               stopsAt: '2026-12-26T00:00:00Z',
             },
           ];
+        else if (name === 'workflow_grants' && hasReturning) value = [{ id: 'workflow-1' }];
+        else if (name === 'session_ingest_runtime_parents' && hasReturning)
+          value = [{ id: 'parent-1' }];
         else if (name === 'browser_sessions' && hasReturning) value = [{ id: 'browser-1' }];
         return Promise.resolve(value).then(onFulfilled, onRejected);
       },
@@ -464,8 +505,13 @@ function revokeEverythingTx() {
 
   const remove = (table: unknown) => {
     const name = String(getTableName(table as never));
+    let hasReturning = false;
     const builder = {
       where() {
+        return builder;
+      },
+      returning() {
+        hasReturning = true;
         return builder;
       },
       then<Result = unknown>(
@@ -473,7 +519,9 @@ function revokeEverythingTx() {
         onRejected?: (reason: unknown) => unknown
       ) {
         queries.push({ kind: 'delete', table: name, text: '', params: [] });
-        return Promise.resolve({ rowCount: 1 }).then(onFulfilled, onRejected);
+        let value: unknown = hasReturning ? [] : { rowCount: 1 };
+        if (name === 'runtime_delegations' && hasReturning) value = [{ id: 'lease-1' }];
+        return Promise.resolve(value).then(onFulfilled, onRejected);
       },
     };
     return builder;
@@ -623,6 +671,73 @@ describe('revokeEverything', () => {
     expect(batch?.text).toMatch(/on conflict \(kind, subject_id\) do nothing/i);
   });
 
+  it('revokes workflow grants and runtime leases with audit and feed entries before browser, sandbox and cutoff writes', async () => {
+    const { tx, queries } = revokeEverythingTx();
+
+    await revokeEverything(
+      tx,
+      'account-1',
+      'account_blocked',
+      70,
+      { environment: 'development', auditPats: true },
+      'credential'
+    );
+
+    const batchIndex = queries.findIndex(isExplicitFeedBatch);
+    expect(batchIndex).toBeGreaterThan(-1);
+    const workflowUpdate = queries.findIndex(
+      query => query.kind === 'update' && query.table === 'workflow_grants'
+    );
+    const parentUpdate = queries.findIndex(
+      query => query.kind === 'update' && query.table === 'session_ingest_runtime_parents'
+    );
+    const delegationDelete = queries.findIndex(
+      query => query.kind === 'delete' && query.table === 'runtime_delegations'
+    );
+    expect(workflowUpdate).toBeGreaterThan(-1);
+    expect(parentUpdate).toBeGreaterThan(-1);
+    expect(delegationDelete).toBeGreaterThan(-1);
+    expect(workflowUpdate).toBeLessThan(batchIndex);
+    expect(parentUpdate).toBeLessThan(batchIndex);
+    expect(delegationDelete).toBeLessThan(batchIndex);
+
+    const batch = queries[batchIndex];
+    expect(batch?.text).toMatch(
+      /SELECT 'workflow_grant'::uts\.revocation_kind,\s*id,\s*now\(\) \+ interval '20 minutes'/i
+    );
+    expect(batch?.text).toMatch(
+      /SELECT 'runtime_lease'::uts\.revocation_kind,\s*id,\s*now\(\) \+ interval '20 minutes'/i
+    );
+    expect(JSON.stringify(batch?.params)).toContain('workflow-1');
+    expect(JSON.stringify(batch?.params)).toContain('parent-1');
+    expect(JSON.stringify(batch?.params)).toContain('lease-1');
+
+    const workflowAudit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."audit_events"/i.test(query.text) &&
+        JSON.stringify(query.params).includes('workflow_grant.revoked')
+    );
+    expect(workflowAudit).toBeDefined();
+    expect(JSON.stringify(workflowAudit?.params)).toContain('workflow-1');
+
+    const browserIndex = queries.findIndex(
+      query => query.kind === 'update' && query.table === 'browser_sessions'
+    );
+    const sandboxIndex = queries.findIndex(
+      query => query.kind === 'update' && query.table === 'sandbox_grants'
+    );
+    const subjectIndex = queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /clock_timestamp\(\)/i.test(query.text)
+    );
+    expect(batchIndex).toBeLessThan(browserIndex);
+    expect(batchIndex).toBeLessThan(sandboxIndex);
+    expect(batchIndex).toBeLessThan(subjectIndex);
+  });
+
   it('preserves return counts and column-privilege boundaries in conservative mode', async () => {
     const credential = revokeEverythingTx();
     const credentialResult = await revokeEverything(
@@ -666,6 +781,367 @@ describe('revokeEverything', () => {
     expect(conservativeBatch?.text).toContain("'grant'");
     expect(conservativeBatch?.text).toContain("'third_party_family'");
     expect(conservativeBatch?.text).toContain("'pat'");
+    expect(conservativeBatch?.text).not.toContain("'workflow_grant'");
+    expect(conservativeBatch?.text).not.toContain("'runtime_lease'");
+    expect(
+      conservative.queries.some(
+        query =>
+          query.table === 'workflow_grants' ||
+          query.table === 'session_ingest_runtime_parents' ||
+          query.table === 'runtime_delegations'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('SSF subject operations', () => {
+  const SUBJECT = 'account-1';
+
+  function operationInput(overrides: Partial<OperationInput> = {}): OperationInput {
+    return {
+      environment: 'development',
+      workload: SSF_SIGNAL.workload,
+      operation: 'revoke',
+      operationId: '00000000-0000-8000-8000-000000000001',
+      subject: SUBJECT,
+      reason: SSF_SIGNAL.reason,
+      actor: SSF_SIGNAL.actor,
+      sourceVersion: 0,
+      ...overrides,
+    };
+  }
+
+  type Query = {
+    kind: 'execute' | 'select' | 'update' | 'delete';
+    table?: string;
+    sql: string;
+    params: unknown[];
+    returning?: boolean;
+    set?: Record<string, unknown>;
+  };
+
+  function applyTx() {
+    const queries: Query[] = [];
+
+    const execute = async (query: SQL) => {
+      const compiled = dialect.sqlToQuery(query);
+      const text = compiled.sql;
+      queries.push({ kind: 'execute', sql: text, params: compiled.params });
+      if (/insert\s+into\s+"uts"\."revocations"/i.test(text) && /clock_timestamp\(\)/i.test(text))
+        return { rows: [{ cutoff: '2026-12-20T00:00:00Z' }], rowCount: 1 };
+      if (/with recursive seeds as/i.test(text))
+        return {
+          rows: [
+            {
+              id: 'grant-1',
+              parent_grant_id: null,
+              account_id: SUBJECT,
+              client_id: 'client-1',
+              audit_environment: null,
+              device_session_id: 'session-1',
+              matched: true,
+              session_amr: ['pwd'],
+            },
+          ],
+          rowCount: 1,
+        };
+      if (
+        /select\s+id\s+from\s+"uts"\."refresh_grants"/i.test(text) &&
+        /idle_expires_at/i.test(text)
+      )
+        return { rows: [{ id: 'grant-1' }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    };
+
+    const update = (table: unknown) => {
+      const name = String(getTableName(table as never));
+      let where = { sql: '', params: [] as unknown[] };
+      let set: Record<string, unknown> = {};
+      let returning = false;
+      const builder = {
+        set(values: Record<string, unknown>) {
+          set = values;
+          return builder;
+        },
+        where(condition: SQL) {
+          const compiled = dialect.sqlToQuery(condition);
+          where = { sql: compiled.sql, params: compiled.params };
+          return builder;
+        },
+        returning() {
+          returning = true;
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: unknown) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          queries.push({ kind: 'update', table: name, ...where, returning, set });
+          let value: unknown = returning ? [] : { rowCount: 1 };
+          if (name === 'third_party_grant_families' && returning)
+            value = [{ id: 'family-1', accountId: SUBJECT, amr: ['pwd'] }];
+          else if (name === 'session_ingest_runtime_parents' && returning)
+            value = [{ id: 'parent-1' }];
+          return Promise.resolve(value).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+
+    const select = () => {
+      let from = '';
+      const builder = {
+        from(table: unknown) {
+          from = String(getTableName(table as never));
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        getSQL() {
+          return sql`(SELECT 1 FROM ${sql.identifier('uts')}.${sql.identifier(from)})`;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: Row[]) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          queries.push({ kind: 'select', table: from, sql: '', params: [] });
+          let rows: Row[] = [];
+          if (from === 'accounts')
+            rows = [{ status: 'active', version: '0', importVersion: null, wait: 0 }];
+          else if (from === 'third_party_grant_families') rows = [{ id: 'family-1' }];
+          return Promise.resolve(rows).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+
+    const remove = (table: unknown) => {
+      const name = String(getTableName(table as never));
+      let where = { sql: '', params: [] as unknown[] };
+      let returning = false;
+      const builder = {
+        where(condition: SQL) {
+          const compiled = dialect.sqlToQuery(condition);
+          where = { sql: compiled.sql, params: compiled.params };
+          return builder;
+        },
+        returning() {
+          returning = true;
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: unknown) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          queries.push({ kind: 'delete', table: name, ...where, returning });
+          const value =
+            returning && name === 'runtime_delegations' ? [{ id: 'lease-1' }] : { rowCount: 1 };
+          return Promise.resolve(value).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+
+    return {
+      tx: { execute, update, select, delete: remove } as unknown as UtsDb,
+      queries,
+    };
+  }
+
+  function auditEnvelope(query: Query | undefined): Record<string, unknown> | undefined {
+    if (query === undefined) return undefined;
+    for (const param of query.params) {
+      if (typeof param !== 'string') continue;
+      try {
+        const parsed = JSON.parse(param) as Record<string, unknown>;
+        if (parsed.specversion === '1.0') return parsed;
+      } catch {
+        // Not a JSON parameter.
+      }
+    }
+    return undefined;
+  }
+
+  it('admits only revoke and session-ending operations under workload ssf with reason ssf_signal', () => {
+    for (const operation of ['revoke', 'end-browser-sessions', 'end-device-sessions'] as const) {
+      expect(operationAllowed(operationInput({ operation }))).toBe(true);
+    }
+    expect(operationAllowed(operationInput({ operation: 'unblock' }))).toBe(false);
+    expect(operationAllowed(operationInput({ operation: 'revoke-api-credentials' }))).toBe(false);
+    for (const reason of UTS_SUBJECT_OPERATIONS.revoke.reasons) {
+      expect(operationAllowed(operationInput({ reason }))).toBe(false);
+    }
+    expect(
+      operationAllowed(
+        operationInput({ workload: 'web', operation: 'revoke', reason: SSF_SIGNAL.reason })
+      )
+    ).toBe(false);
+    expect(
+      operationAllowed(
+        operationInput({
+          workload: 'web',
+          operation: 'end-device-sessions',
+          reason: 'apple_consent_revoked',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('rejects an SSF operation outside the SSF allow-list with SQLSTATE 22023', async () => {
+    const input = operationInput({ operation: 'revoke-api-credentials' });
+    await expect(applySubjectOperation(tx, input)).rejects.toMatchObject({ sqlState: '22023' });
+  });
+
+  it('ends SSF device sessions by revoking third-party grants, all codes, sandbox grants, runtime leases and the cutoff', async () => {
+    const { tx: fakeTx, queries } = applyTx();
+
+    const result = await applySubjectOperation(
+      fakeTx,
+      operationInput({ operation: 'end-device-sessions' })
+    );
+
+    expect(result).toMatchObject({ outcome: 'applied' });
+    const cutoff = queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+        /clock_timestamp\(\)/i.test(query.sql)
+    );
+    expect(cutoff).toBeGreaterThan(-1);
+    expect(queries[cutoff]?.params).toContain(70);
+    expect(queries.some(query => query.kind === 'update' && query.table === 'accounts')).toBe(true);
+
+    const deviceCodes = queries.find(
+      query => query.kind === 'update' && query.table === 'device_codes'
+    );
+    expect(deviceCodes).toBeDefined();
+    expect(deviceCodes?.sql).not.toMatch(/https:\/\/%/i);
+    expect(deviceCodes?.params).toContain(SUBJECT);
+
+    const families = queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+    );
+    expect(families).toBeDefined();
+    expect(families?.set?.revokeReason).toBe('session_ended');
+
+    const authorizationCodes = queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(authorizationCodes).toBeDefined();
+    expect(authorizationCodes?.params).toEqual(expect.arrayContaining([SUBJECT, 'issued']));
+
+    expect(queries.some(query => query.kind === 'update' && query.table === 'sandbox_grants')).toBe(
+      true
+    );
+    expect(
+      queries.some(
+        query => query.kind === 'update' && query.table === 'session_ingest_runtime_parents'
+      )
+    ).toBe(true);
+    expect(
+      queries.some(query => query.kind === 'delete' && query.table === 'runtime_delegations')
+    ).toBe(true);
+
+    const runtimeFeed = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+        /'runtime_lease'/i.test(query.sql)
+    );
+    expect(runtimeFeed).toBeDefined();
+    expect(runtimeFeed?.sql).not.toMatch(/union all/i);
+    expect(JSON.stringify(runtimeFeed?.params)).toContain('parent-1');
+    expect(JSON.stringify(runtimeFeed?.params)).toContain('lease-1');
+
+    const audit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."audit_events"/i.test(query.sql) &&
+        query.params.includes('ai.kilo.uts.device_sessions.ended')
+    );
+    expect(audit).toBeDefined();
+    expect(auditEnvelope(audit)).toMatchObject({
+      type: 'ai.kilo.uts.device_sessions.ended',
+      data: {
+        attributes: {
+          reason: 'ssf_signal',
+          deviceGrants: 1,
+          deviceCodes: 1,
+          thirdPartyFamilies: 1,
+          authorizationCodes: 1,
+          sandboxGrants: 1,
+          runtimeLeases: 2,
+        },
+      },
+    });
+  });
+
+  it('leaves non-SSF end-device-sessions scoped to first-party grants and native codes', async () => {
+    const { tx: fakeTx, queries } = applyTx();
+
+    const result = await applySubjectOperation(
+      fakeTx,
+      operationInput({
+        workload: 'web',
+        operation: 'end-device-sessions',
+        reason: 'apple_consent_revoked',
+        actor: 'system:apple-notification',
+      })
+    );
+
+    expect(result).toMatchObject({ outcome: 'applied' });
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+          /clock_timestamp\(\)/i.test(query.sql)
+      )
+    ).toBe(false);
+    expect(queries.some(query => query.kind === 'update' && query.table === 'accounts')).toBe(
+      false
+    );
+    const deviceCodes = queries.find(
+      query => query.kind === 'update' && query.table === 'device_codes'
+    );
+    expect(deviceCodes?.sql).toMatch(/not like\s+'https:\/\/%'/i);
+    expect(deviceCodes?.params).toEqual(expect.arrayContaining([SUBJECT, 'approved']));
+    expect(queries.some(query => query.table === 'third_party_grant_families')).toBe(false);
+    expect(queries.some(query => query.table === 'sandbox_grants')).toBe(false);
+    expect(queries.some(query => query.table === 'session_ingest_runtime_parents')).toBe(false);
+    expect(queries.some(query => query.table === 'runtime_delegations')).toBe(false);
+    const authorizationCodes = queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(authorizationCodes?.sql).toMatch(/client_kind/i);
+    expect(authorizationCodes?.sql).not.toMatch(/https:\/\/%/i);
+    const audit = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."audit_events"/i.test(query.sql) &&
+        query.params.includes('ai.kilo.uts.device_sessions.ended')
+    );
+    expect(auditEnvelope(audit)).toMatchObject({
+      type: 'ai.kilo.uts.device_sessions.ended',
+      data: {
+        attributes: {
+          reason: 'apple_consent_revoked',
+          deviceGrants: 1,
+          deviceCodes: 1,
+          authorizationCodes: 1,
+        },
+      },
+    });
   });
 });
 

@@ -11,6 +11,7 @@ import {
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { StaffBrowserContext } from './staff-credentials';
+import { STEP_UP_REQUIRED_ERROR } from './admin-error-codes';
 
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
@@ -83,7 +84,7 @@ export async function mintOperatorBrowserToken(
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
   if (mint.error === 'insufficient_user_authentication') {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: STEP_UP_REQUIRED_ERROR });
   }
   if (mint.reason === 'denied') {
     throw new TRPCError({

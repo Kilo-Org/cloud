@@ -2,6 +2,7 @@ import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
 import {
+  GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
   withGrafanaProxySecret,
@@ -183,9 +184,9 @@ app.use('/*', async (c, next) => {
   return mw(c as Parameters<typeof mw>[0], next);
 });
 
-const STRIPPED_REQUEST_HEADERS = new Set([
+export const STRIPPED_REQUEST_HEADERS = new Set([
   'x-webauth-user',
-  'x-kilo-ops-proxy-secret',
+  GRAFANA_PROXY_SECRET_HEADER.toLowerCase(),
   'authorization',
   'cf-access-jwt-assertion',
   'cookie',

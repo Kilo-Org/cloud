@@ -31,7 +31,6 @@ import {
   cloudMessageInfoSchema,
   cloudMessagePartSchema,
   cloudSessionMessagesPageSchema,
-  customerBillingFailureSchema,
 } from './schemas';
 import type {
   CloudAgentSessionId,
@@ -461,10 +460,6 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           content: queued.content,
           createdAt: queued.timestamp,
         });
-        const billingFailure =
-          failure.billingFailure === undefined
-            ? undefined
-            : customerBillingFailureSchema.safeParse(failure.billingFailure);
         sink.onServiceEvent({
           type: 'cloud.message.failed',
           messageId: queued.messageId,
@@ -475,7 +470,9 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
             failure.status === 'interrupted' || failure.reason === 'interrupted'
               ? 'interrupted'
               : 'execution',
-          ...(billingFailure?.success === true ? { billingFailure: billingFailure.data } : {}),
+          ...(failure.billingFailure === undefined
+            ? {}
+            : { billingFailure: failure.billingFailure }),
         });
       }
     }

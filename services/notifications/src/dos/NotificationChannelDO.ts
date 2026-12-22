@@ -4,6 +4,7 @@ import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
   iosInterruptionLevelForPushData,
@@ -12,6 +13,7 @@ import {
   pushTitleCatalogKey,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type NotificationPreviews,
 } from '@kilocode/notifications';
 import {
   genericPushContentForPushData,
@@ -33,7 +35,13 @@ import {
   refreshGlanceableSnapshot,
 } from '../lib/glanceable-refresh';
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
-import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
+import { agentBriefingDispatchGate } from '../lib/agent-briefing-push';
+import {
+  ORDINARY_PUSH_IDEMPOTENCY_TTL_MS,
+  PUSH_IDEMPOTENCY_STORAGE_PREFIX,
+  pushIdempotencyStorageKey,
+  pushIdempotencyTtlMs,
+} from '../lib/push-idempotency';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
@@ -68,11 +76,10 @@ type RateLimitRecord = {
   timestamps: number[];
 };
 
-const IDEM_PREFIX = 'idem:';
+const IDEM_PREFIX = PUSH_IDEMPOTENCY_STORAGE_PREFIX;
 const BUCKET_PREFIX = 'bucket:';
 const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
-const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 /** How long an alarm sweep waits before retrying work a transient failure left undone. */
 const RETRY_AFTER_MS = 30_000;
 /** `storage.delete(keys)` and `put(entries)` accept at most this many entries per call. */
@@ -355,7 +362,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     //    user serialize on this instance. Retryable send failures leave the
     //    record at `pending` so upstream can retry the send without
     //    re-incrementing the badge.
-    const idemKey = `${IDEM_PREFIX}${input.idempotencyKey}`;
+    const idemKey = pushIdempotencyStorageKey(input.idempotencyKey);
     const existing = await this.ctx.storage.get<IdemRecord>(idemKey);
     if (existing?.stage === 'accepted') {
       const bookkeepingError = await this.completeAcceptedDelivery(idemKey, existing);
@@ -480,15 +487,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     const pushExtras = await expoPushExtrasForPushData(input.push.data, input.userId);
     const interruptionLevel = iosInterruptionLevelForPushData(input.push.data);
     const mutableContent = iosMutableContentForPushData(input.push.data);
-    let previews: 'generic' | 'full' = 'generic';
+    let previews: NotificationPreviews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     try {
       const [prefRow] = await db
         .select({ notification_previews: user_notification_preferences.notification_previews })
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, input.userId));
-      previews = prefRow?.notification_previews ?? 'generic';
+      previews =
+        prefRow?.notification_previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     } catch {
-      previews = 'generic';
+      previews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     }
 
     if (tokens.length === 0) {
@@ -1039,7 +1047,8 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
   }
 
-  // Schedule cleanup `IDEM_TTL_MS` from `refTs` only if no alarm is pending.
+  // Schedule ordinary cleanup `ORDINARY_PUSH_IDEMPOTENCY_TTL_MS` from `refTs`
+  // only if no alarm is pending.
   // `setAlarm` replaces any existing alarm; calling it unconditionally would
   // push cleanup forward indefinitely on a busy user. The alarm sweep
   // (`alarm()`) reschedules to the earliest unexpired record across both
@@ -1047,7 +1056,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   protected async ensureCleanupAlarm(refTs: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
     if (current === null || isStalePastAlarm(current)) {
-      await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
+      await this.ctx.storage.setAlarm(refTs + ORDINARY_PUSH_IDEMPOTENCY_TTL_MS);
     }
   }
 

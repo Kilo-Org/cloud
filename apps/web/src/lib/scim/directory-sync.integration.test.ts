@@ -296,6 +296,24 @@ async function seedOrganizationWithDomain(domain: string): Promise<string> {
   return organizationId;
 }
 
+async function seedManualChildren(
+  parentId: string,
+  count: number,
+  label: string
+): Promise<string[]> {
+  if (count === 0) return [];
+  const rows = await db
+    .insert(organizations)
+    .values(
+      Array.from({ length: count }, (_, index) => ({
+        name: `${label} ${index} ${suffix}`,
+        parent_organization_id: parentId,
+      }))
+    )
+    .returning({ id: organizations.id });
+  return rows.map(row => trackOrganization(row.id));
+}
+
 async function readSsoDomains(organizationId: string): Promise<string[]> {
   const rows = await db
     .select({ domain: organization_sso_domains.domain })
@@ -1144,6 +1162,72 @@ describe('upsertDirectorySubOrganization', () => {
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, canonical));
     }
+  });
+
+  test('rebinding to a new directory root copies its profile and repairs a stale child copy', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Rebound Child ${suffix}`, parentId);
+    trackOrganization(child.id);
+    const newRootId = trackOrganization(randomUUID());
+    const newDirectoryId = `directory_root_${suffix}`;
+    await db.insert(organizations).values({
+      id: newRootId,
+      name: `New Root ${suffix}`,
+      require_seats: false,
+      directory_id: newDirectoryId,
+      anthropic_user_profile_id: 'uprof_new_root',
+    });
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_old_root' })
+      .where(eq(organizations.id, parentId));
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_old_root' })
+      .where(eq(organizations.id, child.id));
+
+    await expect(
+      bindDirectorySubOrganization({
+        organizationId: child.id,
+        directoryId: newDirectoryId,
+        directoryGroupId,
+        directoryIdpId,
+        expectedParentOrganizationId: parentId,
+      })
+    ).resolves.toEqual({
+      updated: true,
+      leftFamily: { organizationId: child.id, previousRootOrganizationId: parentId },
+    });
+    const [moved] = await db
+      .select({
+        parent_organization_id: organizations.parent_organization_id,
+        anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    expect(moved).toEqual({
+      parent_organization_id: newRootId,
+      anthropic_user_profile_id: 'uprof_new_root',
+    });
+
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_stale' })
+      .where(eq(organizations.id, child.id));
+    await expect(
+      bindDirectorySubOrganization({
+        organizationId: child.id,
+        directoryId: newDirectoryId,
+        directoryGroupId,
+        directoryIdpId,
+        expectedParentOrganizationId: newRootId,
+      })
+    ).resolves.toEqual({ updated: true, leftFamily: null });
+    const [repaired] = await db
+      .select({ anthropic_user_profile_id: organizations.anthropic_user_profile_id })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    expect(repaired?.anthropic_user_profile_id).toBe('uprof_new_root');
   });
 
   test('rebinding to a new directory root advances the locked hierarchy versions', async () => {
@@ -2756,6 +2840,113 @@ describe('directory membership', () => {
       .where(eq(kilocode_users.external_id, absentExternalId));
     expect(users).toEqual([]);
   });
+
+  describe('membership-removed events', () => {
+    const authorityEnv = {
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY_HOLD: 'on',
+    };
+
+    async function clearAuthority(subject: string) {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, subject));
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject));
+    }
+
+    test('leaving the last group records the group, parent, and inherited child once', async () => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organization_memberships)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parentId),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        );
+      const [manualChildId] = await seedManualChildren(parentId, 1, 'manual-event');
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+        expect(result.removed).toBe(true);
+        expect(result.revokedParentMembership).toBe(true);
+        const rows = await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+            version: uts_web_authority_outbox.source_version,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, userId))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+        expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
+          [childId, parentId, manualChildId].map(orgId => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change: 'removed',
+              notify: [],
+            },
+          }))
+        );
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('an oversized single removal reports a terminal conflict and keeps the parent membership', async () => {
+      const parentId = await seedOrganization();
+      await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organization_memberships)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parentId),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        );
+      await seedManualChildren(parentId, 64, 'single-limit');
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const failure = await removeDirectoryMembership({ directoryGroupId, externalId }).catch(
+          (error: unknown) => error
+        );
+        expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+        expect((failure as DirectorySyncConflictError).code).toBe(
+          'held_membership_removal_limit_exceeded'
+        );
+        await expect(
+          db
+            .select({ organizationId: organization_memberships.organization_id })
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, userId))
+        ).resolves.toEqual([{ organizationId: parentId }]);
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+  });
 });
 
 describe('revokeAllDirectoryMemberships', () => {
@@ -2872,6 +3063,182 @@ describe('revokeAllDirectoryMemberships', () => {
         const versions = rows.map(row => row.version);
         expect(new Set(versions).size).toBe(3);
         expect(versions).toEqual(versions.toSorted((a, b) => a - b));
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('membership-removed: inherited non-directory children are revoked without duplicating batch group events', async () => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organization_memberships)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parentId),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        );
+      const manualChild = await createChildOrganization(`manual-${suffix}`, parentId);
+      trackOrganization(manualChild.id);
+      const [instance] = await db
+        .insert(kiloclaw_instances)
+        .values({
+          user_id: userId,
+          sandbox_id: `inherited-${crypto.randomUUID()}`,
+          organization_id: manualChild.id,
+        })
+        .returning({ id: kiloclaw_instances.id });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(result.revokedOrganizationIds.toSorted()).toEqual([parentId, childId].toSorted());
+        const [instanceRow] = await db
+          .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(eq(kiloclaw_instances.id, instance.id));
+        expect(instanceRow?.destroyedAt).not.toBeNull();
+
+        const rows = await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+            version: uts_web_authority_outbox.source_version,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, userId))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+        expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
+          [childId, parentId, manualChild.id].map(orgId => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change: 'removed',
+              notify: [],
+            },
+          }))
+        );
+        const versions = rows.map(row => row.version);
+        expect(new Set(versions).size).toBe(3);
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('membership-removed: expanded inherited effects over the chunk size are refused before preparing', async () => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organization_memberships)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parentId),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        );
+      await seedManualChildren(parentId, 63, 'revoke-all-limit');
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const failure = await revokeAllDirectoryMemberships(externalId, { directoryId }).catch(
+          (error: unknown) => error
+        );
+        expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+        expect((failure as DirectorySyncConflictError).code).toBe(
+          'held_membership_removal_limit_exceeded'
+        );
+        const remaining = await db
+          .select({ organizationId: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(eq(organization_memberships.kilo_user_id, userId));
+        expect(remaining.map(row => row.organizationId).toSorted()).toEqual(
+          [childId, parentId].toSorted()
+        );
+        await expect(
+          db
+            .select({ id: uts_web_authority_intents.intent_id })
+            .from(uts_web_authority_intents)
+            .where(eq(uts_web_authority_intents.subject, userId))
+        ).resolves.toEqual([]);
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('membership-removed: an enrolled user commits inherited non-directory child revocation under one hold', async () => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organization_memberships)
+        .set({ role: 'admin' })
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parentId),
+            eq(organization_memberships.kilo_user_id, userId)
+          )
+        );
+      const manualChild = await createChildOrganization(`manual-held-${suffix}`, parentId);
+      trackOrganization(manualChild.id);
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(result.revokedOrganizationIds.toSorted()).toEqual([parentId, childId].toSorted());
+        await expect(
+          db
+            .select({ id: uts_web_authority_outbox.operation_id })
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, userId))
+        ).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, userId));
+        expect(version?.source_version).toBe(43);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, userId));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: userId,
+          predecessor_version: 40,
+          effects: [childId, parentId, manualChild.id].map((orgId, index) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change: 'removed',
+              notify: [],
+              subject: userId,
+              source_version: 41 + index,
+            },
+          })),
+        });
       } finally {
         process.env = previous;
         await clearAuthority(userId);

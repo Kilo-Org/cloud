@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { DEFAULT_MODES } from './default-modes';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import type { ModeToolGroup } from '@kilocode/app-shared/organizations';
 
 type EditModeFormProps = {
   organizationId: string;
@@ -119,7 +120,7 @@ export function EditModeForm({
           roleDefinition: formData.roleDefinition,
           description: formData.description,
           whenToUse: formData.whenToUse,
-          groups: formData.groups as ('read' | 'edit' | 'browser' | 'command' | 'mcp')[],
+          groups: formData.groups as ModeToolGroup[],
           customInstructions: formData.customInstructions,
         },
         ...(nextRouteModel === currentRouteModel ? {} : { route_model: nextRouteModel ?? null }),

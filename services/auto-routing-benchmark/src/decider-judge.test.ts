@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
-import { createDeciderJudge } from './decider-judge';
+import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL } from './decider-judge';
 
 const client = { apiKey: 'test-key', attributionHeaders: { 'X-Title': 'benchmark-test' } };
 const input = {
@@ -16,6 +16,10 @@ afterEach(() => {
 });
 
 describe('createDeciderJudge', () => {
+  it('pins the canonical default judge model', () => {
+    expect(DEFAULT_DECIDER_JUDGE_MODEL).toBe('typesafe/jev-1.13');
+  });
+
   it('maps the System One request and probability response', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
     const timeout = vi.spyOn(AbortSignal, 'timeout');

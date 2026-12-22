@@ -3251,6 +3251,36 @@ export const backchannelLogoutTokens = uts.table(
   ]
 );
 
+/**
+ * Short-lived RFC 9126 Pushed Authorization Requests (`POST /par`). `request_hash` is the SHA-256
+ * of the 43-char opaque URI token (`urn:ietf:params:oauth:request_uri:<token>`). `consumed_at` is
+ * set once atomically on `/authorize` resolution; expired rows are pruned by `maintainOAuthRows`.
+ */
+export const pushedAuthorizationRequests = uts.table(
+  'pushed_authorization_requests',
+  {
+    requestHash: sha256('request_hash').primaryKey(),
+    clientId: text('client_id').notNull(),
+    params: text().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [
+    index('pushed_authorization_requests_expires_idx').using('btree', table.expiresAt),
+    check(
+      'pushed_authorization_requests_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 2048))`
+    ),
+    check(
+      'pushed_authorization_requests_params_check',
+      sql`((length(params) >= 1) AND (length(params) <= 3072))`
+    ),
+  ]
+);
+
 export const botRuntimeStops = uts.table(
   'bot_runtime_stops',
   {

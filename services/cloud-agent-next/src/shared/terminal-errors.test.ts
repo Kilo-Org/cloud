@@ -78,6 +78,14 @@ describe('legacy terminal error fallback', () => {
         answeredByServer: true,
       })
     ).toBe(TERMINAL_ERROR_CODES.UNAVAILABLE);
+
+    expect(
+      classifyTerminalLegacyError({
+        message: 'Wrapper disconnected',
+        trpcCode: 'SERVICE_UNAVAILABLE',
+        answeredByServer: true,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.UNAVAILABLE);
   });
 
   it('classifies the sleeping sandbox and access/session refusals', () => {
@@ -90,6 +98,30 @@ describe('legacy terminal error fallback', () => {
     expect(classifyTerminalErrorMessage('Terminal access denied: nope')).toBe(
       TERMINAL_ERROR_CODES.ACCESS_DENIED
     );
+  });
+
+  it('prioritizes permanent tRPC codes over retryable message wording', () => {
+    expect(
+      classifyTerminalLegacyError({
+        message: 'Terminal is unavailable',
+        trpcCode: 'FORBIDDEN',
+        answeredByServer: true,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.ACCESS_DENIED);
+    expect(
+      classifyTerminalLegacyError({
+        message: 'Sandbox is not available',
+        trpcCode: 'NOT_FOUND',
+        answeredByServer: true,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.SESSION_NOT_FOUND);
+    expect(
+      classifyTerminalLegacyError({
+        message: 'Terminal is only available after the workspace is prepared',
+        trpcCode: 'PRECONDITION_FAILED',
+        answeredByServer: true,
+      })
+    ).toBe(TERMINAL_ERROR_CODES.WORKSPACE_NOT_READY);
   });
 
   it('leaves an unknown transport error unclassified so the client retries', () => {

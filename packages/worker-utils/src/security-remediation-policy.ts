@@ -1,3 +1,4 @@
+import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingAnalysisInput } from '@kilocode/db/schema-types';
 import {
   LOWEST_SECURITY_SEVERITY_RANK,
@@ -91,40 +92,12 @@ export type SecurityRemediationBlockState = {
   hasRetryableTerminalForFinding?: boolean;
 };
 
-export const SECURITY_REMEDIATION_REJECTION_REASONS = [
-  'finding_not_open',
-  'repo_not_in_scope',
-  'analysis_required',
-  'sandbox_analysis_required',
-  'stale_analysis',
-  'not_exploitable',
-  'exploitability_unknown',
-  'manual_review_required',
-  'monitor_required',
-  'triage_only',
-  'action_not_concrete',
-  'remediation_active',
-  'pr_already_opened',
-  'duplicate_analysis_result',
-  'retry_not_allowed',
-  'security_agent_disabled',
-  'auto_remediation_disabled',
-  'include_existing_disabled',
-  'below_threshold',
-  'before_enablement',
-] as const;
-
-export type SecurityRemediationRejectionReason =
-  (typeof SECURITY_REMEDIATION_REJECTION_REASONS)[number];
-
-export const SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS = [
-  ...SECURITY_REMEDIATION_REJECTION_REASONS,
-  'finding_not_found',
-  'approval_required',
-] as const;
-
-export type SecurityRemediationAdmissionRejectionReason =
-  (typeof SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS)[number];
+export {
+  SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
+  SECURITY_REMEDIATION_REJECTION_REASONS,
+  type SecurityRemediationAdmissionRejectionReason,
+  type SecurityRemediationRejectionReason,
+} from '@kilocode/app-shared/security-agent';
 
 // The capability decision reuses the admission reason set: the approval flag
 // rejects auto admission with `approval_required` (manual start is the

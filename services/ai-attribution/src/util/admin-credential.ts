@@ -1,3 +1,4 @@
+import type { Handler, Hono } from 'hono';
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
@@ -7,6 +8,7 @@ import {
   type InternalReceiverEnv,
   type LegacyInternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import type { HonoContext } from '../ai-attribution.worker';
 
 /*
  * The credential of the `/admin/*` routes (design 6.5). `ENVIRONMENT` fixes it: production admits
@@ -43,25 +45,76 @@ export const ADMIN_WRITE_ROUTE: LegacyInternalRouteContract = {
   legacyHeader: ADMIN_SECRET_HEADER,
 };
 
-const ADMIN_READ_PATHS: Readonly<Record<string, true>> = {
-  '/admin/health': true,
-  '/admin/attributions': true,
-  '/admin/attribution-events': true,
-  '/admin/debug-data': true,
+type AdminMethod = 'GET' | 'POST' | 'DELETE';
+
+type AdminRouteEntry = {
+  method: AdminMethod;
+  matcher: RegExp;
+  route: LegacyInternalRouteContract;
 };
 
-const ADMIN_WRITE_PATH = /^\/admin\/attribution\/[^/]+$/;
-const ADMIN_TRACK_PATH = '/admin/attributions/track';
+const adminRoutes: AdminRouteEntry[] = [];
+
+function compileAdminPath(path: string): RegExp {
+  const pattern = path
+    .split('/')
+    .map(segment =>
+      segment.startsWith(':') ? '[^/]+' : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    )
+    .join('/');
+  return new RegExp(`^${pattern}$`);
+}
+
+/**
+ * Registers an admin route on the Hono app and records its STS contract in the lookup table used
+ * by `adminRouteFor`, so route registration and authorization cannot drift apart.
+ */
+export function registerAdminRoute<Path extends string>(
+  app: Hono<HonoContext>,
+  method: AdminMethod,
+  path: Path,
+  contract: LegacyInternalRouteContract,
+  handler: Handler<HonoContext, Path>
+): void {
+  adminRoutes.push({ method, matcher: compileAdminPath(path), route: contract });
+  if (method === 'GET') app.get(path, handler);
+  else if (method === 'POST') app.post(path, handler);
+  else app.delete(path, handler);
+}
+
+export function adminGet<Path extends string>(
+  app: Hono<HonoContext>,
+  path: Path,
+  handler: Handler<HonoContext, Path>
+): void {
+  registerAdminRoute(app, 'GET', path, ADMIN_READ_ROUTE, handler);
+}
+
+export function adminPost<Path extends string>(
+  app: Hono<HonoContext>,
+  path: Path,
+  handler: Handler<HonoContext, Path>
+): void {
+  registerAdminRoute(app, 'POST', path, ADMIN_WRITE_ROUTE, handler);
+}
+
+export function adminDelete<Path extends string>(
+  app: Hono<HonoContext>,
+  path: Path,
+  handler: Handler<HonoContext, Path>
+): void {
+  registerAdminRoute(app, 'DELETE', path, ADMIN_WRITE_ROUTE, handler);
+}
 
 /** The STS contract of one admin request, or null when the route has none. */
 export function adminRouteFor(
   method: string,
   pathname: string
 ): LegacyInternalRouteContract | null {
-  if (method === 'GET' && Object.hasOwn(ADMIN_READ_PATHS, pathname)) return ADMIN_READ_ROUTE;
-  if (method === 'DELETE' && ADMIN_WRITE_PATH.test(pathname)) return ADMIN_WRITE_ROUTE;
-  if (method === 'POST' && pathname === ADMIN_TRACK_PATH) return ADMIN_WRITE_ROUTE;
-  return null;
+  return (
+    adminRoutes.find(entry => entry.method === method && entry.matcher.test(pathname))?.route ??
+    null
+  );
 }
 
 export const adminReceiver = createInternalServiceReceiver({

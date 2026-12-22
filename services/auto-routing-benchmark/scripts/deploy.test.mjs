@@ -19,14 +19,28 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
+import { register } from 'tsx/esm/api';
 import {
+  ALIAS_READINESS_LEASE_ID,
+  DEPLOY_INTENT_LEASE_ID,
+  DEPLOY_INTENT_TOKEN_PREFIX,
+  DISPATCH_LEASE_ID,
+  INITIALIZATION_LEASE_ID,
+  OPERATOR_PAUSE_PREFIX,
+} from '../src/scheduler-dispatch-lock.js';
+
+// Register tsx so this file also runs under `node --test`, whose built-in type stripping does not
+// resolve the extensionless imports used by the TypeScript workspace modules it loads.
+const unregister = register();
+const {
   claimScheduledChunks,
   scheduleRunChunks,
   schedulerConfig,
   SCHEDULER_DISPATCH_LEASE_MS,
   SCHEDULER_LIVE_SQL,
-} from '../src/scheduler.ts';
-import { sqliteD1 } from '../test/sqlite-d1.ts';
+} = await import('../src/scheduler.ts');
+const { sqliteD1 } = await import('../test/sqlite-d1.ts');
+unregister();
 
 const deployScript = fileURLToPath(new URL('./deploy.mjs', import.meta.url));
 const fixtureUrl = new URL('../test/fixtures/deploy-wrangler.mjs', import.meta.url).href;
@@ -50,6 +64,11 @@ function packageCopy(t) {
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   mkdirSync(join(root, 'scripts'));
   cpSync(deployScript, join(root, 'scripts', 'deploy.mjs'));
+  mkdirSync(join(root, 'src'));
+  cpSync(
+    fileURLToPath(new URL('../src/scheduler-dispatch-lock.js', import.meta.url)),
+    join(root, 'src', 'scheduler-dispatch-lock.js')
+  );
   cpSync(
     fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
     join(root, 'wrangler.jsonc')
@@ -256,6 +275,20 @@ function failed(result, reason, options) {
 }
 
 describe('deploy', { concurrency: 8 }, () => {
+  test('scheduler lock identifiers match the persisted database contract', () => {
+    assert.deepEqual(
+      [
+        DISPATCH_LEASE_ID,
+        INITIALIZATION_LEASE_ID,
+        DEPLOY_INTENT_LEASE_ID,
+        ALIAS_READINESS_LEASE_ID,
+      ],
+      [1, 2, 3, 4]
+    );
+    assert.equal(OPERATOR_PAUSE_PREFIX, 'operator-pause-');
+    assert.equal(DEPLOY_INTENT_TOKEN_PREFIX, 'deploy-intent-');
+  });
+
   test(
     'drains queued and active chunks under the dispatch lease before migrations and deployment',
     { timeout: 15_000 },

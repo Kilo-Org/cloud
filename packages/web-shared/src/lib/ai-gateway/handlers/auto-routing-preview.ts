@@ -15,6 +15,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
@@ -298,12 +299,17 @@ export async function prepareAutoRoutingPreview(request: Request) {
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     }
+    const candidateIds = candidateModelIdsFromTable(table);
     const [tableDenied, configuredUnavailable, current] = await Promise.all([
-      deniedModels(candidateModelIdsFromTable(table)),
+      deniedModels(candidateIds),
       getConfiguredUnavailableModelIdSet(),
       resolvePreviewCurrentModel(currentModel, policy),
     ]);
-    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
+    const deniedModelIds = new Set([
+      ...tableDenied,
+      ...configuredUnavailable,
+      ...candidateIds.filter(id => isModelInUnavailableSet(configuredUnavailable, id)),
+    ]);
 
     const settledVerdict = await verdict;
     if (!settledVerdict.ok) throw settledVerdict.error;

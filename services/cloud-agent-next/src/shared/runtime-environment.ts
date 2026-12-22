@@ -21,6 +21,20 @@ export function commitReadTimeoutSubtypeEnabled(env: Record<string, string | und
 }
 
 /**
+ * Workload cgroup environment the launch and wrapper share: the cgroup path
+ * gate, the memory limit override, and the memory reserve override. This is
+ * the one owner of the names and of the runtime-bootstrap inherited allowlist.
+ */
+export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
+export const CONTROL_WORKLOAD_LIMIT_MB_ENV = 'CONTROL_WORKLOAD_LIMIT_MB';
+export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
+export const CONTROL_WORKLOAD_ENV_VARS = [
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+] as const;
+
+/**
  * Git configuration the platform pins for every sandbox: a read-only credential
  * helper that redeems Kilo capabilities at the outbound interceptor.
  *

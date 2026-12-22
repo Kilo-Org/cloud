@@ -46,6 +46,7 @@ import {
 import type { RuntimeHarness } from '../../shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  CONTROL_WORKLOAD_CGROUP_ENV,
   commitReadTimeoutSubtypeEnabled,
 } from '../../shared/runtime-environment.js';
 import type { AgentSandboxProvider } from '../../types.js';
@@ -1250,8 +1251,9 @@ async function wrapperLaunchEnv(
     { sandboxId: platform.sandboxId, allocationId, credential },
     signingSecret
   );
-  const workloadCgroup = (platform.env() as { CONTROL_WORKLOAD_CGROUP?: unknown })
-    .CONTROL_WORKLOAD_CGROUP;
+  const workloadCgroup = (
+    platform.env() as Partial<Record<typeof CONTROL_WORKLOAD_CGROUP_ENV, unknown>>
+  )[CONTROL_WORKLOAD_CGROUP_ENV];
   return {
     ...buildControlWrapperLaunchEnv({
       workerUrl: platform.env().WORKER_URL,

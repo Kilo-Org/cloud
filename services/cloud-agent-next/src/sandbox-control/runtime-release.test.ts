@@ -112,6 +112,13 @@ describe('runtime release descriptor', () => {
     expect(launch).toContain(
       'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE="${CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE:-}"'
     );
+    for (const key of [
+      'CONTROL_WORKLOAD_CGROUP',
+      'CONTROL_WORKLOAD_LIMIT_MB',
+      'CONTROL_WORKLOAD_RESERVE_MB',
+    ]) {
+      expect(launch).toContain(`${key}="\${${key}:-}"`);
+    }
     for (const key of ['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT']) {
       expect(script).toContain(`${key}="\${${key}:-}"`);
     }

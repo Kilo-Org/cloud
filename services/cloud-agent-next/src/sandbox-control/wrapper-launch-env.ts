@@ -7,6 +7,7 @@ import {
   PROVIDER_DESCRIPTORS,
   type AgentSandboxProvider,
 } from '../shared/sandbox-provider.js';
+import { CONTROL_WORKLOAD_CGROUP_ENV } from '../shared/runtime-environment.js';
 
 export type ControlWrapperLaunchEnvInput = {
   workerUrl?: string;
@@ -74,7 +75,7 @@ export function buildControlWrapperLaunchEnv(
           CLOUD_AGENT_SENTRY_ENVIRONMENT: sentry.environment,
         }
       : {}),
-    ...(input.workloadCgroup ? { CONTROL_WORKLOAD_CGROUP: input.workloadCgroup } : {}),
+    ...(input.workloadCgroup ? { [CONTROL_WORKLOAD_CGROUP_ENV]: input.workloadCgroup } : {}),
     SANDBOX_CONTROL_URL: sandboxControlWebSocketUrl(workerUrl, input.sandboxId),
     SANDBOX_CONTROL_CREDENTIAL: input.credential,
     PROVIDER_INSTANCE_ID: input.sandboxId,

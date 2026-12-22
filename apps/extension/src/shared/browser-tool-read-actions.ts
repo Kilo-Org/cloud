@@ -34,6 +34,7 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  readAgentFrames,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -724,8 +725,7 @@ const readAgentMaskBoxes = async (
     return { boxes: [] };
   }
 
-  const readFrames = frameReaderFor(deps);
-  const inventory = await readFrames();
+  const inventory = await readAgentFrames(deps.session);
 
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.

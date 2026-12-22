@@ -536,9 +536,9 @@ describe('shared frame reader', () => {
     expect(getFrameTreeCalls(commands)).toBe(0);
   });
 
-  it('reuses the provided frame reader for browser_take_screenshot', async () => {
+  it('reads a fresh frame inventory for browser_take_screenshot masking', async () => {
     const { commands, session } = createSession({
-      frameTree: MAIN_ONLY_FRAME_TREE,
+      frameTree: CHILD_FRAME_TREE,
       freshFrame: 'RlJFU0g=',
       layoutMetrics: {
         cssLayoutViewport: { clientHeight: 300, clientWidth: 400 },
@@ -547,16 +547,30 @@ describe('shared frame reader', () => {
       },
     });
     const { calls, readFrames } = trackReadFrames();
+    const maskedInputs: ScreenshotMaskInput[] = [];
 
     const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
       agentScope: { readableOrigins: ['https://app.example.com'] },
-      maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
-      readFrames,
+      maskScreenshot: async input => {
+        maskedInputs.push(input);
+
+        return { dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true };
+      },
+      readFrames: async () => {
+        const stale = await readFrames();
+
+        return {
+          ...stale,
+          frames: stale.frames.filter(frame => frame.id === 'main'),
+        };
+      },
     });
 
     expect(result.ok).toBe(true);
-    expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    expect(calls()).toBe(0);
+    expect(getFrameTreeCalls(commands)).toBeGreaterThan(0);
+    expect(maskedInputs).toHaveLength(1);
+    expect(maskedInputs[0]?.boxes.length).toBeGreaterThan(0);
   });
 });
 

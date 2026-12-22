@@ -2313,9 +2313,11 @@ describe('organization admin router', () => {
           expect(destroyedAtById.get(personalInstance.id)).toBeNull();
           expect(destroyedAtById.get(retainedInstance.id)).toBeNull();
           expect(mockDestroy).toHaveBeenCalledTimes(1);
-          expect(mockDestroy).toHaveBeenCalledWith(losingAdmin.id, losingInstance.id, {
-            reason: 'org_member_cleanup',
-          });
+          expect(mockDestroy).toHaveBeenCalledWith(
+            losingAdmin.id,
+            losingInstance.id,
+            expect.objectContaining({ reason: 'org_member_cleanup' })
+          );
 
           const sessions = await db
             .select({

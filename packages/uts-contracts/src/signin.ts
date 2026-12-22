@@ -210,6 +210,22 @@ export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | nul
     : null;
 }
 
+function ticketAudienceOfScope(scope: string): string {
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
+  return mapping.audience;
+}
+
+/** The Cloud Agent stream entry-ticket audience, derived from the canonical scope mapping. */
+export const CLOUD_AGENT_STREAM_TICKET_AUDIENCE = ticketAudienceOfScope(
+  CLOUD_AGENT_STREAM_TICKET_SCOPE
+);
+
+/** The Cloud Agent terminal entry-ticket audience, derived from the canonical scope mapping. */
+export const CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE = ticketAudienceOfScope(
+  CLOUD_AGENT_TERMINAL_TICKET_SCOPE
+);
+
 /** The mapping whose tickets open `audience`, or null when no mapping names it. */
 export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping | null {
   return (
@@ -225,10 +241,9 @@ export type CloudAgentEntryTicketTarget =
 export function cloudAgentEntryTicketScopeAndAudience(
   purpose: CloudAgentEntryTicketTarget['purpose']
 ): { scope: string; audience: string } {
-  const scope = `cloud-agent-next:${purpose}`;
-  const mapping = ticketMappingOfScope(scope);
-  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
-  return { scope, audience: mapping.audience };
+  const scope =
+    purpose === 'stream' ? CLOUD_AGENT_STREAM_TICKET_SCOPE : CLOUD_AGENT_TERMINAL_TICKET_SCOPE;
+  return { scope, audience: ticketAudienceOfScope(scope) };
 }
 
 /** The exact Cloud Agent object an entry ticket opens: one session stream, or one PTY of it. */

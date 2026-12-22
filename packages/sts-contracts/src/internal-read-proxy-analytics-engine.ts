@@ -7,8 +7,11 @@ import {
 /** The internal-auth counter dataset written by workers and relayed to Axiom by o11y. */
 export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';
 
+/** The auto-routing classifier metrics dataset (v2 slim-mirror schema). */
+export const AUTO_ROUTING_CLASSIFIER_METRICS_DATASET = 'auto_routing_classifier_metrics_v2';
+
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
-  'auto_routing_classifier_metrics_v2',
+  AUTO_ROUTING_CLASSIFIER_METRICS_DATASET,
   'kiloclaw_events',
   'kiloclaw_controller_telemetry',
   INTERNAL_AUTH_ANALYTICS_DATASET,

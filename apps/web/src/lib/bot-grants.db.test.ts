@@ -419,6 +419,31 @@ it('requires a live workflow GitHub installation and an unsuspended integration'
 
     await db
       .update(platform_integrations)
+      .set({ integration_type: 'oauth', github_connection_role: null })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(false);
+    await expect(validateBotGrantPayer(githubProof)).resolves.toBeNull();
+
+    await db
+      .update(platform_integrations)
+      .set({ integration_type: 'app', github_connection_role: 'workflow' })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await db
+      .update(github_app_installations)
+      .set({ github_app_type: 'lite' })
+      .where(eq(github_app_installations.id, githubInstallationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(false);
+    await expect(validateBotGrantPayer(githubProof)).resolves.toBeNull();
+
+    await db
+      .update(platform_integrations)
+      .set({ github_app_type: 'lite' })
+      .where(eq(platform_integrations.id, githubIntegrationId));
+    await expect(validateBotGrant(githubProof)).resolves.toBe(true);
+    await expect(validateBotGrantPayer(githubProof)).resolves.not.toBeNull();
+
+    await db
+      .update(platform_integrations)
       .set({ github_connection_role: 'agent_only' })
       .where(eq(platform_integrations.id, githubIntegrationId));
     await expect(validateBotGrant(githubProof)).resolves.toBe(false);

@@ -1401,6 +1401,55 @@ describe('OpenID Connect JWKS fault injection', () => {
     expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(2);
   });
 
+  it('lets a later-started JWKS success replace an earlier stale response', async () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const pending: Array<PromiseWithResolvers<Response>> = [];
+    const bothRequested = Promise.withResolvers<void>();
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        if (pending.length >= 2) throw new Error('unexpected extra JWKS fetch');
+        const deferred = Promise.withResolvers<Response>();
+        pending.push(deferred);
+        if (pending.length === 2) bothRequested.resolve();
+        return deferred.promise;
+      },
+    });
+    const stale = providerIdentity(spec, secret, callback);
+    const fresh = providerIdentity(spec, secret, callback);
+    await bothRequested.promise;
+    const staleFetch = pending[0];
+    const freshFetch = pending[1];
+    if (staleFetch === undefined || freshFetch === undefined) throw new Error('missing fetch');
+    // The earlier request answers with the old key set first and installs it; the later-started
+    // request then returns the rotated set and must replace those stale keys.
+    staleFetch.resolve(Response.json({ keys: [publicJwk] }));
+    expect(await stale).toMatchObject({ status: 'ok' });
+    freshFetch.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    expect(await fresh).toMatchObject({ status: 'ok' });
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(2);
+  });
+
   it('does not let a fetch in flight across an invalidation re-cache keys or clear the refusal', async () => {
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);

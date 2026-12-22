@@ -378,6 +378,13 @@ type KeySetState = {
   fetchedAt: number;
   /** Attempt generation: a concurrent failure from an older generation charges no backoff. */
   epoch: number;
+  /**
+   * Monotonic sequence assigned when a fetch starts, and the newest-started attempt whose outcome
+   * has been applied (or an invalidation barrier). A later-started success must win regardless of
+   * which fetch settles first.
+   */
+  attemptSeq: number;
+  latestAppliedSeq: number;
   backoffUntil: number;
   consecutiveFailures: number;
   lastFailureReason: string | null;
@@ -396,6 +403,8 @@ function keySetState(jwksUri: string): KeySetState {
       expiresAt: 0,
       fetchedAt: 0,
       epoch: 0,
+      attemptSeq: 0,
+      latestAppliedSeq: 0,
       backoffUntil: 0,
       consecutiveFailures: 0,
       lastFailureReason: null,
@@ -662,6 +671,8 @@ async function fetchKeySet(
 function invalidateKeySet(jwksUri: string, reason: string): void {
   const state = keySetState(jwksUri);
   state.epoch += 1;
+  // Every fetch already in flight started before this invalidation and must not re-cache keys.
+  state.latestAppliedSeq = Math.max(state.latestAppliedSeq, state.attemptSeq);
   state.keySet = null;
   state.expiresAt = 0;
   state.fetchedAt = 0;
@@ -695,6 +706,8 @@ async function keySetFor(
   }
 
   const attemptEpoch = state.epoch;
+  state.attemptSeq += 1;
+  const attemptSeq = state.attemptSeq;
   const result = await fetchKeySet(jwksUri, algorithms);
   const finishedAt = Date.now();
 
@@ -704,6 +717,7 @@ async function keySetFor(
       // unknown-kid request cannot refetch on every attempt during an upstream misconfiguration.
       if (state.epoch === attemptEpoch) {
         state.epoch += 1;
+        state.latestAppliedSeq = Math.max(state.latestAppliedSeq, attemptSeq);
         state.refusedUntil = finishedAt + KEY_SET_COOLDOWN_MS;
         state.lastRefusalReason = result.reason;
         state.backoffUntil = 0;
@@ -717,6 +731,7 @@ async function keySetFor(
     // opens the backoff window.
     if (state.epoch === attemptEpoch) {
       state.epoch += 1;
+      state.latestAppliedSeq = Math.max(state.latestAppliedSeq, attemptSeq);
       state.consecutiveFailures += 1;
       const exponentialSeconds = Math.min(
         MAX_RETRY_AFTER_SECONDS,
@@ -750,9 +765,9 @@ async function keySetFor(
     throw new ProviderError('retryable', result.reason, fallbackDelay);
   }
 
-  if (state.epoch !== attemptEpoch) {
-    // A newer attempt or an invalidation settled first: keep its cached keys or refusal rather
-    // than letting this stale completion overwrite newer state.
+  if (attemptSeq <= state.latestAppliedSeq) {
+    // A newer-started attempt or an invalidation settled first: keep its cached keys or refusal
+    // rather than letting this older completion overwrite newer state.
     if (state.keySet !== null) return state.keySet;
     if (finishedAt < state.refusedUntil) {
       throw new ProviderError('refused', state.lastRefusalReason ?? 'jwks_invalid');
@@ -771,6 +786,7 @@ async function keySetFor(
     return result.keySet;
   }
   state.epoch += 1;
+  state.latestAppliedSeq = attemptSeq;
   state.keySet = result.keySet;
   state.expiresAt = finishedAt + KEY_SET_CACHE_MS;
   state.fetchedAt = finishedAt;

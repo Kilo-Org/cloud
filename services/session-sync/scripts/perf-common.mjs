@@ -220,10 +220,6 @@ export function validateTarget(config, manifest) {
   );
   assert.deepEqual(rendered.vars, {
     ENVIRONMENT: 'staging',
-    USER_TENANT_SESSIONS: '10000',
-    USER_TENANT_BYTES: '107374182400',
-    ORGANIZATION_TENANT_SESSIONS: '200000',
-    ORGANIZATION_TENANT_BYTES: '2199023255552',
   });
   assert.deepEqual(
     rendered.ratelimits,

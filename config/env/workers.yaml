@@ -834,18 +834,6 @@ vars:
     production: https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai
     targets:
       - worker:kiloclaw
-  ORGANIZATION_TENANT_BYTES:
-    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`.
-    production: '2199023255552'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
-  ORGANIZATION_TENANT_SESSIONS:
-    description: Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_SESSIONS`.
-    production: '200000'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
   PAGES_ACCOUNT_LINKS:
     description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`.
     production: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'
@@ -1353,18 +1341,6 @@ vars:
     production: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFpbmRPOVowTzY0R3VvK3ZPRkphMQpuKzVSUzJFOWRVUS9wNlB3Q0ZkcXljQ3FWRWpoQXZQK0tFOG00UHkrTlVjNCtJZDgxV2NhMDczYUkvV0lJVG9yCmMzQWRoa0xDKzR1MDVoMEhBM09HejVkS3RYcFlnM202NUF2N2N6aU5EUHBqSFZLUXZPVnQ0VldsTUYrV2p0TmIKNVRkVy8ycjFtcVJQMUVrWmcxaGo4Nm45NWFicmswL1U2NHRJNjM4M0ZjRUUwOWF3NHJHMXBCK1BVNEJURFkxLwprYWU2NktpQS8rOGIvTFVqcytlaXkzSlJUbzQzdjkwL2ZhZmVhMWE2UTk4ZWtKa1k4MkZ6VWZQT0NXejdxNzU2CndDNEZBL3p5dW9zNGJHQldzTEI1bEh6LzBEUElBVWNRYlRhRTRCbGVmeHhiV2V2a1M1TXZKMEs4UVZZVGJPSEoKQy92Smt6VURPQnh0UkIxNEMzYmVvdStsVXJ6cGtxT3RwaXRRMGR1c3IvMDZUamthVXFBb3lPOXRSczJyTjg1Vgo4M0g4bUdtVUI0aWFDU2wrVy9jcWNMODU1K2ZmWnB5ZnRwNk5MWE92K1JJQ2tpTHo2VldrN3pzSzQrVERMdlhxCmQvT1U0US9kaEhjZ1hKVG1Sa1ZMMmFVU1hiaDlnOGhUcjJFQy9FbkVya0FGOUR3UXVkNUU0Q3dWRUwvQlRFK00KUzhUL05kcnpTQ0tzZWEzSGgwN2ZGbThXd2twK3N0WTYvR2lGaER5Mlg3aHBibllVVlBXQm1Vd2dPa3RHdlN2VgpwVXEzeDJrNlAxTnNqUHQrcm5uSUJBNEpmalBUeklXTWJ5ak85UVl1UndocEJRaHRkSGhOa3orNE9CdCtSY2N0CklaTTFxTCtNMlRsdjRtZHl4MG92dWpFQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
     targets:
       - worker:git-token-service
-  USER_TENANT_BYTES:
-    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_BYTES`.
-    production: '107374182400'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
-  USER_TENANT_SESSIONS:
-    description: Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`.
-    production: '10000'
-    targets:
-      - worker:session-sync
-      - worker:session-sync-local
   UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`.
     production: bundled:production

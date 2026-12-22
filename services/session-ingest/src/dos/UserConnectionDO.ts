@@ -56,6 +56,11 @@ import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
+  CATALOG_REQUEST_PENDING_ERROR,
+  CLI_DISCONNECTED_ERROR,
+  COMMAND_EXPIRED_ERROR,
+  PENDING_COMMAND_LIMIT_ERROR,
+  SESSION_OWNER_CHANGED_ERROR,
   SESSION_OWNER_NOT_FOUND_ERROR,
   VIEWER_PING_FRAME,
   VIEWER_PONG_FRAME,
@@ -490,12 +495,6 @@ const CLI_UPGRADE_REQUIRED_COMMANDS: ReadonlySet<string> = new Set([
   'list_agents',
 ]);
 
-const SESSION_OWNER_CHANGED_ERROR = {
-  source: 'relay',
-  code: 'SESSION_OWNER_CHANGED',
-  message: 'Session owner changed',
-};
-
 const SESSION_ACCESS_DENIED_ERROR = {
   source: 'relay',
   code: 'SESSION_ACCESS_DENIED',
@@ -512,24 +511,6 @@ const CATALOG_TOO_LARGE_ERROR = {
   source: 'relay',
   code: 'CATALOG_TOO_LARGE',
   message: 'Model catalog response is too large',
-};
-
-const CATALOG_REQUEST_PENDING_ERROR = {
-  source: 'relay',
-  code: 'CATALOG_REQUEST_PENDING',
-  message: 'Model catalog request already pending',
-};
-
-const PENDING_COMMAND_LIMIT_ERROR = {
-  source: 'relay',
-  code: 'PENDING_COMMAND_LIMIT',
-  message: 'Too many pending commands',
-};
-
-const COMMAND_EXPIRED_ERROR = {
-  source: 'relay',
-  code: 'COMMAND_EXPIRED',
-  message: 'Command expired',
 };
 
 const COMMAND_NOT_ALLOWED_ERROR = {
@@ -4685,7 +4666,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         ? undefined
         : isOwnerFenced
           ? SESSION_OWNER_CHANGED_ERROR
-          : 'CLI disconnected';
+          : CLI_DISCONNECTED_ERROR;
       const durableError = liveError;
 
       // Step 26: pair the in-memory delete with a durable done transition.
@@ -4771,7 +4752,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.ctx.waitUntil(
         this.finishDurablePendingCommands(
           entry => entry.targetConnectionId === attachment.connectionId,
-          'CLI disconnected',
+          CLI_DISCONNECTED_ERROR,
           handledIds
         )
       );

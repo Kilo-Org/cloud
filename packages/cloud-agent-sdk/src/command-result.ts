@@ -6,6 +6,8 @@
  * and schema failures fail closed; transient transport failures and retryable
  * relay codes keep their `cause` so a caller can retry or report them.
  */
+import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
+
 import { CommandDeliveredError, UserWebCommandError } from './user-web-connection';
 
 /**
@@ -13,11 +15,11 @@ import { CommandDeliveredError, UserWebCommandError } from './user-web-connectio
  * structured relay error repeats identically on retry, so it must not be
  * retried.
  */
-export const RETRYABLE_RELAY_CODES = new Set([
-  'SESSION_OWNER_CHANGED',
-  'CATALOG_REQUEST_PENDING',
-  'COMMAND_EXPIRED',
-  'PENDING_COMMAND_LIMIT',
+export const RETRYABLE_RELAY_CODES = new Set<string>([
+  RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
+  RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
+  RELAY_ERROR_CODES.COMMAND_EXPIRED,
+  RELAY_ERROR_CODES.PENDING_COMMAND_LIMIT,
 ]);
 
 export type ListCommandOutcome<T> =

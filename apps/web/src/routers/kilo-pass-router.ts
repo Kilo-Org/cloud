@@ -162,10 +162,32 @@ function preservedSchedulePhaseSettings(
     .map(rate => rate.id)
     .filter(id => id.length > 0);
 
+  const liability = phase.automatic_tax?.liability;
   return {
-    ...(discounts.length > 0 ? { discounts } : {}),
-    ...(defaultTaxRateIds.length > 0 ? { default_tax_rates: defaultTaxRateIds } : {}),
-    ...(phase.automatic_tax?.enabled ? { automatic_tax: { enabled: true } } : {}),
+    discounts,
+    default_tax_rates: defaultTaxRateIds,
+    ...(phase.automatic_tax
+      ? {
+          automatic_tax: {
+            enabled: phase.automatic_tax.enabled,
+            ...(liability
+              ? {
+                  liability: {
+                    type: liability.type,
+                    ...(liability.account
+                      ? {
+                          account:
+                            typeof liability.account === 'string'
+                              ? liability.account
+                              : liability.account.id,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

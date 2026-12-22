@@ -221,6 +221,9 @@ export async function handleKiloPassSubscriptionEvent(params: {
         }
 
         if (isNowEnded) {
+          // Idempotent: `isNull(deleted_at)` makes repeated terminal reconciliations a no-op.
+          // Stripe terminates attached schedules when a subscription is canceled or ends, so
+          // soft-deleting the local scheduled change row matches provider state.
           await tx
             .update(kilo_pass_scheduled_changes)
             .set({ status: KiloPassScheduledChangeStatus.Canceled, ...auto_deleted_at })

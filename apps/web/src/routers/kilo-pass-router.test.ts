@@ -4465,7 +4465,7 @@ describe('kiloPassRouter', () => {
             start_date: stripePeriodEndSeconds - 2_592_000,
             discounts: [{ discount: 'di_preserve_test' }],
             default_tax_rates: [{ id: 'txr_preserve_test' }],
-            automatic_tax: { enabled: true },
+            automatic_tax: { enabled: false, liability: { type: 'account' as const } },
           },
         ],
         current_phase: { start_date: stripePeriodEndSeconds - 2_592_000 },
@@ -4506,14 +4506,14 @@ describe('kiloPassRouter', () => {
       const preserved = {
         discounts: [{ discount: 'di_preserve_test' }],
         default_tax_rates: ['txr_preserve_test'],
-        automatic_tax: { enabled: true },
+        automatic_tax: { enabled: false, liability: { type: 'account' } },
       };
 
       expect(updateArgs.phases?.[0]).toMatchObject(preserved);
       expect(updateArgs.phases?.[1]).toMatchObject(preserved);
     });
 
-    it('omits discount and tax phase settings when the current phase has none', async () => {
+    it('clears discount and tax phase settings when the current phase has none', async () => {
       const stripeMock = getStripeMock();
       const now = new Date('2026-01-01T00:00:00.000Z');
       const stripePeriodEndSeconds = 1_767_225_600;
@@ -4574,10 +4574,12 @@ describe('kiloPassRouter', () => {
       const updateArgs = updateCall[1];
       if (!updateArgs) throw new Error('Expected update call to have a second argument');
 
-      for (const phase of updateArgs.phases ?? []) {
-        expect(phase).not.toHaveProperty('discounts');
-        expect(phase).not.toHaveProperty('default_tax_rates');
-        expect(phase).not.toHaveProperty('automatic_tax');
+      const phases = updateArgs.phases ?? [];
+      expect(phases).toHaveLength(2);
+      for (const phase of phases) {
+        expect(phase.discounts).toEqual([]);
+        expect(phase.default_tax_rates).toEqual([]);
+        expect(phase.automatic_tax).toEqual({ enabled: false });
       }
     });
 

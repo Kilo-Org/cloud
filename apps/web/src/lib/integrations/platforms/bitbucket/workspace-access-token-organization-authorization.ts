@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import { BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 import {
   ORGANIZATION_BILLING_ROLES,
   type OrganizationRole,
@@ -37,7 +38,7 @@ export class BitbucketWorkspaceAccessTokenOrganizationAuthorizationError extends
         ? 'The organization was not found'
         : code === 'credential_conflict'
           ? 'The organization membership is changing. Try again.'
-          : 'The current user cannot manage this organization integration'
+          : BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE
     );
     this.name = 'BitbucketWorkspaceAccessTokenOrganizationAuthorizationError';
   }

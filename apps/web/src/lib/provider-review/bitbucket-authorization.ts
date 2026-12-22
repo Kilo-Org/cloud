@@ -21,6 +21,7 @@ import {
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { parseBitbucketWorkspaceWorkflowGrantMetadata } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { TRPCError } from '@trpc/server';
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
   isNetworkFailure,
   ProviderApiStatusError,
@@ -242,7 +243,7 @@ const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('s
   z
     .object({
       status: z.literal('available'),
-      token: z.string().min(1).max(8_192),
+      token: z.string().min(1).max(BITBUCKET_TOKEN_MAX_LENGTH),
       workspace: z.object({ uuid: z.string().min(1), slug: z.string().min(1) }).strict(),
     })
     .strict(),

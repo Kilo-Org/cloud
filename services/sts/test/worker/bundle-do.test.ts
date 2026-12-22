@@ -2713,6 +2713,104 @@ describe('secret-crud producer stamps', () => {
     expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('NOPROV_KEY', 0, true)).deliveriesNamingKey).toBe(1);
   });
+
+  describe('deliveryTail raw event parsing', () => {
+    const DELIVERED = 'ai.kilo.sts.bundle.delivered';
+
+    function seedRows(stub: DurableObjectStub<BundleDO>, rows: readonly string[]) {
+      return runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec('DELETE FROM audit_event');
+        const now = Date.now();
+        for (const raw of rows) {
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            raw,
+            now
+          );
+        }
+      });
+    }
+
+    it('performs no JSON parsing when the fallback scan hits the row cap', async () => {
+      const stub = getBundleStub(env, config, 'o11y');
+      const delivery = JSON.stringify({
+        type: DELIVERED,
+        data: { attributes: { secrets: ['CAP_KEY:1'] } },
+      });
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec(
+          `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 5001)
+           INSERT INTO audit_event (event, created_at)
+           SELECT ?, ? FROM n`,
+          delivery,
+          Date.now()
+        );
+      });
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const tail = await runInDurableObject(stub, instance =>
+          instance.secretCrudDeliveryTail('CAP_KEY', 0)
+        );
+        expect(tail.scannedAll).toBe(false);
+        expect(tail.deliveriesNamingKey).toBe(0);
+        expect(parse).not.toHaveBeenCalledWith(delivery);
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
+    it('parses only rows that may name a delivery event and still rejects false positives', async () => {
+      const stub = getBundleStub(env, config, 'o11y');
+      const rawRows = [
+        JSON.stringify({ type: 'ai.kilo.sts.other', data: { attributes: { note: DELIVERED } } }),
+        JSON.stringify({ type: 'ai.kilo.sts.other', data: { attributes: {} } }),
+        `{"type":"\\u0061${DELIVERED.slice(1)}","data":{"attributes":{"secrets":["ESC_KEY:1"]}}}`,
+        JSON.stringify({ type: DELIVERED, data: { attributes: { secrets: ['PLAIN_KEY:1'] } } }),
+      ];
+      await seedRows(stub, rawRows);
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const tail = await runInDurableObject(stub, instance =>
+          instance.secretCrudDeliveryTail('PLAIN_KEY', 0)
+        );
+        expect(tail.scannedAll).toBe(true);
+        // The attribute mention, the unicode-escaped type, and the plain delivery row parse;
+        // the well-framed non-delivery row with neither is skipped.
+        const seededParses = parse.mock.calls.filter(
+          ([value]) => typeof value === 'string' && rawRows.includes(value)
+        );
+        expect(seededParses).toHaveLength(3);
+        expect(tail.deliveriesNamingKey).toBe(1);
+
+        const escaped = await runInDurableObject(stub, instance =>
+          instance.secretCrudDeliveryTail('ESC_KEY', 0)
+        );
+        expect(escaped.scannedAll).toBe(true);
+        expect(escaped.deliveriesNamingKey).toBe(1);
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
+    it('fails closed on truncated, non-object and corrupt raw event rows', async () => {
+      for (const corrupt of [
+        '{"type":"ai.kilo.sts.bundle.delivered"',
+        '[1,2,3]',
+        'null',
+        '{bad}',
+      ]) {
+        const stub = getBundleStub(env, config, 'o11y');
+        await seedRows(stub, [
+          JSON.stringify({ type: 'ai.kilo.sts.other', data: { attributes: {} } }),
+          corrupt,
+        ]);
+        const tail = await runInDurableObject(stub, instance =>
+          instance.secretCrudDeliveryTail('ANY_KEY', 0)
+        );
+        expect(tail.scannedAll, corrupt).toBe(false);
+      }
+    });
+  });
 });
 
 describe('bundle delivered key index (B2-M01)', () => {

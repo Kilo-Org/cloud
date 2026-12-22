@@ -195,16 +195,36 @@ export const LocalAgentsSettings = (): JSX.Element => {
     }
 
     let active = true;
-    void (async (): Promise<void> => {
+    const refreshPairingPermission = async (): Promise<void> => {
       const granted = await readPairingPermission();
 
       if (active) {
         setPairingPermissionGranted(granted);
       }
-    })();
+    };
+    const onPermissionChanged = (change: { permissions?: string[] }): void => {
+      if (change.permissions?.includes('webNavigation') === true) {
+        void refreshPairingPermission();
+      }
+    };
+
+    void refreshPairingPermission();
+
+    try {
+      browser.permissions.onAdded?.addListener(onPermissionChanged);
+      browser.permissions.onRemoved?.addListener(onPermissionChanged);
+    } catch {
+      // Permission events unavailable; toggling the switch still re-reads the state.
+    }
 
     return () => {
       active = false;
+      try {
+        browser.permissions.onAdded?.removeListener?.(onPermissionChanged);
+        browser.permissions.onRemoved?.removeListener?.(onPermissionChanged);
+      } catch {
+        // The listener is already gone.
+      }
     };
   }, [enabled, pairingPermissionCheck]);
 
@@ -253,8 +273,9 @@ export const LocalAgentsSettings = (): JSX.Element => {
 
   const view = deriveLocalAgentsSettingsView({ controllers, enabled, now: statusReadAt, status });
   const pairingPermissionMissing =
-    pairingPermissionGranted === false ||
-    (pairingPermissionGranted !== true && pairingNotice === 'permission_required');
+    enabled === true &&
+    (pairingPermissionGranted === false ||
+      (pairingPermissionGranted !== true && pairingNotice === 'permission_required'));
 
   return (
     <section
@@ -302,13 +323,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       {view.emptyState === 'host_missing_permission' ? (
         <div className="mt-2 flex items-center justify-between gap-2">
           <p className="type-body text-foreground-muted">{HOST_MISSING_PERMISSION_HINT}</p>
-          <button
-            className={secondaryButtonClass}
-            onClick={() => {
-              void requestLocalAgentPermissions();
-            }}
-            type="button"
-          >
+          <button className={secondaryButtonClass} onClick={onAllowPairingPermission} type="button">
             {ALLOW_PERMISSION_LABEL}
           </button>
         </div>

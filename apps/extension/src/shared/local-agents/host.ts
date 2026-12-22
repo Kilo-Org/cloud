@@ -1035,11 +1035,12 @@ export const startLocalAgentsHost = (
     })();
   };
 
-  const notePairingLinkPermission = (): void => {
+  const notePairingLinkPermission = (tabWasObserved: boolean): void => {
     void (async (): Promise<void> => {
       await ready.promise;
 
-      if (!enabled || stopped || tracksPageOpenedTabs) {
+      // A tab created before observation began stays refused even if tracking is active now.
+      if (!enabled || stopped || (tabWasObserved && tracksPageOpenedTabs)) {
         return;
       }
 
@@ -1182,7 +1183,19 @@ export const startLocalAgentsHost = (
   tabs?.onCreated?.addListener(tab => {
     const { id } = tab;
 
-    if (stopped || id === undefined || tab.openerTabId !== undefined || pageOpenedTabs.has(id)) {
+    if (stopped || id === undefined) {
+      return;
+    }
+
+    // A refused startup registration has no later grant event when the permission was already held.
+    // The next tab edge retries it. This tab is still marked unobserved because it predates the retry.
+    const observed = tracksPageOpenedTabs;
+
+    if (!pageOpenedTrackingInstalled) {
+      installPageOpenedTracking();
+    }
+
+    if (tab.openerTabId !== undefined || pageOpenedTabs.has(id)) {
       return;
     }
 
@@ -1200,7 +1213,7 @@ export const startLocalAgentsHost = (
       }
     }
 
-    freshPairingTabs.set(id, { observed: tracksPageOpenedTabs, windowId: tab.windowId });
+    freshPairingTabs.set(id, { observed, windowId: tab.windowId });
   });
 
   tabs?.onRemoved?.addListener(tabId => {
@@ -1252,7 +1265,7 @@ export const startLocalAgentsHost = (
     // Cannot be attributed to the CLI; tell the user to allow pairing links instead.
     if (!freshTab.observed || !tracksPageOpenedTabs) {
       if (endpoint !== null || isBrokenPairingUrl(url)) {
-        notePairingLinkPermission();
+        notePairingLinkPermission(freshTab.observed);
       }
 
       return;

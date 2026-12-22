@@ -2724,6 +2724,81 @@ describe('fresh-tab pairing admission', () => {
     host.stop();
   });
 
+  it('refuses a pairing tab created before navigation observation was granted', async () => {
+    const harness = createHarness({ admitTabUpdates: false, webNavigation: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    let available = false;
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      resolveWebNavigation: () => (available ? harness.webNavigation : undefined),
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+    });
+    await host.ready;
+
+    harness.listeners.tabCreated?.({ id: 148, url: 'about:blank', windowId: 22 });
+    available = true;
+    harness.listeners.permissionsAdded?.({ permissions: ['webNavigation'] });
+    harness.listeners.tabUpdated?.(148, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 22 });
+
+    await vi.waitFor(async () => {
+      await expect(loadPairingNotice(harness.storage)).resolves.toBe('permission_required');
+    });
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
+    host.stop();
+  });
+
+  it('retries navigation observation on a later tab when startup registration is refused', async () => {
+    const harness = createHarness({ admitTabUpdates: false });
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    let allowRegistration = false;
+    const webNavigation: LocalAgentWebNavigationApi = {
+      onCreatedNavigationTarget: {
+        addListener: listener => {
+          if (!allowRegistration) {
+            throw new Error('registration refused');
+          }
+
+          harness.webNavigation.onCreatedNavigationTarget.addListener(listener);
+        },
+        removeListener: harness.webNavigation.onCreatedNavigationTarget.removeListener,
+      },
+    };
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+      webNavigation,
+    });
+    await host.ready;
+    expect(harness.listeners.navigationTargetCreated).toBeUndefined();
+
+    allowRegistration = true;
+    harness.listeners.tabCreated?.({ id: 170, url: 'about:blank', windowId: 40 });
+    expect(harness.listeners.navigationTargetCreated).toBeDefined();
+
+    // The tab that triggered the retry predates observation, so it is still refused.
+    harness.listeners.tabUpdated?.(170, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 40 });
+    await flushTasks();
+    expect(harness.removeTab).not.toHaveBeenCalled();
+    expect(harness.sockets).toHaveLength(0);
+
+    harness.listeners.tabCreated?.({ id: 171, pendingUrl: PAIRING_URL, url: '', windowId: 41 });
+    harness.listeners.tabUpdated?.(171, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 41 });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+    expect(harness.removeTab).toHaveBeenCalledWith(171);
+    host.stop();
+  });
+
   it('refuses pairing in popup windows and when the window lookup fails', async () => {
     const popup = createHarness({ admitTabUpdates: false });
     popup.windows.get.mockResolvedValue({ type: 'popup' });

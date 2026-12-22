@@ -8,7 +8,9 @@ const fixture = vi.hoisted(() => ({
   failKeys: new Set<string>(),
   getItemCalls: [] as string[],
   items: new Map<string, unknown>(),
+  permissionsAdded: new Set<(change: { permissions?: string[] }) => void>(),
   permissionsContains: vi.fn<(details: unknown) => Promise<boolean>>(),
+  permissionsRemoved: new Set<(change: { permissions?: string[] }) => void>(),
   permissionsRequest: vi.fn<(details: unknown) => Promise<boolean>>(),
   sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(),
   watchers: new Map<string, Set<() => void>>(),
@@ -18,6 +20,22 @@ vi.mock('#imports', () => ({
   browser: {
     permissions: {
       contains: (details: unknown) => fixture.permissionsContains(details),
+      onAdded: {
+        addListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsAdded.add(listener);
+        },
+        removeListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsAdded.delete(listener);
+        },
+      },
+      onRemoved: {
+        addListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsRemoved.add(listener);
+        },
+        removeListener: (listener: (change: { permissions?: string[] }) => void) => {
+          fixture.permissionsRemoved.delete(listener);
+        },
+      },
       request: (details: unknown) => fixture.permissionsRequest(details),
     },
     runtime: { sendMessage: (message: unknown) => fixture.sendMessage(message) },
@@ -67,6 +85,13 @@ const notifyWatchers = (key: string) => {
   }
 };
 
+const notifyPermissionChanged = (kind: 'added' | 'removed', permissions: string[]) => {
+  const listeners = kind === 'added' ? fixture.permissionsAdded : fixture.permissionsRemoved;
+  for (const notify of listeners) {
+    notify({ permissions });
+  }
+};
+
 const seedRunningAgent = () => {
   fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
   fixture.items.set('session:kiloLocalAgentControllers', {
@@ -95,8 +120,10 @@ describe('local agents settings', () => {
     fixture.failKeys.clear();
     fixture.getItemCalls.length = 0;
     fixture.items.clear();
+    fixture.permissionsAdded.clear();
     fixture.permissionsContains.mockReset();
     fixture.permissionsContains.mockResolvedValue(true);
+    fixture.permissionsRemoved.clear();
     fixture.permissionsRequest.mockReset();
     fixture.permissionsRequest.mockResolvedValue(true);
     fixture.sendMessage.mockReset();
@@ -394,6 +421,93 @@ describe('local agents settings', () => {
       expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
     });
     expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+  });
+
+  it('updates the pairing permission prompt when the permission is granted after the request returns', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.permissionsContains.mockResolvedValue(false);
+    fixture.permissionsRequest.mockResolvedValue(false);
+    const view = render(<LocalAgentsSettings />);
+    const allow = await view.findByRole('button', { name: 'Allow pairing links' });
+
+    fireEvent.click(allow);
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+    });
+    expect(view.getByRole('button', { name: 'Allow pairing links' })).toBeDefined();
+
+    fixture.permissionsContains.mockResolvedValue(true);
+    notifyPermissionChanged('added', ['webNavigation']);
+
+    await vi.waitFor(() => {
+      expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+    });
+  });
+
+  it('shows the pairing permission prompt when the permission is revoked at runtime', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    const view = render(<LocalAgentsSettings />);
+
+    await vi.waitFor(() => {
+      expect(fixture.permissionsContains).toHaveBeenCalledWith({
+        permissions: ['webNavigation'],
+      });
+    });
+    expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+
+    fixture.permissionsContains.mockResolvedValue(false);
+    notifyPermissionChanged('removed', ['webNavigation']);
+
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
+  });
+
+  it('does not show the pairing permission prompt while local agents are disabled', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: false });
+    fixture.items.set('session:kiloLocalAgentPairingNotice', { notice: 'permission_required' });
+    fixture.permissionsContains.mockResolvedValue(false);
+    const view = render(<LocalAgentsSettings />);
+
+    await vi.waitFor(() => {
+      expect(
+        view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+      ).toBe('false');
+    });
+    expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+  });
+
+  it('updates the pairing permission prompt from the allow-permission button', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentControllers', { controllers: [] });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    fixture.permissionsContains.mockResolvedValue(false);
+    fixture.permissionsRequest.mockImplementation(() => {
+      fixture.permissionsContains.mockResolvedValue(true);
+
+      return Promise.resolve(true);
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    fireEvent.click(await view.findByRole('button', { name: 'Allow permission' }));
+    await vi.waitFor(() => {
+      expect(fixture.permissionsRequest).toHaveBeenCalledWith({
+        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+      });
+    });
+    await expect(view.findByRole('button', { name: 'Allow pairing links' })).resolves.toBeDefined();
+    await vi.waitFor(() => {
+      expect(view.queryByRole('button', { name: 'Allow pairing links' })).toBeNull();
+    });
   });
 
   it('shows a paired CLI that cannot be reached instead of the native-host hint', async () => {

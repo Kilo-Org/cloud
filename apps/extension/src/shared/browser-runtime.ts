@@ -276,6 +276,10 @@ export interface BrowserRuntime {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   /** Records a tab the browser opened from one of a session's tabs, so the session may use it. */
   readonly noteTabCreated: (tabId: number, openerTabId: number | undefined) => Promise<void>;
+  /** Revokes and disposes a session tab whose live browser group no longer matches its session. */
+  readonly noteTabGroupChanged: (tabId: number, groupId: number | undefined) => Promise<void>;
+  /** Revokes and disposes every tab of a session group the browser removed. */
+  readonly noteTabGroupRemoved: (groupId: number) => Promise<void>;
   /** Drops the caller's ref registries for good; the tab sessions and leases stay alive for others. */
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
@@ -5909,6 +5913,16 @@ export const createBrowserRuntime = ({
     }
   };
 
+  const noteTabGroupChanged = async (tabId: number, groupId: number | undefined): Promise<void> => {
+    const revoked = groups.noteTabGroupChanged(tabId, groupId);
+    await Promise.all(revoked.map(id => disposeTab(id)));
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const revoked = groups.noteGroupRemoved(groupId);
+    await Promise.all(revoked.map(id => disposeTab(id)));
+  };
+
   /**
    * Opens the session's own tab: inactive, in the last focused window, and in
    * the session's `Kilo · <title>` group. The user's current tab keeps focus,
@@ -5962,27 +5976,12 @@ export const createBrowserRuntime = ({
     return tab === undefined ? undefined : { title: tab.title ?? '', url: tab.url ?? '' };
   };
 
-  /** False when the tab is known to exist, or when this browser cannot say. */
-  const tabGone = async (tabId: number): Promise<boolean> => {
-    const get = tabsApi.get?.bind(tabsApi);
-
-    if (get === undefined) {
-      return false;
-    }
-
-    try {
-      return (await get(tabId)) === undefined;
-    } catch {
-      return true;
-    }
-  };
-
   let restoring: Promise<void> | undefined = undefined;
 
   /**
-   * The stored sessions, without the tabs closed while no worker ran: the
-   * `tabs.onRemoved` of those closes reached nobody, so the stored copy still
-   * names them.
+   * The stored sessions, without the tabs closed or moved out of their group
+   * while no worker ran: the `tabs.onRemoved` and `tabs.onUpdated` of those
+   * changes reached nobody, so the stored copy still names them.
    */
   const restoreSessions = (): Promise<void> => {
     restoring ??= (async () => {
@@ -5993,11 +5992,32 @@ export const createBrowserRuntime = ({
           return;
         }
 
-        const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
+        const stored = new Map<number, number | undefined>();
+
+        for (const session of groups.listSessions()) {
+          for (const tabId of session.tabs) {
+            stored.set(tabId, session.groupId);
+          }
+        }
+
+        const get = tabsApi.get?.bind(tabsApi);
 
         await Promise.all(
-          [...stored].map(async tabId => {
-            if (await tabGone(tabId)) {
+          [...stored].map(async ([tabId, sessionGroupId]) => {
+            if (get === undefined) {
+              return;
+            }
+
+            try {
+              const tab = await get(tabId);
+
+              if (
+                tab === undefined ||
+                (tab.groupId !== undefined && tab.groupId !== sessionGroupId)
+              ) {
+                await disposeTab(tabId);
+              }
+            } catch {
               await disposeTab(tabId);
             }
           })
@@ -6037,6 +6057,8 @@ export const createBrowserRuntime = ({
     evalInTab,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
+    noteTabGroupChanged,
+    noteTabGroupRemoved,
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);

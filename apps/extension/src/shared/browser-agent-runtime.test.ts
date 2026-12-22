@@ -8886,6 +8886,48 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('restores a session without a tab whose live group no longer matches its recorded group', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      {
+        ended: false,
+        groupId: 42,
+        sessionHandle: 'session-1',
+        tabs: [TAB_ID, 8, 9],
+        title: 'Work',
+      },
+    ];
+    const tabs = new Map<number, BrowserTabInfo>([
+      [TAB_ID, { id: TAB_ID, groupId: 7, title: 'Moved', url: `${MAIN_ORIGIN}/dashboard` }],
+      [8, { id: 8, title: 'Compatible', url: `${MAIN_ORIGIN}/dashboard` }],
+      [9, { id: 9, groupId: 42, title: 'In group', url: `${MAIN_ORIGIN}/dashboard` }],
+    ]);
+    const { runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+      tabsApi: {
+        get: async tabId => {
+          const tab = tabs.get(tabId);
+
+          if (tab === undefined) {
+            throw new Error(`No tab with id: ${tabId}.`);
+          }
+
+          return tab;
+        },
+        query: async () => [...tabs.values()],
+      },
+    });
+
+    await runtime.restoreSessions();
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [8, 9], title: 'Work' },
+    ]);
+  });
+
   it('reads the stored sessions again after a failed read', async () => {
     const stored: PersistedTabGroupSession[] = [
       { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },

@@ -17,7 +17,8 @@ import type {
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
-import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
+import type { BrowserTabGroupInfo, BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
+import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from '@/src/shared/browser-agent-checks';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
@@ -100,6 +101,7 @@ const harness = vi.hoisted(() => {
 
 // eslint-disable-next-line import/first
 import {
+  getBrowserRuntime,
   handleTabDebuggerRequest,
   resolveBackgroundBrowserRuntimeDependencies,
 } from '../../entrypoints/background';
@@ -197,12 +199,23 @@ const createFakeDebuggerApi = (
 
 interface FakeTabsState {
   removedListeners: ((tabId: number) => void)[];
+  updatedListeners: ((
+    tabId: number,
+    changeInfo: {
+      readonly groupId?: number;
+      readonly pendingUrl?: string;
+      readonly status?: string;
+      readonly url?: string;
+    },
+    tab?: { readonly groupId?: number; readonly url?: string }
+  ) => void)[];
 }
 
 const createFakeTabsApi = (
   tabs: Map<number, BrowserTabInfo>
 ): { api: BrowserTabsApi; state: FakeTabsState } => {
   const removedListeners: ((tabId: number) => void)[] = [];
+  const updatedListeners: FakeTabsState['updatedListeners'] = [];
   const api: BrowserTabsApi = {
     get: async tabId => {
       const tab = tabs.get(tabId);
@@ -225,10 +238,16 @@ const createFakeTabsApi = (
         }
       },
     },
+    onUpdated: {
+      addListener: listener => {
+        updatedListeners.push(listener);
+      },
+      removeListener: () => undefined,
+    },
     query: async () => [...tabs.values()],
   };
 
-  return { api, state: { removedListeners } };
+  return { api, state: { removedListeners, updatedListeners } };
 };
 
 /** One browser tool message: the call the model made, and the panel's mode when it has one. */
@@ -490,6 +509,123 @@ describe('background browser tool branch', () => {
     });
     // No page command may run for an invalid call.
     expect(state.commands).toStrictEqual([]);
+  });
+});
+
+describe('background tab group revocation listeners', () => {
+  const agentCaller = {
+    controllerId: 'controller-1',
+    kind: 'agent',
+    sessionHandle: 'session-1',
+  } as const;
+
+  const createGroupedRuntime = (tabId: number) => {
+    const { api: debuggerApi, state: debuggerState } = createFakeDebuggerApi();
+    const tabs = new Map<number, BrowserTabInfo>([
+      [tabId, { groupId: 9, id: tabId, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabsApi, state: tabsState } = createFakeTabsApi(tabs);
+    const tabGroupsRemovedListeners: ((group: BrowserTabGroupInfo | number) => void)[] = [];
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: listener => {
+          tabGroupsRemovedListeners.push(listener);
+        },
+      },
+      update: async () => undefined,
+    };
+    const tabsApi = { ...baseTabsApi, group: async () => 9 };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    return {
+      debuggerState,
+      runtime,
+      tabGroupsRemovedListeners,
+      tabsApi,
+      tabsState,
+    };
+  };
+
+  const navigate = (runtime: ReturnType<typeof getBrowserRuntime>, tabId: number) =>
+    runtime.runTool({
+      agent: {
+        authorized: [
+          { class: 'read', origin: 'https://example.com' },
+          { class: 'act', origin: 'https://example.com' },
+          { class: 'navigate', origin: 'https://example.com' },
+        ],
+      },
+      arguments: { url: 'https://example.com/next' },
+      caller: agentCaller,
+      tabId,
+      toolName: 'browser_navigate',
+    });
+
+  it('revokes and disposes a session tab when the user ungroups it', async () => {
+    const tabId = 70;
+    const { debuggerState, runtime, tabsState } = createGroupedRuntime(tabId);
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId });
+
+    await navigate(runtime, tabId);
+    expect(debuggerState.attachCalls).toBe(1);
+
+    // An update without a group change leaves the session's access untouched.
+    for (const listener of tabsState.updatedListeners) {
+      listener(tabId, { status: 'complete' });
+    }
+    await navigate(runtime, tabId);
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([tabId]);
+
+    for (const listener of tabsState.updatedListeners) {
+      listener(tabId, { groupId: -1 });
+    }
+    await vi.waitFor(() => {
+      expect(debuggerState.detachCalls).toBe(1);
+    });
+
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([]);
+    await expect(navigate(runtime, tabId)).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+  });
+
+  it('revokes and disposes every session tab when its group is dissolved', async () => {
+    const tabId = 71;
+    const { debuggerState, runtime, tabGroupsRemovedListeners } = createGroupedRuntime(tabId);
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId });
+
+    await navigate(runtime, tabId);
+    expect(debuggerState.attachCalls).toBe(1);
+
+    for (const listener of tabGroupsRemovedListeners) {
+      listener({ id: 9 });
+    }
+    await vi.waitFor(() => {
+      expect(debuggerState.detachCalls).toBe(1);
+    });
+
+    expect(runtime.listSessions()[0]).toMatchObject({ tabs: [] });
+    expect(runtime.listSessions()[0]?.groupId).toBeUndefined();
+    await expect(navigate(runtime, tabId)).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
   });
 });
 

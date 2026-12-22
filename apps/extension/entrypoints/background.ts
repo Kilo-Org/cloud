@@ -242,6 +242,22 @@ export const getBrowserRuntime = ({
         void runtime.noteTabCreated(tab.id, tab.openerTabId);
       }
     });
+    // A tab dragged out of its session's group, or moved to another one, leaves the session.
+    tabsApi.onUpdated?.addListener((tabId, changeInfo) => {
+      if (changeInfo.groupId === undefined) {
+        return;
+      }
+
+      void runtime.noteTabGroupChanged(tabId, changeInfo.groupId);
+    });
+    // Dissolving the group revokes every tab that lived in it.
+    tabGroupsApi?.onRemoved?.addListener(group => {
+      const groupId = typeof group === 'number' ? group : group.id;
+
+      if (groupId !== undefined) {
+        void runtime.noteTabGroupRemoved(groupId);
+      }
+    });
   }
 
   return runtime;

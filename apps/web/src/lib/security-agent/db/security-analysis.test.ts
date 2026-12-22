@@ -4,23 +4,29 @@ import { security_findings } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type * as analysisDbModule from './security-analysis';
 
-const mockReturning: jest.Mock = jest.fn();
+const mockReturning = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Promise<unknown>>;
 const mockWhere: jest.Mock = jest.fn(() => ({ returning: mockReturning }));
 const mockSet: jest.Mock = jest.fn(() => ({ where: mockWhere }));
 const mockUpdate: jest.Mock = jest.fn(() => ({ set: mockSet }));
 const mockCaptureException: jest.Mock = jest.fn();
 
-const mockTxSelectLimit: jest.Mock = jest.fn();
+const mockTxSelectLimit = jest.fn() as jest.MockedFunction<
+  (...args: unknown[]) => Promise<unknown>
+>;
 const mockTxSelectWhere: jest.Mock = jest.fn(() => ({ limit: mockTxSelectLimit }));
 const mockTxSelectFrom: jest.Mock = jest.fn(() => ({ where: mockTxSelectWhere }));
 const mockTxSelect: jest.Mock = jest.fn(() => ({ from: mockTxSelectFrom }));
 
-const mockTxUpdateReturning: jest.Mock = jest.fn();
+const mockTxUpdateReturning = jest.fn() as jest.MockedFunction<
+  (...args: unknown[]) => Promise<unknown>
+>;
 const mockTxUpdateWhere: jest.Mock = jest.fn(() => ({ returning: mockTxUpdateReturning }));
 const mockTxUpdateSet: jest.Mock = jest.fn(() => ({ where: mockTxUpdateWhere }));
 const mockTxUpdate: jest.Mock = jest.fn(() => ({ set: mockTxUpdateSet }));
 
-const mockAuditReturning: jest.Mock = jest.fn();
+const mockAuditReturning = jest.fn() as jest.MockedFunction<
+  (...args: unknown[]) => Promise<unknown>
+>;
 const mockAuditOnConflictDoNothing: jest.Mock = jest.fn(() => ({ returning: mockAuditReturning }));
 const mockAuditValues: jest.Mock = jest.fn(() => ({
   onConflictDoNothing: mockAuditOnConflictDoNothing,
@@ -32,8 +38,8 @@ const mockTx = {
   update: mockTxUpdate,
   insert: mockAuditInsert,
 };
-const mockTransaction: jest.Mock = jest.fn(
-  async (callback: (tx: typeof mockTx) => Promise<unknown>) => callback(mockTx)
+const mockTransaction = jest.fn(async (callback: (tx: typeof mockTx) => Promise<unknown>) =>
+  callback(mockTx)
 );
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -188,10 +194,9 @@ describe('updateAnalysisStatus terminal projections and audit events', () => {
     expect(returningProjection).toBeDefined();
     const returningKeys = Object.keys(returningProjection);
     expect([...returningKeys].sort()).toEqual([...expectedReturningKeys].sort());
+    const findingColumns = security_findings as unknown as Record<string, unknown>;
     for (const key of expectedReturningKeys) {
-      expect(returningProjection[key]).toBe(
-        security_findings[key as keyof typeof security_findings]
-      );
+      expect(returningProjection[key]).toBe(findingColumns[key]);
     }
     expect(returningProjection).not.toHaveProperty('analysis');
     expect(returningProjection).not.toHaveProperty('raw_data');

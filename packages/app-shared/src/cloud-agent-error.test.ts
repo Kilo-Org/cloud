@@ -1,6 +1,42 @@
 import { describe, expect, it } from 'vitest';
 
-import { readCloudAgentErrorFields, sessionReadUnavailableMessage } from './cloud-agent-error';
+import {
+  CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  readCloudAgentErrorFields,
+  sessionReadUnavailableMessage,
+} from './cloud-agent-error';
+
+describe('CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE', () => {
+  it.each([
+    [400, 'BAD_REQUEST'],
+    [401, 'UNAUTHORIZED'],
+    [402, 'PAYMENT_REQUIRED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+    [405, 'METHOD_NOT_SUPPORTED'],
+    [408, 'TIMEOUT'],
+    [409, 'CONFLICT'],
+    [412, 'PRECONDITION_FAILED'],
+    [413, 'PAYLOAD_TOO_LARGE'],
+    [415, 'UNSUPPORTED_MEDIA_TYPE'],
+    [422, 'UNPROCESSABLE_CONTENT'],
+    [429, 'TOO_MANY_REQUESTS'],
+    [499, 'CLIENT_CLOSED_REQUEST'],
+    [500, 'INTERNAL_SERVER_ERROR'],
+    [501, 'NOT_IMPLEMENTED'],
+    [502, 'BAD_GATEWAY'],
+    [503, 'SERVICE_UNAVAILABLE'],
+    [504, 'GATEWAY_TIMEOUT'],
+  ] as const)('maps %i to %s', (status, code) => {
+    expect(CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE[status]).toBe(code);
+  });
+
+  it('has no entry for an unmapped status', () => {
+    expect(
+      (CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE as Record<number, string | undefined>)[418]
+    ).toBeUndefined();
+  });
+});
 
 describe('readCloudAgentErrorFields', () => {
   it('reads code and httpStatus from data', () => {

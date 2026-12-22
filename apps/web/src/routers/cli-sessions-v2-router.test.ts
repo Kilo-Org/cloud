@@ -3195,6 +3195,9 @@ describe('cli-sessions-v2-router', () => {
     it('rejects URLs that do not resolve to owner/repo', () => {
       expect(parseGitHubOwnerRepo('https://github.com/kilo')).toBeNull();
       expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/tree/main')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/.git')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/..')).toBeNull();
+      expect(parseGitHubOwnerRepo('git@github.com:kilo/..')).toBeNull();
       expect(parseGitHubOwnerRepo('not-a-url')).toBeNull();
     });
     it('rejects owner and repo values outside GitHub name charset for every URL form', () => {

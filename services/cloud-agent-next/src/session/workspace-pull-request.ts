@@ -1,11 +1,21 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   normalizePullRequestState,
-  normalizeReviewDecision,
   pullRequestSummaryStateSchema,
   workspaceReviewDecisionSchema,
 } from '@kilocode/app-shared/cloud-agent';
-import { getPrObservationSummary } from '@kilocode/worker-utils/pr-observations';
+import {
+  normalizePrCacheReview,
+  normalizePrCacheTimestamp,
+  normalizePrHeadSha,
+  summarizePrCacheObservations,
+} from '@kilocode/worker-utils/pr-observations';
+import {
+  displayablePullRequestCacheRowSql,
+  isOpenOrDraftPullRequestSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestTenantSql,
+} from '@kilocode/db';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../db/pg.js';
@@ -88,23 +98,18 @@ export type WorkspacePullRequestCacheRow = {
   review_decision_pending: boolean | null;
 };
 
-const HEAD_SHA = /^[a-f\d]{40}$/i;
-
-function toIsoTimestamp(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toISOString();
-}
-
-function reviewSummary(row: WorkspacePullRequestCacheRow): WorkspacePullRequestSummary['review'] {
-  if (row.review_decision_pending === true) {
+function reviewSummary(
+  row: WorkspacePullRequestCacheRow,
+  review: ReturnType<typeof normalizePrCacheReview>
+): WorkspacePullRequestSummary['review'] {
+  if (review.pending) {
     return { decision: null, available: false, pending: true };
   }
   if (row.pr_review_decision === null) {
     return { decision: 'none', available: true, pending: false };
   }
-  const decision = normalizeReviewDecision(row.pr_review_decision);
-  if (decision !== null) {
-    return { decision, available: true, pending: false };
+  if (review.decision !== null) {
+    return { decision: review.decision, available: true, pending: false };
   }
   return { decision: null, available: false, pending: false };
 }
@@ -116,20 +121,20 @@ export function summarizeWorkspacePullRequest(
     return null;
   }
 
-  const observation = getPrObservationSummary(row.pr_observations, row.pr_head_sha);
+  const observation = summarizePrCacheObservations(row.pr_observations, row.pr_head_sha);
   const checks = observation?.checks ?? null;
   const checksComplete = checks?.complete === true;
   const conversationsComplete = observation?.threadsComplete === true;
   const mergeability = observation?.mergeability ?? null;
-  const review = reviewSummary(row);
+  const review = reviewSummary(row, normalizePrCacheReview(row));
 
   return {
     url: row.pr_url,
     number: row.pr_number,
     state: normalizePullRequestState(row.pr_state),
     title: row.pr_title,
-    headSha: row.pr_head_sha && HEAD_SHA.test(row.pr_head_sha) ? row.pr_head_sha : null,
-    lastSyncedAt: toIsoTimestamp(row.pr_last_synced_at),
+    headSha: normalizePrHeadSha(row.pr_head_sha),
+    lastSyncedAt: normalizePrCacheTimestamp(row.pr_last_synced_at),
     review,
     checks: {
       total: checks?.total ?? 0,
@@ -252,16 +257,18 @@ export async function readWorkspacePullRequestSummaries(
       FROM github_branch_pull_requests AS g
       WHERE g.git_url = eligible.git_url
         AND g.git_branch = eligible.git_branch
-        AND g.pr_number IS NOT NULL
-        AND g.pr_url IS NOT NULL
-        AND g.pr_last_synced_at IS NOT NULL
-        AND g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id
-        AND g.owned_by_user_id IS NOT DISTINCT FROM (
-          CASE WHEN eligible.organization_id IS NULL THEN eligible.kilo_user_id ELSE NULL END
-        )
-      ORDER BY
-        coalesce(g.pr_state IN ('open', 'draft'), false) DESC,
-        g.pr_number DESC
+        AND ${displayablePullRequestCacheRowSql({
+          prNumber: sql`g.pr_number`,
+          prUrl: sql`g.pr_url`,
+          prLastSyncedAt: sql`g.pr_last_synced_at`,
+        })}
+        AND ${workspacePullRequestTenantSql({
+          ownedByOrganizationId: sql`g.owned_by_organization_id`,
+          ownedByUserId: sql`g.owned_by_user_id`,
+          organizationId: sql`eligible.organization_id`,
+          userId: sql`eligible.kilo_user_id`,
+        })}
+      ORDER BY ${workspacePullRequestPriorityOrderSql(sql`g.pr_state`, sql`g.pr_number`)}
       LIMIT 1
     ) AS branch_pr ON true
     LEFT JOIN LATERAL (
@@ -285,7 +292,7 @@ export async function readWorkspacePullRequestSummaries(
           AND s.pr_link_verified_at IS NOT NULL
           AND s.git_url IS NOT NULL
           AND s.pr_number IS NOT NULL
-          AND NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+          AND NOT ${isOpenOrDraftPullRequestSql(sql`branch_pr.pr_state`)}
           AND (
             eligible.has_manifest
             OR (s.session_id IS NOT NULL AND s.cloud_agent_session_id IS NOT NULL)
@@ -294,16 +301,18 @@ export async function readWorkspacePullRequestSummaries(
       JOIN github_branch_pull_requests AS g
         ON g.git_url = verified.git_url
        AND g.pr_number = verified.pr_number
-      WHERE g.pr_number IS NOT NULL
-        AND g.pr_url IS NOT NULL
-        AND g.pr_last_synced_at IS NOT NULL
-        AND g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id
-        AND g.owned_by_user_id IS NOT DISTINCT FROM (
-          CASE WHEN eligible.organization_id IS NULL THEN eligible.kilo_user_id ELSE NULL END
-        )
-      ORDER BY
-        coalesce(g.pr_state IN ('open', 'draft'), false) DESC,
-        g.pr_number DESC
+      WHERE ${displayablePullRequestCacheRowSql({
+        prNumber: sql`g.pr_number`,
+        prUrl: sql`g.pr_url`,
+        prLastSyncedAt: sql`g.pr_last_synced_at`,
+      })}
+        AND ${workspacePullRequestTenantSql({
+          ownedByOrganizationId: sql`g.owned_by_organization_id`,
+          ownedByUserId: sql`g.owned_by_user_id`,
+          organizationId: sql`eligible.organization_id`,
+          userId: sql`eligible.kilo_user_id`,
+        })}
+      ORDER BY ${workspacePullRequestPriorityOrderSql(sql`g.pr_state`, sql`g.pr_number`)}
       LIMIT 1
     ) AS verified_pr ON true
     LEFT JOIN LATERAL (
@@ -312,8 +321,8 @@ export async function readWorkspacePullRequestSummaries(
         AND (
           branch_pr.pr_number IS NULL
           OR (
-            coalesce(verified_pr.pr_state IN ('open', 'draft'), false)
-            AND NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+            ${isOpenOrDraftPullRequestSql(sql`verified_pr.pr_state`)}
+            AND NOT ${isOpenOrDraftPullRequestSql(sql`branch_pr.pr_state`)}
           )
         )
       ) AS choose_verified

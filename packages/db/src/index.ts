@@ -97,10 +97,15 @@ export {
 export {
   compactPrObservationsSql,
   createSessionAssociatedPr,
+  displayablePullRequestCacheRowSql,
+  isOpenOrDraftPullRequestSql,
   sessionAssociatedPr,
   sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+  workspacePullRequestTenantSql,
   type SessionAssociatedPrQueryOptions,
 } from './session-associated-pr';
 export {

@@ -28,6 +28,7 @@ async function serve(
   options: {
     now?: () => number;
     onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
+    isPrivilegedPort?: (port: number | undefined) => boolean;
   } = {}
 ) {
   const launch = vi.fn(async (_grant: AwsStackProxyGrant) => Response.json({ argv: ['wrapper'] }));
@@ -49,6 +50,9 @@ async function serve(
     now: options.now,
     onUnprivilegedPort: options.onUnprivilegedPort ?? (() => {}),
     lookup,
+    // Non-root tests cannot bind source ports below 1024, so default to simulating the root
+    // kilo-sandbox launcher unless a test deliberately supplies (or omits) the predicate.
+    isPrivilegedPort: 'isPrivilegedPort' in options ? options.isPrivilegedPort : () => true,
     certificateAuthority: () => '-----BEGIN CERTIFICATE-----\n',
     launch,
     stopped,
@@ -473,20 +477,65 @@ describe('stack proxy VM endpoints', () => {
     expect(isPrivilegedSourcePort(undefined)).toBe(false);
   });
 
-  it('records telemetry on unprivileged /launch and /stopped while preserving expand compatibility', async () => {
+  it('rejects unprivileged /launch and /stopped with telemetry without consuming rate or in-flight tokens', async () => {
     const events: UnprivilegedVmEndpointEvent[] = [];
-    const f = await serve(true, { onUnprivilegedPort: event => events.push(event) });
+    let privileged = false;
+    const f = await serve(true, {
+      onUnprivilegedPort: event => events.push(event),
+      isPrivilegedPort: () => privileged,
+    });
     try {
-      expect((await f.call('/ca.pem')).status).toBe(200);
+      for (let i = 0; i < 25; i++) {
+        expect((await f.call('/launch')).status).toBe(403);
+      }
+      for (let i = 0; i < 10; i++) {
+        expect((await f.call('/stopped', 'POST')).status).toBe(403);
+      }
+      expect(f.launch).not.toHaveBeenCalled();
+      expect(f.stopped).not.toHaveBeenCalled();
+      expect(events.map(e => e.path)).toEqual([
+        ...Array<string>(25).fill('/launch'),
+        ...Array<string>(10).fill('/stopped'),
+      ]);
+      expect(
+        events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
+      ).toBe(true);
       expect((await f.call('/launch', 'POST')).status).toBe(405);
-      expect(events).toHaveLength(0);
+      expect((await f.call('/stopped')).status).toBe(405);
 
+      privileged = true;
       expect((await f.call('/launch')).status).toBe(200);
       expect((await f.call('/stopped', 'POST')).status).toBe(204);
+      expect(f.launch).toHaveBeenCalledOnce();
+      expect(f.stopped).toHaveBeenCalledOnce();
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it('enforces the default privileged-port predicate on /launch and /stopped only', async () => {
+    const events: UnprivilegedVmEndpointEvent[] = [];
+    const f = await serve(true, {
+      onUnprivilegedPort: event => events.push(event),
+      isPrivilegedPort: undefined,
+    });
+    try {
+      expect((await f.call('/launch')).status).toBe(403);
+      expect((await f.call('/stopped', 'POST')).status).toBe(403);
+      expect(f.launch).not.toHaveBeenCalled();
+      expect(f.stopped).not.toHaveBeenCalled();
       expect(events.map(e => e.path)).toEqual(['/launch', '/stopped']);
       expect(
         events.every(e => e.grant.instanceId === grant.instanceId && (e.remotePort ?? 0) >= 1024)
       ).toBe(true);
+
+      expect((await f.call('/ca.pem')).status).toBe(200);
+      const signed = await f.call('/git-sign', 'POST', {
+        headers: { authorization: `Bearer ${handle}` },
+        body: 'commit',
+      });
+      expect(signed.status).toBe(200);
+      expect(events).toHaveLength(2);
     } finally {
       f.server.close();
     }

@@ -7,7 +7,7 @@ import {
   type SessionMetadata,
 } from '../persistence/session-metadata.js';
 import type { SessionProfileBundle } from '../session-profile.js';
-import { allowsRepositoryAgentMode, validateModeForRuntimeAgents } from '../shared/agent-modes.js';
+import { allowsRepositoryAgentMode, validateModeForRuntimeAgents } from '../agent-modes.js';
 import type {
   AgentSelection,
   ExecutionTurnSubmission,

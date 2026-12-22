@@ -34,32 +34,6 @@ export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
 }
 
-/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
-export const CLOUD_AGENT_MODES = [
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
-  'custom',
-] as const;
-
-export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
-
-/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
-export const INTERNAL_CLOUD_AGENT_MODES = [
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'custom',
-] as const;
-
-export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
-
 /** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
 export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
 
@@ -69,7 +43,29 @@ export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
 export const LEGACY_AGENT_MODE_ALIASES = {
   build: 'code',
   architect: 'plan',
-} as const satisfies Partial<Record<CloudAgentMode, BuiltinAgentMode>>;
+} as const satisfies Record<string, BuiltinAgentMode>;
+
+const LEGACY_AGENT_MODE_SLUGS = Object.keys(LEGACY_AGENT_MODE_ALIASES) as Array<
+  keyof typeof LEGACY_AGENT_MODE_ALIASES
+>;
+
+/** Accepted Cloud Agent mode slugs except `custom`, including the legacy aliases. */
+export const DIRECT_CLOUD_AGENT_MODES = [
+  ...BUILTIN_AGENT_MODES,
+  ...LEGACY_AGENT_MODE_SLUGS,
+] as const;
+
+export type DirectCloudAgentMode = (typeof DIRECT_CLOUD_AGENT_MODES)[number];
+
+/** Accepted Cloud Agent mode slugs, including the legacy aliases. */
+export const CLOUD_AGENT_MODES = [...DIRECT_CLOUD_AGENT_MODES, 'custom'] as const;
+
+export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
+
+/** Cloud Agent session modes stored or dispatched internally, including `custom`. */
+export const INTERNAL_CLOUD_AGENT_MODES = [...BUILTIN_AGENT_MODES, 'custom'] as const;
+
+export type InternalCloudAgentMode = (typeof INTERNAL_CLOUD_AGENT_MODES)[number];
 
 /**
  * Map a legacy mode alias to its canonical built-in slug. Every other value

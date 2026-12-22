@@ -663,7 +663,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       model: 'openai/gpt-4o-mini-transcribe',
       usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
     });
-    const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
+    const cloneSpy = jest.spyOn(Response.prototype, 'clone');
     mockedFetch.mockResolvedValue(upstreamResponse);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -701,6 +701,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[0]).toBe(
       cloneSpy.mock.results[0]?.value
     );
+    cloneSpy.mockRestore();
     expect(mockedEmitApiMetricsForResponse).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 200 }),
       expect.any(Promise),

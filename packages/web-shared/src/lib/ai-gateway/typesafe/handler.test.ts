@@ -1626,7 +1626,12 @@ describe('handleSystemOneRequest', () => {
     jest.mocked(wrapInSafeNextResponse).mockReturnValue(safeResponse);
 
     expect(await handleSystemOneRequest(makeRequest())).toBe(safeResponse);
-    expect(wrapInSafeNextResponse).toHaveBeenCalledWith(upstream);
+    expect(wrapInSafeNextResponse).toHaveBeenCalledTimes(1);
+    const delegated = jest.mocked(wrapInSafeNextResponse).mock.calls[0]?.[0];
+    if (!delegated) throw new Error('expected a delegated response');
+    expect(delegated).toBeInstanceOf(Response);
+    expect(delegated.status).toBe(502);
+    await expect(delegated.text()).resolves.toBe('upstream failure');
     await runDeferred();
     expect(fakeR2.send).not.toHaveBeenCalled();
     expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);

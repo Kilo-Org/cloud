@@ -36,62 +36,58 @@ export function NoOrganizationsState() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="flex min-w-0 flex-col gap-6">
       <div className="text-center">
-        <h2 className="mb-2 text-2xl font-semibold">
+        <h2 className="type-title text-foreground">
           You&apos;re not part of any organizations yet
         </h2>
       </div>
 
-      <div className="mx-auto max-w-4xl">
-        <Card className="border-primary/20">
-          <CardContent className="p-8 text-center">
-            <h3 className="mb-6 text-xl font-semibold">Scale with Kilo Code Teams</h3>
+      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
+        <Card className="w-full min-w-0">
+          <CardContent className="p-6 text-center sm:p-8">
+            <h3 className="type-heading text-foreground mb-6">Scale with Kilo Code teams</h3>
 
-            <div className="mb-8 grid gap-6 text-left md:grid-cols-3">
-              <div className="bg-primary/5 rounded-lg p-4">
-                <div className="bg-primary/10 mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
-                  <Building2 className="text-primary h-5 w-5" />
+            <div className="mb-8 grid gap-4 text-left md:grid-cols-3">
+              <div className="bg-surface-inset rounded-lg p-4">
+                <div className="bg-surface-overlay text-foreground mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
+                  <Building2 className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <h4 className="mb-2 font-semibold">Organization Controls</h4>
+                <h4 className="text-foreground mb-2 font-semibold">Organization controls</h4>
                 <p className="text-muted-foreground text-sm">
                   Manage permissions, agent modes, and control model access across your
                   organization.
                 </p>
               </div>
-              <div className="bg-primary/5 rounded-lg p-4">
-                <div className="bg-primary/10 mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
-                  <Users className="text-primary h-5 w-5" />
+              <div className="bg-surface-inset rounded-lg p-4">
+                <div className="bg-surface-overlay text-foreground mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
+                  <Users className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <h4 className="mb-2 font-semibold">Usage Insights</h4>
+                <h4 className="text-foreground mb-2 font-semibold">Usage insights</h4>
                 <p className="text-muted-foreground text-sm">
-                  Per-user & project analytics and organization productivity metrics to optimize AI
-                  usage.
+                  Per-user and project analytics and organization productivity metrics to optimize
+                  AI usage.
                 </p>
               </div>
-              <div className="bg-primary/5 rounded-lg p-4">
-                <div className="bg-primary/10 mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
-                  <PiggyBank className="text-primary h-5 w-5" />
+              <div className="bg-surface-inset rounded-lg p-4">
+                <div className="bg-surface-overlay text-foreground mb-3 flex h-10 w-10 items-center justify-center rounded-lg">
+                  <PiggyBank className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <h4 className="mb-2 font-semibold">Consolidated Billing</h4>
+                <h4 className="text-foreground mb-2 font-semibold">Consolidated billing</h4>
                 <p className="text-muted-foreground text-sm">Centralized billing and invoicing.</p>
               </div>
             </div>
 
             {canMakeOrgs ? (
-              <div>
-                <p className="mb-4 text-center">
-                  Take Kilo on a free 14-day test drive for your team
-                </p>
-                <div className="flex justify-center">
-                  <NewOrganizationButton />
-                </div>
+              <div className="flex flex-col items-center gap-4">
+                <p className="text-center">Take Kilo on a free 14-day test drive for your team</p>
+                <NewOrganizationButton />
               </div>
             ) : (
               <p className="text-muted-foreground mb-4">
                 <a
                   href={`mailto:${SUPPORT_EMAIL}`}
-                  className="text-primary hover:text-primary/80 font-medium underline"
+                  className="text-primary hover:text-primary/80 focus-visible:ring-ring rounded-sm font-medium underline focus-visible:ring-[3px] focus-visible:outline-none"
                 >
                   Contact our support team
                 </a>{' '}
@@ -101,11 +97,16 @@ export function NoOrganizationsState() {
           </CardContent>
         </Card>
 
-        <p className="text-muted-foreground m-4 text-sm">
-          When you join an organization, you&apos;ll see them listed like this:
-        </p>
-        <div className="relative">
-          <div className="pointer-events-none" style={{ filter: 'blur(1px)' }}>
+        <div className="flex flex-col gap-3">
+          <p className="text-muted-foreground px-1 text-sm">
+            When you join an organization, you&apos;ll see them listed like this:
+          </p>
+          <div
+            className="pointer-events-none relative select-none"
+            style={{ filter: 'blur(1px)' }}
+            aria-hidden="true"
+            inert
+          >
             <OrganizationsList orgs={fakeOrganizations} />
           </div>
         </div>

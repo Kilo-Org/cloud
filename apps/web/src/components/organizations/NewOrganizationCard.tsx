@@ -4,26 +4,31 @@ import { Plus } from 'lucide-react';
 
 export function NewOrganizationCard() {
   return (
-    <Link href="/organizations/new" className="block">
-      <Card className="hover:border-primary/20 border-2 border-dashed transition-shadow duration-200 hover:shadow-md">
-        <CardContent className="p-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-4">
+    <Link
+      href="/organizations/new"
+      className="group block w-full min-w-0 rounded-xl focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <Card className="hover:border-border-strong hover:bg-surface-hover w-full min-w-0 border-2 border-dashed transition-colors duration-150 motion-reduce:transition-none">
+        <CardContent className="p-4 sm:p-6">
+          <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-4">
               <div className="shrink-0">
-                <div className="flex h-12 w-12 items-center justify-center rounded-lg border-2 border-green-200 bg-linear-to-br from-green-50 to-emerald-50">
-                  <Plus className="h-6 w-6 text-green-600" />
+                <div className="bg-surface-overlay text-foreground border-border flex h-12 w-12 items-center justify-center rounded-lg border">
+                  <Plus className="h-6 w-6" aria-hidden="true" />
                 </div>
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-foreground text-lg font-semibold">Create New Organization</h3>
+                <h3 className="text-foreground text-lg font-semibold break-words">
+                  Create new organization
+                </h3>
                 <p className="text-muted-foreground mt-1 text-sm">
                   Set up a new organization to collaborate with your team
                 </p>
               </div>
             </div>
-            <div className="text-muted-foreground flex items-center">
-              <span className="text-sm">Get started →</span>
-            </div>
+            <span className="text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground inline-flex min-h-11 shrink-0 items-center self-start text-sm font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none sm:self-center">
+              Get started →
+            </span>
           </div>
         </CardContent>
       </Card>

@@ -377,10 +377,61 @@ describe('request abort propagation and bounded readiness refresh', () => {
 
     await vi.advanceTimersByTimeAsync(200);
     controller.abort();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(5_000);
     const result = await outcome;
 
     expectRequestAborted(result);
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('aborts while entitlement is pending and ignores the late resolution', async () => {
+    vi.useFakeTimers();
+    let resolveEntitlement!: () => void;
+    vi.mocked(assertWorkspaceEntitled).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveEntitlement = resolve;
+        })
+    );
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('running', control, summary('active'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(undefined, controller.signal)));
+
+    await flushMicrotasks();
+    expect(assertWorkspaceEntitled).toHaveBeenCalledOnce();
+    controller.abort();
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    resolveEntitlement();
+    await flushMicrotasks();
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('aborts while wake is pending and ignores the late wake resolution', async () => {
+    vi.useFakeTimers();
+    let resolveWake!: (value: { preparing: boolean }) => void;
+    const control = makeControl(summary('active'));
+    control.wakeWorkspaceSandbox.mockImplementationOnce(
+      () =>
+        new Promise<{ preparing: boolean }>(resolve => {
+          resolveWake = resolve;
+        })
+    );
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(5, controller.signal)));
+
+    await flushMicrotasks();
+    expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+    controller.abort();
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    resolveWake({ preparing: false });
+    await flushMicrotasks();
     expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
   });
 
@@ -525,13 +576,25 @@ describe('request abort propagation and bounded readiness refresh', () => {
         })
     );
     const handle = makeHandle('stopped', control, summary('sleeping'));
-    const outcome = settle(requireReady(env, auth, handle, request()));
+    let settled = false;
+    const outcome = requireReady(env, auth, handle, request()).then(
+      value => {
+        settled = true;
+        return { ok: true as const, value };
+      },
+      error => {
+        settled = true;
+        return { ok: false as const, error };
+      }
+    );
 
     await flushMicrotasks();
     expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
     resolveSummary(summary('active'));
     const result = await outcome;
 
@@ -549,13 +612,25 @@ describe('request abort propagation and bounded readiness refresh', () => {
         })
     );
     const handle = makeHandle('stopped', control, summary('sleeping'));
-    const outcome = settle(requireReady(env, auth, handle, request(1)));
+    let settled = false;
+    const outcome = requireReady(env, auth, handle, request(1)).then(
+      value => {
+        settled = true;
+        return { ok: true as const, value };
+      },
+      error => {
+        settled = true;
+        return { ok: false as const, error };
+      }
+    );
 
     await flushMicrotasks();
     expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
     resolveSummary(summary('active'));
     const result = await outcome;
 

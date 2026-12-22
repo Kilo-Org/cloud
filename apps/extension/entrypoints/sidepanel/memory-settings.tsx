@@ -160,6 +160,14 @@ export const MemorySettings = (): JSX.Element => {
                 <p className="type-body truncate font-medium text-foreground" title={item.preview}>
                   {item.preview}
                 </p>
+                {item.pageTitle === '' ? null : (
+                  <p
+                    className="type-label mt-0.5 break-words text-foreground-muted"
+                    title={item.pageTitle}
+                  >
+                    {item.pageTitle}
+                  </p>
+                )}
                 <p className="type-label mt-0.5 text-foreground-muted">
                   {item.domain === undefined
                     ? item.dateLabel

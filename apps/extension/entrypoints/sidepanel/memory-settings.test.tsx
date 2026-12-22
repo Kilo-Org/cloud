@@ -169,6 +169,20 @@ describe('memory settings auto-approve toggle', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('false');
   });
 
+  it('shows each stored memory page title for auditing', async () => {
+    memoryState.memories = [
+      { ...memory(1), pageTitle: '  Audited\u202E\u0007\nTitle  ' },
+      { ...memory(2), pageTitle: '  \u202E  ' },
+    ];
+    mockLoad.mockResolvedValue({ autoApproveMemorySaves: false });
+
+    const { findByText, container } = render(<MemorySettings />);
+
+    const title = await findByText('Audited Title');
+    expect(title).toBeDefined();
+    expect(container.textContent).not.toContain('\u202E');
+  });
+
   it('reuses prepared entries across filter keystrokes and unrelated state updates', async () => {
     memoryState.memories = [memory(1), memory(2), memory(3)];
     mockLoad.mockResolvedValue({ autoApproveMemorySaves: false });

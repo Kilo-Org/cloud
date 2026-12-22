@@ -86,13 +86,24 @@ test('the stack proxy writes its settings from the v3 template user data', async
     PublicSubnet: 'subnet-0123456789abcdef0',
     RequirePrivilegedSourcePort: 'false',
   };
-  const rawSub = template.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'];
+  const [condition, v3Branch, v2Branch] =
+    template.Resources.ProxyInstance.Properties.UserData['Fn::If'];
+  assert.equal(condition, 'UsesV3ProxyEnv');
+  const rawSub = v3Branch['Fn::Base64']['Fn::Sub'];
   const templateText = Array.isArray(rawSub) ? rawSub[0] : rawSub;
   const userData = templateText.replace(/\$\{([^}]+)\}/g, (_, name) => values[name]);
   const result = await role(proxy(userData));
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.env, `${v3Settings.join('\n')}\n`);
   assert.equal(result.mode, 0o600);
+
+  const overrideSub = v2Branch['Fn::Base64']['Fn::Sub'];
+  const overrideText = Array.isArray(overrideSub) ? overrideSub[0] : overrideSub;
+  const overrideData = overrideText.replace(/\$\{([^}]+)\}/g, (_, name) => values[name]);
+  const overrideResult = await role(proxy(overrideData));
+  assert.equal(overrideResult.code, 0, overrideResult.stderr);
+  assert.equal(overrideResult.env, `${v2Settings.join('\n')}\n`);
+  assert.equal(overrideResult.mode, 0o600);
 });
 
 test('the stack proxy remains backwards-compatible with v1 and v2 template user data', async () => {

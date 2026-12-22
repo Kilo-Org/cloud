@@ -208,12 +208,17 @@ export function buildAwsEc2ChangeSetCommand(input: {
   templateUrl: string;
   preservePermissionsBoundary?: boolean;
   liveParameters?: readonly AwsEc2StackParameter[];
+  templateParameters?: readonly string[];
 }): string {
   const liveParameters = new Set<AwsEc2StackParameter>(input.liveParameters ?? []);
   if (input.preservePermissionsBoundary)
     liveParameters.add(AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn);
+  const templateUrlParameters = input.templateParameters
+    ? new Set(input.templateParameters)
+    : undefined;
   const paramArgs = (Object.keys(AWS_EC2_STACK_PARAMETER_METADATA) as AwsEc2StackParameter[])
     .filter(name => {
+      if (templateUrlParameters && !templateUrlParameters.has(name)) return false;
       const metadata = AWS_EC2_STACK_PARAMETER_METADATA[name];
       return (
         metadata.preserveOnUpdate === 'always' ||
@@ -582,7 +587,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   return {
     async instructions(binding: AwsSetupBinding, envelope: unknown) {
       const { intent } = await draft(binding, envelope);
-      const templateUrl = await transport.publishedTemplate(
+      const { url: templateUrl } = await transport.publishedTemplateInfo(
         intent.release.template,
         AbortSignal.timeout(30_000)
       );
@@ -669,11 +674,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         controller(binding, envelope, roleArn, signal),
         readAwsEc2Release(env, ctx),
       ]);
-      const [stack, templateUrl, proxy] = await Promise.all([
+      const [stack, publishedTemplate, proxy] = await Promise.all([
         transport.stack(credentials, config.stackId, signal),
-        transport.publishedTemplate(latest.template, signal),
+        transport.publishedTemplateInfo(latest.template, signal),
         readProxyStatus(config.installation),
       ]);
+      const templateUrl = publishedTemplate.url;
       const {
         resolved,
         allocationId: liveAllocationId,
@@ -737,6 +743,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
                 liveParameters: (
                   Object.keys(AWS_EC2_STACK_PARAMETERS) as AwsEc2StackParameter[]
                 ).filter(name => Boolean(stack.parameters[name])),
+                templateParameters: publishedTemplate.parameters,
                 preservePermissionsBoundary: Boolean(
                   stack.parameters[AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn]
                 ),

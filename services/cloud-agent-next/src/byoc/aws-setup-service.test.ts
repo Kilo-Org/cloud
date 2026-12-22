@@ -45,4 +45,39 @@ describe('publishedTemplate', () => {
     const { result } = await published(() => new Response(body), 'f'.repeat(64));
     await expect(result).rejects.toMatchObject({ code: 'byoc_aws_setup_unavailable' });
   });
+
+  it('reports the parameter names declared by the published template', async () => {
+    const templateBody = JSON.stringify({
+      AWSTemplateFormatVersion: '2010-09-09',
+      Parameters: {
+        KiloRoleArn: { Type: 'String' },
+        RequirePrivilegedSourcePort: { Type: 'String' },
+      },
+    });
+    const template = {
+      bucket: 'kilo-release-example',
+      key: 'templates/abc/template.ec2.json',
+      sha256: await sha256(templateBody),
+    };
+    const service = createAwsSetupService({}, { fetch: async () => new Response(templateBody) });
+    await expect(
+      service.publishedTemplateInfo(template, AbortSignal.timeout(5_000))
+    ).resolves.toEqual({
+      url: 'https://kilo-release-example.s3.us-east-1.amazonaws.com/templates/abc/template.ec2.json',
+      parameters: ['KiloRoleArn', 'RequirePrivilegedSourcePort'],
+    });
+  });
+
+  it('fails setup when the published template is not a CloudFormation JSON document', async () => {
+    const templateBody = 'not-json';
+    const template = {
+      bucket: 'kilo-release-example',
+      key: 'templates/abc/template.ec2.json',
+      sha256: await sha256(templateBody),
+    };
+    const service = createAwsSetupService({}, { fetch: async () => new Response(templateBody) });
+    await expect(
+      service.publishedTemplateInfo(template, AbortSignal.timeout(5_000))
+    ).rejects.toMatchObject({ code: 'byoc_aws_setup_unavailable' });
+  });
 });

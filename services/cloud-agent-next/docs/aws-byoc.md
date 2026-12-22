@@ -306,7 +306,14 @@ deletion during updates.
 - **Source-port rollout gate:** The `RequirePrivilegedSourcePort` stack parameter defaults to
   `false` and sets `KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT` for the stack proxy. Set it to `true`
   after every live and retained sandbox host uses a host image that binds the reserved source
-  port; routine stack updates preserve the stack's value.
+  port. The template sends the v3 user data contract only when it uses the template proxy AMI or
+  the parameter is enabled: a pinned `ProxyAmiId` override keeps the v2 contract while the
+  parameter is off, while enabling the parameter with an older override fails proxy boot instead
+  of running a proxy that ignores the setting. Before enabling it, publish a signed proxy release
+  built from a source that reads `KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT`, or keep
+  `ProxyRelease` at `baked`. While the parameter is `true`, `kilo-proxy-updater` and `run-proxy`
+  reject signed proxy bundles that do not read the setting and keep the image-baked proxy.
+  Routine stack updates preserve the stack's value.
 - **Upgrading a legacy v1 stack to v2 is not available yet:** In v1, `ProxyInterface` owns
   `10.84.0.10` as its **primary** private IP attached to the old `ProxyInstance` at device 0. EC2
   `AssignPrivateIpAddresses` can only reassign secondary IPs, while CloudFormation

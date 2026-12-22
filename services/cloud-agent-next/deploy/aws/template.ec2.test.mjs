@@ -168,7 +168,15 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
   assert.equal(metadata.HttpPutResponseHopLimit, 1);
   // The image has cloud-init off. kilo-role writes this env file to /etc/kilo/proxy.env, and
   // kilo-role.test.mjs runs it on this user data.
-  const [userDataTemplate, userDataVars] = instance.UserData['Fn::Base64']['Fn::Sub'];
+  const [userDataCondition, v3Branch, v2Branch] = instance.UserData['Fn::If'];
+  assert.equal(userDataCondition, 'UsesV3ProxyEnv');
+  assert.deepEqual(template.Conditions.UsesV3ProxyEnv, {
+    'Fn::Or': [
+      { Condition: 'UseDefaultProxyAmi' },
+      { 'Fn::Equals': [{ Ref: 'RequirePrivilegedSourcePort' }, 'true'] },
+    ],
+  });
+  const [userDataTemplate, userDataVars] = v3Branch['Fn::Base64']['Fn::Sub'];
   assert.equal(
     userDataTemplate,
     [
@@ -187,8 +195,30 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
       '',
     ].join('\n')
   );
+  const [overrideUserDataTemplate, overrideUserDataVars] = v2Branch['Fn::Base64']['Fn::Sub'];
+  assert.equal(
+    overrideUserDataTemplate,
+    [
+      '#kilo-proxy-env v2',
+      'KILO_ORIGIN=${KiloOrigin}',
+      'KILO_INSTALLATION_ID=${InstallationId}',
+      `KILO_PROXY_ADDRESS=${PROXY_ADDRESS}`,
+      'KILO_LAUNCH_BUCKET=${Artifacts}',
+      'KILO_KMS_KEY_ARN=${StackKey.Arn}',
+      'KILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}',
+      'KILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release',
+      'KILO_STACK_NAME=${AWS::StackName}',
+      'KILO_PROXY_RESOURCE_ID=ProxyInstance',
+      'KILO_PUBLIC_SUBNET_ID=${PublicSubnet}',
+      '',
+    ].join('\n')
+  );
   assert.deepEqual(
     userDataVars.ResolvedEgressAllocationId,
+    template.Outputs.EgressAllocationId.Value
+  );
+  assert.deepEqual(
+    overrideUserDataVars.ResolvedEgressAllocationId,
     template.Outputs.EgressAllocationId.Value
   );
 });

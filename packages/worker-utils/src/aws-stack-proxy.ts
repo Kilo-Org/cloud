@@ -42,6 +42,12 @@ export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
 export const AWS_STACK_PROXY_PROTOCOL_VERSION = 4;
 /** The first protocol that sends `egress_diagnostics`. Older proxies never send it. */
 export const AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION = 4;
+/**
+ * Marker compiled into a stack-proxy bundle that reads the VM endpoint source-port setting.
+ * The image updater refuses signed bundles without it while the setting is enabled.
+ */
+export const AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY =
+  'kilo-proxy-capability:vm-endpoint-source-port-v1';
 /** The stack proxy's bounded egress failure reasons. Never carries payloads or identifiers. */
 export const awsStackProxyEgressFailureReasonSchema = z.enum([
   'listener_max_connections',

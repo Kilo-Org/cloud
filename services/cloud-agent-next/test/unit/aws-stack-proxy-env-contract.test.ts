@@ -13,18 +13,27 @@ const templatePath = new URL('../../deploy/aws/template.ec2.json', import.meta.u
 const kiloRolePath = new URL('../../deploy/aws/ec2-image/kilo-role', import.meta.url);
 
 describe('stack proxy user-data env contract artifacts', () => {
-  it('renders ProxyInstance UserData from the canonical versioned contract', () => {
+  it('renders both branch versions of ProxyInstance UserData from the canonical contract', () => {
     const templateText = readFileSync(templatePath, 'utf8');
     const template = JSON.parse(templateText);
-    const rawSub = template.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'][0];
-    expect(rawSub).toBe(renderTemplateUserData());
+    const [condition, currentBranch, overrideBranch] =
+      template.Resources.ProxyInstance.Properties.UserData['Fn::If'];
+    expect(condition).toBe('UsesV3ProxyEnv');
+    const rawSub = currentBranch['Fn::Base64']['Fn::Sub'][0];
+    expect(rawSub).toBe(renderTemplateUserData('v3'));
+    expect(overrideBranch['Fn::Base64']['Fn::Sub'][0]).toBe(renderTemplateUserData('v2'));
     expect(syncTemplateSource(templateText)).toBe(templateText);
 
-    const lines = rawSub.trimEnd().split('\n');
-    expect(lines[0]).toBe(awsStackProxyEnvVersions.v3.header);
-    expect(lines.slice(1).map(line => line.split('=')[0])).toEqual([
-      ...awsStackProxyEnvVersions.v3.keys,
-    ]);
+    for (const [branch, version] of [
+      [rawSub, 'v3'],
+      [overrideBranch['Fn::Base64']['Fn::Sub'][0], 'v2'],
+    ] as const) {
+      const lines = branch.trimEnd().split('\n');
+      expect(lines[0]).toBe(awsStackProxyEnvVersions[version].header);
+      expect(lines.slice(1).map(line => line.split('=')[0])).toEqual([
+        ...awsStackProxyEnvVersions[version].keys,
+      ]);
+    }
   });
 
   it('renders the kilo-role version/key allowlist from the canonical contract', () => {
@@ -52,14 +61,29 @@ describe('stack proxy user-data env contract artifacts', () => {
     "ProxyInstance": {
       "Properties": {
         "UserData": {
-          "Fn::Base64": {
-            "Fn::Sub": [
-              "stale",
-              {
-                "ResolvedEgressAllocationId": { "Ref": "EgressAllocationId" }
+          "Fn::If": [
+            "UsesV3ProxyEnv",
+            {
+              "Fn::Base64": {
+                "Fn::Sub": [
+                  "stale-v3",
+                  {
+                    "ResolvedEgressAllocationId": { "Ref": "EgressAllocationId" }
+                  }
+                ]
               }
-            ]
-          }
+            },
+            {
+              "Fn::Base64": {
+                "Fn::Sub": [
+                  "stale-v2",
+                  {
+                    "ResolvedEgressAllocationId": { "Ref": "EgressAllocationId" }
+                  }
+                ]
+              }
+            }
+          ]
         }
       }
     }
@@ -69,19 +93,19 @@ describe('stack proxy user-data env contract artifacts', () => {
     expect(synced).not.toBe(driftedTemplate);
     expect(synced).toContain('"keep-me"');
     expect(synced).toContain(
-      `"Fn::Sub": [\n              ${JSON.stringify(renderTemplateUserData())},`
+      `"Fn::Sub": [\n                  ${JSON.stringify(renderTemplateUserData('v3'))},`
     );
     const parsed = JSON.parse(synced);
     expect(parsed.Resources.EarlierInstance.Properties.UserData['Fn::Base64']['Fn::Sub'][0]).toBe(
       'keep-me'
     );
-    expect(parsed.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'][0]).toBe(
-      renderTemplateUserData()
-    );
+    const branches = parsed.Resources.ProxyInstance.Properties.UserData['Fn::If'];
+    expect(branches[1]['Fn::Base64']['Fn::Sub'][0]).toBe(renderTemplateUserData('v3'));
+    expect(branches[2]['Fn::Base64']['Fn::Sub'][0]).toBe(renderTemplateUserData('v2'));
     expect(syncTemplateSource(synced)).toBe(synced);
   });
 
-  it('rewrites a direct-string ProxyInstance UserData Fn::Sub', () => {
+  it('rejects ProxyInstance UserData without the version-selecting condition', () => {
     const template = `{
   "Resources": {
     "ProxyInstance": {
@@ -95,10 +119,7 @@ describe('stack proxy user-data env contract artifacts', () => {
     }
   }
 }`;
-    const parsed = JSON.parse(syncTemplateSource(template));
-    expect(parsed.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub']).toBe(
-      renderTemplateUserData()
-    );
+    expect(() => syncTemplateSource(template)).toThrow(/missing ProxyInstance UserData/);
   });
 
   it('throws when ProxyInstance is absent or lacks UserData', () => {

@@ -60,6 +60,16 @@ test('bundles the release layer and the runtime archives with a manifest that in
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);
     execFileSync('shasum', ['-a', '256', '-c', 'manifest.sha256'], { cwd: unpacked });
+    assert.ok(
+      readFileSync(join(unpacked, 'stack-proxy.mjs'), 'utf8').includes(
+        'kilo-proxy-capability:vm-endpoint-source-port-v1'
+      )
+    );
+    assert.ok(
+      readFileSync(join(unpacked, 'run-proxy'), 'utf8').includes(
+        'kilo-proxy-capability:vm-endpoint-source-port-v1'
+      )
+    );
     assert.deepEqual(
       readFileSync(join(unpacked, 'release-keys.json')),
       readFileSync(new URL('./release-keys.json', import.meta.url))

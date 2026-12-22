@@ -3,12 +3,18 @@
 # otherwise fall back to the AMI-baked /opt/kilo/proxy/stack-proxy.mjs.
 set -eu
 current=/var/lib/kilo-proxy/current
+source_port_capability=kilo-proxy-capability:vm-endpoint-source-port-v1
 if [ -f "$current/stack-proxy.mjs" ]; then
-	if [ -f "$current/version.txt" ]; then
-		KILO_PROXY_VERSION=$(tr -d '\r\n' <"$current/version.txt")
-		export KILO_PROXY_VERSION
+	if [ "${KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT:-}" = true ] &&
+		! grep -qF "$source_port_capability" "$current/stack-proxy.mjs"; then
+		echo 'Stack proxy release does not read the required source-port setting; using the baked proxy' >&2
+	else
+		if [ -f "$current/version.txt" ]; then
+			KILO_PROXY_VERSION=$(tr -d '\r\n' <"$current/version.txt")
+			export KILO_PROXY_VERSION
+		fi
+		exec /usr/local/bin/node "$current/stack-proxy.mjs"
 	fi
-	exec /usr/local/bin/node "$current/stack-proxy.mjs"
 fi
 export KILO_PROXY_VERSION=baked
 exec /usr/local/bin/node /opt/kilo/proxy/stack-proxy.mjs

@@ -4,6 +4,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { z } from 'zod';
 import {
+  AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY,
   AWS_STACK_PROXY_VM_PORT,
   awsStackProxyEnvFilePathSchema,
   awsStackProxyEnvKeySchemas,
@@ -133,7 +134,12 @@ async function readExpectedEgressIp(path: string): Promise<string> {
 
 async function writeReadyMarker(
   path: string,
-  payload: { instanceId: string; generation: string; proxyVersion: string }
+  payload: {
+    instanceId: string;
+    generation: string;
+    proxyVersion: string;
+    capabilities: readonly string[];
+  }
 ) {
   const tmp = `${path}.tmp-${process.pid}`;
   await writeFile(tmp, JSON.stringify({ ...payload, readyAt: Date.now() }), { mode: 0o600 });
@@ -224,6 +230,7 @@ async function startStackProxy() {
         instanceId: identity.instanceId,
         generation,
         proxyVersion,
+        capabilities: [AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY],
       }).catch(() => {});
     },
     onDisconnected: () => {

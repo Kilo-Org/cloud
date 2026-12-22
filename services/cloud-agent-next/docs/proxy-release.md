@@ -50,11 +50,15 @@ Use local fixtures for rehearsals.
    EC2, shell, database or Worker write access.
 6. Enroll only supported v2 stacks with the updater timer running. Verify the
    signed baseline, public download, live version and protocol first. Bootstrap
-   baked stacks separately with an approved signed release. Never reuse a
-   version for different bytes or rename unchanged bytes. CloudFormation owns
-   the parameter resource. The job changes its live value directly. Keep
-   `UsePreviousValue` for routine stack updates. Avoid concurrent stack updates,
-   replacement and manual SSM writes. Reconcile the live value before replacement.
+   baked stacks separately with an approved signed release. When a stack enables
+   `RequirePrivilegedSourcePort`, publish a signed release built from a source
+   that reads `KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT` before keeping a signed
+   release on that stack; the updater rejects older bundles while the setting is
+   enabled. Never reuse a version for different bytes or rename unchanged bytes.
+   CloudFormation owns the parameter resource. The job changes its live value
+   directly. Keep `UsePreviousValue` for routine stack updates. Avoid concurrent
+   stack updates, replacement and manual SSM writes. Reconcile the live value
+   before replacement.
 
 ## Environment and activation
 

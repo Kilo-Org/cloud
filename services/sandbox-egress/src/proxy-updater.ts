@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
+  AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY,
   awsStackProxyEnvFilePathSchema,
   awsStackProxyEnvKeySchemas,
 } from '@kilocode/worker-utils/aws-stack-proxy';
@@ -65,6 +66,8 @@ export interface ProxyUpdaterDeps {
   stateDir: string;
   readyFile: string;
   keys: ReleaseKeySet;
+  /** Reject signed bundles that do not read the VM endpoint source-port setting. */
+  requireVmEndpointSourcePort?: boolean;
   readReleaseParameter: () => Promise<string | undefined>;
   downloadBytes: (url: string) => Promise<Uint8Array>;
   checkSyntax: (filePath: string) => Promise<void>;
@@ -187,14 +190,39 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     throw new Error(`Invalid signature for proxy release ${manifest.version}`);
   }
 
-  const currentTarget = await readSymlinkTarget(currentLink);
-  const currentSha = currentTarget
+  const requireSourcePortCapability = deps.requireVmEndpointSourcePort === true;
+  const supportsSourcePortSetting = (bytes: Uint8Array) =>
+    !requireSourcePortCapability ||
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(
+      AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY
+    );
+
+  let currentTarget = await readSymlinkTarget(currentLink);
+  let currentSha = currentTarget
     ? await readOptionalFile(join(deps.stateDir, currentTarget, 'sha256.txt'))
     : undefined;
+  if (requireSourcePortCapability && currentTarget) {
+    const currentScript = await readFile(
+      join(deps.stateDir, currentTarget, 'stack-proxy.mjs')
+    ).catch(() => undefined);
+    if (currentScript && !supportsSourcePortSetting(currentScript)) {
+      await rm(currentLink, { force: true });
+      if (!(await restartAndConfirmReady())) {
+        await atomicSymlink(currentLink, currentTarget);
+        await rm(deps.readyFile, { force: true });
+        await deps.restartProxy();
+        throw new Error('Baked proxy did not become ready; restored previous release');
+      }
+      currentTarget = undefined;
+      currentSha = undefined;
+    }
+  }
   if (currentSha === manifest.sha256) {
     try {
-      verifyProxyReleaseDigests(await readFile(join(currentLink, 'stack-proxy.mjs')), manifest);
-      return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
+      const currentBytes = await readFile(join(currentLink, 'stack-proxy.mjs'));
+      verifyProxyReleaseDigests(currentBytes, manifest);
+      if (supportsSourcePortSetting(currentBytes))
+        return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
     } catch {
       // The digest marker can outlive the script. Only a verified download can repair it.
     }
@@ -207,6 +235,8 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
 
   const bytes = await deps.downloadBytes(manifest.url);
   verifyProxyReleaseDigests(bytes, manifest);
+  if (!supportsSourcePortSetting(bytes))
+    throw new Error('Proxy release does not read the required VM endpoint source-port setting');
 
   const stagingDir = join(releasesDir, `.stage-${manifest.sha256}-${process.pid}`);
   const releaseDir = join(releasesDir, manifest.sha256);
@@ -300,6 +330,8 @@ const envSchema = z.object({
   KILO_PROXY_STATE_DIR: awsStackProxyEnvFilePathSchema.optional(),
   KILO_PROXY_KEYS_FILE: awsStackProxyEnvFilePathSchema.optional(),
   KILO_READY_FILE: awsStackProxyEnvFilePathSchema.optional(),
+  KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT:
+    awsStackProxyEnvKeySchemas.KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT.optional(),
 });
 
 async function runCli(modeArg: string | undefined) {
@@ -316,6 +348,7 @@ async function runCli(modeArg: string | undefined) {
     stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
     readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
     keys,
+    requireVmEndpointSourcePort: env.KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT === 'true',
     readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
     downloadBytes: boundedDownload,
     checkSyntax: async filePath => {

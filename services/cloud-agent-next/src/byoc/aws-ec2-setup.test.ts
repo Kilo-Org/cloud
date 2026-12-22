@@ -34,7 +34,7 @@ import {
 } from './aws-ec2-setup.js';
 import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
-import { assertAwsEc2Stack } from './aws-ec2-stack.js';
+import { AWS_EC2_STACK_PARAMETERS, assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { ALL_ORGANIZATIONS } from './owner.js';
 
@@ -261,6 +261,18 @@ it('builds a v2 Change Set command that preserves every customer-chosen paramete
   });
   expect(boundedCmd).toContain('ParameterKey=RequirePrivilegedSourcePort,UsePreviousValue=true');
   expect(boundedCmd).toContain('ParameterKey=PermissionsBoundaryArn,UsePreviousValue=true');
+
+  const legacyCmd = buildAwsEc2ChangeSetCommand({
+    region: 'us-east-1',
+    stackName: 'kilo-test-stack',
+    templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+    liveParameters: ['RequirePrivilegedSourcePort'],
+    templateParameters: (
+      Object.keys(AWS_EC2_STACK_PARAMETERS) as Array<keyof typeof AWS_EC2_STACK_PARAMETERS>
+    ).filter(name => name !== 'RequirePrivilegedSourcePort'),
+  });
+  expect(legacyCmd).not.toContain('RequirePrivilegedSourcePort');
+  expect(legacyCmd).toContain('ParameterKey=ProxyRelease,UsePreviousValue=true');
 });
 
 describe('awsEc2StackVerificationFailure', () => {
@@ -663,6 +675,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       requirePrivilegedSourcePort?: string;
       permissionsBoundaryArn?: string;
       addressAssociationId?: string;
+      templateParameters?: string[];
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -670,7 +683,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
-    const templateBody = JSON.stringify({ AWSTemplateFormatVersion: '2010-09-09' });
+    const templateBody = JSON.stringify({
+      AWSTemplateFormatVersion: '2010-09-09',
+      Parameters: Object.fromEntries(
+        (options.templateParameters ?? Object.keys(AWS_EC2_STACK_PARAMETERS)).map(name => [
+          name,
+          { Type: 'String' },
+        ])
+      ),
+    });
     const sha256 = createHash('sha256').update(templateBody).digest('hex');
     const credentialId = crypto.randomUUID();
     const generation = crypto.randomUUID();
@@ -935,6 +956,28 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       legacy.roleArn
     );
     expect(legacyResult.changeSetCommand).not.toContain('RequirePrivilegedSourcePort');
+  });
+
+  it('omits a live source-port parameter that the target template does not declare', async () => {
+    const legacyTemplateParameters = Object.keys(AWS_EC2_STACK_PARAMETERS).filter(
+      name => name !== 'RequirePrivilegedSourcePort'
+    );
+    const f = sealedConnectedFixture(2, {
+      requirePrivilegedSourcePort: 'false',
+      templateParameters: legacyTemplateParameters,
+    });
+    const result = await createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
+    expect(result.updateAvailable).toBe(true);
+    expect(result.changeSetCommand).not.toContain('RequirePrivilegedSourcePort');
+    expect(result.changeSetCommand).toContain('ParameterKey=ProxyRelease,UsePreviousValue=true');
+    expect(result.changeSetCommand).toContain(
+      'ParameterKey=ProxyInstanceType,UsePreviousValue=true'
+    );
   });
 
   it('preserves PermissionsBoundaryArn in the Change Set command only when set on the live stack', async () => {

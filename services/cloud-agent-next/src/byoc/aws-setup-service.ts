@@ -30,6 +30,21 @@ function checksum(bytes: Uint8Array): Promise<string> {
       Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('')
     );
 }
+function templateParameterNames(bytes: Uint8Array): readonly string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error('Template JSON is invalid');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
+    throw new Error('Template JSON is invalid');
+  const parameters = (parsed as { Parameters?: unknown }).Parameters;
+  if (parameters === undefined) return [];
+  if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters))
+    throw new Error('Template parameters are invalid');
+  return Object.keys(parameters);
+}
 
 /** One request-scoped service. AWS credentials and proxy shared identity never enter its public results. */
 export function createAwsSetupService(
@@ -116,10 +131,10 @@ export function createAwsSetupService(
    * template is public. Read it without credentials, as CloudFormation does, so a private or
    * changed object fails here and not in the customer's console.
    */
-  async function publishedTemplate(
+  async function publishedTemplateInfo(
     template: { bucket: string; key: string; sha256: string },
     signal: AbortSignal
-  ): Promise<string> {
+  ): Promise<{ url: string; parameters: readonly string[] }> {
     const url = `https://${template.bucket}.s3.us-east-1.amazonaws.com/${template.key}`;
     try {
       const response = await safeRead(async () => {
@@ -131,10 +146,16 @@ export function createAwsSetupService(
       const bytes = await readAwsResponseBytes(response, 1024 * 1024);
       if ((await checksum(bytes)) !== template.sha256)
         throw new Error('Template checksum mismatch');
-      return url;
+      return { url, parameters: templateParameterNames(bytes) };
     } catch {
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     }
   }
-  return { customer, stack, publishedTemplate };
+  async function publishedTemplate(
+    template: { bucket: string; key: string; sha256: string },
+    signal: AbortSignal
+  ): Promise<string> {
+    return (await publishedTemplateInfo(template, signal)).url;
+  }
+  return { customer, stack, publishedTemplate, publishedTemplateInfo };
 }

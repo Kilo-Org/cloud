@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY } from '@kilocode/worker-utils/aws-stack-proxy';
 import { decodeCanonicalBase64 } from './proxy-release.js';
 import {
   canonicalProxyReleasePayload,
@@ -764,5 +765,89 @@ describe('non-canonical base64 signatures', () => {
       expect(downloadBytes).not.toHaveBeenCalled();
       expect(restartProxy).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('VM endpoint source-port setting release check', () => {
+  it('accepts a signed release that reads the setting while the setting is required', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const capableBytes = Buffer.from(
+      `console.log("${AWS_STACK_PROXY_VM_ENDPOINT_SOURCE_PORT_CAPABILITY}");\n`
+    );
+    const manifest = makeSignedManifest(capableBytes);
+    const deps = {
+      stateDir,
+      readyFile,
+      keys,
+      requireVmEndpointSourcePort: true,
+      readReleaseParameter: async () => JSON.stringify(manifest),
+      downloadBytes: async () => capableBytes,
+      checkSyntax: async () => {},
+      restartProxy: async () => writeFile(readyFile, 'ready'),
+    };
+    await expect(runProxyUpdate(deps)).resolves.toEqual({
+      status: 'updated',
+      version: manifest.version,
+      sha256: manifest.sha256,
+    });
+    await expect(
+      runProxyUpdate({
+        ...deps,
+        downloadBytes: async () => {
+          throw new Error('must not download again');
+        },
+      })
+    ).resolves.toEqual({
+      status: 'up_to_date',
+      version: manifest.version,
+      sha256: manifest.sha256,
+    });
+  });
+
+  it('refuses an older signed release while the setting is required', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const oldBytes = Buffer.from('console.log("old");\n');
+    const manifest = makeSignedManifest(oldBytes);
+    const restartProxy = vi.fn(async () => writeFile(readyFile, 'ready'));
+    await expect(
+      runProxyUpdate({
+        stateDir,
+        readyFile,
+        keys,
+        requireVmEndpointSourcePort: true,
+        readReleaseParameter: async () => JSON.stringify(manifest),
+        downloadBytes: async () => oldBytes,
+        checkSyntax: async () => {},
+        restartProxy,
+      })
+    ).rejects.toThrow('does not read the required VM endpoint source-port setting');
+    await expect(readlink(join(stateDir, 'current'))).rejects.toThrow();
+    expect(restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('drops an installed older release and restarts the baked proxy when the setting is required', async () => {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const oldBytes = Buffer.from('console.log("old");\n');
+    const manifest = makeSignedManifest(oldBytes);
+    const restartProxy = vi.fn(async () => writeFile(readyFile, 'ready'));
+    const base = {
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(manifest),
+      downloadBytes: async () => oldBytes,
+      checkSyntax: async () => {},
+      restartProxy,
+    };
+    await expect(runProxyUpdate(base)).resolves.toMatchObject({ status: 'updated' });
+    restartProxy.mockClear();
+    await expect(runProxyUpdate({ ...base, requireVmEndpointSourcePort: true })).rejects.toThrow(
+      'does not read the required VM endpoint source-port setting'
+    );
+    await expect(readlink(join(stateDir, 'current'))).rejects.toThrow();
+    expect(restartProxy).toHaveBeenCalledTimes(1);
   });
 });

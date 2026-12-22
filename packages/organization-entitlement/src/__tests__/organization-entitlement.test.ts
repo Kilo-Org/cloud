@@ -6,6 +6,7 @@ import {
   isPaidOrganizationSeatSubscriptionStatus,
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+  STRIPE_SUBSCRIPTION_STATUSES,
   toOrganizationSeatPurchaseSubscriptionStatus,
   UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS,
   type OrganizationEntitlementOrganization,
@@ -149,6 +150,28 @@ describe('classifyOrganizationEntitlement', () => {
       });
     }
   );
+});
+
+describe('canonical Stripe subscription status catalog', () => {
+  it('lists every provider status and derives the seat-purchase catalog with ended', () => {
+    expect(STRIPE_SUBSCRIPTION_STATUSES).toEqual([
+      'active',
+      'past_due',
+      'canceled',
+      'incomplete',
+      'incomplete_expired',
+      'trialing',
+      'unpaid',
+      'paused',
+    ]);
+    expect(ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES).toEqual([
+      ...STRIPE_SUBSCRIPTION_STATUSES,
+      'ended',
+    ]);
+    expect(new Set(ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES).size).toBe(
+      ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES.length
+    );
+  });
 });
 
 describe('toOrganizationSeatPurchaseSubscriptionStatus', () => {

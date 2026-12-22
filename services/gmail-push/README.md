@@ -25,13 +25,9 @@ Push requests are authenticated via **Google OIDC JWT** (mandatory). The Pub/Sub
 
 ## Development
 
-### Local Secrets Setup
+### Local Auth Setup
 
-```bash
-cp .dev.vars.example .dev.vars
-```
-
-Every KiloClaw platform call mints a per-route STS bearer token over the `STS` binding (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET` or sends `x-internal-api-key`.
+Every KiloClaw platform call mints a per-route STS bearer token over the `STS` binding (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET` or sends `x-internal-api-key`. `pnpm dev` runs `dev/local/auth/worker.ts`, which wires the `sts-local` binding and injects `STS_BROKER_CALLER_HMAC_KEY`, `STS_ENVIRONMENT`, `STS_ISSUER`, and `STS_RESOURCE_ORIGIN` automatically.
 
 ### Running Tests
 
@@ -50,16 +46,16 @@ pnpm typecheck
 
 Requires: kiloclaw worker running locally, a provisioned bot on Fly with the gmail-push controller image, and a Cloudflare Tunnel for public ingress.
 
-**Terminal 1** - Run kiloclaw worker locally:
+**Terminal 1** - Run the local STS broker and kiloclaw worker locally:
 
 ```bash
-cd services/kiloclaw && wrangler dev
+cd services/kiloclaw && pnpm dev
 ```
 
-**Terminal 2** - Run this worker locally (service binding auto-discovers local kiloclaw). It reads the `.dev.vars` from Local Secrets Setup, so it never reads an STS bundle. Pass no `--env`: the config declares no environments, so Wrangler refuses one.
+**Terminal 2** - Run this worker locally via `dev/local/auth/worker.ts` (auto-wires `sts-local`, local broker caller proof, and service bindings to local kiloclaw):
 
 ```bash
-cd services/gmail-push && wrangler dev
+cd services/gmail-push && pnpm dev
 ```
 
 **Terminal 3** - Expose via CF tunnel:

@@ -212,6 +212,9 @@ export function renderLocalWorker(
       vars[key] = servicePort('git-token-service');
     else delete vars[key];
   }
+  if (service === 'gmail-push' && typeof config.vars?.OIDC_AUDIENCE_BASE === 'string') {
+    vars.OIDC_AUDIENCE_BASE = config.vars.OIDC_AUDIENCE_BASE;
+  }
   if (service === 'kilo-mcp') vars.WEB_BASE_URL = web;
   if (service === 'kiloclaw') vars.BACKEND_API_URL = web;
   if (service === 'security-sync') vars.BACKEND_API_URL = web;

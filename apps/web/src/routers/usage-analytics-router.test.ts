@@ -11,6 +11,8 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import type * as effectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
+import type * as organizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   insertTestUser,
   insertTestUserAndGoogleAuth,
@@ -35,11 +37,27 @@ import {
 } from './usage-analytics-router';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
-const mockSsoPolicyState = { fail: false };
+const mockSsoPolicyState = { fail: false, failMembership: false };
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof effectiveMembership>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsForUser: (
+      ...args: Parameters<typeof actual.loadEffectiveMembershipRowsForUser>
+    ) => {
+      if (mockSsoPolicyState.failMembership) {
+        return Promise.reject(new Error('Membership lookup failed'));
+      }
+      return actual.loadEffectiveMembershipRowsForUser(...args);
+    },
+  };
+});
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
-  const actual = jest.requireActual<
-    typeof import('@kilocode/web-shared/lib/organizations/organization-sso-policy')
-  >('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  const actual = jest.requireActual<typeof organizationSsoPolicy>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
   return {
     ...actual,
     resolveEffectiveOrganizationSsoPolicies: (
@@ -115,6 +133,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   mockSsoPolicyState.fail = false;
+  mockSsoPolicyState.failMembership = false;
   jest.restoreAllMocks();
   clearUsageCoverageCacheForTest();
 });
@@ -1120,6 +1139,7 @@ describe('scopes', () => {
     });
     try {
       const input = { ...baseInput, personalScope: 'include-orgs' as const };
+      await expect(callerFor().getSummary(input)).resolves.toMatchObject({ requestCount: 133 });
       await expect(createCaller({ user, browserSso: {} }).getSummary(input)).resolves.toMatchObject(
         { requestCount: 133 }
       );
@@ -1133,13 +1153,22 @@ describe('scopes', () => {
       await expect(
         utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary(input)
       ).resolves.toMatchObject({ requestCount: 135 });
+      await expect(utsCallerFor(user, {}).getSummary(input)).resolves.toMatchObject({
+        requestCount: 133,
+      });
 
       mockSsoPolicyState.fail = true;
       await expect(createCaller({ user, browserSso: {} }).getSummary(input)).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
       });
+      mockSsoPolicyState.fail = false;
+      mockSsoPolicyState.failMembership = true;
+      await expect(createCaller({ user, browserSso: {} }).getSummary(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
     } finally {
       mockSsoPolicyState.fail = false;
+      mockSsoPolicyState.failMembership = false;
       await db
         .delete(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, orgA.id));

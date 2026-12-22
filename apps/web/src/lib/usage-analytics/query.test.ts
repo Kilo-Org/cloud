@@ -113,7 +113,7 @@ describe('scopeConditions include-orgs', () => {
     expect(query.params).toEqual([[1], [2]]);
   });
 
-  test.each([
+  test.each<[string, string[]]>([
     ['none', []],
     ['unresolved ids', ['missing-org']],
   ])('fails closed to personal usage with %s included organizations', (_name, included) => {

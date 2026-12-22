@@ -8,6 +8,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   resolveEffectiveOrganizationSsoPolicies,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -99,48 +100,67 @@ export async function ensureScopeAccess(
   }
 }
 
-/**
- * The organizations an account-wide `include-orgs` read may include: live
- * organizations where the caller currently holds direct or inherited
- * membership, narrowed by the caller's SSO proof when the credential carries
- * one. A personal-only delegated credential includes none.
- */
-async function resolveIncludedOrganizationIds(ctx: TRPCContext): Promise<string[]> {
-  if (ctx.utsPersonalScopeOnly === true) return [];
-
-  const memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
-  const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
-  if (organizationIds.length === 0) return [];
-
-  let proof: SsoProof | null = null;
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: sso.amr,
+/** The SSO provenance an account-wide read carries, if any. */
+function accountWideSsoProof(ctx: TRPCContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts') {
+    // A UTS credential uses only its own interactive SSO context; the
+    // browser-session context does not apply, and no context admits no
+    // organization with an SSO requirement.
+    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
       tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: sso.ssoOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
     });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
       kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
       workosOrganizationId: ctx.browserSso.workosOrganizationId,
     });
   }
-  if (proof === null) return organizationIds;
+  return NO_SSO_PROOF;
+}
 
-  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+/**
+ * The organizations an account-wide `include-orgs` read may include: live
+ * organizations where the caller currently holds direct or inherited
+ * membership whose effective SSO policy accepts the credential's SSO context.
+ * With no context, only organizations without an SSO requirement are
+ * included. A personal-only delegated credential includes none.
+ */
+async function resolveIncludedOrganizationIds(ctx: TRPCContext): Promise<string[]> {
+  if (ctx.utsPersonalScopeOnly === true) return [];
+
+  let memberships: Awaited<ReturnType<typeof loadEffectiveMembershipRowsForUser>>;
+  try {
+    memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+  } catch {
+    throw accountWideUnavailable();
+  }
+  const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+  if (organizationIds.length === 0) return [];
+
+  const canonicalIds = [
+    ...new Set(organizationIds.map(organizationId => organizationId.toLowerCase())),
+  ];
   let policies: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicies>>;
   try {
     policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
   } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
+    throw accountWideUnavailable();
   }
+  const proof = accountWideSsoProof(ctx);
   return organizationIds.filter(organizationId => {
     const policy = policies.get(organizationId.toLowerCase());
     return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+}
+
+function accountWideUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Organization SSO policy is unavailable',
   });
 }
 

@@ -25,6 +25,7 @@ import {
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   type Catalog,
@@ -36,8 +37,8 @@ import { traceHeaders, type TraceContext } from './trace';
 import { createToolSchemaCache } from './tool-schema-cache';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 const PreDispatchUnavailableSchema = z.object({
   error: z.object({
@@ -815,7 +816,7 @@ async function fetchCatalogCallAfterAuthority(options: {
   if (auth.credential === 'uts') {
     const refusal = utsAuthorityRefusal(row, input, auth);
     if (refusal !== null) {
-      throw new JsonRpcFailure(-32001, refusal);
+      throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.UNAUTHORIZED, refusal);
     }
   }
   const path = row.path;

@@ -2240,6 +2240,9 @@ jobs:
             kilo-mcp)
               args+=(--filter '@kilocode/worker-utils...')
               ;;
+            cloudflare-o11y)
+              args+=(--filter 'cloudflare-internal-read-proxy...')
+              ;;
             cloudflare-session-ingest)
               args+=(
                 --filter 'notifications...'

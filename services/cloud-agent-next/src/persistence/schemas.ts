@@ -19,6 +19,7 @@ export * from '../shared/runtime-profile.js';
 import * as z from 'zod';
 import { aadBoundGcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { webSearchProviderSchema } from '@kilocode/app-shared/cloud-agent';
+import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { AgentVariantSchema, Limits } from '../schema.js';
@@ -183,7 +184,7 @@ export type InitialExecutionPayload = z.infer<typeof InitialExecutionPayloadSche
  */
 const SharedSessionProfileFields = {
   envVars: z
-    .record(z.string().max(256), z.string().max(256))
+    .record(z.string().max(256), z.string().max(MAX_SESSION_ENV_VAR_VALUE_LENGTH))
     .refine(obj => Object.keys(obj).length <= 50, {
       message: 'Maximum 50 environment variables allowed',
     })

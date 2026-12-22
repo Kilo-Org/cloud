@@ -8,16 +8,21 @@
  */
 
 import {
+  isReservedEnvironmentKey,
+  MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_DESCRIPTION_LENGTH,
   MAX_PROFILE_KILO_COMMANDS,
   MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_NAME_LENGTH,
   MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   RESERVED_INSTRUCTION_NAMES,
   SKILL_NAME_PATTERN,
@@ -25,60 +30,34 @@ import {
 
 import { foldForSearch } from '@/i18n/fold-for-search';
 
-/** Server bound: `agent-profiles-router.ts`'s `name: z.string().min(1).max(100)`. */
-export const PROFILE_NAME_MAX_LENGTH = 100;
+/** Shared profile name bound. */
+export const PROFILE_NAME_MAX_LENGTH = MAX_PROFILE_NAME_LENGTH;
 
-/** Server bound: `agent-profiles-router.ts`'s `description: z.string().max(500)`. */
-export const PROFILE_DESCRIPTION_MAX_LENGTH = 500;
+/** Shared profile description bound. */
+export const PROFILE_DESCRIPTION_MAX_LENGTH = MAX_PROFILE_DESCRIPTION_LENGTH;
 
-/**
- * Server bound: the profile variable key contract, mirrored from
- * `ENVIRONMENT_LIMITS.MAX_KEY_LENGTH` in
- * `packages/cloud-agent-profile/src/environment-contracts.ts`.
- */
-export const VARIABLE_KEY_MAX_LENGTH = 128;
+/** Shared environment variable key bound. */
+export const VARIABLE_KEY_MAX_LENGTH = MAX_ENVIRONMENT_KEY_LENGTH;
 
 /**
- * Server bound: the inline session layer's env-var values. The prepare-session
- * input caps each value at 256 characters (`cloud-agent-next-schemas.ts`'s
- * `envVars` record), which is stricter than a profile's own `VarSchema`
- * (10000), so the manual editor under Advanced Configuration applies this
- * bound where the profile editor does not.
+ * Shared inline session layer env-var value bound. The prepare-session input
+ * and persistence schemas use the same value, which is stricter than a
+ * profile's own `VarSchema` (10000), so the manual editor under Advanced
+ * Configuration applies this bound where the profile editor does not.
  */
-export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
+export { MAX_SESSION_ENV_VAR_VALUE_LENGTH };
 
 /** Server bound: `contracts/skills.ts`'s `MAX_SKILL_NAME_LENGTH`. */
 export const SKILL_NAME_MAX_LENGTH = MAX_SKILL_NAME_LENGTH;
 
 /**
- * Server rule: `environment-contracts.ts`'s reserved names and prefixes. A key
+ * Shared server rule: the sandbox runtime's reserved names and prefixes. A key
  * the sandbox runtime owns is refused when a profile stores it, so the form
- * refuses it before the request. The form stores keys upper-cased, and the
- * package list holds one lower-case name (`pnpm_config_store_dir`) that no
- * upper-cased key can equal, so that name is left out rather than refusing a
- * key the package accepts.
+ * refuses it before the request. The form stores keys upper-cased, so normalize
+ * the input first; the canonical predicate stays case-sensitive.
  */
-const RESERVED_VARIABLE_KEY_NAMES: ReadonlySet<string> = new Set([
-  'HOME',
-  'SESSION_ID',
-  'SESSION_HOME',
-  'SANDBOX_CONTROL_CREDENTIAL',
-  'SANDBOX_CONTROL_URL',
-  'PROVIDER_INSTANCE_ID',
-  'CONTROL_LOG_UPLOAD_URL',
-  'CONTROL_LOG_UPLOAD_GRANT',
-  'CONTROL_WRAPPER_INSTANCE_ID',
-]);
-
-const RESERVED_VARIABLE_KEY_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
-
-/** Whether the sandbox runtime owns this key. */
 export function isReservedVariableKey(key: string): boolean {
-  const stored = key.toUpperCase();
-  return (
-    RESERVED_VARIABLE_KEY_NAMES.has(stored) ||
-    RESERVED_VARIABLE_KEY_PREFIXES.some(prefix => stored.startsWith(prefix))
-  );
+  return isReservedEnvironmentKey(key.toUpperCase());
 }
 
 export { MAX_PROFILE_SKILLS, MAX_PROFILE_VARS };

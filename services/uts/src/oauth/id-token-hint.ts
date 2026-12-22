@@ -1,8 +1,4 @@
-import {
-  UTS_ID_TOKEN_JWT_TYPE,
-  UtsOidcKidSchema,
-  UtsTokenKidSchema,
-} from '@kilocode/uts-contracts';
+import { UTS_ID_TOKEN_JWT_TYPE, UtsSignerKidSchema } from '@kilocode/uts-contracts';
 import { compactVerify, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { type AccessTokenKeys, importKeyCached } from '../account/bearer';
@@ -28,9 +24,6 @@ const MAX_HINT_LENGTH = 16 * 1024;
 
 const HintClaimsSchema = z.looseObject({ iss: z.string(), aud: z.string().min(1) });
 
-/** The key classes that sign ID Tokens; a feed `kid` is neither. */
-const IdTokenKidSchema = z.union([UtsTokenKidSchema, UtsOidcKidSchema]);
-
 export type IdTokenHint =
   | { status: 'valid'; clientId: string }
   | { status: 'invalid' }
@@ -51,7 +44,7 @@ export async function verifyIdTokenHint(
   } catch {
     return { status: 'invalid' };
   }
-  const kid = IdTokenKidSchema.safeParse(header.kid);
+  const kid = UtsSignerKidSchema.safeParse(header.kid);
   if (!isIdTokenSigningAlg(header.alg) || header.typ !== UTS_ID_TOKEN_JWT_TYPE || !kid.success) {
     return { status: 'invalid' };
   }

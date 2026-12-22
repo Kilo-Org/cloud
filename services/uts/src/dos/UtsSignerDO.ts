@@ -1,4 +1,5 @@
 import {
+  signerOfOidcKid,
   type SignerPublicKeys,
   UTS_LOGOUT_TOKEN_JWT_TYPE,
   UTS_MAX_TOKENS_PER_CALL,
@@ -170,10 +171,13 @@ type Phase =
 
 type Settled = Exclude<Phase, { status: 'loading' }>;
 
+/** The stored states of both key rings; a step returns the same object for a ring it left alone. */
+type KeyStates = { token: SignerState; oidc: SignerState };
+
 type Step<R> = (
-  state: SignerState,
+  states: KeyStates,
   now: number
-) => Promise<{ state: SignerState; events: SignerKeyEvent[]; result: R }>;
+) => Promise<{ states: KeyStates; events: SignerKeyEvent[]; result: R }>;
 
 /** When either key state next changes on its own: the object's one alarm wakes for the earlier. */
 function wakeAt(state: SignerState, oidc: SignerState): number {
@@ -188,6 +192,21 @@ function advanceTokenKeys(state: SignerState, now: number): Promise<Advanced> {
 /** Applies the due changes of the OIDC keys; a new next key is an `ES384` OIDC key. */
 function advanceOidcKeys(state: SignerState, now: number): Promise<Advanced> {
   return advance(state, now, () => generateEs384OidcKey(state.signer));
+}
+
+/** Applies the due changes of both rings. */
+async function advanceKeys(
+  { token, oidc }: KeyStates,
+  now: number
+): Promise<{ states: KeyStates; events: SignerKeyEvent[] }> {
+  const [tokenKeys, oidcKeys] = await Promise.all([
+    advanceTokenKeys(token, now),
+    advanceOidcKeys(oidc, now),
+  ]);
+  return {
+    states: { token: tokenKeys.state, oidc: oidcKeys.state },
+    events: [...tokenKeys.events, ...oidcKeys.events],
+  };
 }
 
 /** The signing key of `state`'s current key, imported only when `held` signs under another. */
@@ -493,7 +512,8 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
-   * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
+   * Emergency removal of one token or OIDC `kid` from this signer's published keys; its receipt is
+   * stored in the state of the ring that held it. An internal operation: only
    * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
    * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
    * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
@@ -507,16 +527,20 @@ export class UtsSignerDO extends DurableObject<Env> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return await this.#keys.run(() =>
-      this.#transition<RemoveKidResult>(async (state, now) => {
-        const removed = await removeKey(state, target, now, () => generateSigningKey(state.signer));
+      this.#transition<RemoveKidResult>(async (states, now) => {
+        const { token, oidc } = states;
+        const ofOidcKey = signerOfOidcKid(target) !== null;
+        const removed = ofOidcKey
+          ? await removeKey(oidc, target, now, () => generateEs384OidcKey(oidc.signer))
+          : await removeKey(token, target, now, () => generateSigningKey(token.signer));
         switch (removed.status) {
           case 'unknown_kid':
-            return { state, events: [], result: removed };
+            return { states, events: [], result: removed };
           case 'already_removed':
-            return { state, events: [], result: { status: 'removed', removal: removed.removal } };
+            return { states, events: [], result: { status: 'removed', removal: removed.removal } };
           case 'removed':
             return {
-              state: removed.state,
+              states: ofOidcKey ? { token, oidc: removed.state } : { token: removed.state, oidc },
               events: [removed.event],
               result: { status: 'removed', removal: removed.removal },
             };
@@ -611,7 +635,7 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   async #advance(mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
     await this.#transition(
-      async (state, now) => ({ ...(await advanceTokenKeys(state, now)), result: undefined }),
+      async (states, now) => ({ ...(await advanceKeys(states, now)), result: undefined }),
       mode
     );
   }
@@ -756,21 +780,20 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
-   * Runs `step` on the token keys and applies the OIDC keys' due changes with it, in one commit.
-   * Called with the key lock held so neither state nor the alarm can be overwritten.
+   * Runs `step` on both key rings and stores what it changed in one commit. Called with the key
+   * lock held so neither state nor the alarm can be overwritten.
    */
   async #transition<R>(step: Step<R>, mode: 'cached' | 'confirm' = 'cached'): Promise<R> {
     const phase = this.#settled();
     if (phase.status === 'refused') throw new Error(phase.reason);
-    const now = Date.now();
-    const { state, events, result } = await step(phase.state, now);
-    const oidc = await advanceOidcKeys(phase.oidc.state, now);
-    if (state !== phase.state || oidc.state !== phase.oidc.state) {
-      await this.#commit(state, oidc.state);
+    const held: KeyStates = { token: phase.state, oidc: phase.oidc.state };
+    const { states, events, result } = await step(held, Date.now());
+    if (states.token !== held.token || states.oidc !== held.oidc) {
+      await this.#commit(states.token, states.oidc);
     } else {
-      await this.#scheduleAlarm(wakeAt(state, oidc.state), mode);
+      await this.#scheduleAlarm(wakeAt(states.token, states.oidc), mode);
     }
-    logEvents([...events, ...oidc.events]);
+    logEvents(events);
     return result;
   }
 }

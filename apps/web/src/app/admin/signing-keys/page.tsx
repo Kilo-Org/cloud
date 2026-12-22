@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
-import { ADMIN_SIGNING_KEYS_PATH, UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { ADMIN_SIGNING_KEYS_PATH, UtsSignerKidSchema } from '@kilocode/uts-contracts';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
@@ -82,7 +82,7 @@ export default function AdminSigningKeysPage() {
     event.preventDefault();
     const trimmedKid = kid.trim();
     const trimmedReason = reason.trim();
-    if (!UtsTokenKidSchema.safeParse(trimmedKid).success) {
+    if (!UtsSignerKidSchema.safeParse(trimmedKid).success) {
       setValidationError('Enter the full UTS token signing-key id.');
       return;
     }

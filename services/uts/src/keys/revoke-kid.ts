@@ -3,7 +3,7 @@ import {
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
-  signerOfTokenKid,
+  signerOfSignerKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
 import { staffFailure, type StaffCheck } from '../operator/staff';
@@ -15,7 +15,8 @@ import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-to
 import type { KidRemoval } from './lifecycle';
 
 /**
- * `POST /internal/keys/revoke-kid` (design 5.7): the emergency removal of one token signing key.
+ * `POST /internal/keys/revoke-kid` (design 5.7): the emergency removal of one signing key of a
+ * signer object: a token key (`uts-token-`) or an `ES384` OIDC key (`uts-oidc-`).
  *
  * Two credentials are required, so neither side alone can remove a production key:
  * - an STS service token for `uts:keys.revoke-kid` from the `web` workload, which proves the admin
@@ -82,7 +83,7 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   const body = RevokeKidRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { kid } = body.data;
-  const signer = signerOfTokenKid(kid);
+  const signer = signerOfSignerKid(kid);
   if (signer === null) return jsonResponse({ error: 'invalid_request' }, 400);
   // A bound staff token removes only the exact kid its approval named; refuse before any write.
   // An unbound token proceeds (dual-accept) and leaves the warning that tracks remaining callers.

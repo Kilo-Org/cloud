@@ -62,6 +62,14 @@ export function oidcKid(signer: number, thumbprint: string): string {
   return signerKid(UTS_OIDC_KID_PREFIX, signer, thumbprint);
 }
 
+/** The `kid` of any key a signer object holds: a token key or an OIDC key, never a feed key. */
+export const UtsSignerKidSchema = z.union([UtsTokenKidSchema, UtsOidcKidSchema]);
+
+/** The signer object that holds the key a `UtsSignerKidSchema` value names, or null for another. */
+export function signerOfSignerKid(kid: string): number | null {
+  return signerOfTokenKid(kid) ?? signerOfOidcKid(kid);
+}
+
 /** Design 5.6: two revocation-feed objects, each with its own head-signing keys. */
 export const UTS_FEED_COUNT = 2;
 

@@ -1,8 +1,9 @@
-import { createExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   RevokeKidAnswerSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  signerOfOidcKid,
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -11,11 +12,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
 import { getSignerStub } from '../../src/dos/stubs';
 import { handleRevokeKid } from '../../src/keys/revoke-kid';
-import type { KidRemoval } from '../../src/keys/lifecycle';
+import {
+  OIDC_ES384_STATE_KEY,
+  OidcEs384StateSchema,
+  type KidRemoval,
+} from '../../src/keys/lifecycle';
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { StaffCheck } from '../../src/operator/staff';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { claims, keySet, resetSigner, utsFeed, fixtureRpcAuth } from './support';
+import { claims, keySet, resetSigner, restartSigner, utsFeed, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -239,6 +244,58 @@ describe('the emergency key removal route', () => {
     const repeat = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
     expect(repeat.status).toBe(200);
     expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
+  });
+
+  it('removes an ES384 OIDC key the same way, keeps its receipt out of signer-state, and leaves the token keys alone', async () => {
+    await resetSigner(SIGNER);
+    const { recorded, published, deps: route } = deps();
+    const stub = () => getSignerStub(env, config, SIGNER);
+    const publishedKids = async () => {
+      const keys = await stub().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+      if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
+      return keys.keys.map(key => key.kid);
+    };
+    const stored = () =>
+      runInDurableObject(stub(), async (_instance, state) => ({
+        token: await state.storage.get('signer-state'),
+        oidc: OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY)),
+      }));
+    const tokenKidsBefore = (await publishedKids()).filter(kid => signerOfTokenKid(kid) !== null);
+    const before = await stored();
+    const kid = before.oidc.current.kid;
+    expect(signerOfOidcKid(kid)).toBe(SIGNER);
+
+    const response = await handleRevokeKid(post(TOKEN, { kid }), route);
+    expect(response.status).toBe(200);
+    const answer = RevokeKidAnswerSchema.parse(await response.json());
+    expect(answer).toMatchObject({ kid, signer: SIGNER });
+    expect(recorded.map(row => row.kid)).toEqual([kid]);
+    expect(published).toEqual([[expect.objectContaining({ kind: 'kid', id: kid })]]);
+
+    // The published next key signs at once, and a new next key follows it.
+    const after = await stored();
+    expect(after.oidc.current.kid).toBe(before.oidc.next.kid);
+    expect(await publishedKids()).toEqual([
+      ...tokenKidsBefore,
+      after.oidc.current.kid,
+      after.oidc.next.kid,
+    ]);
+    expect(after.oidc.removed).toEqual([recorded[0]?.removal]);
+    expect(after.token).toEqual(before.token);
+
+    // A retry, also after a restart, answers the stored receipt and changes nothing.
+    await restartSigner(SIGNER);
+    const repeat = await handleRevokeKid(post(TOKEN, { kid }), route);
+    expect(repeat.status).toBe(200);
+    expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
+    expect(await stored()).toEqual(after);
+
+    const unknown = await handleRevokeKid(
+      post(TOKEN, { kid: `uts-oidc-07-${'A'.repeat(43)}` }),
+      route
+    );
+    expect(unknown.status).toBe(404);
+    expect(published).toHaveLength(2);
   });
 
   it.each([

@@ -47,6 +47,7 @@ import {
   feedOfFeedKid,
   oidcKid,
   signerOfOidcKid,
+  signerOfSignerKid,
   signerOfTokenKid,
   tokenKid,
   UTS_FEED_KID_PREFIX,
@@ -280,7 +281,11 @@ import {
   utsScopeEntry,
   wireScopeOf,
 } from './scopes';
-import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import {
+  RevokeKidRequestSchema,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_KEYS_STAFF_LIST,
+} from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   DeviceGrantSchema,
@@ -635,6 +640,18 @@ describe('ES384 OIDC keys', () => {
         UtsJwksSchema.safeParse({ keys: [{ ...es384(0), ...broken }] }).success,
         JSON.stringify(broken)
       ).toBe(false);
+    }
+  });
+
+  it('can be named in an emergency removal like a token key, and a feed key cannot', () => {
+    for (const [kid, accepted] of [
+      [tokenKid(3, THUMBPRINT), true],
+      [oidcKid(3, THUMBPRINT), true],
+      [feedKid(1, THUMBPRINT), false],
+      [`uts-oidc-16-${THUMBPRINT}`, false],
+    ] as const) {
+      expect(RevokeKidRequestSchema.safeParse({ kid }).success, kid).toBe(accepted);
+      expect(signerOfSignerKid(kid), kid).toBe(accepted ? 3 : null);
     }
   });
 

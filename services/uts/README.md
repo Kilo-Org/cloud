@@ -242,7 +242,7 @@ third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
 `UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
 that list and re-reads its browser session: it must be active and signed in with a passkey within
 10 minutes. The route parses `{kid}`
-(`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
+(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key) and resolves the signer from it, then calls `removeKid` first: a
 `misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding

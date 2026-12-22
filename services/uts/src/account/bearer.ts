@@ -7,8 +7,7 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
-  signerOfOidcKid,
-  signerOfTokenKid,
+  signerOfSignerKid,
   type SignerKeysRead,
   type UtsAccessTokenClaims,
   type UtsDecisionBinding,
@@ -186,7 +185,7 @@ export function cachedAccessTokenKeys(
   ): KeyLookup => {
     const key = keys.find(candidate => candidate.kid === kid);
     // An ID Token hint under an `ES384` OIDC kid resolves here too, through the same signer.
-    const signer = signerOfTokenKid(kid) ?? signerOfOidcKid(kid);
+    const signer = signerOfSignerKid(kid);
     if (key !== undefined) {
       const signerReadAt = signer === null ? null : (readAts?.[signer] ?? null);
       if (signerReadAt !== null && Date.now() - signerReadAt >= UTS_SIGNER_KEYS_HOLD_MS) {

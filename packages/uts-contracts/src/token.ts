@@ -26,7 +26,7 @@ import {
   SessionIngestRootSessionIdSchema,
 } from './session-ingest-runtime';
 import { UTS_KEYS_REVOKE_KID_SCOPE } from './key-revocation';
-import { UtsTokenKidSchema } from './jwks';
+import { UtsSignerKidSchema } from './jwks';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
@@ -186,7 +186,7 @@ const UtsAccessTokenClaimShape = {
       }),
       z.strictObject({
         action: z.literal('revoke_kid'),
-        kid: UtsTokenKidSchema,
+        kid: UtsSignerKidSchema,
       }),
     ])
     .optional(),

@@ -1,4 +1,10 @@
-import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
+import {
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+  modeSlugFromName,
+  type ModeToolGroup,
+} from '@kilocode/app-shared/organizations';
 import {
   type inferRouterInputs,
   type inferRouterOutputs,
@@ -22,15 +28,6 @@ export type OrgModeConfigInput = NonNullable<
 
 /** The restriction the `edit` group may carry: which files stay editable. */
 type EditGroupRestriction = Readonly<{ fileRegex?: string; description?: string }>;
-
-/**
- * The tool groups an organization mode may enable, in the order the form
- * presents them. The server's config schema accepts exactly these names, so the
- * form offers exactly these.
- */
-export const MODE_TOOL_GROUPS = ['read', 'edit', 'browser', 'command', 'mcp'] as const;
-
-export type ModeToolGroup = (typeof MODE_TOOL_GROUPS)[number];
 
 export type OrgModeFormValues = Readonly<{
   name: string;
@@ -105,12 +102,6 @@ export type OrgModeFormTarget =
   | Readonly<{ kind: 'create' }>
   | Readonly<{ kind: 'update'; modeId: string }>;
 
-/** The server's mode-name bound. */
-export const ORG_MODE_NAME_MAX_LENGTH = 100;
-
-/** The server's mode-slug character set; the length bound lives with the derivation. */
-const SLUG_PATTERN = /^[a-z0-9-]+$/;
-
 /** Whether a file pattern the person typed compiles as a regular expression. */
 function isValidRegExp(source: string): boolean {
   try {
@@ -149,7 +140,7 @@ export function validateOrgModeForm(
   let slugError: OrgModeFormErrorCode | undefined = undefined;
   if (slug.length === 0) {
     slugError = target.kind === 'update' ? 'identifierRequired' : undefined;
-  } else if (!SLUG_PATTERN.test(slug)) {
+  } else if (!MODE_SLUG_PATTERN.test(slug)) {
     slugError = 'identifierInvalid';
   } else if (slug.length > MODE_SLUG_MAX_LENGTH) {
     slugError = 'identifierTooLong';

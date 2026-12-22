@@ -6,6 +6,8 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import {
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  MODE_SLUG_MAX_LENGTH as APP_SHARED_MODE_SLUG_MAX_LENGTH,
+  MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
@@ -44,6 +46,7 @@ import {
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  OrganizationModeConfigSchema,
   OrganizationBrowserControlSchema,
   ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES,
@@ -1783,5 +1786,30 @@ describe('organization browser control contract', () => {
     for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
       expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
     }
+  });
+});
+
+describe('organization mode contract', () => {
+  it('accepts exactly the canonical tool group names in OrganizationModeConfigSchema', () => {
+    for (const group of APP_SHARED_MODE_TOOL_GROUPS) {
+      expect(
+        OrganizationModeConfigSchema.safeParse({ roleDefinition: 'Role', groups: [group] }).success
+      ).toBe(true);
+    }
+    expect(
+      OrganizationModeConfigSchema.safeParse({ roleDefinition: 'Role', groups: ['other'] }).success
+    ).toBe(false);
+  });
+
+  it('validates auto route slugs with the canonical slug bound and pattern', () => {
+    const parseRoute = (slug: string) =>
+      OrganizationAutoModelSettingsSchema.safeParse({
+        routes: { [slug]: 'anthropic/claude-sonnet-4' },
+        fallback_model: 'anthropic/claude-sonnet-4',
+      }).success;
+
+    expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH))).toBe(true);
+    expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH + 1))).toBe(false);
+    expect(parseRoute('review_er')).toBe(false);
   });
 });

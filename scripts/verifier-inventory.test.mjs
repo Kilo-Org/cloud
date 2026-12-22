@@ -726,7 +726,7 @@ const EXCEPTIONS = {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+    pins: ['keySetFor(jwksUri, spec.idTokenAlgorithms)', 'issuer: [...spec.endpoints.issuers]'],
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:

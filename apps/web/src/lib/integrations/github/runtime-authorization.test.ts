@@ -675,13 +675,36 @@ describe('runtime rejection diagnostics', () => {
       .mockClear()
       .mockReturnValue(query as never);
 
-    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(false);
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockClear();
     await expect(
       assertGitHubInstallationRuntimeAuthorized(
         'installation-1',
         'lite',
         'integration-1',
         'code_review'
+      )
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    for (const repositoryId of [0, -1, 42.5]) {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'code_review',
+          repositoryId
+        )
+      ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    }
+    expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).not.toHaveBeenCalled();
+
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(false);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'code_review',
+        42
       )
     ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
 
@@ -691,13 +714,14 @@ describe('runtime rejection diagnostics', () => {
         'installation-1',
         'lite',
         'integration-1',
-        'code_review'
+        'code_review',
+        42
       )
     ).resolves.toBeUndefined();
     expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).toHaveBeenCalledWith(
       association.integration.github_installation_id,
       'organization-1',
-      undefined
+      42
     );
   });
 

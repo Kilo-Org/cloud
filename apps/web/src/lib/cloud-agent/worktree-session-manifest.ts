@@ -9,7 +9,9 @@ import {
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import {
+  classifyLatestRunFailureKind,
   worktreeSessionManifestEntrySchema,
+  type LatestRunFailureKind,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -248,7 +250,7 @@ export async function readWorkspacePullRequests(
 
 export type SessionRunOutcome = {
   latestRunStatus: CloudAgentSessionRunStatus;
-  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind: LatestRunFailureKind | null;
   latestRunTerminalAt: string | null;
   queuedAt: string | null;
 };
@@ -281,13 +283,7 @@ export async function readLatestSessionRuns(
       row.cloudAgentSessionId,
       {
         latestRunStatus: row.status,
-        latestRunFailureKind:
-          row.status === 'failed'
-            ? ('failed' as const)
-            : row.status === 'interrupted' &&
-                (row.failureCode === 'system_interrupt' || row.failureCode === 'container_shutdown')
-              ? ('system_interrupted' as const)
-              : null,
+        latestRunFailureKind: classifyLatestRunFailureKind(row.status, row.failureCode),
         latestRunTerminalAt:
           row.terminalAt === null ? null : new Date(row.terminalAt).toISOString(),
         queuedAt: row.queuedAt === null ? null : new Date(row.queuedAt).toISOString(),

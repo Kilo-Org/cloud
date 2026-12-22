@@ -2,16 +2,15 @@ import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 
 import type { Env } from '../env';
-import {
-  LIVE_LIMITS,
-  reconnectHint,
-  sameTicket,
-  send,
-  socketProtocol,
-  socketTicket,
-} from '../live/protocol';
+import { LIVE_LIMITS, reconnectHint, send, socketProtocol, socketTicket } from '../live/protocol';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
-import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
+import {
+  sameTicket,
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 

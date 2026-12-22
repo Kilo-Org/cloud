@@ -255,17 +255,18 @@ export async function readConfiguredJwks(
   if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
     return { keys: cached.keys, refreshed: false };
   }
+  // Before the cooldown: a failed forced refresh starts both, and it is an outage, not a refusal.
+  const negativeUntil = negativeCache.get(jwksUrl);
+  if (negativeUntil !== undefined && now < negativeUntil) {
+    throw new JwksUnavailableError('jwks_negative_cache');
+  }
   if (forceRefresh) {
     const lastForced = lastForceRefreshAt.get(jwksUrl);
     if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
       return { keys: cached?.keys ?? [], refreshed: false };
     }
+    lastForceRefreshAt.set(jwksUrl, now);
   }
-  const negativeUntil = negativeCache.get(jwksUrl);
-  if (negativeUntil !== undefined && now < negativeUntil) {
-    throw new JwksUnavailableError('jwks_negative_cache');
-  }
-  if (forceRefresh) lastForceRefreshAt.set(jwksUrl, now);
   try {
     const keys = await fetchJwksDocument(jwksUrl, fetcher);
     negativeCache.delete(jwksUrl);

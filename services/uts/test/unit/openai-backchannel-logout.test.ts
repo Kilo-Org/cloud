@@ -736,6 +736,38 @@ describe('refusal limit of forged tokens', () => {
     );
   });
 
+  it('never charges a rotated key whose forced refresh failed', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    let fetchCount = 0;
+    let down = false;
+    const { deps } = makeDeps({
+      jwks: (url, force) =>
+        readConfiguredJwks(url, force, async () => {
+          fetchCount++;
+          return down
+            ? new Response('down', { status: 503 })
+            : Response.json({ keys: [primaryJwk] });
+        }),
+    });
+    const warm = await handleOpenAiBackchannelLogout(
+      post(await signLogoutToken(), '203.0.113.10'),
+      deps
+    );
+    expect(warm.status).toBe(200);
+
+    down = true;
+    info.mockClear();
+    const rotated = await signLogoutToken({}, { kid: 'openai-k2', key: rotatedPrivateKey });
+    for (let i = 0; i < 31; i++) {
+      const response = await handleOpenAiBackchannelLogout(post(rotated, '203.0.113.10'), deps);
+      expect(response.status).toBe(503);
+    }
+    // The warm fetch and one failed refresh; the negative cache answers the rest.
+    expect(fetchCount).toBe(2);
+    expect(deps.refusals.size).toBe(0);
+    expect(new Set(outcomesOf(info))).toEqual(new Set(['jwks_unavailable']));
+  });
+
   it('never charges a real JWKS outage', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     const { deps } = makeDeps({

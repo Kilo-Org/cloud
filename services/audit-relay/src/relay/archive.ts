@@ -11,6 +11,11 @@ export type ArchiveBucket = Pick<R2Bucket, 'put' | 'get' | 'head' | 'list'>;
 
 export const ARCHIVE_PREFIX = 'streams/';
 export const DEAD_LETTER_PREFIX = 'dead-letter/';
+/**
+ * The documented R2 archive retention window (400 days). Retained Durable Object custody copies
+ * of raw payloads expire after the same window, measured from their immutable intake timestamp.
+ */
+export const ARCHIVE_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
 
 const HashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 

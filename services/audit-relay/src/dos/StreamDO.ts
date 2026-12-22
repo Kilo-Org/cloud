@@ -5,7 +5,12 @@ import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { auditStreamNs } from '../env';
-import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
+import {
+  ARCHIVE_RETENTION_MS,
+  archiveObjectKey,
+  readArchivedObjectBounded,
+  type ArchivedRead,
+} from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
 import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
@@ -35,6 +40,17 @@ const PENDING_PARKED_PREFIX = 'pending_parked:';
 const LEGACY_CURSOR_KEY = 'legacy_cursor';
 const LEGACY_STREAM_KEY = 'legacy_stream';
 const LEGACY_DRAINED_KEY = 'legacy_drained';
+/** Retained pending rows inspected by one bounded expiry sweep per wake. */
+export const RETENTION_SWEEP_ROWS = 64;
+const PENDING_SWEEP_KEY = 'pending_sweep_cursor';
+
+type PendingSweepCursor = {
+  pending: string | null;
+  pendingDone: boolean;
+  parked: string | null;
+  parkedDone: boolean;
+  nextExpiry: number | null;
+};
 
 /**
  * One batch a previous build held because it arrived ahead of a missing range, keyed
@@ -143,6 +159,9 @@ export class StreamDO extends DurableObject<Env> {
         if (scheduled === null || isStalePastAlarm(scheduled)) {
           await this.ctx.storage.setAlarm(Date.now());
         }
+      } else {
+        const expiryWake = await this.earliestRetentionWake();
+        if (expiryWake !== null) await this.armAt(expiryWake);
       }
     });
   }
@@ -174,6 +193,8 @@ export class StreamDO extends DurableObject<Env> {
           }
         });
       } else {
+        const expiryWake = await this.earliestRetentionWake();
+        if (expiryWake !== null) await this.armAt(expiryWake);
         await this.noteDrainedIfDone();
       }
     });
@@ -181,12 +202,18 @@ export class StreamDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.serialiseDrain(async () => {
-      // Before any I/O, keep a watchdog wake while rows remain: the alarm that woke this run is
-      // already consumed, and a kill mid-run must not strand custody.
+      // Sweep expired retained pending rows before the lanes, so an expired row is purged rather
+      // than delivered and the watchdog is only armed while unexpired work remains.
+      const pendingSweep = await this.sweepRetainedPending();
+      let watchdogDue: number | null = null;
       if (await this.hasLegacyWork()) {
-        await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+        watchdogDue = Date.now() + LEGACY_DRAIN_WATCHDOG_MS;
+        await this.armAt(watchdogDue);
       }
       const registered = await this.registerCustodyStreams();
+      let pendingWake: number | null = null;
+      let laneDue: number | null = null;
+      let backupDue: number | null = null;
 
       try {
         const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
@@ -232,20 +259,200 @@ export class StreamDO extends DurableObject<Env> {
         }
         const lanes = [pending, hot];
         const dues: number[] = [];
+        if (pendingSweep.more) {
+          pendingWake = Date.now();
+        } else if (pendingSweep.next !== null) {
+          // Pending delivery above may have released the row that set this expiry. The completed
+          // sweep already holds the exact earliest expiry across every row, so a bounded re-read
+          // that truncates must fall back to it rather than re-arming an immediate wake forever.
+          const pendingAfter = await this.earliestPendingExpiry();
+          pendingWake = pendingAfter.truncated ? pendingSweep.next : pendingAfter.next;
+        }
+        if (pendingWake !== null) dues.push(pendingWake);
         if (lanes.some(lane => lane.remaining && !lane.failed)) dues.push(Date.now());
         if (lanes.some(lane => lane.failed)) dues.push(Date.now() + LEGACY_DRAIN_RETRY_MS);
         if (lanes.some(lane => lane.remaining)) dues.push(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
-        if (dues.length > 0) await this.armAt(Math.min(...dues));
+        laneDue = dues.length > 0 ? Math.min(...dues) : null;
+        if (laneDue !== null) await this.armAt(laneDue);
       } finally {
         // The backup lane is retention only and runs even when a drain lane threw, so a stuck
         // stream never holds a dead letter's bytes back from R2.
         const retained = await this.ctx.storage.get<backup.BackupCounters>(
           backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
         );
-        const due = await backup.drain(this.backupContext(), retained);
-        if (due !== null) await this.armAt(due);
+        backupDue = await backup.drain(this.backupContext(), retained);
+        if (backupDue !== null) await this.armAt(backupDue);
+      }
+      if (watchdogDue !== null && pendingWake === null && laneDue === null) {
+        // The run purged or drained everything the legacy watchdog was protecting: replace its
+        // wake with any remaining backup retention expiry, or no wake at all.
+        await this.serialiseBackupState(async () => {
+          if ((await this.ctx.storage.getAlarm()) === watchdogDue) {
+            if (backupDue !== null) await this.ctx.storage.setAlarm(backupDue);
+            else await this.ctx.storage.deleteAlarm();
+          }
+        });
       }
       if (registered) await this.noteDrainedIfDone();
+    });
+  }
+
+  /** Earliest retention expiry across legacy pending/parked rows, bounded for wake planners. */
+  private async earliestPendingExpiry(): Promise<{ next: number | null; truncated: boolean }> {
+    const now = Date.now();
+    const [pending, parked] = await Promise.all([
+      this.ctx.storage.list<Partial<PendingRow>>({
+        prefix: PENDING_PREFIX,
+        limit: RETENTION_SWEEP_ROWS,
+      }),
+      this.ctx.storage.list<Partial<PendingRow>>({
+        prefix: PENDING_PARKED_PREFIX,
+        limit: RETENTION_SWEEP_ROWS,
+      }),
+    ]);
+    let next: number | null = null;
+    for (const rows of [pending, parked]) {
+      for (const row of rows.values()) {
+        const admittedAt =
+          typeof row.admittedAt === 'number' && Number.isFinite(row.admittedAt)
+            ? row.admittedAt
+            : now;
+        const expiry = admittedAt + ARCHIVE_RETENTION_MS;
+        next = next === null ? expiry : Math.min(next, expiry);
+      }
+    }
+    return {
+      next,
+      truncated: pending.size >= RETENTION_SWEEP_ROWS || parked.size >= RETENTION_SWEEP_ROWS,
+    };
+  }
+
+  /** Earliest retention expiry across every retained raw-payload lane in this object. */
+  private async earliestRetentionWake(): Promise<number | null> {
+    const [pending, backupExpiry] = await Promise.all([
+      this.earliestPendingExpiry(),
+      backup.earliestBackupExpiry(this.ctx.storage),
+    ]);
+    if (pending.truncated || backupExpiry.truncated) return Date.now();
+    const wakes = [pending.next, backupExpiry.next].filter((wake): wake is number => wake !== null);
+    return wakes.length > 0 ? Math.min(...wakes) : null;
+  }
+
+  /**
+   * Bounded sweep of retained legacy `pending:` and `pending_parked:` rows. Expired rows are
+   * purged and active pending counters released atomically; malformed legacy rows without an
+   * `admittedAt` are stamped with now so they receive a bounded deadline on first sweep. Returns
+   * the cursor continuation (immediate wake) or the earliest remaining expiry.
+   */
+  private async sweepRetainedPending(): Promise<{ next: number | null; more: boolean }> {
+    const now = Date.now();
+    return this.serialiseBackupState(async () => {
+      const storage = this.ctx.storage;
+      const saved = await storage.get<PendingSweepCursor>(PENDING_SWEEP_KEY);
+      let nextExpiry = saved?.nextExpiry ?? null;
+      let counters = await storage.get<PendingCounters>(PENDING_COUNTERS_KEY);
+      let countersChanged = false;
+      const ops: Promise<unknown>[] = [];
+      const logs: string[] = [];
+
+      const sweepLane = async (
+        prefix: string,
+        active: boolean,
+        after: string | null,
+        done: boolean
+      ): Promise<{ cursor: string | null; done: boolean; more: boolean }> => {
+        if (done) return { cursor: null, done: true, more: false };
+        const listed = await storage.list<Partial<PendingRow> & Record<string, unknown>>({
+          prefix,
+          limit: RETENTION_SWEEP_ROWS + 1,
+          ...(after !== null ? { startAfter: after } : {}),
+        });
+        const all = [...listed.entries()];
+        const entries = all.slice(0, RETENTION_SWEEP_ROWS);
+        const more = all.length > RETENTION_SWEEP_ROWS;
+        for (const [entryKey, raw] of entries) {
+          if (!raw || typeof raw !== 'object') {
+            ops.push(storage.delete(entryKey));
+            if (active) {
+              counters ??= { rows: 0, bytes: 0 };
+              counters.rows = Math.max(0, counters.rows - 1);
+              countersChanged = true;
+            }
+            continue;
+          }
+          let admittedAt =
+            typeof raw.admittedAt === 'number' && Number.isFinite(raw.admittedAt)
+              ? raw.admittedAt
+              : null;
+          if (admittedAt === null) {
+            admittedAt = now;
+            ops.push(storage.put(entryKey, { ...raw, admittedAt }));
+          }
+          const expiry = admittedAt + ARCHIVE_RETENTION_MS;
+          if (now >= expiry) {
+            ops.push(storage.delete(entryKey));
+            const bytes = raw.envelope instanceof Uint8Array ? raw.envelope.byteLength : 0;
+            if (active) {
+              counters ??= { rows: 0, bytes: 0 };
+              counters.rows = Math.max(0, counters.rows - 1);
+              counters.bytes = Math.max(0, counters.bytes - bytes);
+              countersChanged = true;
+            }
+            logs.push(
+              JSON.stringify({
+                event: active
+                  ? 'audit_relay.legacy_pending_expired'
+                  : 'audit_relay.legacy_pending_parked_expired',
+                stream: typeof raw.stream === 'string' ? raw.stream : null,
+                fromSeq: typeof raw.fromSeq === 'number' ? raw.fromSeq : null,
+                toSeq: typeof raw.toSeq === 'number' ? raw.toSeq : null,
+                reason: active ? 'pending' : 'pending_parked',
+                ageMs: Math.max(0, now - admittedAt),
+              })
+            );
+          } else {
+            nextExpiry = nextExpiry === null ? expiry : Math.min(nextExpiry, expiry);
+          }
+        }
+        return {
+          cursor: more && entries.length > 0 ? entries[entries.length - 1][0] : null,
+          done: !more,
+          more,
+        };
+      };
+
+      const pendingLane = await sweepLane(
+        PENDING_PREFIX,
+        true,
+        saved?.pending ?? null,
+        saved?.pendingDone ?? false
+      );
+      const parkedLane = await sweepLane(
+        PENDING_PARKED_PREFIX,
+        false,
+        saved?.parked ?? null,
+        saved?.parkedDone ?? false
+      );
+      if (countersChanged && counters !== undefined) {
+        ops.push(storage.put<PendingCounters>(PENDING_COUNTERS_KEY, counters));
+      }
+      const more = pendingLane.more || parkedLane.more;
+      if (more) {
+        ops.push(
+          storage.put<PendingSweepCursor>(PENDING_SWEEP_KEY, {
+            pending: pendingLane.done ? null : pendingLane.cursor,
+            pendingDone: pendingLane.done,
+            parked: parkedLane.done ? null : parkedLane.cursor,
+            parkedDone: parkedLane.done,
+            nextExpiry,
+          })
+        );
+      } else if (saved !== undefined) {
+        ops.push(storage.delete(PENDING_SWEEP_KEY));
+      }
+      if (ops.length > 0) await Promise.all(ops);
+      for (const line of logs) console.warn(line);
+      return { next: more ? null : nextExpiry, more };
     });
   }
 

@@ -1,4 +1,4 @@
-import { putImmutableExact, deadLetterKey } from '../../relay/archive';
+import { ARCHIVE_RETENTION_MS, putImmutableExact, deadLetterKey } from '../../relay/archive';
 import type { ArchiveBucket, ExactWriteStage } from '../../relay/archive';
 
 /**
@@ -42,6 +42,9 @@ const DUE_DIGITS = 15;
 export const CONFLICT_PREFIX = 'dead_letter_backup_conflict:';
 export const DEAD_LETTER_BACKUP_COUNTERS_KEY = 'dead_letter_backup_counters';
 const PAGE_KEY = 'dead_letter_backup_page';
+const SWEEP_KEY = 'dead_letter_backup_sweep_cursor';
+/** Bounded rows inspected by one expiry sweep page per dead-letter prefix. */
+const SWEEP_LIMIT = DEAD_LETTER_BACKUP_MAX_ROWS + 1;
 
 /** What the queue knew about the message when it handed the bytes over; kept for the operator. */
 export type DeadLetterDisposition = {
@@ -113,6 +116,17 @@ type BackupPageState = {
   conflicts: number;
   invalid: number;
   sample: PageSample | null;
+  /** Parked keys not yet summarised; absent on state a previous build wrote. */
+  unpagedKeys?: string[];
+};
+
+/** Where each dead-letter expiry sweep lane resumes; absent when no sweep is in progress. */
+type BackupSweepCursor = {
+  active: string | null;
+  activeDone: boolean;
+  conflicts: string | null;
+  conflictsDone: boolean;
+  nextExpiry: number | null;
 };
 
 /**
@@ -307,14 +321,71 @@ export async function hold(
   return result.outcome;
 }
 
-function logFields(row: BackupRow) {
+function logFields(row: Partial<BackupRow>) {
   return {
-    queue: row.queue,
-    stream: row.owner,
-    fromSeq: row.disposition.fromSeq,
-    toSeq: row.disposition.toSeq,
-    fate: row.disposition.fate,
+    queue: row.queue ?? null,
+    stream: row.owner ?? null,
+    fromSeq: row.disposition?.fromSeq ?? null,
+    toSeq: row.disposition?.toSeq ?? null,
+    fate: row.disposition?.fate ?? null,
   };
+}
+
+/** The immutable intake timestamp of a stored row, with fallbacks for previous-build shapes. */
+function intakeTimestamp(row: unknown): number | null {
+  if (!row || typeof row !== 'object') return null;
+  const heldAt = (row as { heldAt?: unknown }).heldAt;
+  if (typeof heldAt === 'number' && Number.isFinite(heldAt)) return heldAt;
+  const conflict = (row as { conflict?: { at?: unknown } }).conflict;
+  if (typeof conflict?.at === 'number' && Number.isFinite(conflict.at)) return conflict.at;
+  return null;
+}
+
+function rowBytes(row: Partial<BackupRow>): number {
+  const size = row.size;
+  if (typeof size === 'number' && Number.isFinite(size) && size >= 0) return size;
+  return row.bytes instanceof Uint8Array ? row.bytes.byteLength : 0;
+}
+
+function expiryLog(
+  row: Partial<BackupRow> & Partial<ConflictRow>,
+  reason: 'active' | 'conflict',
+  detail: ParkDetail | 'legacy' | null,
+  intakeAt: number,
+  now: number
+): string {
+  return JSON.stringify({
+    event: 'audit_relay.dead_letter_backup_expired',
+    ...logFields(row),
+    reason,
+    detail: detail ?? row.conflict?.detail ?? null,
+    ageMs: Math.max(0, now - intakeAt),
+  });
+}
+
+/**
+ * Earliest retention expiry across dead-letter custody rows, for the cold-start and resume wake
+ * planners. Missing legacy timestamps get a bounded deadline anchored now, matching the sweep.
+ * When the bounded listing truncates, the caller is told to wake immediately so the alarm sweep
+ * continues with its cursor instead of trusting a partial view.
+ */
+export async function earliestBackupExpiry(
+  storage: DurableObjectStorage
+): Promise<{ next: number | null; truncated: boolean }> {
+  const now = Date.now();
+  const [active, conflicts] = await Promise.all([
+    storage.list<BackupRow>({ prefix: ROW_PREFIX, limit: SWEEP_LIMIT }),
+    storage.list<ConflictRow>({ prefix: CONFLICT_PREFIX, limit: SWEEP_LIMIT }),
+  ]);
+  let next: number | null = null;
+  for (const rows of [active, conflicts]) {
+    for (const row of rows.values()) {
+      const expiry = (intakeTimestamp(row) ?? now) + ARCHIVE_RETENTION_MS;
+      next = next === null ? expiry : Math.min(next, expiry);
+    }
+  }
+  const truncated = active.size >= SWEEP_LIMIT || conflicts.size >= SWEEP_LIMIT;
+  return { next, truncated };
 }
 
 /**
@@ -336,6 +407,7 @@ async function park(
     const storage = ctx.storage;
     const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
     const invalid = detail === 'row_integrity';
+    const unpagedKeys = page.unpagedKeys ?? [];
     const noted: BackupPageState = {
       lastPageAt: page.lastPageAt,
       conflicts: page.conflicts + (invalid ? 0 : 1),
@@ -346,6 +418,7 @@ async function park(
         toSeq: row.disposition.toSeq,
         detail,
       },
+      unpagedKeys: unpagedKeys.includes(key) ? unpagedKeys : [...unpagedKeys, key],
     };
     await Promise.all([
       storage.delete(indexKey),
@@ -452,15 +525,45 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
   }
 }
 
+/** Purges one expired active row and its index entry atomically with its counter release. */
+async function purgeActiveRow(
+  ctx: BackupContext,
+  indexKey: string,
+  key: string,
+  row: BackupRow,
+  intakeAt: number,
+  now: number
+): Promise<void> {
+  await ctx.serialiseState(async () => {
+    const storage = ctx.storage;
+    const counters = await readCounters(storage);
+    const dueEntries: Promise<unknown>[] = [storage.delete(indexKey)];
+    if (typeof row.retry?.notBefore === 'number' && Number.isFinite(row.retry.notBefore)) {
+      dueEntries.push(storage.delete(dueKey(row.retry.notBefore, key)));
+    }
+    await Promise.all([
+      ...dueEntries,
+      storage.delete(rowKey(key)),
+      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        ...counters,
+        rows: Math.max(0, counters.rows - 1),
+        bytes: Math.max(0, counters.bytes - rowBytes(row)),
+      }),
+    ]);
+  });
+  console.error(expiryLog(row, 'active', null, intakeAt, now));
+}
+
 /**
- * The backup lane of the shared alarm. Reads only due rows, earliest deadline first, through the
- * due index (so rows still backing off can never hide a due one), writes at most
- * `DEAD_LETTER_BACKUP_ROWS_PER_WAKE` of them within the slice budget to their existing immutable
- * keys, and returns the earliest wake it needs: the next deadline in the index (at once when
- * more rows are already due) and the watchdog while any row still owes its write. Parked rows
- * have no due entry and are never read here again; a summary a previous build left unwritten is
- * logged once and cleared. It reads and writes only its own keys. `counters` is the caller's
- * current read, so an object with no backup rows pays nothing.
+ * The backup lane of the shared alarm. Sweeps retained rows for expiry first (active rows and
+ * parked conflicts alike, bounded per wake), purges expired raw payloads and their index entries
+ * and counters atomically, then processes due rows earliest deadline first through the due index.
+ * It writes at most `DEAD_LETTER_BACKUP_ROWS_PER_WAKE` rows within the slice budget to their
+ * existing immutable keys, and returns the earliest wake it needs: the next due deadline, the
+ * watchdog while any row still owes its write, or the earliest retention expiry (even when only
+ * parked rows remain). A summary a previous build left unwritten is logged once and cleared. It
+ * reads and writes only its own keys. `counters` is the caller's current read, so an object with
+ * no backup rows pays nothing.
  */
 export async function drain(
   ctx: BackupContext,
@@ -469,8 +572,146 @@ export async function drain(
   if (counters === undefined || counters.rows === 0) return null;
   const storage = ctx.storage;
   const dues: number[] = [];
+  const now = Date.now();
 
-  if (hasActiveRows(counters)) {
+  const sweep = await ctx.serialiseState(async () => {
+    const saved = await storage.get<BackupSweepCursor>(SWEEP_KEY);
+    const [initialCounters, initialPage] = await Promise.all([
+      readCounters(storage),
+      readPage(storage),
+    ]);
+    const nextCounters = { ...initialCounters };
+    const nextPage: BackupPageState = {
+      ...initialPage,
+      unpagedKeys: [...(initialPage.unpagedKeys ?? [])],
+    };
+    const ops: Promise<unknown>[] = [];
+    const logs: string[] = [];
+    let countersChanged = false;
+    let pageChanged = false;
+    let nextExpiry = saved?.nextExpiry ?? null;
+
+    // Only a parked key this build has not summarised may adjust the pending page state when it
+    // expires. An older already-paged row expiring must never cancel a newer row's alert.
+    const releaseUnpaged = (key: string, detail: ParkDetail | 'legacy' | null): void => {
+      const keys = nextPage.unpagedKeys;
+      if (!keys?.includes(key)) return;
+      nextPage.unpagedKeys = keys.filter(item => item !== key);
+      nextCounters.unpaged = Math.max(0, nextCounters.unpaged - 1);
+      if (detail === 'row_integrity') {
+        nextPage.invalid = Math.max(0, nextPage.invalid - 1);
+      } else if (detail !== null) {
+        nextPage.conflicts = Math.max(0, nextPage.conflicts - 1);
+      }
+      if (nextPage.conflicts + nextPage.invalid === 0) nextPage.sample = null;
+      pageChanged = true;
+    };
+
+    const sweepLane = async (
+      prefix: string,
+      activeLane: boolean,
+      after: string | null,
+      done: boolean
+    ): Promise<{ cursor: string | null; done: boolean; more: boolean }> => {
+      if (done) return { cursor: null, done: true, more: false };
+      const listed = await storage.list<
+        Partial<BackupRow> & Partial<ConflictRow> & Record<string, unknown>
+      >({
+        prefix,
+        limit: SWEEP_LIMIT + 1,
+        ...(after !== null ? { startAfter: after } : {}),
+      });
+      const all = [...listed.entries()];
+      const entries = all.slice(0, SWEEP_LIMIT);
+      const more = all.length > SWEEP_LIMIT;
+      for (const [entryKey, raw] of entries) {
+        const key = entryKey.slice(prefix.length);
+        if (!raw || typeof raw !== 'object') {
+          ops.push(storage.delete(entryKey));
+          nextCounters.rows = Math.max(0, nextCounters.rows - 1);
+          if (activeLane) {
+            countersChanged = true;
+          } else {
+            nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
+            releaseUnpaged(key, null);
+            countersChanged = true;
+          }
+          continue;
+        }
+        let at = intakeTimestamp(raw);
+        if (at === null) {
+          at = now;
+          ops.push(storage.put(entryKey, { ...raw, heldAt: at }));
+        }
+        const expiry = at + ARCHIVE_RETENTION_MS;
+        if (now >= expiry) {
+          ops.push(storage.delete(entryKey));
+          nextCounters.rows = Math.max(0, nextCounters.rows - 1);
+          nextCounters.bytes = Math.max(0, nextCounters.bytes - rowBytes(raw));
+          countersChanged = true;
+          if (activeLane) {
+            const retry = raw.retry;
+            if (
+              typeof raw.key === 'string' &&
+              typeof retry?.notBefore === 'number' &&
+              Number.isFinite(retry.notBefore)
+            ) {
+              ops.push(storage.delete(dueKey(retry.notBefore, raw.key)));
+            }
+            logs.push(expiryLog(raw, 'active', null, at, now));
+          } else {
+            nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
+            const detail = raw.conflict?.detail;
+            releaseUnpaged(key, detail ?? 'legacy');
+            logs.push(expiryLog(raw, 'conflict', detail ?? 'legacy', at, now));
+          }
+        } else {
+          nextExpiry = nextExpiry === null ? expiry : Math.min(nextExpiry, expiry);
+        }
+      }
+      return {
+        cursor: more && entries.length > 0 ? entries[entries.length - 1][0] : null,
+        done: !more,
+        more,
+      };
+    };
+
+    const activeLane = await sweepLane(
+      ROW_PREFIX,
+      true,
+      saved?.active ?? null,
+      saved?.activeDone ?? false
+    );
+    const conflictLane = await sweepLane(
+      CONFLICT_PREFIX,
+      false,
+      saved?.conflicts ?? null,
+      saved?.conflictsDone ?? false
+    );
+    const more = activeLane.more || conflictLane.more;
+    if (more) {
+      ops.push(
+        storage.put<BackupSweepCursor>(SWEEP_KEY, {
+          active: activeLane.done ? null : activeLane.cursor,
+          activeDone: activeLane.done,
+          conflicts: conflictLane.done ? null : conflictLane.cursor,
+          conflictsDone: conflictLane.done,
+          nextExpiry,
+        })
+      );
+    } else if (saved !== undefined) {
+      ops.push(storage.delete(SWEEP_KEY));
+    }
+    if (countersChanged) {
+      ops.push(storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, nextCounters));
+    }
+    if (pageChanged) ops.push(storage.put<BackupPageState>(PAGE_KEY, nextPage));
+    if (ops.length > 0) await Promise.all(ops);
+    return { next: more ? null : nextExpiry, more, logs, counters: nextCounters };
+  });
+  for (const line of sweep.logs) console.error(line);
+
+  if (hasActiveRows(sweep.counters)) {
     const startedAt = Date.now();
     const ready = await storage.list<string>({
       prefix: DUE_PREFIX,
@@ -483,6 +724,12 @@ export async function drain(
       // An entry whose row is gone, or that is not the row's current deadline, is stale.
       if (!row || indexKey !== dueKey(row.retry.notBefore, key)) {
         await storage.delete(indexKey);
+        continue;
+      }
+      const at = intakeTimestamp(row);
+      const current = Date.now();
+      if (at !== null && current >= at + ARCHIVE_RETENTION_MS) {
+        await purgeActiveRow(ctx, indexKey, key, row, at, current);
         continue;
       }
       if (await rowIntact(ctx, key, row)) {
@@ -507,6 +754,7 @@ export async function drain(
         conflicts: 0,
         invalid: 0,
         sample: null,
+        unpagedKeys: [],
       }),
       storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
     ]);
@@ -524,6 +772,17 @@ export async function drain(
         detail: page.sample?.detail ?? null,
       })
     );
+  }
+  if (sweep.more) {
+    // The bounded sweep has more pages: wake at once so its cursor finishes the scan.
+    dues.push(Date.now());
+  } else if (sweep.next !== null) {
+    // Re-read the remaining expiry so a row delivered or parked above does not leave a stale
+    // wake. When the bounded re-read truncates, the completed sweep's cursor-wide earliest is
+    // authoritative; treating truncation as an immediate wake would spin without a cursor.
+    const remaining = await earliestBackupExpiry(storage);
+    const expiryWake = remaining.truncated ? sweep.next : remaining.next;
+    if (expiryWake !== null) dues.push(expiryWake);
   }
   return dues.length > 0 ? Math.min(...dues) : null;
 }

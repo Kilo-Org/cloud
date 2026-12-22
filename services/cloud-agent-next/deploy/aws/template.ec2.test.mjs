@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import {
+  AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_INSTANCE_TYPES,
+} from '../../../../packages/worker-utils/src/aws-ec2-instance-types.ts';
 import { AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN } from '../../../../packages/worker-utils/src/aws-patterns.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
@@ -43,7 +47,7 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
 
   const sandbox = resources.HostLaunchTemplate.Properties.LaunchTemplateData;
   assert.deepEqual(sandbox.ImageId, template.Outputs.HostAmiId.Value);
-  assert.equal(sandbox.InstanceType, 'm7i.large');
+  assert.equal(sandbox.InstanceType, AWS_EC2_INSTANCE_TYPE);
   assert.equal(sandbox.IamInstanceProfile, undefined);
   assert.equal(sandbox.UserData, undefined);
   assert.equal(sandbox.MetadataOptions.HttpEndpoint, 'disabled');
@@ -106,12 +110,8 @@ test('proxy DNS egress and image resolver script match the canonical public reso
 });
 
 test('the stack permits only the approved sandbox size tiers', () => {
-  // Keep in sync with AWS_EC2_INSTANCE_TYPES in packages/worker-utils/src/aws-ec2.ts.
   assert.deepEqual(controller.CreateSandboxInstance.Condition.StringEquals['ec2:InstanceType'], [
-    'm7i.large',
-    'c7i.large',
-    'c7i.xlarge',
-    'm7i.xlarge',
+    ...AWS_EC2_INSTANCE_TYPES,
   ]);
   // The launch path refuses a size tier when this output is absent from an older stack.
   assert.equal(template.Outputs.SandboxTierSupport.Value, '1');

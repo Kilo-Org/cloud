@@ -8,7 +8,6 @@ import { layerToolsFor, modelFactsFor } from './layers';
 // it, so the ones that only exist on a device are stubbed.
 vi.mock('expo-crypto', () => ({ getRandomBytes: (count: number) => new Uint8Array(count) }));
 vi.mock('@kilocode/harness-sdk/plugins/store/expo', () => ({ layerExpoStore: () => undefined }));
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 vi.mock('./web-search-setting', () => ({
   webSearchEnabledFor: async () => {

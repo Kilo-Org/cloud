@@ -12,12 +12,33 @@ CADDY_VERSION=2.11.9
 CADDY_SHA512=0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75
 CADDY_TARBALL="caddy_${CADDY_VERSION}_linux_amd64.tar.gz"
 
+RELAY_CURL_CONNECT_TIMEOUT="${RELAY_CURL_CONNECT_TIMEOUT:-15}"
+RELAY_CURL_MAX_TIME="${RELAY_CURL_MAX_TIME:-120}"
+for var_name in RELAY_CURL_CONNECT_TIMEOUT RELAY_CURL_MAX_TIME; do
+  if ! [[ "${!var_name}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::${var_name} must be a positive integer" >&2
+    exit 1
+  fi
+done
+
 fetch_caddy() {
   local dir=$1
-  curl -fsSL --tlsv1.3 --proto '=https' -o "$dir/$CADDY_TARBALL" \
+  curl -fsSL --tlsv1.3 --proto '=https' \
+    --connect-timeout "$RELAY_CURL_CONNECT_TIMEOUT" \
+    --max-time "$RELAY_CURL_MAX_TIME" \
+    -o "$dir/$CADDY_TARBALL" \
     "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/${CADDY_TARBALL}"
   echo "$CADDY_SHA512  $dir/$CADDY_TARBALL" | sha512sum --check --strict -
   tar -xzf "$dir/$CADDY_TARBALL" --no-same-owner -C "$dir" caddy
+}
+
+fetch_node() {
+  local dir=$1
+  curl -fsSL --tlsv1.3 --proto '=https' \
+    --connect-timeout "$RELAY_CURL_CONNECT_TIMEOUT" \
+    --max-time "$RELAY_CURL_MAX_TIME" \
+    -o "${dir}/${NODE_TARBALL}" \
+    "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TARBALL}"
 }
 
 # The deployment test exercises the same download without modifying the host.
@@ -98,8 +119,7 @@ if [[ ${1:-} == --prepare-caddy ]]; then
 fi
 
 if [ "$(/opt/node/bin/node --version 2> /dev/null || true)" != "v${NODE_VERSION}" ]; then
-  curl -fsSL --tlsv1.3 --proto '=https' -o "${workdir}/${NODE_TARBALL}" \
-    "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TARBALL}"
+  fetch_node "$workdir"
   echo "${NODE_SHA256}  ${workdir}/${NODE_TARBALL}" | sha256sum --check --strict -
   rm -rf /opt/node
   mkdir -p /opt/node

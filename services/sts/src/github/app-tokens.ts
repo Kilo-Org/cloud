@@ -154,13 +154,25 @@ export type GithubRelayAuth = {
   invalidate: (token: string) => void;
 };
 
+export type GithubTokenRevocation =
+  | { status: 'revoked' }
+  | { status: 'already_revoked' }
+  | {
+      status: 'unavailable';
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    };
+
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
 function retryAfterMs(response: Response): number | null {
-  if (response.status !== 429 && response.status !== 403 && response.status !== 503) return null;
-  const seconds = Number(response.headers.get('retry-after'));
-  if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  const header = response.headers.get('retry-after');
+  if (header !== null) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  }
   return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
 }
 
@@ -564,10 +576,12 @@ export class GithubAppTokens {
   }
 
   /**
-   * Revokes an installation token STS will not hand over. Best effort (the token expires within
-   * the hour anyway), but the answer says whether GitHub took it, so the caller's log is truthful.
+   * Revokes an installation token and classifies the outcome. A non-relay 401 means GitHub already
+   * no longer accepts the token (expired or revoked), so it is idempotent success. A relay refusal
+   * is retryable and evicts the relay's service token when it answers 401. Rate limits and
+   * transient upstream failures carry the wait GitHub asked for, when it named one.
    */
-  async revokeInstallationToken(token: string): Promise<boolean> {
+  async revokeInstallationTokenWithOutcome(token: string): Promise<GithubTokenRevocation> {
     const headers = new Headers({
       authorization: `token ${token}`,
       accept: 'application/vnd.github+json',
@@ -577,11 +591,19 @@ export class GithubAppTokens {
     let relayToken: string | null = null;
     if (this.#relayAuth !== undefined) {
       relayToken = await this.#relayAuth.token();
-      if (relayToken === null) return false;
+      if (relayToken === null) {
+        return {
+          status: 'unavailable',
+          retryAfterMs: null,
+          httpStatus: null,
+          cause: 'relay_refused',
+        };
+      }
       headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
     }
+    let response: Response;
     try {
-      const response = await fetchWithTimeout(
+      response = await fetchWithTimeout(
         this.#fetch,
         `${this.#baseUrl}/installation/token`,
         {
@@ -591,14 +613,69 @@ export class GithubAppTokens {
         },
         GITHUB_FETCH_TIMEOUT_MS
       );
-      if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
-        this.#relayAuth?.invalidate(relayToken);
-      }
-      const revoked = !this.#isRelayRefusal(response) && response.status === 204;
-      await response.body?.cancel();
-      return revoked;
     } catch {
-      return false;
+      return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };
     }
+    if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
+      this.#relayAuth?.invalidate(relayToken);
+    }
+    if (this.#isRelayRefusal(response)) {
+      const wait = retryAfterMs(response);
+      await response.body?.cancel();
+      return {
+        status: 'unavailable',
+        retryAfterMs: wait,
+        httpStatus: response.status,
+        cause: 'relay_refused',
+      };
+    }
+    if (response.status === 204) {
+      await response.body?.cancel();
+      return { status: 'revoked' };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel();
+      return { status: 'already_revoked' };
+    }
+    if (response.status === 403 || response.status === 429) {
+      let message: string | undefined;
+      try {
+        message = await readErrorMessage(response);
+      } catch (error) {
+        if (!(error instanceof GithubTransportError)) throw error;
+        return {
+          status: 'unavailable',
+          retryAfterMs: retryAfterMs(response),
+          httpStatus: response.status,
+          cause: 'transport',
+        };
+      }
+      const cause = classifyGithubFailure(response.status, message);
+      const rateLimited =
+        response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit';
+      return {
+        status: 'unavailable',
+        retryAfterMs: retryAfterMs(response) ?? (rateLimited ? RATE_LIMITED_DEFAULT_WAIT_MS : null),
+        httpStatus: response.status,
+        cause,
+      };
+    }
+    const wait = retryAfterMs(response);
+    await response.body?.cancel();
+    return {
+      status: 'unavailable',
+      retryAfterMs: wait,
+      httpStatus: response.status,
+      cause: 'other',
+    };
+  }
+
+  /**
+   * Revokes an installation token STS will not hand over. Best effort (the token expires within
+   * the hour anyway), but the answer says whether GitHub took it, so the caller's log is truthful.
+   */
+  async revokeInstallationToken(token: string): Promise<boolean> {
+    const outcome = await this.revokeInstallationTokenWithOutcome(token);
+    return outcome.status === 'revoked';
   }
 }

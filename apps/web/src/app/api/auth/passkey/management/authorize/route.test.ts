@@ -283,6 +283,9 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(expect.objectContaining(admission), {
+      budgetTier: 'authenticated',
+    });
     const rows = await db
       .select({ kiloUserId: native_attested_keys.kilo_user_id })
       .from(native_attested_keys)

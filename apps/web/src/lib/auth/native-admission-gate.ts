@@ -10,6 +10,8 @@ import {
   reportAttestedKeyCollision,
   requireAdmissionPayload,
   verifyAdmissionAsync,
+  type AdmissionPayload,
+  type PlayIntegrityBudgetTier,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import type { NativeTokenTelemetry } from '@/lib/auth/native-admission-telemetry';
@@ -31,7 +33,13 @@ export type NativeAdmissionEvaluationOptions = {
    * OTP issuance uses this for zero-downtime rollout of shipped clients.
    */
   allowAbsent?: boolean;
+  /** Budget tier for Android Play Integrity decodes; defaults to unauthenticated. */
+  budgetTier?: PlayIntegrityBudgetTier;
 };
+
+export type NativeAdmissionPayloadParseOutcome =
+  | { ok: true; payload: AdmissionPayload }
+  | { ok: false; response: NextResponse };
 
 export type NativeAdmissionOutcome =
   | { ok: true; verification: VerifyAdmissionOk }
@@ -50,36 +58,44 @@ export type NativeAdmissionGateOptions = {
    * the bare error code.
    */
   recovery?: boolean;
+  /** Budget tier for Android Play Integrity decodes; defaults to unauthenticated. */
+  budgetTier?: PlayIntegrityBudgetTier;
 };
 
 /**
- * The canonical device-admission evaluation shared by every native route that
- * mints or authorizes a credential. It rolls the admission window, classifies
- * the payload, accounts the missing/oversized/refused conditions, verifies the
- * proof, and classifies collisions and provider or decode-budget faults. A
- * verified proof consumed its challenge, so a retry after any refusal must
- * fetch a fresh one.
+ * Shape-only admission validation for routes that authenticate or verify the
+ * primary identity proof before running the admission verifier. A missing or
+ * malformed admission proof is refused with 403 ADMISSION_REQUIRED here,
+ * before any credential lookup or provider call.
  */
-export async function evaluateNativeAdmission(
+export function parseNativeAdmissionPayloadOrRefuse(
   rawBody: unknown,
-  { telemetry, allowAbsent = false }: NativeAdmissionEvaluationOptions = {}
-): Promise<NativeAdmissionEvaluation> {
+  { telemetry }: Pick<NativeAdmissionGateOptions, 'telemetry'> = {}
+): NativeAdmissionPayloadParseOutcome {
   const admission =
     typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
       ? rawBody.admission
       : undefined;
-  if (allowAbsent && admission === undefined) {
-    return { kind: 'absent' };
-  }
-
   const payload = requireAdmissionPayload({ admission }, telemetry?.admissionMissing);
   if (!payload) {
     countAdmissionCondition('native_admission_missing');
-    return { kind: 'refused', errorCode: ADMISSION_REQUIRED };
+    return {
+      ok: false,
+      response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+    };
   }
+  return { ok: true, payload };
+}
 
+async function evaluateParsedNativeAdmission(
+  payload: AdmissionPayload,
+  options: NativeAdmissionEvaluationOptions = {}
+): Promise<NativeAdmissionEvaluation> {
+  const { telemetry, budgetTier } = options;
   try {
-    const verified = await verifyAdmissionAsync(payload);
+    const verified = budgetTier
+      ? await verifyAdmissionAsync(payload, { budgetTier })
+      : await verifyAdmissionAsync(payload);
     if (!verified.ok) {
       countAdmissionCondition('native_admission_refused');
       telemetry?.admissionRefused(verified.detail);
@@ -115,6 +131,35 @@ export async function evaluateNativeAdmission(
 }
 
 /**
+ * The canonical device-admission evaluation shared by every native route that
+ * mints or authorizes a credential. It rolls the admission window, classifies
+ * the proof, accounts the missing/oversized/refused conditions, verifies it,
+ * and classifies collisions and provider or decode-budget faults. A
+ * verified proof consumed its challenge, so a retry after any refusal must
+ * fetch a fresh one.
+ */
+export async function evaluateNativeAdmission(
+  rawBody: unknown,
+  { telemetry, allowAbsent = false, budgetTier }: NativeAdmissionEvaluationOptions = {}
+): Promise<NativeAdmissionEvaluation> {
+  const admission =
+    typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
+      ? rawBody.admission
+      : undefined;
+  if (allowAbsent && admission === undefined) {
+    return { kind: 'absent' };
+  }
+
+  const payload = requireAdmissionPayload({ admission }, telemetry?.admissionMissing);
+  if (!payload) {
+    countAdmissionCondition('native_admission_missing');
+    return { kind: 'refused', errorCode: ADMISSION_REQUIRED };
+  }
+
+  return evaluateParsedNativeAdmission(payload, { telemetry, budgetTier });
+}
+
+/**
  * The device-proof gate of every native route that mints or authorizes a
  * credential. It runs before any code, ticket, provider call, or grant is
  * touched, so a refused device leaves no side effect behind.
@@ -127,9 +172,34 @@ export async function evaluateNativeAdmission(
  */
 export async function verifyNativeAdmissionOrRefuse(
   rawBody: unknown,
-  { telemetry, recovery = false }: NativeAdmissionGateOptions = {}
+  { telemetry, recovery = false, budgetTier }: NativeAdmissionGateOptions = {}
 ): Promise<NativeAdmissionOutcome> {
-  const evaluation = await evaluateNativeAdmission(rawBody, { telemetry });
+  return evaluationToOutcome(
+    await evaluateNativeAdmission(rawBody, { telemetry, budgetTier }),
+    recovery
+  );
+}
+
+/**
+ * Verify an admission proof that already passed shape validation. Routes
+ * that authenticate or verify the primary identity proof first call this with
+ * `budgetTier: 'authenticated'` so the full Play Integrity decode budget is
+ * available; shape-only failures already returned 403 before that work.
+ */
+export async function verifyParsedNativeAdmissionOrRefuse(
+  payload: AdmissionPayload,
+  { telemetry, recovery = false, budgetTier }: NativeAdmissionGateOptions = {}
+): Promise<NativeAdmissionOutcome> {
+  return evaluationToOutcome(
+    await evaluateParsedNativeAdmission(payload, { telemetry, budgetTier }),
+    recovery
+  );
+}
+
+function evaluationToOutcome(
+  evaluation: NativeAdmissionEvaluation,
+  recovery: boolean
+): NativeAdmissionOutcome {
   if (evaluation.kind === 'verified') {
     return { ok: true, verification: evaluation.verification };
   }

@@ -15,7 +15,10 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  parseNativeAdmissionPayloadOrRefuse,
+  verifyParsedNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -102,9 +105,10 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
-  if (!admission.ok) return admission.response;
-  const { verification } = admission;
+  // Shape validation stays ahead of any credential lookup so a missing or
+  // malformed admission proof still fails fast with ADMISSION_REQUIRED.
+  const parsedAdmission = parseNativeAdmissionPayloadOrRefuse(exchangeBody);
+  if (!parsedAdmission.ok) return parsedAdmission.response;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
@@ -119,6 +123,16 @@ async function exchangeForDeviceSession(
   }
   attempt.userId = auth.user.id;
   attempt.email = auth.user.google_user_email;
+
+  // Only an authenticated caller reaches admission verification, so junk
+  // proofs from unauthenticated requests can neither consume a challenge nor
+  // charge the Play Integrity decode budget. The caller has proven its
+  // credential, so Android decodes use the full authenticated budget.
+  const admission = await verifyParsedNativeAdmissionOrRefuse(parsedAdmission.payload, {
+    budgetTier: 'authenticated',
+  });
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   // An exchange mints the same credentials as a native sign-in, so it re-runs
   // the sign-in gates the token route applies: the resolved account's domain

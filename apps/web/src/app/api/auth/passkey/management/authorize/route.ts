@@ -79,7 +79,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
 
   // The device proof is verified before any code, ticket, or grant is touched,
   // so a refused device leaves no side effect behind.
-  const admission = await verifyNativeAdmissionOrRefuse(data, { recovery: true });
+  const admission = await verifyNativeAdmissionOrRefuse(data, {
+    recovery: true,
+    budgetTier: 'authenticated',
+  });
   if (!admission.ok) return admission.response;
   const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
   if (!persisted.ok) return persisted.response;

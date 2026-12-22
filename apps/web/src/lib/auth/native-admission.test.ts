@@ -34,6 +34,8 @@ import {
   persistAttestedKey,
   reportAttestedKeyCollision,
   PlayIntegrityDecodeBudgetExhaustedError,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
+  PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP,
   DEV_SENTINEL_PAYLOAD,
   MAX_ADMISSION_PAYLOAD_CHARS,
   ChallengeRateLimitError,
@@ -1658,6 +1660,44 @@ describe('play integrity decode budget', () => {
       PlayIntegrityDecodeBudgetExhaustedError
     );
     expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  function captureBudgetInsert() {
+    const onConflictDoUpdate = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) });
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    jest.mocked(db.insert).mockReturnValue({ values } as any);
+    return onConflictDoUpdate;
+  }
+
+  test('unauthenticated decodes default to the isolated sub-cap in SQL', async () => {
+    mockChallengeConsumed();
+    const onConflictDoUpdate = captureBudgetInsert();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+
+    await verifyAdmissionAsync(androidAdmission);
+
+    expect(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP).toBeLessThan(
+      PLAY_INTEGRITY_DECODE_BUDGET_CAP
+    );
+    const options = onConflictDoUpdate.mock.calls[0]?.[0] as { setWhere: SQL };
+    const { params } = new PgDialect().sqlToQuery(options.setWhere);
+    expect(params).toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
+    expect(params).not.toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+  });
+
+  test('authenticated decodes use the full project cap in SQL', async () => {
+    mockChallengeConsumed();
+    const onConflictDoUpdate = captureBudgetInsert();
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+
+    await verifyAdmissionAsync(androidAdmission, { budgetTier: 'authenticated' });
+
+    const options = onConflictDoUpdate.mock.calls[0]?.[0] as { setWhere: SQL };
+    const { params } = new PgDialect().sqlToQuery(options.setWhere);
+    expect(params).toContain(PLAY_INTEGRITY_DECODE_BUDGET_CAP);
+    expect(params).not.toContain(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
   });
 
   test('the gate maps a spent budget to 503 with Retry-After, never ADMISSION_REQUIRED', async () => {

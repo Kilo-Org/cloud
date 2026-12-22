@@ -433,6 +433,19 @@ export type VerifyAdmissionOk = {
   assertionPersisted?: boolean;
 };
 
+export type PlayIntegrityBudgetTier = 'authenticated' | 'unauthenticated';
+
+export type VerifyAdmissionOptions = {
+  /**
+   * Who is asking for the Play Integrity decode: a caller whose identity was
+   * already verified uses the full project budget, while unauthenticated
+   * traffic (OTP issuance) is held to the smaller sub-cap. Defaults to
+   * `unauthenticated` so a new caller cannot accidentally spend the reserved
+   * authenticated budget.
+   */
+  budgetTier?: PlayIntegrityBudgetTier;
+};
+
 /**
  * Perform full async admission verification BEFORE user settlement.
  *
@@ -449,7 +462,8 @@ export type VerifyAdmissionOk = {
  * recovery hint when the client may produce a new proof.
  */
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  options: VerifyAdmissionOptions = {}
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -487,7 +501,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, options.budgetTier ?? 'unauthenticated');
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -860,6 +874,20 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
+/**
+ * The sub-cap for callers that have not proven an identity or signed in
+ * session yet (currently OTP issuance). Keeping unauthenticated traffic below
+ * the project cap guarantees it can never exhaust the daily budget reserved
+ * for authenticated and identity-verified Android flows.
+ */
+export const PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP = 500;
+
+function playIntegrityDecodeBudgetCap(tier: PlayIntegrityBudgetTier): number {
+  return tier === 'authenticated'
+    ? PLAY_INTEGRITY_DECODE_BUDGET_CAP
+    : PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP;
+}
+
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
 
@@ -890,7 +918,7 @@ async function secondsUntilPacificMidnight(): Promise<number> {
  * Atomically charge one decode against today's Pacific-day budget. True when
  * the charge landed; false once the day's cap is spent, charged by no one.
  */
-async function reservePlayIntegrityDecode(): Promise<boolean> {
+async function reservePlayIntegrityDecode(cap: number): Promise<boolean> {
   const budget = play_integrity_decode_budget;
   const rows = await db
     .insert(budget)
@@ -898,14 +926,15 @@ async function reservePlayIntegrityDecode(): Promise<boolean> {
     .onConflictDoUpdate({
       target: budget.budget_day,
       set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
+      setWhere: sql`${budget.decodes} < ${cap}`,
     })
     .returning({ decodes: budget.decodes });
   return rows.length !== 0;
 }
 
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  budgetTier: PlayIntegrityBudgetTier
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -926,7 +955,7 @@ async function verifyAndroidAdmission(
   // Charge the decode budget before Google decodes anything. An exhausted
   // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),
   // never a refusal of this device, and the charge is kept on any verdict.
-  if (!(await reservePlayIntegrityDecode())) {
+  if (!(await reservePlayIntegrityDecode(playIntegrityDecodeBudgetCap(budgetTier)))) {
     countAdmissionCondition('play_integrity_decode_budget_spent');
     throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
   }

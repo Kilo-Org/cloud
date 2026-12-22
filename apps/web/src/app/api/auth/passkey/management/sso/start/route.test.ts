@@ -121,6 +121,9 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
     const response = await POST(createRequest({ operation: 'enroll', admission }));
 
     expect(response.status).toBe(200);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(expect.objectContaining(admission), {
+      budgetTier: 'authenticated',
+    });
     const body = (await response.json()) as {
       requestId: string;
       approvalUrl: string;

@@ -361,17 +361,10 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
 
-  const systemPromptResult = await (systemPromptResultPromise ??
-    buildSystemPrompt(
-      botPlatform,
-      params.platformIntegration,
-      params.thread,
-      params.message,
-      githubRepo
-    ).then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error })
-    ));
+  // The step-budget and missing-repository guards above guarantee the prompt
+  // setup was started.
+  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- both early-return guards above guarantee setup started
+  const systemPromptResult = await systemPromptResultPromise!;
   if (!systemPromptResult.ok) {
     throw systemPromptResult.error;
   }

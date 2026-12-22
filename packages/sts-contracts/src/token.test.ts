@@ -9,6 +9,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
@@ -457,7 +458,12 @@ describe('STS scope registry', () => {
       },
       'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user', 'kilo-chat:sandbox.destroy'] },
       'auto-routing': {
-        scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
+        scopes: [
+          'auto-routing:admin.read',
+          'auto-routing:admin.write',
+          'auto-routing:decide',
+          'auto-routing:classify',
+        ],
       },
       'ai-gateway': {
         scopes: [
@@ -719,6 +725,7 @@ describe('STS scope registry', () => {
     ['auto-routing:admin.read', 'auto-routing', STS_AUTO_ROUTING_ADMIN_READ],
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],
+    ['auto-routing:classify', 'auto-routing', STS_AUTO_ROUTING_CLASSIFY],
     [
       'auto-routing-benchmark:routing-tables.read',
       'auto-routing-benchmark',

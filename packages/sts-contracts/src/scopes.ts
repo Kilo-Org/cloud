@@ -686,6 +686,12 @@ export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.writ
 /** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
 export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
 
+/**
+ * The AI Gateway asks Auto Routing for a manual request classification (`POST /classify`). Only
+ * the `ai-gateway` workload may send it; a routing decision credential does not reach that route.
+ */
+export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
+
 /** Auto Routing reads the gateway's organization model policy for a member. */
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(
   'ai-gateway',
@@ -1127,6 +1133,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_DECIDE,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,

@@ -107,4 +107,34 @@ describe('local policies', () => {
     expect(cloudAgent?.scopes).toContain(STS_UTS_WORKFLOW_GRANT_VERIFY.scope);
     expect(cloudAgent?.scopes).not.toContain(STS_UTS_WORKFLOW_TOKEN_MINT.scope);
   });
+
+  // The loopback policy unions every environment's grants into one development worker-binding
+  // identity, so the gateway's production-only auto-routing grants reach its local Worker too. The
+  // owner rule is that only the ai-gateway workload holds them: deployed in production, on loopback
+  // in development, and no other workload in either. The loopback check reads the effective
+  // development policies, so a development environment grant to another workload also fails it.
+  it.each(['auto-routing:decide', 'auto-routing:classify'])(
+    'grants %s to ai-gateway alone, deployed and on loopback',
+    scope => {
+      const deployed = policyIndex
+        .all()
+        .filter(
+          policy =>
+            policy.scopes.includes(scope) ||
+            Object.values(policy.environmentGrants).some(grant => grant?.scopes.includes(scope))
+        );
+      expect(deployed.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(deployed[0]?.environmentGrants.production?.scopes).toContain(scope);
+      expect(deployed[0]?.scopes).not.toContain(scope);
+
+      const loopback = loadPolicies(localPolicySources(workloads), {
+        scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+      })
+        .forEnvironment('development')
+        .filter(policy => policy.scopes.includes(scope));
+      expect(loopback.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(loopback[0]?.environments).toEqual(['development']);
+      expect(loopback[0]?.identity.kind).toBe('worker-binding');
+    }
+  );
 });

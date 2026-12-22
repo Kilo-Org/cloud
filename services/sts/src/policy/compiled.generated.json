@@ -30,6 +30,7 @@
           "web:usage.region-handoff.record",
           "web:bot-link.validate",
           "auto-routing:decide",
+          "auto-routing:classify",
           "auto-routing-benchmark:routing-tables.read",
           "auto-routing-benchmark:case-inference",
           "notifications:low-balance.dispatch",

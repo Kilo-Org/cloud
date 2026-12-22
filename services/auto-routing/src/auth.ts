@@ -1,6 +1,7 @@
 import {
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
 } from '@kilocode/sts-contracts';
 import {
@@ -18,13 +19,13 @@ import { requestContext } from './secrets';
  * public: `/health` liveness, the RFC 9728 metadata, the custom-router decide routes and the 404.
  */
 
-/** The STS audience of this Worker; all three auto-routing scopes belong to it. */
+/** The STS audience of this Worker; all four auto-routing scopes belong to it. */
 export const AUTO_ROUTING_STS_AUDIENCE = STS_AUTO_ROUTING_DECIDE.audience;
 
 /** The counter's receiver label (`INTERNAL_CALLERS`). */
 const RECEIVER = 'auto-routing';
 
-export type RouteFamily = 'adminRead' | 'adminWrite' | 'decide';
+export type RouteFamily = 'adminRead' | 'adminWrite' | 'decide' | 'classify';
 
 /**
  * One route family's STS contract: its one scope and the STS workloads that may call it. STS
@@ -40,6 +41,8 @@ export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   adminWrite: { scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope, workloads: ['web'] },
   /** The AI gateway's LLM proxy asks for a routing decision. */
   decide: { scope: STS_AUTO_ROUTING_DECIDE.scope, workloads: ['ai-gateway'] },
+  /** The AI gateway asks for a manual request classification; a decide token does not reach it. */
+  classify: { scope: STS_AUTO_ROUTING_CLASSIFY.scope, workloads: ['ai-gateway'] },
 };
 
 /**
@@ -50,6 +53,7 @@ const RECEIVER_ROUTES = {
   adminRead: { ...ROUTE_CONTRACTS.adminRead, label: 'admin', legacyHeader: 'x-internal-api-key' },
   adminWrite: { ...ROUTE_CONTRACTS.adminWrite, label: 'admin', legacyHeader: 'x-internal-api-key' },
   decide: { ...ROUTE_CONTRACTS.decide, label: 'decide', legacyHeader: 'x-internal-api-key' },
+  classify: { ...ROUTE_CONTRACTS.classify, label: 'classify', legacyHeader: 'x-internal-api-key' },
 } as const satisfies Record<RouteFamily, InternalRouteContract>;
 
 /** Every route this guard governs, method and path exactly as `src/index.ts` registers them. */
@@ -61,7 +65,7 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
   { method: 'POST', path: '/decide', family: 'decide' },
   { method: 'POST', path: '/preview', family: 'decide' },
-  { method: 'POST', path: '/classify', family: 'decide' },
+  { method: 'POST', path: '/classify', family: 'classify' },
 ];
 
 /** The family of a request, or null; HEAD reaches the GET handler. */

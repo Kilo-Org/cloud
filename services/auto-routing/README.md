@@ -122,15 +122,16 @@ unavailable.
 
 ## Internal route authentication
 
-`/admin/*`, `POST /decide`, and `POST /preview` are internal routes. They take an STS service
+`/admin/*`, `POST /decide`, `POST /preview`, and `POST /classify` are internal routes. They take an STS service
 token with the `auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health`
 stays public.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
 only. `GET /.well-known/oauth-protected-resource` serves the RFC 9728 metadata that every STS
-challenge names (if UTS is also configured for the same origin, the document lists both servers and
-both sets of scopes).
+challenge names. From STS alone, `scopes_supported` lists the four `auto-routing:*` scopes below.
+Production also configures UTS on the same origin, so the published document lists both servers and
+eight scopes: the four STS scopes, then the four UTS `custom-router.*` scopes.
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -139,8 +140,16 @@ Each route takes one scope, and the route also checks the token's workload:
 | `auto-routing:admin.read` | `GET /admin/classifier-model`, `/admin/routing-mode`, `/admin/classifier-analytics` | `web` |
 | `auto-routing:admin.write` | `PUT /admin/classifier-model`, `/admin/routing-mode` | `web` |
 | `auto-routing:decide` | `POST /decide`, `POST /preview` | `ai-gateway` |
+| `auto-routing:classify` | `POST /classify` | `ai-gateway` (reserved; no gateway caller yet) |
+
+A decide token does not reach `POST /classify`, and a classify token does not reach `/decide` or
+`/preview`. The classify handler stays disabled (`MANUAL_LABELING_ENABLED` in `src/classifier-config.ts`) and
+answers a valid payload with `{"sampled":false,"classification":null}`.
 
 `GOVERNED_ROUTES` in `src/auth.ts` maps each route; a new internal route needs its entry there.
+Every route keeps the legacy `x-internal-api-key` header name only to detect mixed credentials:
+the header with an `Authorization` bearer answers 400 `invalid_request`, and the header alone is
+no credential and answers 401. Its value is never read or compared.
 Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
 as `caller`.
 

@@ -11,6 +11,7 @@ import {
 } from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
+import type * as ModelClassifierModule from './model-classifier';
 import { stsBinding } from './test-support/sts-bundle';
 import {
   serviceClaims,
@@ -18,6 +19,13 @@ import {
   testSigner,
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
+
+const classifyNormalizedInput = vi.hoisted(() => vi.fn());
+vi.mock('./model-classifier', async importOriginal => {
+  const actual = await importOriginal<typeof ModelClassifierModule>();
+  classifyNormalizedInput.mockImplementation(actual.classifyNormalizedInput);
+  return { ...actual, classifyNormalizedInput };
+});
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
@@ -28,17 +36,20 @@ const FAMILY_ROUTE: Record<RouteFamily, { method: string; path: string }> = {
   adminRead: { method: 'GET', path: '/admin/classifier-model' },
   adminWrite: { method: 'PUT', path: '/admin/routing-mode' },
   decide: { method: 'POST', path: '/decide' },
+  classify: { method: 'POST', path: '/classify' },
 };
 const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   adminRead: 'web',
   adminWrite: 'web',
   decide: 'ai-gateway',
+  classify: 'ai-gateway',
 };
-/** Main's item-9 route labels, unchanged. */
+/** Main's item-9 route labels, unchanged, plus the classify family's own label. */
 const FAMILY_COUNTER_ROUTE: Record<RouteFamily, string> = {
   adminRead: 'admin',
   adminWrite: 'admin',
   decide: 'decide',
+  classify: 'classify',
 };
 const FAMILIES = Object.keys(FAMILY_ROUTE) as RouteFamily[];
 
@@ -207,19 +218,20 @@ describe('the internal routes', () => {
         'auto-routing:admin.read',
         'auto-routing:admin.write',
         'auto-routing:decide',
+        'auto-routing:classify',
       ],
     });
     expect(text).not.toContain(LEGACY_SECRET);
   });
 
-  it('keeps the real classify route disabled after gateway STS admission', async () => {
+  it('keeps the real classify route disabled after gateway classify admission', async () => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const configGet = vi.fn(async () => '1');
     const response = await workerApp.request(
       'https://auto-routing.kiloapps.io/classify',
       {
         method: 'POST',
-        headers: { ...bearer(await token('decide')), 'content-type': 'application/json' },
+        headers: { ...bearer(await token('classify')), 'content-type': 'application/json' },
         body: JSON.stringify({
           input: {
             apiKind: 'chat_completions',
@@ -245,6 +257,7 @@ describe('the internal routes', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ sampled: false, classification: null });
     expect(configGet).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
     expect(secretReads()).toBe(0);
     expect(fetches.every(url => url === JWKS_URL)).toBe(true);
   });
@@ -264,14 +277,91 @@ describe('the internal routes', () => {
   });
 });
 
-describe('STS token checks', () => {
-  it.each(['/preview', '/classify'])('limits %s to the gateway decide credential', async path => {
+describe('the classify route', () => {
+  it('rejects decide-only access to classify', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const handler = vi.fn(() => new Response(null, { status: 204 }));
+    const hono = new Hono<HonoEnv>();
+    hono.use('*', createAuthMiddleware());
+    hono.post('/classify', handler);
+    const decideOnly = await signToken(
+      signer,
+      serviceClaims({
+        issuer: ISSUER,
+        workload: 'ai-gateway',
+        audience: AUTO_ROUTING_STS_AUDIENCE,
+        scope: 'auto-routing:decide',
+      })
+    );
+
+    const response = await call(
+      hono,
+      { method: 'POST', path: '/classify' },
+      env,
+      bearer(decideOnly)
+    );
+
+    expect(response.status).toBe(403);
+    expect(handler).toHaveBeenCalledTimes(0);
+    expect(secretReads()).toBe(0);
+  });
+
+  it('treats the legacy x-internal-api-key header on classify as no credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const handler = vi.fn(() => new Response(null, { status: 204 }));
+    const hono = new Hono<HonoEnv>();
+    hono.use('*', createAuthMiddleware());
+    hono.post('/classify', handler);
+    const route = { method: 'POST', path: '/classify' };
+    const legacy = { 'x-internal-api-key': LEGACY_SECRET };
+
+    const headerOnly = await call(hono, route, env, legacy);
+    expect(headerOnly.status).toBe(401);
+
+    const mixed = await call(hono, route, env, {
+      ...legacy,
+      ...bearer(await token('classify')),
+    });
+    expect(mixed.status).toBe(400);
+    expect(mixed.headers.get('www-authenticate')).toContain('invalid_request');
+
+    expect(handler).toHaveBeenCalledTimes(0);
+    expect(secretReads()).toBe(0);
+  });
+
+  it('admits only the gateway classify credential', async () => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
-    const preview = { method: 'POST', path };
+
+    expect((await call(hono, 'classify', env, bearer(await token('classify')))).status).toBe(200);
+    expect(
+      (await call(hono, 'classify', env, bearer(await token('classify', {}, 'web')))).status
+    ).toBe(403);
+    expect((await call(hono, 'classify', env, bearer(await token('adminWrite')))).status).toBe(403);
+    expect((await call(hono, 'classify', env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect((await call(hono, 'classify', env)).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
+  it.each(['/decide', '/preview'])('keeps %s on the decide credential only', async path => {
+    const { env } = makeEnv(PRODUCTION);
+    const hono = testApp();
+    const route = { method: 'POST', path };
+
+    expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(200);
+    expect((await call(hono, route, env, bearer(await token('classify')))).status).toBe(403);
+  });
+});
+
+describe('STS token checks', () => {
+  it('limits /preview to the gateway decide credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const hono = testApp();
+    const preview = { method: 'POST', path: '/preview' };
 
     expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
     expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
+    expect((await call(hono, preview, env, bearer(await token('classify')))).status).toBe(403);
     expect((await call(hono, preview, env, bearer(await token('decide', {}, 'web')))).status).toBe(
       403
     );

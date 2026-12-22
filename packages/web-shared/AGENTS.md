@@ -27,14 +27,40 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
 
 Accept unknown request fields by default for forward compatibility: SDKs and
 providers can add options before the gateway knows about them. Validate the
-fields the gateway relies on. On proxy paths, preserve other fields, including
-nested ones, when forwarding. For example, `src/lib/ai-gateway/provider-privacy.ts`
-validates selected `provider` options but forwards the original object with
-policy overrides so parsing does not silently strip new options.
+fields the gateway relies on. On proxy paths, including embeddings, preserve
+other fields even when nested. Exclude gateway-owned or unsupported controls
+individually rather than allowlisting fields. For example,
+`src/lib/ai-gateway/provider-privacy.ts` validates selected `provider` options
+but forwards the original object with policy overrides so parsing does not
+silently strip new options.
 
 Keep stricter checks local to the contract that needs them, such as isolated
 inference or bounded spending. An upstream provider may still reject a field
 the gateway accepts.
+
+When fields conflict, prefer OpenRouter's documented field for the endpoint
+over compatibility aliases. For Chat Completions, prefer
+[`reasoning.effort`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#controlling-reasoning-tokens)
+over `reasoning_effort`.
+
+## Enkrypt input guardrails
+
+Treat scans as best effort. Share one global call budget across organizations;
+do not fail inference just because scan capacity is temporarily exhausted.
+Avoid speculative parallel scans that consume other requests' capacity.
+Cache verdicts as they arrive rather than waiting for a batch, so concurrent
+requests can reuse them. Extract only model-visible content; keep authentication
+headers and tool credentials out of scan payloads and logs.
+
+## AI gateway billing
+
+Strip Gemini server tools and `web_search_options` only for free models. BYOK
+does not make a model free. On non-free routes, account for non-inference costs
+such as search fees even when the caller pays for inference directly.
+
+Do not impose arbitrary response size limits that cut off usage accounting.
+Bound diagnostic capture separately, mark truncation explicitly and keep
+reading for billing data, which may arrive at the end of a stream.
 
 ## AI gateway database and Redis access
 
@@ -101,10 +127,10 @@ work, work after the upstream request starts, and exceptional paths may use it.
   lifetime registration, and, in confirmed production, `not_sent` (STS
   denied the token or gave none in time: within 1 second for a single attempt or
   2 seconds with retries, always leaving the first request at least 1 second,
-  before any request). It does not fall back after any publication attempt,
-  including a timeout or an ambiguous failure, because the event may already be
-  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
-  and never falls back to it.
+  before any request). Never fall back to a direct write after a publication
+  attempt, even on HTTP 401, 403 or 503. A timeout or ambiguous failure can
+  mean the event is already queued. In STS mode the publisher never sends
+  `USAGE_INGEST_PUBLISH_SECRET` and never falls back to it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:

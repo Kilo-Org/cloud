@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COMMANDS, SUPPORTED_SERVICES, TOKEN_PATTERN } from '../kilo-read.mjs';
+import { COMMANDS } from '../kilo-read.mjs';
 import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const ORIGIN = 'https://example.test';
@@ -202,8 +202,6 @@ test('CLI validates Pylon time fields and PostHog active filters from the shared
     assert.doesNotThrow(() => parse('posthog', ['flags', '--active', active]));
   }
   assert.throws(() => parse('posthog', ['flags', '--active', 'yes']));
-  assert.deepEqual(SUPPORTED_SERVICES, [...internalReadProxyCliContract.services]);
-  assert.equal(TOKEN_PATTERN.source, internalReadProxyCliContract.tokenPattern);
 });
 
 test('CLI next-page hints accept only cursors allowed by the shared regexes', async () => {

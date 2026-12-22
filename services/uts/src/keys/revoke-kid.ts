@@ -130,6 +130,16 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (removed.status === 'unknown_kid') {
     return jsonResponse({ error: 'unknown_kid' }, 404);
   }
+  const evictOidcIfNeeded = async (): Promise<boolean> => {
+    if (signerOfOidcKid(kid) === null) return true;
+    try {
+      await deps.evictOidcKid(kid);
+      return true;
+    } catch (error) {
+      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
+      return false;
+    }
+  };
   let entries: FeedEntry[];
   try {
     entries = await deps.record(kid, removed.removal, {
@@ -137,21 +147,15 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
       sessionId: staff.sessionId,
     });
   } catch (error) {
-    // No row committed. The removal stands, and a retry answers the same one.
+    // No row committed. The removal stands, and a retry answers the same one. Still evict an OIDC
+    // key from key-set shards so relying-party JWKS recall does not depend on store availability.
     logFailure('uts.keys.revoke_kid.record_failed', { kid, signer, error: String(error) });
+    await evictOidcIfNeeded();
     return retryLater(5);
   }
   const published = await deps.publish(entries);
   // Also after a failed publish: relying parties never read the feed.
-  let evicted = true;
-  if (signerOfOidcKid(kid) !== null) {
-    try {
-      await deps.evictOidcKid(kid);
-    } catch (error) {
-      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
-      evicted = false;
-    }
-  }
+  const evicted = await evictOidcIfNeeded();
   if (published !== 'published') {
     // The row is durable and each feed object's backfill adds it within its next runs, but the
     // caller asked for a revocation now: answer a retry rather than success.

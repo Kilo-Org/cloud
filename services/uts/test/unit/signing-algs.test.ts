@@ -74,12 +74,16 @@ describe('UTS signing algorithms', () => {
 
     const initial = metadata();
     // The first value is the default a client library picks.
-    expect(initial.id_token_signing_alg_values_supported).toEqual(['ML-DSA-87', 'ES384']);
+    expect(initial.id_token_signing_alg_values_supported).toEqual(['ML-DSA-87', 'ES384', 'EdDSA']);
 
     initial.id_token_signing_alg_values_supported.push('none');
     initial.id_token_signing_alg_values_supported.splice(0, 1);
 
     expect(isIdTokenSigningAlg('none')).toBe(false);
-    expect(metadata().id_token_signing_alg_values_supported).toEqual(['ML-DSA-87', 'ES384']);
+    expect(metadata().id_token_signing_alg_values_supported).toEqual([
+      'ML-DSA-87',
+      'ES384',
+      'EdDSA',
+    ]);
   });
 });

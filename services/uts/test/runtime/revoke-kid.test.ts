@@ -451,6 +451,31 @@ describe('the emergency key removal route', () => {
     expect(published).toEqual([]);
   });
 
+  it('still evicts a removed OIDC key from key-set shards when the store write throws', async () => {
+    await resetSigner(SIGNER);
+    const { deps: route } = deps();
+    const { current } = await runInDurableObject(
+      getSignerStub(env, config, SIGNER),
+      async (instance, state) => {
+        await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+        return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
+      }
+    );
+    const evicted: string[] = [];
+    const response = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
+      ...route,
+      record: async () => {
+        throw new Error('connection reset');
+      },
+      evictOidcKid: async kid => {
+        evicted.push(kid);
+      },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(evicted).toEqual([current.kid]);
+  });
+
   it('makes a verifier that holds the old key set reject the removed kid', async () => {
     await resetSigner(SIGNER);
     const signed = await signToken();

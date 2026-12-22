@@ -100,6 +100,15 @@ export async function recordUsageInPrimaryRegion(
           lastReason = 'malformed_response';
           break;
         }
+        if (
+          parsed.data.status !== 'not_recorded' &&
+          parsed.data.result.usageId !== payload.core.id
+        ) {
+          // Acknowledging another record does not confirm this one. It may still
+          // have committed, so fall back and reconcile on `core.id`.
+          lastReason = 'mismatched_usage_id';
+          break;
+        }
         // `duplicate` confirms persistence, not completion of best-effort side effects.
         return { kind: 'ok', result: parsed.data.result };
       }

@@ -32,6 +32,8 @@ const MAX_INSTALLATION_REPLY_BYTES = 32 * 1024;
 const MAX_ACCESS_TOKEN_REPLY_BYTES = 512 * 1024;
 const MAX_ERROR_REPLY_BYTES = 4 * 1024;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
+/** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
+const REVOKE_TIMEOUT_MS = 10_000;
 
 export const MAX_STS_MINT_BODY_BYTES = 4 * 1024;
 
@@ -269,32 +271,63 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
   };
 }
 
+type BoundedJsonRead =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'empty' | 'too_large' | 'aborted' | 'stream_error' | 'invalid_json' };
+
+function readFailureReason(error: unknown, signal: AbortSignal): 'aborted' | 'stream_error' {
+  if (
+    signal.aborted ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  ) {
+    return 'aborted';
+  }
+  return 'stream_error';
+}
+
 async function readBoundedJson(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   signal: AbortSignal
-): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  if (body === null) return { ok: false };
+): Promise<BoundedJsonRead> {
+  if (body === null) return { ok: false, reason: 'empty' };
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
   let bytes = 0;
   let text = '';
   let complete = false;
   try {
-    signal.throwIfAborted();
+    if (signal.aborted) return { ok: false, reason: 'aborted' };
     for (;;) {
-      const chunk = await reader.read();
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        return { ok: false, reason: readFailureReason(error, signal) };
+      }
       if (chunk.done) {
         complete = true;
-        signal.throwIfAborted();
-        return { ok: true, value: JSON.parse(text + decoder.decode()) };
+        if (bytes === 0) return { ok: false, reason: 'empty' };
+        let finalText: string;
+        try {
+          finalText = text + decoder.decode();
+        } catch {
+          return { ok: false, reason: 'invalid_json' };
+        }
+        try {
+          return { ok: true, value: JSON.parse(finalText) };
+        } catch {
+          return { ok: false, reason: 'invalid_json' };
+        }
       }
       bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) return { ok: false };
-      text += decoder.decode(chunk.value, { stream: true });
+      if (bytes > maxBytes) return { ok: false, reason: 'too_large' };
+      try {
+        text += decoder.decode(chunk.value, { stream: true });
+      } catch {
+        return { ok: false, reason: 'invalid_json' };
+      }
     }
-  } catch {
-    return { ok: false };
   } finally {
     if (!complete) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -553,12 +586,37 @@ function relayErrorResponse(
   );
 }
 
+async function cancelUpstreamBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Errored or reset upstream streams reject cancellation; containment preserves relay framing.
+  }
+}
+
 /**
  * Forwards a GitHub 4xx error status with at most its short string `message` and numeric
  * `Retry-After` so STS can classify causes such as `ip_allow_list` and `secondary_rate_limit`.
- * Never sets `GITHUB_RELAY_ERROR_HEADER` (which identifies relay-originated refusals).
+ * Never sets `GITHUB_RELAY_ERROR_HEADER` (which identifies relay-originated refusals). A body
+ * read that fails due to a stream error, abort/timeout, or malformed JSON is not a clean refusal:
+ * it becomes a relay 502 without upstream provenance so STS retries it as transient.
  */
-async function forwardGithubError(upstream: Response, signal: AbortSignal): Promise<Response> {
+async function forwardGithubError(
+  upstream: Response,
+  signal: AbortSignal
+): Promise<{ response: Response; reason: string | null }> {
+  const parsed = await readBoundedJson(upstream.body, MAX_ERROR_REPLY_BYTES, signal);
+  if (
+    !parsed.ok &&
+    (parsed.reason === 'aborted' ||
+      parsed.reason === 'stream_error' ||
+      parsed.reason === 'invalid_json')
+  ) {
+    return {
+      response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
+      reason: 'upstream_unavailable',
+    };
+  }
   const headers: Record<string, string> = {
     'cache-control': 'no-store',
     [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
@@ -567,7 +625,6 @@ async function forwardGithubError(upstream: Response, signal: AbortSignal): Prom
   if (retryAfter !== null && RETRY_AFTER_SECONDS.test(retryAfter)) {
     headers['retry-after'] = retryAfter;
   }
-  const parsed = await readBoundedJson(upstream.body, MAX_ERROR_REPLY_BYTES, signal);
   const message =
     parsed.ok &&
     typeof parsed.value === 'object' &&
@@ -575,18 +632,22 @@ async function forwardGithubError(upstream: Response, signal: AbortSignal): Prom
     typeof Reflect.get(parsed.value, 'message') === 'string'
       ? (Reflect.get(parsed.value, 'message') as string).slice(0, MAX_ERROR_MESSAGE_LENGTH)
       : null;
-  return Response.json(message === null ? {} : { message }, {
+  const response = Response.json(message === null ? {} : { message }, {
     status: upstream.status,
     headers,
   });
+  return { response, reason: null };
 }
 
 async function revokeUnverifiedToken(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   githubOrigin: string,
-  token: string,
-  signal: AbortSignal
+  token: string
 ): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    if (!controller.signal.aborted) controller.abort(new Error('revoke_deadline'));
+  }, REVOKE_TIMEOUT_MS);
   try {
     const response = await fetchImpl(`${githubOrigin}/installation/token`, {
       method: 'DELETE',
@@ -597,11 +658,13 @@ async function revokeUnverifiedToken(
         'user-agent': 'kilo-github-app-relay (sts)',
       },
       redirect: 'manual',
-      signal,
+      signal: controller.signal,
     });
-    await response.body?.cancel();
+    await cancelUpstreamBody(response);
   } catch {
     // Best-effort revocation; the token expires within the hour and is never returned.
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -646,7 +709,7 @@ export async function forwardStsGithubAppRequest(options: {
   }
 
   if (route.name === 'sts-revoke') {
-    await upstream.body?.cancel();
+    await cancelUpstreamBody(upstream);
     if (upstream.status === 204 || REVOKE_PASSTHROUGH_STATUSES.has(upstream.status)) {
       return {
         response: new Response(null, {
@@ -666,15 +729,12 @@ export async function forwardStsGithubAppRequest(options: {
   }
 
   if (PASSTHROUGH_ERROR_STATUSES.has(upstream.status)) {
-    return {
-      response: await forwardGithubError(upstream, signal),
-      reason: null,
-    };
+    return await forwardGithubError(upstream, signal);
   }
 
   if (route.name === 'sts-installation') {
     if (upstream.status !== 200) {
-      await upstream.body?.cancel();
+      await cancelUpstreamBody(upstream);
       return {
         response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
         reason: 'upstream_unavailable',
@@ -704,7 +764,7 @@ export async function forwardStsGithubAppRequest(options: {
 
   // route.name === 'sts-access-tokens'
   if (mintRequest === null || (upstream.status !== 200 && upstream.status !== 201)) {
-    await upstream.body?.cancel();
+    await cancelUpstreamBody(upstream);
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
       reason: 'upstream_unavailable',
@@ -745,7 +805,7 @@ export async function forwardStsGithubAppRequest(options: {
         );
   if (!validated.ok) {
     if (validated.unverifiedToken !== null) {
-      await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken, signal);
+      await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken);
     }
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),

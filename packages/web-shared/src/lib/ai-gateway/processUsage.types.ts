@@ -91,7 +91,8 @@ export type NotYetCostedUsageStats = {
   wasAborted?: boolean;
   /** Effective HTTP status code for this usage record. Starts from the upstream
    *  response status and is overwritten by a numeric `error.code` encountered
-   *  in-stream (e.g. a 200 response that ends up carrying a 502 error event). */
+   *  in-stream (e.g. a 200 response that ends up carrying a 502 error event),
+   *  unless the code does not fit the smallint column. */
   status_code: number;
 };
 

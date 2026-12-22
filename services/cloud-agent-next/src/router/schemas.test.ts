@@ -1496,6 +1496,29 @@ describe('TransientErrorResponse', () => {
       ).toBe(true);
     }
   );
+
+  it.each([
+    'SANDBOX_CONNECT_FAILED',
+    'WORKSPACE_SETUP_FAILED',
+    'KILO_SERVER_FAILED',
+    'WRAPPER_START_FAILED',
+    'WRAPPER_FINALIZING',
+  ] as const)('accepts canonical literal retryable code %s', code => {
+    expect(
+      TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+        .success
+    ).toBe(true);
+  });
+
+  it.each(['INTERNAL', 'PENDING_QUEUE_FULL', 'NOT_A_RETRYABLE_CODE'])(
+    'rejects non-retryable or unknown error code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(false);
+    }
+  );
 });
 
 describe('worktree branch operation additions', () => {

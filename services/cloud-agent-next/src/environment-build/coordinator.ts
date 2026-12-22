@@ -946,6 +946,16 @@ export class EnvironmentBuildCoordinator {
     });
     if (now - this.lastLeaseRenewalAt >= LEASE_RENEW_INTERVAL_MS) {
       this.lastLeaseRenewalAt = now;
+      const reference = await this.currentReference();
+      if (reference === null) {
+        this.deps.store.markDeleted(now);
+        const stopping = this.beginStopping(build.id, [build.state], 'obsolete', {
+          reason: 'environment_deleted',
+        });
+        if (stopping !== null) await this.deps.armAlarm(this.deps.now());
+        return { action: 'cancel' };
+      }
+      if (!(await this.checkActorAccess(build, reference))) return { action: 'cancel' };
       const check = await this.recheckV1(build);
       if (check.kind === 'denied') return { action: 'cancel' };
       if (check.kind === 'allowed') {
@@ -1310,11 +1320,6 @@ export class EnvironmentBuildCoordinator {
       this.beginStopping(build.id, ['preparing'], 'obsolete', { reason: 'environment_deleted' });
       return;
     }
-    if (build.launched_at === null) {
-      // A restart interrupted the start; the builder launch is idempotent per allocation.
-      await this.launch(build);
-      return;
-    }
     const reference = await this.currentReference();
     if (reference === null) {
       this.deps.store.markDeleted(now);
@@ -1323,6 +1328,12 @@ export class EnvironmentBuildCoordinator {
     }
     if (reference.configurationRevision !== build.revision) {
       this.beginStopping(build.id, ['preparing'], 'obsolete', { reason: 'configuration_changed' });
+      return;
+    }
+    if (!(await this.checkActorAccess(build, reference))) return;
+    if (build.launched_at === null) {
+      // A restart interrupted the start; the builder launch is idempotent per allocation.
+      await this.launch(build);
       return;
     }
     const lastReport = build.last_heartbeat_at;
@@ -1354,6 +1365,13 @@ export class EnvironmentBuildCoordinator {
       this.beginStopping(build.id, ['capturing'], 'failed', { reason: 'capture_failed' });
       return;
     }
+    const reference = await this.currentReference();
+    if (reference === null) {
+      this.deps.store.markDeleted(this.deps.now());
+      this.beginStopping(build.id, ['capturing'], 'obsolete', { reason: 'environment_deleted' });
+      return;
+    }
+    if (!(await this.checkActorAccess(build, reference))) return;
     const provider = this.deps.provider.bind(this.allocationOf(build));
     const check = await this.recheckV1(build);
     if (check.kind === 'denied') return;
@@ -1399,7 +1417,8 @@ export class EnvironmentBuildCoordinator {
     if (build.state === 'queued') {
       this.terminalWithoutAllocation(build, 'failed', reason);
     } else {
-      this.beginStopping(build.id, ['publishing'], 'failed', { reason });
+      const stopping = this.beginStopping(build.id, [build.state], 'failed', { reason });
+      if (stopping !== null) await this.deps.armAlarm(this.deps.now());
     }
     return false;
   }

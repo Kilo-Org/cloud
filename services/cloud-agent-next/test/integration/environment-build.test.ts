@@ -117,6 +117,7 @@ type Harness = {
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
   stops: BuilderAllocation[];
+  renewals: BuilderAllocation[];
   captureResult: (captureId: string) => SnapshotCaptureResult;
   stopResult: 'terminal' | 'retryable';
   launchError: Error | null;
@@ -174,6 +175,7 @@ async function setup(): Promise<Harness> {
     captures: [],
     snapshotsTaken: new Map(),
     stops: [],
+    renewals: [],
     captureResult: captureId => ({
       status: 'stored',
       snapshotId: `snap-${captureId}`,
@@ -221,7 +223,9 @@ async function setup(): Promise<Harness> {
         harness.stops.push(allocation);
         return harness.stopResult;
       },
-      renewLease: async () => undefined,
+      renewLease: async () => {
+        harness.renewals.push(allocation);
+      },
     }),
     billingGeneration: async allocation => {
       try {
@@ -1842,6 +1846,125 @@ describe('environment build lifecycle', () => {
     const bytes = logs?.lines.reduce((sum, entry) => sum + entry.text.length, 0) ?? 0;
     expect(bytes).toBeLessThanOrEqual(MAX_BUILD_LOG_BYTES + 100);
   });
+});
+
+describe('running build actor access', () => {
+  const revoke = (harness: Harness, kind: 'revoked' | 'blocked') => {
+    if (kind === 'revoked') harness.environment.access = 'none';
+    else harness.accountError = new ContainerAccountBlockedError();
+  };
+
+  const failureReason = (kind: 'revoked' | 'blocked') =>
+    kind === 'revoked' ? 'actor_unauthorized' : 'account_blocked';
+
+  const expireLeaseRenewal = (harness: Harness) =>
+    runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+
+  it.each(['revoked', 'blocked'] as const)(
+    'stops a %s preparing build before renewing its lease',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await readyBuild(harness);
+      revoke(harness, kind);
+      await expireLeaseRenewal(harness);
+
+      await tick(harness);
+
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      expect(harness.renewals).toEqual([]);
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+      expect(harness.stops.map(stop => stop.allocationId)).toEqual([auth.allocationId]);
+    }
+  );
+
+  it.each(['revoked', 'blocked'] as const)(
+    'cancels a %s runner heartbeat without renewing its lease',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await readyBuild(harness);
+      revoke(harness, kind);
+      await expireLeaseRenewal(harness);
+
+      await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+        action: 'cancel',
+      });
+
+      expect(harness.renewals).toEqual([]);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+    }
+  );
+
+  it.each(['revoked', 'blocked'] as const)(
+    'stops a %s capturing build before renewing or polling capture',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await servedBuild(harness);
+      await expect(
+        harness.stub.runnerResult(auth, {
+          outcome: 'ready',
+          commit: 'a'.repeat(40),
+          branch: 'main',
+          setupDurationMs: 1,
+        })
+      ).resolves.toBe('ok');
+      expect((await status(harness)).activeBuild?.state).toBe('capturing');
+      revoke(harness, kind);
+
+      await tick(harness);
+
+      expect(harness.renewals).toEqual([]);
+      expect(harness.captures).toEqual([]);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+    }
+  );
 });
 
 describe('environment snapshot resolution', () => {

@@ -6,8 +6,10 @@ import { factoryEnabled, getFactoryAccess } from './runtime';
 const PERSONAL_SESSION_CREDENTIALS = new Set(['session', 'uts_session']);
 const NO_STORE = 'private, no-store';
 
+export type FactoryApiCredential = 'browser' | 'bearer';
+
 export type FactoryApiAdmission =
-  | { allowed: true; ownerId: string }
+  | { allowed: true; ownerId: string; credential: FactoryApiCredential }
   | { allowed: false; response: Response };
 
 function refusal(status: number) {
@@ -47,6 +49,12 @@ export async function admitFactoryApiRequest(request: Request): Promise<FactoryA
   }
 
   const access = await getFactoryAccess(auth.user.id);
-  if (access === 'allowed') return { allowed: true, ownerId: auth.user.id };
+  if (access === 'allowed') {
+    return {
+      allowed: true,
+      ownerId: auth.user.id,
+      credential: PERSONAL_SESSION_CREDENTIALS.has(auth.credential ?? '') ? 'browser' : 'bearer',
+    };
+  }
   return { allowed: false, response: refusal(access === 'denied' ? 404 : 503) };
 }

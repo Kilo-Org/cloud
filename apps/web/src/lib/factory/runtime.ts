@@ -5,11 +5,16 @@ import { sql } from 'drizzle-orm';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
+import * as factoryConfigurations from './configurations';
 import { readFactoryContent } from './content';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
+import { readFactoryJournalPage } from './journal';
 import {
   attemptInstructions,
+  configurationRevisions,
+  configurationRevisionSkills,
+  configurations,
   contentVersions,
   factoryJournal,
   idempotencyRecords,
@@ -73,6 +78,9 @@ export async function getFactoryAccess(
         union all select 1 from ${contentVersions} where false
         union all select 1 from ${factoryJournal} where false
         union all select 1 from ${idempotencyRecords} where false
+        union all select 1 from ${configurations} where false
+        union all select 1 from ${configurationRevisions} where false
+        union all select 1 from ${configurationRevisionSkills} where false
       `)
     );
     await factoryBlobStore();
@@ -92,5 +100,69 @@ export function downloadFactoryInstruction(ownerId: string, versionId: string) {
 export function downloadFactoryContent(ownerId: string, versionId: string) {
   return withFactoryDatabase(async db =>
     readFactoryContent(db, await factoryBlobStore(), ownerId, versionId)
+  );
+}
+
+export function listFactoryConfigurationsForOwner(ownerId: string) {
+  return withFactoryDatabase(db => factoryConfigurations.listFactoryConfigurations(db, ownerId));
+}
+
+export function getFactoryConfigurationForOwner(ownerId: string, configurationId: string) {
+  return withFactoryDatabase(db =>
+    factoryConfigurations.getFactoryConfiguration(db, ownerId, configurationId)
+  );
+}
+
+export function createFactoryConfigurationForOwner(ownerId: string, idempotencyKey: string) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.createFactoryConfiguration(db, await factoryBlobStore(), {
+      ownerId,
+      idempotencyKey,
+    })
+  );
+}
+
+export function reviseFactoryConfigurationForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: {
+    idempotencyKey: string;
+    expectedVersion: number;
+    prompt?: string;
+    skills?: readonly factoryConfigurations.FactoryConfigurationSkill[];
+  }
+) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.reviseFactoryConfiguration(db, await factoryBlobStore(), {
+      ownerId,
+      configurationId,
+      ...input,
+    })
+  );
+}
+
+export function readFactoryConfigurationRevisionForOwner(
+  ownerId: string,
+  configurationId: string,
+  revisionId: string
+) {
+  return withFactoryDatabase(async db =>
+    factoryConfigurations.readFactoryConfigurationRevision(
+      db,
+      await factoryBlobStore(),
+      ownerId,
+      configurationId,
+      revisionId
+    )
+  );
+}
+
+export function readFactoryConfigurationJournalForOwner(
+  ownerId: string,
+  configurationId: string,
+  input: { limit?: number; cursor?: string | null }
+) {
+  return withFactoryDatabase(db =>
+    readFactoryJournalPage(db, { ownerId, configurationId, ...input })
   );
 }

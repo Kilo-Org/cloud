@@ -85,6 +85,39 @@ export type BitbucketWorkspaceWorkflowGrantMetadata = {
   hasWorkflowGrantMetadata: boolean;
 };
 
+export const MAX_BITBUCKET_WORKSPACES = 500;
+
+export const BitbucketWorkspaceSchema = z
+  .object({
+    uuid: NonEmptyBitbucketMetadataStringSchema,
+    slug: NonEmptyBitbucketMetadataStringSchema,
+    name: NonEmptyBitbucketMetadataStringSchema,
+  })
+  .strict();
+
+export type BitbucketWorkspace = z.infer<typeof BitbucketWorkspaceSchema>;
+
+const PendingBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('workspace_selection_required'),
+    availableWorkspaces: z.array(BitbucketWorkspaceSchema).min(1).max(MAX_BITBUCKET_WORKSPACES),
+  })
+  .strict();
+
+const ActiveBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('active'),
+    workspace: BitbucketWorkspaceSchema,
+  })
+  .strict();
+
+export const BitbucketIntegrationMetadataSchema = z.discriminatedUnion('state', [
+  PendingBitbucketIntegrationMetadataSchema,
+  ActiveBitbucketIntegrationMetadataSchema,
+]);
+
+export type BitbucketIntegrationMetadata = z.infer<typeof BitbucketIntegrationMetadataSchema>;
+
 function hasBitbucketWorkspaceMetadataKey(metadata: unknown, key: string): boolean {
   return (
     typeof metadata === 'object' &&
@@ -175,6 +208,75 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS = {
   pullrequest: 'Pull request Read',
   webhook: 'Webhooks Read and Write',
 } satisfies Record<BitbucketWorkspaceAccessTokenRequiredScope, string>;
+
+export const BITBUCKET_OAUTH_SCOPES = [
+  'account',
+  'repository:write',
+  'pullrequest',
+  'webhook',
+] as const;
+
+export type BitbucketOAuthScope = (typeof BITBUCKET_OAUTH_SCOPES)[number];
+
+export const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
+  'read:account:bitbucket-legacy': ['account'],
+  'read:email:bitbucket-legacy': ['email'],
+  'read:repository:bitbucket-legacy': ['repository'],
+  'write:repository:bitbucket-legacy': ['repository:write'],
+  'read:webhook:bitbucket-legacy': ['webhook'],
+  'write:webhook:bitbucket-legacy': ['webhook'],
+  'admin:webhook:bitbucket-legacy': ['webhook'],
+  pullrequest: ['pullrequest'],
+  'read:pullrequest:bitbucket-legacy': ['pullrequest'],
+  offline_access: [],
+};
+
+function expandBitbucketOAuthScopeClosure(scopes: Iterable<string>): Set<string> {
+  const closure = new Set(scopes);
+  if (closure.has('repository:write')) {
+    closure.add('repository');
+  }
+  if (closure.has('account')) {
+    closure.add('email');
+  }
+  return closure;
+}
+
+export type BitbucketOAuthScopeNormalizationResult =
+  | { status: 'valid'; scopes: string[] }
+  | {
+      status: 'invalid';
+      missingScopes: BitbucketOAuthScope[];
+      observedScopes: string[];
+    };
+
+export function normalizeBitbucketOAuthScopes(
+  scopeHeader: string
+): BitbucketOAuthScopeNormalizationResult {
+  const canonicalScopes = new Set<string>();
+  for (const rawScope of scopeHeader.split(/\s+/).filter(Boolean)) {
+    for (const canonicalScope of BITBUCKET_OAUTH_SCOPE_ALIASES[rawScope.toLowerCase()] ?? [
+      rawScope.toLowerCase(),
+    ]) {
+      canonicalScopes.add(canonicalScope);
+    }
+  }
+
+  const returnedScopes = expandBitbucketOAuthScopeClosure(canonicalScopes);
+  const observedScopes = [...returnedScopes].sort();
+  const missingScopes = BITBUCKET_OAUTH_SCOPES.filter(
+    requiredScope => !returnedScopes.has(requiredScope)
+  );
+  if (missingScopes.length > 0) {
+    return { status: 'invalid', missingScopes, observedScopes };
+  }
+
+  const allowedScopes = expandBitbucketOAuthScopeClosure(BITBUCKET_OAUTH_SCOPES);
+  return {
+    status: 'valid',
+    scopes: observedScopes.filter(scope => allowedScopes.has(scope)),
+  };
+}
 
 export const BitbucketOAuthCredentialRowSchema = z
   .object({

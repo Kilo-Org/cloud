@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_OAUTH_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketIntegrationMetadataSchema,
   BitbucketOAuthCredentialRowSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   CachedBitbucketRepositorySchema,
@@ -22,6 +24,7 @@ import {
   hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketOAuthScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
@@ -285,6 +288,74 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(hasBitbucketAccessTokenFamilyPrefix('ATCT-valid-looking-token')).toBe(true);
     expect(hasBitbucketAccessTokenFamilyPrefix(' ATCT-valid-looking-token')).toBe(false);
     expect(hasBitbucketAccessTokenFamilyPrefix('oauth-token')).toBe(false);
+  });
+});
+
+describe('Bitbucket OAuth scope and integration metadata contract', () => {
+  it('requests the canonical OAuth scopes in authorization order', () => {
+    expect(BITBUCKET_OAUTH_SCOPES).toEqual([
+      'account',
+      'repository:write',
+      'pullrequest',
+      'webhook',
+    ]);
+  });
+
+  it('normalizes legacy aliases and implication closures through one shared contract', () => {
+    expect(
+      normalizeBitbucketOAuthScopes(
+        [
+          'read:pullrequest:bitbucket-legacy',
+          'pullrequest',
+          'offline_access',
+          'write:repository:bitbucket-legacy',
+          'read:account:bitbucket-legacy',
+          'admin:webhook:bitbucket-legacy',
+          'snippet',
+        ].join(' ')
+      )
+    ).toEqual({
+      status: 'valid',
+      scopes: ['account', 'email', 'pullrequest', 'repository', 'repository:write', 'webhook'],
+    });
+
+    expect(normalizeBitbucketOAuthScopes('account repository:write webhook')).toEqual({
+      status: 'invalid',
+      missingScopes: ['pullrequest'],
+      observedScopes: ['account', 'email', 'repository', 'repository:write', 'webhook'],
+    });
+  });
+
+  it('validates the shared active and pending integration metadata schemas', () => {
+    const workspace = {
+      uuid: '{workspace-uuid}',
+      slug: 'kilo-workspace',
+      name: 'Kilo Workspace',
+    };
+
+    expect(BitbucketIntegrationMetadataSchema.parse({ state: 'active', workspace })).toEqual({
+      state: 'active',
+      workspace,
+    });
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({ state: 'active', workspace }).success
+    ).toBe(true);
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'active',
+        workspace: { ...workspace, slug: 'kilo-workspace ' },
+      }).success
+    ).toBe(false);
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'workspace_selection_required',
+        availableWorkspaces: Array.from({ length: 501 }, (_, index) => ({
+          uuid: `{workspace-${index}}`,
+          slug: `workspace-${index}`,
+          name: `Workspace ${index}`,
+        })),
+      }).success
+    ).toBe(false);
   });
 });
 

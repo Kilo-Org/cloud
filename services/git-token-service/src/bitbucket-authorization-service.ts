@@ -8,8 +8,11 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import {
+  BitbucketIntegrationMetadataSchema,
   BitbucketOAuthCredentialRowSchema,
+  normalizeBitbucketOAuthScopes,
   type BitbucketOAuthCredentialRow,
+  type BitbucketWorkspace,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
@@ -32,22 +35,6 @@ const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'bitbucket-oauth-credential-r
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
 export const BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS = 55 * 60 * 1000;
 
-const WorkspaceSchema = z
-  .object({
-    uuid: z.string().min(1),
-    slug: z.string().min(1),
-    name: z.string().min(1),
-  })
-  .strict();
-const MetadataSchema = z.discriminatedUnion('state', [
-  z
-    .object({
-      state: z.literal('workspace_selection_required'),
-      availableWorkspaces: z.array(WorkspaceSchema).min(1),
-    })
-    .strict(),
-  z.object({ state: z.literal('active'), workspace: WorkspaceSchema }).strict(),
-]);
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1),
@@ -68,7 +55,7 @@ export type BitbucketAuthorizationOwner = {
   userId: string;
   orgId?: string;
 };
-export type BitbucketWorkspaceIdentity = z.infer<typeof WorkspaceSchema>;
+export type BitbucketWorkspaceIdentity = BitbucketWorkspace;
 export type BitbucketAuthorizationResult =
   | {
       status: 'available';
@@ -139,53 +126,9 @@ type BitbucketProviderRefreshResult =
   | { status: 'invalid_grant' }
   | { status: 'temporarily_unavailable' };
 
-const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
-  'read:account:bitbucket-legacy': ['account'],
-  'read:email:bitbucket-legacy': ['email'],
-  'read:repository:bitbucket-legacy': ['repository'],
-  'write:repository:bitbucket-legacy': ['repository:write'],
-  'read:webhook:bitbucket-legacy': ['webhook'],
-  'write:webhook:bitbucket-legacy': ['webhook'],
-  'admin:webhook:bitbucket-legacy': ['webhook'],
-  pullrequest: ['pullrequest'],
-  'read:pullrequest:bitbucket-legacy': ['pullrequest'],
-  offline_access: [],
-};
-
-function normalizedScopes(scope: string): string[] | null {
-  const scopes = new Set<string>();
-  for (const rawScope of scope.split(/\s+/).filter(Boolean)) {
-    for (const normalizedScope of BITBUCKET_OAUTH_SCOPE_ALIASES[rawScope.toLowerCase()] ?? [
-      rawScope.toLowerCase(),
-    ]) {
-      scopes.add(normalizedScope);
-    }
-  }
-
-  if (scopes.has('repository:write')) scopes.add('repository');
-  if (scopes.has('account')) scopes.add('email');
-  const allowed = new Set([
-    'account',
-    'email',
-    'repository',
-    'repository:write',
-    'pullrequest',
-    'webhook',
-  ]);
-  if (
-    !scopes.has('account') ||
-    !scopes.has('repository:write') ||
-    !scopes.has('pullrequest') ||
-    !scopes.has('webhook')
-  ) {
-    return null;
-  }
-  return [...scopes].filter(scope => allowed.has(scope)).sort();
-}
-
 function hasRequiredStoredScopes(scopes: string[] | null): boolean {
   if (!scopes) return false;
-  return normalizedScopes(scopes.join(' ')) !== null;
+  return normalizeBitbucketOAuthScopes(scopes.join(' ')).status === 'valid';
 }
 
 function ownerCondition(owner: BitbucketAuthorizationOwner) {
@@ -319,7 +262,7 @@ export class BitbucketAuthorizationService {
       return { status: 'reconnect_required' };
     }
 
-    const metadata = MetadataSchema.safeParse(row.metadata);
+    const metadata = BitbucketIntegrationMetadataSchema.safeParse(row.metadata);
     if (!metadata.success) return { status: 'reconnect_required' };
     if (
       row.integrationStatus === 'pending' &&
@@ -507,14 +450,14 @@ export class BitbucketAuthorizationService {
 
     const parsed = RefreshResponseSchema.safeParse(responseBody);
     if (!parsed.success) return { status: 'temporarily_unavailable' };
-    const scopes = normalizedScopes(parsed.data.scope);
-    if (!scopes) return { status: 'temporarily_unavailable' };
+    const normalizedScopes = normalizeBitbucketOAuthScopes(parsed.data.scope);
+    if (normalizedScopes.status !== 'valid') return { status: 'temporarily_unavailable' };
     return {
       status: 'available',
       accessToken: parsed.data.access_token,
       refreshToken: parsed.data.refresh_token,
       expiresIn: parsed.data.expires_in,
-      scopes,
+      scopes: normalizedScopes.scopes,
     };
   }
 

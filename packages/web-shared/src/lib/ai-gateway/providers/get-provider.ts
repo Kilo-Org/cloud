@@ -556,9 +556,8 @@ function providerSettingsAllowPartner(
  * The reasoning effort the upstream receives, following the partner's reasoning transform: an
  * explicit disable is `none`, otherwise the effort the request carries for its API kind. The
  * `reasoning-content` and `reasoning` transforms drop the `reasoning` object and forward only its
- * effort, behind an existing `reasoning_effort`, so `reasoning.enabled: false` does not reach the
- * upstream there and `reasoning_effort` wins over `reasoning.effort`. Null when the request
- * carries no effort, even though `mistral-thinking` then sends `high`, after
+ * effort as `reasoning_effort`, so `reasoning.enabled: false` does not reach the upstream there.
+ * Null when the request carries no effort, even though `mistral-thinking` then sends `high`, after
  * `reasoning_effort_map`: the partner is not skipped for an effort the client did not choose.
  */
 function getUpstreamReasoningEffort(

@@ -25,6 +25,13 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
 
 ## AI gateway request compatibility
 
+Resolve conflicts in incoming requests in favor of OpenRouter's documented
+fields for that endpoint. Accept aliases when the documented field is absent.
+Do this before applying custom LLM or private model configuration. Respect
+`reasoning_effort_map`, `remove_from_body`, and `extra_body` as configured.
+A selected reasoning transform is also explicit configuration: let it produce
+the upstream format. Do not reapply client alias rules to the configured body.
+
 Accept unknown request fields by default for forward compatibility: SDKs and
 providers can add options before the gateway knows about them. Validate the
 fields the gateway relies on. On proxy paths, preserve other fields, including

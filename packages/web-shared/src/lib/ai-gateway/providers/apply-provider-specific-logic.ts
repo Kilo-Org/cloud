@@ -63,6 +63,7 @@ import {
   scrubOpenCodeSpecificProperties,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { getChatReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   applyGeminiReasoningRequestTransform,
@@ -305,6 +306,16 @@ export async function applyProviderSpecificLogic({
     sanitizeJsonRefToolResults(requestToMutate);
     // Gemini rejects tools with "schema specified other fields alongside any_of. When using any_of, it must be the only field set."
     repairGeminiToolSchemas(requestToMutate);
+  }
+
+  // Resolve client aliases once. Provider configuration and its reasoning transform
+  // determine the upstream format, so don't normalize again after they run.
+  if (
+    requestToMutate.kind === 'chat_completions' &&
+    requestToMutate.body.reasoning_effort != null
+  ) {
+    const effort = getChatReasoningEffort(requestToMutate.body);
+    if (effort !== null) requestToMutate.body.reasoning_effort = effort;
   }
 
   const isMuse = isMuseModel(servedModel.toLowerCase());

@@ -8,6 +8,7 @@ import {
   OPENROUTER,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
@@ -261,6 +262,66 @@ async function applyRequest(provider: Provider, model: string, request: GatewayR
     dataRegion: null,
   });
 }
+
+describe('applyProviderSpecificLogic Chat Completions effort', () => {
+  it.each([
+    ['low', 'high', 'enabled'],
+    ['none', 'high', 'disabled'],
+    ['high', 'none', 'enabled'],
+  ] as const)(
+    'uses client reasoning.effort %s over reasoning_effort %s before the thinking toggle',
+    async (effort, alias, type) => {
+      const request = makeRequest('vendor/model');
+      request.body.reasoning = { effort };
+      request.body.reasoning_effort = alias;
+      const provider = makeProvider(null);
+      provider.transformRequest = async ({ request }) =>
+        applyThinkingToggleAndReasoningEffort(request);
+
+      await applyRequest(provider, request.body.model, request);
+
+      expect(request.body.thinking).toEqual({ type });
+      expect(request.body.reasoning_effort).toBe(effort);
+      expect(request.body).not.toHaveProperty('reasoning');
+    }
+  );
+
+  it.each([
+    ReasoningDetailsTransform.ReasoningContent,
+    ReasoningDetailsTransform.Reasoning,
+    ReasoningDetailsTransform.MistralThinking,
+    ReasoningDetailsTransform.GeminiThought,
+  ])('resolves client conflicts before %s selects the upstream format', async transform => {
+    const request = makeRequest('vendor/model');
+    request.body.reasoning = { effort: 'low' };
+    request.body.reasoning_effort = 'none';
+
+    await applyRequest(makeProvider(transform), request.body.model, request);
+
+    if (transform === ReasoningDetailsTransform.GeminiThought) {
+      expect(request.body).toHaveProperty('google.thinking_config.thinking_level', 'low');
+    } else {
+      expect(request.body.reasoning_effort).toBe('low');
+    }
+  });
+
+  it.each([
+    ['high', 'none'],
+    ['none', 'high'],
+  ] as const)(
+    'forwards reasoning.effort %s over reasoning_effort %s on passthrough routes',
+    async (effort, alias) => {
+      const request = makeRequest('vendor/model');
+      request.body.reasoning = { effort, exclude: true };
+      request.body.reasoning_effort = alias;
+
+      await applyRequest(OPENROUTER, request.body.model, request);
+
+      expect(request.body.reasoning).toEqual({ effort, exclude: true });
+      expect(request.body.reasoning_effort).toBe(effort);
+    }
+  );
+});
 
 describe('applyProviderSpecificLogic OpenAI function tools', () => {
   it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
@@ -2055,7 +2116,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
         { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
         { role: 'user', content: 'Continue.' },
       ],
-      reasoning_effort: 'low',
+      reasoning_effort: 'high',
       reasoning: { effort: 'high', exclude: true },
       include_reasoning: false,
       temperature: 0.2,

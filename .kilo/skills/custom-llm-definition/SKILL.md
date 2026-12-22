@@ -167,6 +167,18 @@ On Chat Completions requests with `reasoning-content` or `reasoning`, the gatewa
 dropped, not translated, so only an effort of `none` (in `reasoning` or `reasoning_effort`) or an
 upstream-native field that passes through can turn reasoning off for these upstreams.
 
+For incoming Chat Completions, `reasoning.effort` wins over `reasoning_effort`. The gateway
+resolves that conflict before applying the definition. `extra_body` replaces top-level fields;
+setting one spelling does not clear the other. The selected transform then determines which
+effort reaches the upstream:
+
+- `reasoning-content`, `reasoning`, and `gemini-thought` prefer `reasoning_effort`. To set a
+  nested effort without a client alias taking priority, use
+  `{"remove_from_body":["reasoning_effort"],"extra_body":{"reasoning":{"effort":"medium"}}}`.
+- `mistral-thinking` prefers `reasoning.effort`. To force a flat `none` even when the client
+  requests a nested effort, use
+  `{"remove_from_body":["reasoning.effort"],"extra_body":{"reasoning_effort":"none"}}`.
+
 ### Reasoning options
 
 Both fields live under `opencode_settings`. The catalog serves explicit `variants` as they are and

@@ -115,11 +115,12 @@ export function extractInferenceRegion(body: GatewayRequest['body']): string | n
 
 /**
  * Bounded labels for requested thinking, effort, and reasoning (in that order).
- * Never persist client-provided strings. When effort aliases coexist, prefer
- * Anthropic output_config, then Chat Completions `reasoning_effort` before the
- * reasoning object, then `generateContent`'s thinking level.
+ * Never persist client-provided strings. Use the same effort as routing and request logs.
  */
-export function extractReasoningSetting(body: unknown): string | null {
+export function extractReasoningSetting(
+  body: unknown,
+  kind?: GatewayRequest['kind']
+): string | null {
   if (!isRecord(body)) return null;
   const labels: string[] = [];
   const thinking = isRecord(body.thinking) ? body.thinking : undefined;
@@ -144,7 +145,7 @@ export function extractReasoningSetting(body: unknown): string | null {
   }
 
   const reasoning = isRecord(body.reasoning) ? body.reasoning : undefined;
-  const effort = getReasoningEffortFromBody(body);
+  const effort = getReasoningEffortFromBody(body, kind);
   if (effort !== null) {
     labels.push(isReasoningEffort(effort) ? `effort:${effort}` : 'effort:other');
   }

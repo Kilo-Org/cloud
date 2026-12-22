@@ -90,17 +90,26 @@ export function createGrantRegistry(
     dropAll();
     if (wasValid) input.onExpired?.();
   }
-  function extend(freshForMs: number) {
-    freshUntil = now() + freshForMs;
+  function extend(freshForMs: number, sentAt?: number) {
+    const receivedAt = now();
+    const anchoredAt = sentAt === undefined ? receivedAt : Math.min(sentAt, receivedAt);
+    const deadline = anchoredAt + freshForMs;
+    const remainingMs = deadline - receivedAt;
+    if (remainingMs <= 0) return false;
     clearTimeout(expiry);
-    expiry = setTimeout(expire, freshForMs);
+    freshUntil = deadline;
+    expiry = setTimeout(expire, remainingMs);
+    return true;
   }
-  function renew(freshForMs: number) {
+  function renew(freshForMs: number, sentAt?: number) {
     if (!valid || freshUntil <= now()) {
       if (valid || expiry !== undefined) expire();
       return false;
     }
-    extend(freshForMs);
+    if (!extend(freshForMs, sentAt)) {
+      expire();
+      return false;
+    }
     return true;
   }
   function fresh() {
@@ -108,16 +117,23 @@ export function createGrantRegistry(
   }
 
   return {
-    /** The first message on each link. It replaces every grant, or changes nothing if invalid. */
-    replace(grants: readonly AwsStackProxyGrant[], freshForMs: number) {
+    /**
+     * The first message on each link. It replaces every grant, or changes nothing if invalid.
+     * A snapshot whose anchored freshness already elapsed fails closed without activating grants.
+     */
+    replace(grants: readonly AwsStackProxyGrant[], freshForMs: number, sentAt?: number) {
       const addresses = new Set(grants.map(grant => grant.address));
       if (addresses.size !== grants.length || grants.length > AWS_STACK_PROXY_MAX_GRANTS)
         throw new Error('Invalid stack proxy grant snapshot');
+      if (!extend(freshForMs, sentAt)) {
+        expire();
+        return false;
+      }
       for (const [address, entry] of [...entries])
         if (!addresses.has(address)) drop(address, entry);
       for (const grant of grants) put(grant);
       valid = true;
-      extend(freshForMs);
+      return true;
     },
     put,
     /** Removes the grant only while it still belongs to the named allocation. */

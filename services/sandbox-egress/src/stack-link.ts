@@ -433,6 +433,8 @@ export function createStackLink(input: {
     let phase: 'connecting' | 'challenge' | 'proving' | 'snapshot' | 'ready' =
       socket.readyState === SOCKET_OPEN ? 'challenge' : 'connecting';
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let proofSentAt: number | undefined;
+    const pendingHeartbeats: number[] = [];
     let terminalFailure = false;
     let finished = false;
     const proving = new AbortController();
@@ -460,6 +462,7 @@ export function createStackLink(input: {
           .then(proof => {
             if (finished || proving.signal.aborted) return;
             phase = 'snapshot';
+            proofSentAt = now();
             send(socket, {
               type: 'proof',
               protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
@@ -478,7 +481,7 @@ export function createStackLink(input: {
       if (message.type === 'snapshot') {
         if (state !== 'proving') return fail('unexpected_message');
         clearTimeout(handshakeTimeout);
-        grants.replace(message.grants, message.freshForMs);
+        if (!grants.replace(message.grants, message.freshForMs, proofSentAt)) return closeStale();
         state = 'ready';
         phase = 'ready';
         closeExpiredSession = closeStale;
@@ -489,6 +492,7 @@ export function createStackLink(input: {
         heartbeat = setInterval(() => {
           // The grant registry is the single source of truth for link freshness.
           if (!grants.fresh()) return closeStale();
+          pendingHeartbeats.push(now());
           send(socket, { type: 'heartbeat' });
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
@@ -507,9 +511,12 @@ export function createStackLink(input: {
             allocationId: message.allocationId,
           });
           return;
-        case 'renew':
-          if (!grants.renew(message.freshForMs)) return closeStale();
+        case 'renew': {
+          const sentAt = pendingHeartbeats.shift();
+          if (sentAt === undefined || !grants.renew(message.freshForMs, sentAt))
+            return closeStale();
           return;
+        }
         case 'audit_result':
         case 'scm_result':
         case 'secret_result':
@@ -558,7 +565,7 @@ export function createStackLink(input: {
       closed.resolve(reachedReady);
     };
     const closeStale = () => {
-      if (finished || state !== 'ready') return;
+      if (finished || (state !== 'ready' && state !== 'proving')) return;
       reportFailure('stale_link');
       try {
         socket.close(4408, 'stale link');

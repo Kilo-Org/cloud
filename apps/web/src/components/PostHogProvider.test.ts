@@ -1,0 +1,204 @@
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import posthog from 'posthog-js';
+import { PostHogProvider } from './PostHogProvider';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+jest.mock('posthog-js', () => {
+  const client = {
+    __loaded: false,
+    init: jest.fn(),
+    capture: jest.fn(),
+    identify: jest.fn(),
+    reset: jest.fn(),
+    opt_out_capturing: jest.fn(),
+    set_config: jest.fn(),
+    setPersonProperties: jest.fn(),
+    startSessionRecording: jest.fn(),
+    stopSessionRecording: jest.fn(),
+    debug: jest.fn(),
+  };
+  return { __esModule: true, default: client };
+});
+
+jest.mock('posthog-js/react', () => ({
+  PostHogProvider: ({ children }: { children: unknown }) => children,
+  usePostHog: () => jest.requireMock('posthog-js').default,
+}));
+
+let mockPathname = '/pricing';
+let mockSearchParams = '';
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => mockPathname,
+  useSearchParams: () => new URLSearchParams(mockSearchParams),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: 'unauthenticated', email: null, name: null }),
+}));
+
+const mockPostHog = posthog as unknown as {
+  init: jest.Mock;
+  capture: jest.Mock;
+  setPersonProperties: jest.Mock;
+  stopSessionRecording: jest.Mock;
+};
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+type Mounted = { root: Root; cleanup: () => void };
+
+let mounted: Mounted | undefined;
+const originalNodeEnv = process.env.NODE_ENV;
+const originalPostHogKey = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+
+function installDom(pathname: string): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  const linkedom = requireFromHere('linkedom') as LinkedomModule;
+  const { window, document } = linkedom.parseHTML(
+    `<!doctype html><html><body><div id="root"></div></body></html>`
+  );
+  Object.defineProperty(window, 'location', {
+    value: { origin: 'https://app.kilo.ai', pathname },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(window, 'localStorage', {
+    value: {
+      getItem: () => null,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    },
+    configurable: true,
+  });
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    localStorage: window.localStorage,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  for (const [name, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  }
+
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function mountProvider(pathname: string) {
+  mockPathname = pathname;
+  const dom = installDom(pathname);
+  const entry: Mounted = {
+    root: undefined as unknown as Root,
+    cleanup: () => {
+      act(() => entry.root.unmount());
+      dom.cleanup();
+    },
+  };
+  mounted = entry;
+  act(() => {
+    entry.root = createRoot(dom.container);
+    entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+  });
+  return entry;
+}
+
+function initOptions(): Record<string, any> {
+  expect(mockPostHog.init).toHaveBeenCalled();
+  return mockPostHog.init.mock.calls[0]![1] as Record<string, any>;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockPathname = '/pricing';
+  mockSearchParams = '';
+  process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test_key';
+  process.env.NODE_ENV = 'production';
+});
+
+afterEach(() => {
+  mounted?.cleanup();
+  mounted = undefined;
+  process.env.NODE_ENV = originalNodeEnv;
+  if (originalPostHogKey === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
+  else process.env.NEXT_PUBLIC_POSTHOG_KEY = originalPostHogKey;
+});
+
+describe('PostHogProvider', () => {
+  it('never exports a third-party advertising cookie canary as a person property', () => {
+    const canary = 'CANARY_FBP_DO_NOT_EXPORT';
+    mountProvider('/pricing');
+    Object.defineProperty(globalThis.document, 'cookie', {
+      value: `_fbp=fb.1.1700000000000.${canary}`,
+      configurable: true,
+    });
+
+    const options = initOptions();
+    act(() => {
+      options.loaded(mockPostHog);
+    });
+
+    expect(mockPostHog.setPersonProperties).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockPostHog.init.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(options.session_recording)).not.toContain(canary);
+  });
+
+  it('masks replay text and disables recording on protected routes before pageview capture', () => {
+    const entry = mountProvider('/pricing');
+
+    const options = initOptions();
+    expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
+    expect(options.disable_session_recording).toBe(false);
+
+    mockPathname = '/cloud/chat';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    });
+
+    expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
+    expect(mockPostHog.stopSessionRecording).toHaveBeenCalled();
+    const stopOrder = mockPostHog.stopSessionRecording.mock.invocationCallOrder[0]!;
+    const pageviewOrder = mockPostHog.capture.mock.invocationCallOrder[1]!;
+    expect(stopOrder).toBeLessThan(pageviewOrder);
+  });
+
+  it('starts with session recording disabled on Cloud Agent routes', () => {
+    mountProvider('/cloud/sessions/session-1');
+
+    const options = initOptions();
+    expect(options.disable_session_recording).toBe(true);
+    expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
+  });
+});

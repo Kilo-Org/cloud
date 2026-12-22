@@ -10,6 +10,8 @@ import {
   organization_sso_domains,
   organizations,
   user_auth_provider,
+  user_activity_tokens,
+  user_push_tokens,
   native_attested_keys,
 } from '@kilocode/db/schema';
 import type { Organization } from '@workos-inc/node';
@@ -1356,6 +1358,58 @@ describe('device-sessions', () => {
       if (retry.ok) {
         expect(retry.refreshToken).not.toBe(refreshToken);
       }
+    });
+  });
+
+  describe('revokeDeviceSession legacy delivery cleanup', () => {
+    test('deletes legacy tokens on a live-to-revoked transition and not on a repeated revoke', async () => {
+      const sessionId = await createDeviceSession({
+        userId: testUserId,
+        userAgent: 'test-agent',
+      });
+      const legacyPush = `ds-legacy-push-${randomUUID()}`;
+      const utsPush = `ds-uts-push-${randomUUID()}`;
+      const legacyActivity = `ds-legacy-activity-${randomUUID()}`;
+      const utsActivity = `ds-uts-activity-${randomUUID()}`;
+
+      await db.insert(user_push_tokens).values([
+        { user_id: testUserId, token: legacyPush, platform: 'ios' },
+        { user_id: testUserId, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      ]);
+      await db.insert(user_activity_tokens).values([
+        { user_id: testUserId, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+        {
+          user_id: testUserId,
+          token: utsActivity,
+          kind: 'ios_session_activity',
+          platform: 'ios',
+          uts_sid: 'uts-session',
+        },
+      ]);
+
+      await expect(revokeDeviceSession(sessionId, 'test-revocation')).resolves.toBe(true);
+
+      const pushes = await db
+        .select({ token: user_push_tokens.token })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, testUserId));
+      expect(pushes.map(row => row.token)).toEqual([utsPush]);
+      const activities = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, testUserId));
+      expect(activities.map(row => row.token)).toEqual([utsActivity]);
+
+      const lateLegacyPush = `ds-late-legacy-push-${randomUUID()}`;
+      await db
+        .insert(user_push_tokens)
+        .values({ user_id: testUserId, token: lateLegacyPush, platform: 'ios' });
+      await expect(revokeDeviceSession(sessionId, 'test-revocation')).resolves.toBe(false);
+      const remaining = await db
+        .select({ token: user_push_tokens.token })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.token, lateLegacyPush));
+      expect(remaining).toEqual([{ token: lateLegacyPush }]);
     });
   });
 

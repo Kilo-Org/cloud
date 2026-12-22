@@ -1,6 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, session_step_up_proofs } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  passkey_credentials,
+  session_step_up_proofs,
+  user_activity_tokens,
+  user_push_tokens,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -59,6 +65,50 @@ describe('disableUserAccessForDeletion', () => {
       .where(eq(session_step_up_proofs.id, proof!.id));
     expect(revoked?.revoked_reason).toBe('deletion');
     expect(revoked?.revoked_at).not.toBeNull();
+  });
+
+  it('deletes legacy delivery tokens immediately while keeping UTS-managed rows', async () => {
+    const user = await insertTestUser();
+    const actor = await insertTestUser({ is_admin: true });
+    const legacyPush = `deletion-legacy-push-${crypto.randomUUID()}`;
+    const utsPush = `deletion-uts-push-${crypto.randomUUID()}`;
+    const legacyActivity = `deletion-legacy-activity-${crypto.randomUUID()}`;
+    const grantWidget = `deletion-grant-widget-${crypto.randomUUID()}`;
+
+    await db.insert(user_push_tokens).values([
+      { user_id: user.id, token: legacyPush, platform: 'ios' },
+      { user_id: user.id, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      { user_id: user.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+      {
+        user_id: user.id,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant',
+      },
+    ]);
+
+    await db.transaction(tx =>
+      disableUserAccessForDeletion(tx, {
+        userId: user.id,
+        requestedByKiloUserId: actor.id,
+        nowIso: new Date().toISOString(),
+      })
+    );
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(eq(user_push_tokens.user_id, user.id));
+    expect(pushes.map(row => row.token)).toEqual([utsPush]);
+
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, user.id));
+    expect(activities.map(row => row.token)).toEqual([grantWidget]);
   });
 
   it('defers connector cache invalidation until after the transaction commits', async () => {

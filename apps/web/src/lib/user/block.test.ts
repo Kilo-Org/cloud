@@ -10,6 +10,8 @@ import {
   native_attested_keys,
   passkey_credentials,
   session_step_up_proofs,
+  user_activity_tokens,
+  user_push_tokens,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
@@ -327,6 +329,46 @@ describe('blockUser (integration)', () => {
       where: eq(device_refresh_tokens.token_hash, tokenHash),
     });
     expect(afterToken).toBeUndefined();
+  });
+
+  test('deletes legacy push and activity tokens for a blocked user but keeps UTS rows', async () => {
+    const actor = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const legacyPush = `block-legacy-push-${crypto.randomUUID()}`;
+    const utsPush = `block-uts-push-${crypto.randomUUID()}`;
+    const legacyActivity = `block-legacy-activity-${crypto.randomUUID()}`;
+    const grantWidget = `block-grant-widget-${crypto.randomUUID()}`;
+
+    await db.insert(user_push_tokens).values([
+      { user_id: user.id, token: legacyPush, platform: 'ios' },
+      { user_id: user.id, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      { user_id: user.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+      {
+        user_id: user.id,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant',
+      },
+    ]);
+
+    await expect(
+      blockUser({ kiloUserId: user.id, reason: 'blocked', blockedByKiloUserId: actor.id })
+    ).resolves.toBe(true);
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(eq(user_push_tokens.user_id, user.id));
+    expect(pushes.map(row => row.token)).toEqual([utsPush]);
+
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, user.id));
+    expect(activities.map(row => row.token)).toEqual([grantWidget]);
   });
 
   test('deletes native attested keys for a blocked user', async () => {

@@ -12,6 +12,8 @@ import {
   passkey_management_authorizations,
   passkey_sign_in_tickets,
   session_step_up_proofs,
+  user_activity_tokens,
+  user_push_tokens,
   web_browser_authorities,
   web_browser_continuations,
 } from '@kilocode/db/schema';
@@ -42,6 +44,64 @@ describe('revokeUserSessions', () => {
       revokeUserSessions(tx, [], { stepUp: 'test_step_up', deviceSession: 'test_session' })
     ).resolves.toEqual([]);
     expect(executions).toBe(0);
+  });
+
+  test('deletes legacy push and activity tokens but keeps UTS-managed rows', async () => {
+    const user = await insertTestUser();
+    const bystander = await insertTestUser();
+    const legacyPush = `legacy-push-${randomUUID()}`;
+    const utsPush = `uts-push-${randomUUID()}`;
+    const bystanderPush = `bystander-push-${randomUUID()}`;
+    const legacyActivity = `legacy-activity-${randomUUID()}`;
+    const utsActivity = `uts-activity-${randomUUID()}`;
+    const grantWidget = `grant-widget-${randomUUID()}`;
+    const bystanderActivity = `bystander-activity-${randomUUID()}`;
+
+    await db.insert(user_push_tokens).values([
+      { user_id: user.id, token: legacyPush, platform: 'ios' },
+      { user_id: user.id, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      { user_id: bystander.id, token: bystanderPush, platform: 'ios' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      { user_id: user.id, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+      {
+        user_id: user.id,
+        token: utsActivity,
+        kind: 'ios_session_activity',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: user.id,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant',
+      },
+      { user_id: bystander.id, token: bystanderActivity, kind: 'ios_activity', platform: 'ios' },
+    ]);
+
+    await db.transaction(tx =>
+      revokeUserSessions(tx, user.id, { stepUp: 'test_step_up', deviceSession: 'test_session' })
+    );
+
+    const pushRows = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(inArray(user_push_tokens.user_id, [user.id, bystander.id]));
+    expect(pushRows.map(row => row.token)).toEqual(
+      expect.arrayContaining([utsPush, bystanderPush])
+    );
+    expect(pushRows).toHaveLength(2);
+
+    const activityRows = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(inArray(user_activity_tokens.user_id, [user.id, bystander.id]));
+    expect(activityRows.map(row => row.token)).toEqual(
+      expect.arrayContaining([utsActivity, grantWidget, bystanderActivity])
+    );
+    expect(activityRows).toHaveLength(3);
   });
 
   test('revokes live session rows and derived credentials in one SQL statement', async () => {

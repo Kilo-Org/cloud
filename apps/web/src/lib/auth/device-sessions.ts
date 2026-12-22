@@ -13,6 +13,7 @@ import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { legacyDeliveryTokenCleanupCtes } from '@/lib/user/session-revocation';
 import {
   ssoAuthorityForUser,
   ssoClaimsJoinCondition,
@@ -931,19 +932,24 @@ export async function revokeDeviceSession(
   // Only the live-to-revoked transition writes: a repeated revocation never
   // rewrites an already-revoked row's timestamp or reason, and dispatches
   // close work only for the row that changed.
-  const revoked = await db
-    .update(device_sessions)
-    .set({
-      revoked_at: revokedAt ?? new Date().toISOString(),
-      revoked_reason: reason,
-    })
-    .where(and(eq(device_sessions.id, sessionId), isNull(device_sessions.revoked_at)))
-    .returning({ kiloUserId: device_sessions.kilo_user_id });
-  if (!revoked[0]) return false;
+  const result = await db.execute(sql`
+    WITH
+      revoked_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = ${revokedAt ?? new Date().toISOString()},
+            revoked_reason = ${reason}
+        WHERE id = ${sessionId} AND revoked_at IS NULL
+        RETURNING kilo_user_id
+      ),
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}
+    SELECT kilo_user_id FROM revoked_sessions
+  `);
+  const revoked = (result.rows as Array<{ kilo_user_id: string }>)[0];
+  if (!revoked) return false;
   invalidateDeviceSession(sessionId);
 
   await scheduleDeviceSessionRealtimeClose({
-    kiloUserId: revoked[0].kiloUserId,
+    kiloUserId: revoked.kilo_user_id,
     deviceSessionId: sessionId,
   });
   return true;

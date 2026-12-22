@@ -4,6 +4,28 @@ import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 type PasskeyProofScope = 'unconsumed' | 'all';
 
 /**
+ * Builds the CTE list that deletes legacy push and activity delivery tokens for the
+ * given user ids. Legacy rows deliver without a UTS grant-liveness check, so every
+ * path that revokes delivery authority must remove them. UTS-stamped rows
+ * (`uts_sid IS NOT NULL`) and UTS-grant-bound widget rows (`grant_id IS NOT NULL`)
+ * are owned by UTS and are left untouched.
+ */
+export function legacyDeliveryTokenCleanupCtes(userIds: SQL): SQL {
+  return sql`
+    deleted_legacy_push_tokens AS (
+      DELETE FROM user_push_tokens
+      WHERE user_id IN (${userIds}) AND uts_sid IS NULL
+      RETURNING id
+    ),
+    deleted_legacy_activity_tokens AS (
+      DELETE FROM user_activity_tokens
+      WHERE user_id IN (${userIds}) AND uts_sid IS NULL AND grant_id IS NULL
+      RETURNING id
+    )
+  `;
+}
+
+/**
  * Builds the CTE list that deletes passkey ceremony/proof rows bound to the given
  * user ids. This is the single source of truth for the ceremony/proof table set:
  * every path that removes passkey authority must clear all of these tables.
@@ -61,6 +83,7 @@ export async function revokeUserSessions(
     sql`, `
   );
   const ceremonyCleanup = passkeyCeremonyCleanupCtes(userIdList, 'unconsumed');
+  const legacyDeliveryCleanup = legacyDeliveryTokenCleanupCtes(userIdList);
 
   const result = await tx.execute(sql`
     WITH
@@ -101,6 +124,7 @@ export async function revokeUserSessions(
         WHERE kilo_user_id IN (${userIdList}) AND consumed_at IS NULL
         RETURNING id
       ),
+      ${legacyDeliveryCleanup},
       ${ceremonyCleanup}
     SELECT id FROM revoked_sessions
   `);

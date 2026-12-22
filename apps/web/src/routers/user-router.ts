@@ -201,7 +201,7 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { legacyDeliveryTokenCleanupCtes, revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
@@ -293,21 +293,24 @@ async function revokeOwnedDeviceSession(
   userId: string,
   reason: 'user_revoked' | 'logout'
 ): Promise<{ userAgent: string | null } | null> {
-  const [revoked] = await db
-    .update(device_sessions)
-    .set({ revoked_at: sql`now()`, revoked_reason: reason })
-    .where(
-      and(
-        eq(device_sessions.id, sessionId),
-        eq(device_sessions.kilo_user_id, userId),
-        isNull(device_sessions.revoked_at)
-      )
-    )
-    .returning({ userAgent: device_sessions.user_agent });
+  const result = await db.execute(sql`
+    WITH
+      revoked_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = now(), revoked_reason = ${reason}
+        WHERE id = ${sessionId}
+          AND kilo_user_id = ${userId}
+          AND revoked_at IS NULL
+        RETURNING id, kilo_user_id, user_agent
+      ),
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}
+    SELECT user_agent FROM revoked_sessions
+  `);
+  const revoked = (result.rows as Array<{ user_agent: string | null }>)[0];
   invalidateDeviceSession(sessionId);
   if (revoked)
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId, deviceSessionId: sessionId });
-  return revoked ?? null;
+  return revoked ? { userAgent: revoked.user_agent } : null;
 }
 
 /**

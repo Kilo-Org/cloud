@@ -331,6 +331,7 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     const realSetImmediate = globalThis.setImmediate;
+    const realSetTimeout = globalThis.setTimeout;
     vi.useFakeTimers();
     let pendingAsync = 0;
     const track = (promise: Promise<unknown>): void => {
@@ -409,14 +410,22 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       }
     } finally {
       try {
-        // Keep advancing fake time (and yielding real event-loop turns when waiting on
-        // off-thread WebCrypto digests) until every token read and identity acquisition settles.
+        // Keep advancing fake time (and yielding real event-loop turns, then short real wall-clock
+        // ticks when off-thread WebCrypto digests take >1ms on a busy runner) until every token
+        // read and identity acquisition settles.
+        let idleTurns = 0;
         for (let step = 0; step < 500 && pendingAsync > 0; step += 1) {
           if (vi.getTimerCount() > 0) {
+            idleTurns = 0;
             await vi.advanceTimersByTimeAsync(1_000);
           } else {
+            idleTurns += 1;
             const { promise, resolve } = Promise.withResolvers<void>();
-            realSetImmediate(resolve);
+            if (idleTurns <= 5) {
+              realSetImmediate(resolve);
+            } else {
+              realSetTimeout(resolve, 10);
+            }
             await promise;
           }
         }

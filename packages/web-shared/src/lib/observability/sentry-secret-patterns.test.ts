@@ -474,10 +474,10 @@ describe('redactSecretValues', () => {
   //   work per character, so a pattern that rescans a window of a few thousand
   //   characters or backtracks a lot on each fragment fails too, although its
   //   growth is linear.
-  // The spans are short and adjacent, so a slow or busy runner stretches them by
-  // about the same factor. The median of several runs leaves out a run in which
-  // pattern compilation, garbage collection or a change in load falls on one
-  // span only.
+  // Measure process CPU time (not wall clock) across warmed runs and compare the
+  // minimum clean sample for each input: noise from GC or parallel Jest worker
+  // scheduling is strictly positive, whereas an O(n^2) or backtracking regression
+  // slows every run of `large` by ~SIZE_FACTOR regardless of noise.
   const LARGE_SIZE = 100_000;
   const SIZE_FACTOR = 16;
   const MAX_GROWTH_RATIO = 4;
@@ -493,13 +493,13 @@ describe('redactSecretValues', () => {
     size =>
       prefix + unit.repeat(Math.ceil(size / unit.length));
   const redactionTime = (input: string, count: number) => {
-    const started = performance.now();
+    const started = process.cpuUsage();
     for (let run = 0; run < count; run++) {
       redactSecretValues(input, input.length);
     }
-    return performance.now() - started;
+    const elapsed = process.cpuUsage(started);
+    return elapsed.user + elapsed.system;
   };
-  const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const plain = nearMatches('The quick brown fox jumps over the lazy dog. ')(LARGE_SIZE);
   test.each<[string, Build]>([
     ['value: repeated JWT starts', nearMatches('eyJ-')],
@@ -567,17 +567,19 @@ describe('redactSecretValues', () => {
   ])('redacts %s in linear time', (_name, build) => {
     const small = build(LARGE_SIZE / SIZE_FACTOR);
     const large = build(LARGE_SIZE);
-    const growth: number[] = [];
-    const cost: number[] = [];
+    redactSecretValues(small, small.length);
+    redactSecretValues(large, large.length);
+    redactSecretValues(plain, plain.length);
+    let minSmall = Number.POSITIVE_INFINITY;
+    let minLarge = Number.POSITIVE_INFINITY;
+    let minPlain = Number.POSITIVE_INFINITY;
     for (let run = 0; run < RUNS; run++) {
-      const smallTime = redactionTime(small, SIZE_FACTOR);
-      const largeTime = redactionTime(large, 1);
-      const plainTime = redactionTime(plain, 1);
-      growth.push(largeTime / smallTime);
-      cost.push(largeTime / plainTime);
+      minSmall = Math.min(minSmall, redactionTime(small, SIZE_FACTOR));
+      minLarge = Math.min(minLarge, redactionTime(large, 1));
+      minPlain = Math.min(minPlain, redactionTime(plain, 1));
     }
-    expect(median(growth)).toBeLessThan(MAX_GROWTH_RATIO);
-    expect(median(cost)).toBeLessThan(MAX_COST_RATIO);
+    expect(minLarge / Math.max(1, minSmall)).toBeLessThan(MAX_GROWTH_RATIO);
+    expect(minLarge / Math.max(1, minPlain)).toBeLessThan(MAX_COST_RATIO);
   });
 });
 

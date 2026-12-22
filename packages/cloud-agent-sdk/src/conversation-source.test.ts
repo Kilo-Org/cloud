@@ -512,7 +512,9 @@ describe('versioned native conversation sources', () => {
     expect(emit('session.text.delta', { delta: 1 })).toEqual([]);
     expect(emit('session.text.delta', {})).toEqual([]);
     expect(emit('session.text.ended', {})).toEqual([]);
+    expect(emit('session.text.done', {})).toEqual([]);
     expect(emit('session.reasoning.ended', { text: 2 })).toEqual([]);
+    expect(emit('session.reasoning.done', { text: 2 })).toEqual([]);
     expect(emit('session.text.started', {})).toEqual([
       expect.objectContaining({ type: 'message.part.updated' }),
     ]);
@@ -565,6 +567,57 @@ describe('versioned native conversation sources', () => {
       expect.objectContaining({
         type: 'message.part.updated',
         part: expect.objectContaining({ id: `${assistant.id}_000001` }),
+      }),
+    ]);
+  });
+
+  it('accepts .done as an alias for .ended terminal text and reasoning events', () => {
+    const read = (startType: string, terminalType: string) => {
+      const reader = createConversationSourceReader();
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_start_${startType}`,
+            type: startType,
+            created: 10,
+            data: { sessionID: session.id, assistantMessageID: 'msg_alias', ordinal: 0 },
+          },
+        })
+      );
+      return reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_terminal_${terminalType}`,
+            type: terminalType,
+            created: 30,
+            data: {
+              sessionID: session.id,
+              assistantMessageID: 'msg_alias',
+              ordinal: 0,
+              text: 'final',
+            },
+          },
+        })
+      ).events;
+    };
+    expect(read('session.text.started', 'session.text.done')).toEqual(
+      read('session.text.started', 'session.text.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual(
+      read('session.reasoning.started', 'session.reasoning.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({
+          type: 'reasoning',
+          text: 'final',
+          time: { start: 10, end: 30 },
+        }),
       }),
     ]);
   });

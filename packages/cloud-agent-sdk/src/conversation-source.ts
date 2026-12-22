@@ -10,6 +10,7 @@ import { kilocodePayloadSchema } from './schemas';
 import {
   isNativeTextReasoningEventType,
   nativeTextReasoningEventDataSchemas,
+  type NativeTextReasoningEventType,
 } from './native-conversation-reducer';
 import {
   projectKilo2Message,
@@ -37,6 +38,20 @@ export type ConversationSource = { version: 'v1' } | { version: 'v2' };
 function textEventStringField(data: object, key: 'delta' | 'text'): string | undefined {
   const value = (data as Record<string, unknown>)[key];
   return typeof value === 'string' ? value : undefined;
+}
+
+// Older live feeds terminate text and reasoning items with `.done`; it carries the
+// same payload as `.ended` and must keep producing the final part update.
+const nativeTextReasoningEventAliases = new Map<string, NativeTextReasoningEventType>([
+  ['session.text.done', 'session.text.ended'],
+  ['session.reasoning.done', 'session.reasoning.ended'],
+]);
+
+function resolveNativeTextReasoningEventType(
+  type: string
+): NativeTextReasoningEventType | undefined {
+  if (isNativeTextReasoningEventType(type)) return type;
+  return nativeTextReasoningEventAliases.get(type);
 }
 
 function layoutFromProjected(
@@ -145,17 +160,18 @@ export function createConversationSourceReader() {
     if (!parsed.success) return [];
     const event = parsed.data.event;
     if (event.type === 'rpc.kilocode.board.changed') return [{ type: 'agent-board.invalidated' }];
-    if (!isNativeTextReasoningEventType(event.type)) return [];
-    const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
-    const data = nativeTextReasoningEventDataSchemas[event.type].safeParse(event.data);
+    const eventType = resolveNativeTextReasoningEventType(event.type);
+    if (!eventType) return [];
+    const kind = eventType.startsWith('session.reasoning.') ? 'reasoning' : 'text';
+    const data = nativeTextReasoningEventDataSchemas[eventType].safeParse(event.data);
     if (!data.success) return [];
-    if (event.type.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
+    if (eventType.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
     const id = kilo2PartId(
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
     );
     invalidateEmittedPart(data.data.assistantMessageID, id);
-    if (event.type.endsWith('.delta'))
+    if (eventType.endsWith('.delta'))
       return [
         {
           type: 'message.part.delta',
@@ -174,7 +190,7 @@ export function createConversationSourceReader() {
       setBounded(reasoningStarts, data.data.assistantMessageID, starts, MAX_TRACKED_MESSAGES);
       reasoningTime = {
         start,
-        ...(event.type.endsWith('.ended') ? { end: event.created ?? start } : {}),
+        ...(eventType.endsWith('.ended') ? { end: event.created ?? start } : {}),
       };
     }
     return [

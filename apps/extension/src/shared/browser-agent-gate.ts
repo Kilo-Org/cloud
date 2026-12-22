@@ -700,6 +700,7 @@ const sensitiveStepFor = async (input: {
   }
 
   const mainFrameId = mainFrameOf(input.frames)?.id;
+  const submits = input.toolName === 'browser_type' && input.args['submit'] === true;
   // Probe every target concurrently, then judge the verdicts in argument order.
   const verdicts = await Promise.all(
     targets.map(async target => {
@@ -732,7 +733,8 @@ const sensitiveStepFor = async (input: {
           target,
           mainFrameId,
           classifiable,
-          readTargetProbe
+          readTargetProbe,
+          submits
         );
       } catch {
         return { cause: 'the target could not be inspected', kind: 'unknown' } as const;

@@ -1477,6 +1477,30 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.cardFormSubmit);
   });
 
+  it('classifies browser_type with submit on a non-payment field inside a card form', async () => {
+    const email = fixtureElement(
+      '<form><input id="email" name="email" type="email"><input name="card-number"></form>',
+      'email'
+    );
+    const session = createSession({ probeElements: { 'obj-12': email } });
+
+    const refused = await run({
+      args: { submit: true, target: 'e12', text: 'ada@example.com' },
+      session,
+      toolName: 'browser_type',
+    });
+
+    expect(sensitiveReasonOf(refused)).toBe(SENSITIVE_REASON.cardFormSubmit);
+
+    const allowed = await run({
+      args: { target: 'e12', text: 'ada@example.com' },
+      session: createSession({ probeElements: { 'obj-12': email } }),
+      toolName: 'browser_type',
+    });
+
+    expect(allowed.ok).toBe(true);
+  });
+
   it('classifies an OAuth consent page as sensitive', async () => {
     const result = await run({
       args: { target: 'e12' },

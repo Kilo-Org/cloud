@@ -11,6 +11,7 @@ import {
   readFrameAgentProbes,
   sensitiveTargetsOf,
 } from './browser-agent-probes';
+import { SENSITIVE_REASON } from './browser-agent-checks';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
 interface RecordedSend {
@@ -190,6 +191,52 @@ describe('sensitive classification', () => {
       classifyProbeValue(JSON.stringify({ fields: [], paymentFormSubmit: true }))
     ).toMatchObject({ kind: 'sensitive' });
     expect(classifyProbeValue(CLEAN)).toStrictEqual({ kind: 'plain' });
+  });
+
+  it('classifies payment-form membership only when the call submits', () => {
+    const inPaymentForm = JSON.stringify({
+      fields: [],
+      inPaymentForm: true,
+      paymentFormSubmit: false,
+    });
+    const outsidePaymentForm = JSON.stringify({
+      fields: [],
+      inPaymentForm: false,
+      paymentFormSubmit: false,
+    });
+
+    expect(classifyProbeValue(inPaymentForm, true)).toStrictEqual({
+      kind: 'sensitive',
+      reason: SENSITIVE_REASON.cardFormSubmit,
+    });
+    expect(classifyProbeValue(outsidePaymentForm, true)).toStrictEqual({ kind: 'plain' });
+    expect(classifyProbeValue(inPaymentForm)).toStrictEqual({ kind: 'plain' });
+    expect(classifyProbeValue(CLEAN, true)).toMatchObject({ kind: 'unknown' });
+  });
+
+  it('classifies a non-payment field inside a payment form when submit runs the page probe', async () => {
+    const dom = new JSDOM('<form><input id="email" name="email"><input name="card-number"></form>');
+    const element = queryElement<HTMLInputElement>(dom.window.document, '#email');
+    const { session } = createSession(
+      targetHandlers({
+        'Runtime.callFunctionOn': params => {
+          // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM element
+          const declare = new Function(
+            `return (${String(params?.['functionDeclaration'])});`
+          ) as () => (this: Element) => unknown;
+
+          return { result: { value: declare().call(element) } };
+        },
+      })
+    );
+
+    await expect(
+      classifyTargetElement(session, 'e12', undefined, undefined, undefined, true)
+    ).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: SENSITIVE_REASON.cardFormSubmit,
+    });
+    await expect(classifyTargetElement(session, 'e12')).resolves.toStrictEqual({ kind: 'plain' });
   });
 
   // Every failure shape must count as sensitive: only a fully parsed probe that positively describes an ordinary field may be plain.

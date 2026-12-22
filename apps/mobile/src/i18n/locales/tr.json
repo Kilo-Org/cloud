@@ -3518,7 +3518,7 @@
         "dataCollection": {
           "allowed": "İzin verildi",
           "denied": "Reddedildi",
-          "followSetting": "Eklenti ayarını izler"
+          "followSetting": "Kilo varsayılanı"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3457,7 +3457,7 @@
         "dataCollection": {
           "allowed": "允許",
           "denied": "拒絕",
-          "followSetting": "跟隨擴充功能設定"
+          "followSetting": "Kilo 預設"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

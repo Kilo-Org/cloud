@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Baimenduta",
           "denied": "Ukatuta",
-          "followSetting": "Luzapenaren ezarpenari jarraitzen dio"
+          "followSetting": "Kiloren lehenetsia"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

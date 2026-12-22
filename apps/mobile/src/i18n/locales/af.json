@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Toegelaat",
           "denied": "Geweier",
-          "followSetting": "Volg die uitbreiding se instelling"
+          "followSetting": "Kilo-verstek"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

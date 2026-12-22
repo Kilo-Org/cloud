@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Ruxsat etilgan",
           "denied": "Taqiqlangan",
-          "followSetting": "Kengaytma sozlamasiga amal qiladi"
+          "followSetting": "Kilo standarti"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

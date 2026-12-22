@@ -3518,7 +3518,7 @@
         "dataCollection": {
           "allowed": "Erlaubt",
           "denied": "Abgelehnt",
-          "followSetting": "Folgt der Erweiterungseinstellung"
+          "followSetting": "Kilo-Standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

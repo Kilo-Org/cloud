@@ -293,7 +293,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(
       stsBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' }).caller
     ).toBe(SCIM_SYNC_WORKLOAD);
-    expect(shippedPolicySources()).toHaveProperty(`${SCIM_SYNC_WORKLOAD}.yaml`);
+    expect(shippedPolicySources()).toHaveProperty([`${SCIM_SYNC_WORKLOAD}.yaml`]);
     expect(shippedPolicies().get(SCIM_SYNC_WORKLOAD)?.workload).toBe(SCIM_SYNC_WORKLOAD);
   });
 });

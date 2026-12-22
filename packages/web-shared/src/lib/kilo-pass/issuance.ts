@@ -495,7 +495,8 @@ export async function issueBaseCreditsForIssuance(
           termTimestamp = handledAudit.createdAt;
         }
       }
-      inheritedTermPolicy = getPaidCreditTerms('pass', termTimestamp);
+      inheritedTermPolicy =
+        getPaidCreditTerms('pass', termTimestamp) === 'one_year' ? 'one_year' : 'legacy';
     }
   }
 

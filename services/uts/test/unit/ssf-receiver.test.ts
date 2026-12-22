@@ -616,3 +616,63 @@ describe('SSF transmitter configuration and discovery', () => {
     expect('issuer' in meta).toBe(false);
   });
 });
+
+describe('SSF push receiver: RISC identifier-changed phone_number carve-out boundaries', () => {
+  const phoneSubjects = [
+    { format: 'phone_number', phone_number: '+12065550100' },
+    { format: 'complex', user: { format: 'phone_number', phone_number: '+12065550100' } },
+  ];
+
+  it('rejects missing or unsupported subjects on identifier-changed with no store work', async () => {
+    for (const subId of [
+      undefined,
+      { format: 'did', did: 'did:example:123' },
+      { format: 'aliases', identifiers: ['acct-1'] },
+      { format: 'complex', user: { format: 'did', did: 'did:example:123' } },
+    ]) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': 'new@example.com' } },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+      expect(h.lookups).toHaveLength(0);
+      expect(h.applied).toHaveLength(0);
+    }
+  });
+
+  it('rejects malformed identifier-changed payloads even with phone_number subjects', async () => {
+    for (const subId of phoneSubjects) {
+      for (const payload of [{ 'new-value': '' }, { 'new-value': 123 }]) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({
+          sub_id: subId,
+          events: { [RISC_IDENTIFIER_CHANGED]: payload },
+        });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+      }
+    }
+  });
+
+  it('rejects phone_number subjects on other RISC events instead of ignoring them', async () => {
+    for (const subId of phoneSubjects) {
+      for (const [eventType, payload] of [
+        [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }],
+        [RISC_ACCOUNT_PURGED, {}],
+        [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}],
+        [RISC_SESSIONS_REVOKED, {}],
+      ] as const) {
+        const h = harness({ accounts: ['acc-risc'] });
+        const token = await signSet({ sub_id: subId, events: { [eventType]: payload } });
+        const res = await handleSsfEvents(post(token), h.deps);
+        expect(await errorOf(res)).toMatchObject({ err: 'invalid_request' });
+        expect(h.lookups).toHaveLength(0);
+        expect(h.applied).toHaveLength(0);
+      }
+    }
+  });
+});

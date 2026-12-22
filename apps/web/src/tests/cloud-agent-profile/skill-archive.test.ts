@@ -9,6 +9,7 @@ import { describe, expect, test } from '@jest/globals';
 import { buildZip } from '@kilocode/cloud-agent-profile/import/testing';
 import {
   extractSkillZip,
+  parseSkillFrontmatter,
   type SkillZipFile,
 } from '@/components/cloud-agent/profile-editor/skill-archive';
 
@@ -97,6 +98,20 @@ describe('extractSkillZip', () => {
     await expect(
       extractSkillZip(zipFile('deploy.zip', buildZip({ 'deploy/helper.txt': 'x' })))
     ).rejects.toThrow(/SKILL\.md/);
+  });
+
+  test('parses +++ delimited SKILL.md frontmatter consistently with the server', () => {
+    expect(
+      parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploy services\n+++\nBody')
+    ).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\ndescription: Deploy services\n---')).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({});
   });
 
   test('measures companion content in characters, and the message says so', async () => {

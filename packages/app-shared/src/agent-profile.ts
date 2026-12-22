@@ -127,6 +127,134 @@ export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
 
+/** Skill limits shared by profile storage, runtime contracts, and clients. */
+export const MAX_PROFILE_SKILLS = 50;
+export const MAX_SKILL_NAME_LENGTH = 100;
+export const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
+export const MAX_SKILL_DESCRIPTION_LENGTH = 2000;
+/** Companion-file limits for multi-file skills (SKILL.md itself is stored in raw_markdown). */
+export const MAX_SKILL_COMPANION_FILES = 40;
+export const MAX_SKILL_COMPANION_FILE_SIZE = 100_000;
+export const MAX_SKILL_COMPANION_FILES_TOTAL = 500_000;
+export const MAX_SKILL_COMPANION_PATH_LENGTH = 200;
+
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+export type FrontmatterDelimiter = '---' | '+++';
+
+export type FrontmatterBlock =
+  | { status: 'none' }
+  | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
+  | { status: 'ok'; delimiter: FrontmatterDelimiter; block: string; body: string };
+
+/** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
+function frontmatterDelimiterOf(line: string): FrontmatterDelimiter | null {
+  const end = line.endsWith('\r') ? line.length - 1 : line.length;
+  if (end < 3) return null;
+  const prefix = line.slice(0, 3);
+  if (prefix !== '---' && prefix !== '+++') return null;
+  for (let i = 3; i < end; i++) {
+    const char = line.charCodeAt(i);
+    if (char !== 0x20 && char !== 0x09) return null;
+  }
+  return prefix;
+}
+
+/**
+ * Locate the frontmatter block of a markdown document. The closing line must
+ * carry the same delimiter as the opening line.
+ */
+export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+  const firstLineEnd = markdown.indexOf('\n');
+  if (firstLineEnd === -1) return { status: 'none' };
+
+  const delimiter = frontmatterDelimiterOf(markdown.slice(0, firstLineEnd));
+  if (delimiter === null) return { status: 'none' };
+
+  let lineStart = firstLineEnd + 1;
+  while (lineStart <= markdown.length) {
+    const lineEnd = markdown.indexOf('\n', lineStart);
+    const end = lineEnd === -1 ? markdown.length : lineEnd;
+    if (frontmatterDelimiterOf(markdown.slice(lineStart, end)) === delimiter) {
+      return {
+        status: 'ok',
+        delimiter,
+        block: markdown.slice(firstLineEnd + 1, lineStart - 1),
+        body: lineEnd === -1 ? '' : markdown.slice(lineEnd + 1),
+      };
+    }
+    if (lineEnd === -1) break;
+    lineStart = lineEnd + 1;
+  }
+
+  return { status: 'unterminated', delimiter };
+}
+
+function getFrontmatterValue(frontmatter: string, key: string): string | null {
+  for (const rawLine of frontmatter.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!line.startsWith(key)) {
+      continue;
+    }
+
+    let index = key.length;
+    while (line[index] === ' ' || line[index] === '\t') {
+      index += 1;
+    }
+    if (line[index] !== ':') {
+      continue;
+    }
+
+    index += 1;
+    const valueStart = index;
+    while (line[index] === ' ' || line[index] === '\t') {
+      index += 1;
+    }
+    if (index >= line.length) {
+      if (valueStart < line.length) {
+        return '';
+      }
+      continue;
+    }
+
+    return line.slice(index);
+  }
+
+  return null;
+}
+
+/**
+ * Extract YAML/TOML frontmatter `name` and `description` from SKILL.md.
+ * Supports both --- and +++ delimiters.
+ */
+export function parseSkillFrontmatter(rawMarkdown: string): {
+  name: string | null;
+  description: string | null;
+} {
+  const located = locateFrontmatterBlock(rawMarkdown);
+  if (located.status !== 'ok') {
+    return { name: null, description: null };
+  }
+
+  const block = located.block;
+  const name = getFrontmatterValue(block, 'name');
+  const description = getFrontmatterValue(block, 'description');
+  const stripQuotes = (value: string): string => {
+    const trimmed = value.trim();
+    if (
+      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ) {
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  };
+  return {
+    name: name === null ? null : stripQuotes(name),
+    description: description === null ? null : stripQuotes(description),
+  };
+}
+
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
 

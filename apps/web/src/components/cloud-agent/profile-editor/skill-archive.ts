@@ -4,6 +4,14 @@
  * tested directly; the shared decoder owns bounded ZIP mechanics.
  */
 import {
+  MAX_SKILL_COMPANION_FILE_SIZE,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_COMPANION_FILES_TOTAL,
+  MAX_SKILL_COMPANION_PATH_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
+} from '@kilocode/app-shared/agent-profile';
+import {
   decodeSkillBundleArchive,
   overLimitMessage,
   overTotalMessage,
@@ -11,15 +19,10 @@ import {
 
 const SKILL_FILE_PATH_PATTERN = /^[a-zA-Z0-9._\-/]+$/;
 
-// Client-side copy of the profile skill limits in
-// packages/cloud-agent-profile/src/contracts/skills.ts. They are duplicated so
-// the client bundle stays on the browser-safe import entry point; the wording
-// comes from the shared helpers above so it cannot drift.
-const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
-export const MAX_COMPANION_FILES = 40;
-const MAX_COMPANION_FILE_SIZE = 100_000;
-const MAX_COMPANION_FILES_TOTAL = 500_000;
-const MAX_PATH_LENGTH = 200;
+export const MAX_COMPANION_FILES = MAX_SKILL_COMPANION_FILES;
+const MAX_COMPANION_FILE_SIZE = MAX_SKILL_COMPANION_FILE_SIZE;
+const MAX_COMPANION_FILES_TOTAL = MAX_SKILL_COMPANION_FILES_TOTAL;
+const MAX_PATH_LENGTH = MAX_SKILL_COMPANION_PATH_LENGTH;
 const MAX_SKILL_ZIP_BYTES = 5 * 1024 * 1024;
 
 export type ExtractedSkill = {
@@ -46,20 +49,10 @@ export function parseSkillFrontmatter(rawMarkdown: string): {
   name?: string;
   description?: string;
 } {
-  const match = rawMarkdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/);
-  if (!match) return {};
-  const strip = (v: string) => {
-    const t = v.trim();
-    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-      return t.slice(1, -1);
-    }
-    return t;
-  };
-  const nameMatch = match[1].match(/^name\s*:\s*(.+)$/m);
-  const descMatch = match[1].match(/^description\s*:\s*(.+)$/m);
+  const { name, description } = parseSharedSkillFrontmatter(rawMarkdown);
   return {
-    name: nameMatch ? strip(nameMatch[1]) : undefined,
-    description: descMatch ? strip(descMatch[1]) : undefined,
+    ...(name === null ? {} : { name }),
+    ...(description === null ? {} : { description }),
   };
 }
 

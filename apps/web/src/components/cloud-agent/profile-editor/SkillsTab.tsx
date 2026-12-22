@@ -11,11 +11,14 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
+import {
+  locateFrontmatterBlock,
+  parseSkillFrontmatter,
+  SKILL_NAME_PATTERN,
+} from '@kilocode/app-shared/agent-profile';
 import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
 import { cn } from '@/lib/utils';
-import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
-
-const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+import { extractSkillZip, MAX_COMPANION_FILES } from './skill-archive';
 const SKILLS_SH_DIRECTORY_URL = 'https://skills.sh';
 const SKILLS_SH_EXAMPLE = 'anthropics/skills@frontend-design';
 const SKILLS_SH_SOURCE_ERROR =
@@ -488,17 +491,17 @@ Explain in more detail when this skill applies.
 
 /**
  * Rebuild a SKILL.md so its frontmatter matches `name` / `description`. Any
- * existing `---` block at the top is replaced; only `name` and `description`
- * keys are kept (the schema doesn't use others). If there's no frontmatter,
- * one is prepended.
+ * existing `---` or `+++` block at the top is replaced; only `name` and
+ * `description` keys are kept (the schema doesn't use others). If there's no
+ * frontmatter, one is prepended.
  */
 function writeFrontmatter(
   rawMarkdown: string,
   name: string,
   description: string | null | undefined
 ): string {
-  const match = rawMarkdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/);
-  const body = match ? rawMarkdown.slice(match[0].length) : rawMarkdown.replace(/^\s+/, '');
+  const located = locateFrontmatterBlock(rawMarkdown);
+  const body = located.status === 'ok' ? located.body : rawMarkdown.replace(/^\s+/, '');
   const descLine = description ? `\ndescription: ${description}` : '';
   return `---\nname: ${name}${descLine}\n---\n\n${body}`;
 }

@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
+  SKILL_NAME_PATTERN,
+} from '@kilocode/app-shared/agent-profile';
+import {
   assertFactoryContentReady,
   discardPendingFactoryContent,
   publishFactoryContent,
@@ -25,9 +31,9 @@ import {
 export const MAX_FACTORY_CONFIGURATION_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_FACTORY_CONFIGURATION_REQUEST_TEXT_CHARS = 500_000;
 export const MAX_FACTORY_CONFIGURATION_PROMPT_CHARS = 100_000;
-export const MAX_FACTORY_CONFIGURATION_SKILLS = 50;
-export const MAX_FACTORY_CONFIGURATION_SKILL_NAME_CHARS = 100;
-export const MAX_FACTORY_CONFIGURATION_SKILL_TEXT_CHARS = 100_000;
+export const MAX_FACTORY_CONFIGURATION_SKILLS = MAX_PROFILE_SKILLS;
+export const MAX_FACTORY_CONFIGURATION_SKILL_NAME_CHARS = MAX_SKILL_NAME_LENGTH;
+export const MAX_FACTORY_CONFIGURATION_SKILL_TEXT_CHARS = MAX_SKILL_MARKDOWN_LENGTH;
 
 export const FACTORY_STARTER_PROMPT = [
   'You are the orchestrator for a private Software Factory planning workspace.',
@@ -48,7 +54,7 @@ const skillNameSchema = z
   .min(1)
   .max(MAX_FACTORY_CONFIGURATION_SKILL_NAME_CHARS)
   .regex(
-    /^[a-z0-9][a-z0-9-]*$/,
+    SKILL_NAME_PATTERN,
     'Skill name must be lowercase, start with a letter or digit, and contain only letters, digits, and dashes'
   );
 

@@ -4,10 +4,12 @@ import {
   AGENT_SLUG_PATTERN,
   buildProfileConfigIndicatorState,
   isRedundantAgentSlug,
+  locateFrontmatterBlock,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   mergePermissions,
+  parseSkillFrontmatter,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
@@ -146,6 +148,51 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+describe('parseSkillFrontmatter', () => {
+  it('parses both --- and +++ delimited blocks', () => {
+    expect(
+      parseSkillFrontmatter('---\nname: deploy\ndescription: Deploy services\n---\nBody')
+    ).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+    expect(
+      parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploy services\n+++\nBody')
+    ).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+  });
+
+  it('requires matching delimiters and handles trailing whitespace and EOF', () => {
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({
+      name: null,
+      description: null,
+    });
+    expect(parseSkillFrontmatter('--- \t\nname: deploy\n--- \t')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+    expect(
+      parseSkillFrontmatter('+++\r\nname: deploy\r\ndescription: "Deploy"\r\n+++\r\n')
+    ).toEqual({
+      name: 'deploy',
+      description: 'Deploy',
+    });
+  });
+
+  it('treats unterminated blocks as absent', () => {
+    expect(parseSkillFrontmatter('---\nname: deploy')).toEqual({
+      name: null,
+      description: null,
+    });
+    expect(locateFrontmatterBlock('+++\nname: deploy')).toEqual({
+      status: 'unterminated',
+      delimiter: '+++',
+    });
   });
 });
 

@@ -86,6 +86,21 @@ describe('parseSkillFrontmatter', () => {
     });
   });
 
+  it('parses +++ delimited frontmatter and closing delimiters at EOF', () => {
+    expect(
+      parseSkillFrontmatter('+++\nname: code-review\ndescription: Reviews a diff\n+++')
+    ).toEqual({
+      name: 'code-review',
+      description: 'Reviews a diff',
+    });
+    expect(
+      parseSkillFrontmatter('---\nname: code-review\ndescription: Reviews a diff\n--- \t\nBody')
+    ).toEqual({
+      name: 'code-review',
+      description: 'Reviews a diff',
+    });
+  });
+
   it('returns nothing without a leading frontmatter block', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
     expect(parseSkillFrontmatter('')).toEqual({});

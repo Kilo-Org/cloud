@@ -11,10 +11,16 @@ import {
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_NAME_LENGTH,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
   RESERVED_INSTRUCTION_NAMES,
+  SKILL_NAME_PATTERN,
 } from '@kilocode/app-shared/agent-profile';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
+
+export { MAX_PROFILE_SKILLS };
 
 /** Server bound: `agent-profiles-router.ts`'s `name: z.string().min(1).max(100)`. */
 export const PROFILE_NAME_MAX_LENGTH = 100;
@@ -38,11 +44,8 @@ export const VARIABLE_KEY_MAX_LENGTH = 128;
  */
 export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
 
-/** Server pattern: `profile-skills-service.ts`'s `SKILL_NAME_PATTERN`. */
-const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-
 /** Server bound: `contracts/skills.ts`'s `MAX_SKILL_NAME_LENGTH`. */
-export const SKILL_NAME_MAX_LENGTH = 100;
+export const SKILL_NAME_MAX_LENGTH = MAX_SKILL_NAME_LENGTH;
 
 /**
  * Server rule: `environment-contracts.ts`'s reserved names and prefixes. A key
@@ -82,13 +85,6 @@ export function isReservedVariableKey(key: string): boolean {
  */
 export const MAX_PROFILE_VARS = 50;
 
-/**
- * Server cap: `contracts/skills.ts`'s `MAX_PROFILE_SKILLS`. The server counts
- * every row of a profile, enabled or not, so the screen compares the loaded
- * list's length against it before a create goes out.
- */
-export const MAX_PROFILE_SKILLS = 50;
-
 export type ProfileNameError = 'empty' | 'too-long';
 
 /**
@@ -118,36 +114,21 @@ export function validateProfileDescription(value: string): ProfileDescriptionErr
 }
 
 /**
- * Parse frontmatter `name` and `description` out of a SKILL.md body.
- * Ported from the web editor's minimal parser
- * (`apps/web/src/components/cloud-agent/profile-editor/SkillsTab.tsx`): only a
- * leading `---` block, only these two fields, quotes stripped.
+ * Parse frontmatter `name` and `description` out of a SKILL.md body, keeping
+ * the optional-property shape the mobile form expects.
  */
 export type SkillFrontmatter = { name?: string; description?: string };
 
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
 export function parseSkillFrontmatter(markdown: string): SkillFrontmatter {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n/.exec(markdown);
-  if (!match) {
-    return {};
+  const { name, description } = parseSharedSkillFrontmatter(markdown);
+  const parsed: SkillFrontmatter = {};
+  if (name !== null) {
+    parsed.name = name;
   }
-  const frontmatter = match[1] ?? '';
-  const nameMatch = /^name\s*:\s*(.+)$/m.exec(frontmatter);
-  const descriptionMatch = /^description\s*:\s*(.+)$/m.exec(frontmatter);
-  return {
-    name: nameMatch?.[1] === undefined ? undefined : stripQuotes(nameMatch[1]),
-    description: descriptionMatch?.[1] === undefined ? undefined : stripQuotes(descriptionMatch[1]),
-  };
+  if (description !== null) {
+    parsed.description = description;
+  }
+  return parsed;
 }
 
 export type SkillInputError = 'empty' | 'too-long' | 'bad-name' | 'no-content';

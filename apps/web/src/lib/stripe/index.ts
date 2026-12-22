@@ -2779,6 +2779,29 @@ export async function handleUpdateSeatCount(
     throw new Error(`No recognized paid seat item found in subscription ${subscriptionStripeId}`);
   }
 
+  if (isIncreasingSeats) {
+    if (subscription.status !== 'active') {
+      throw new Error(
+        `Cannot increase seats: subscription ${subscriptionStripeId} is not active (status: ${subscription.status})`
+      );
+    }
+    if (subscription.pending_update) {
+      throw new Error(
+        `Cannot increase seats: subscription ${subscriptionStripeId} already has a pending update`
+      );
+    }
+    const openInvoices = await client.invoices.list({
+      subscription: subscriptionStripeId,
+      status: 'open',
+      limit: 1,
+    });
+    if (openInvoices.data.length > 0) {
+      throw new Error(
+        `Cannot increase seats: subscription ${subscriptionStripeId} has an open unpaid invoice`
+      );
+    }
+  }
+
   // Calculate the free seat count from non-paid seat-product items to preserve them.
   // Non-seat add-ons can share the subscription but must not reduce the paid seat quantity.
   const freeSeatCount = subscription.items.data
@@ -2861,7 +2884,7 @@ export async function handleUpdateSeatCount(
         subscriptionStripeId,
         {
           proration_behavior: isIncreasingSeats ? 'always_invoice' : 'none',
-          payment_behavior: isIncreasingSeats ? 'allow_incomplete' : undefined,
+          payment_behavior: isIncreasingSeats ? 'pending_if_incomplete' : undefined,
           ...(isIncreasingSeats ? { proration_date: prepared.prorationDate } : {}),
           // Only modify the paid seat item; free-seat items remain untouched.
           items: [
@@ -3041,7 +3064,32 @@ export async function handleUpdateSeatCount(
     throw new Error('Payment failed. Please update your payment method and try again.');
   }
 
-  if (isIncreasingSeats && organizationPassItem && invoiceObj?.status === 'paid') {
+  if (isIncreasingSeats && invoiceObj?.status === 'paid' && updatedSubscription.pending_update) {
+    // A pending_if_incomplete quantity change applies only once its invoice settles.
+    updatedSubscription = await client.subscriptions.retrieve(subscriptionStripeId, {
+      expand: ['latest_invoice.lines'],
+    });
+  }
+
+  if (isIncreasingSeats) {
+    if (!invoiceObj || invoiceObj.status !== 'paid') {
+      throw new Error(
+        `Seat increase payment was not completed for subscription ${subscriptionStripeId}`
+      );
+    }
+    if (updatedSubscription.pending_update) {
+      throw new Error(
+        `Seat increase for subscription ${subscriptionStripeId} is still pending payment`
+      );
+    }
+  }
+
+  if (
+    isIncreasingSeats &&
+    organizationPassItem &&
+    invoiceObj?.status === 'paid' &&
+    invoiceObj.amount_paid > 0
+  ) {
     const reconciled = await handleOrganizationKiloPassInvoicePaid({
       invoice: invoiceObj,
       subscription: updatedSubscription,

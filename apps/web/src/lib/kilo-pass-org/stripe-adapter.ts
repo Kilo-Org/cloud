@@ -1348,6 +1348,14 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
   const paidIncreaseSupersedesPendingCapacity =
     agreement.next_purchased_pass_capacity !== null &&
     seats > agreement.next_purchased_pass_capacity;
+  const expandsPaidCapacity =
+    (agreement.state === KiloPassOrgAgreementState.Active ||
+      agreement.state === KiloPassOrgAgreementState.CancelAtPeriodEnd) &&
+    (seats > previousSeats || paidIncreaseSupersedesPendingCapacity);
+  if (expandsPaidCapacity && params.invoice.amount_paid <= 0) {
+    // $0 proration invoices must not expand capacity or issue supplement credits.
+    return false;
+  }
   await settleOrganizationKiloPassInvoiceServiceFeeBeforeActivation({
     invoice: params.invoice,
     subscription,
@@ -1376,7 +1384,7 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
     agreement.state === KiloPassOrgAgreementState.Active &&
     agreement.processing_condition !== KiloPassOrgProcessingCondition.Manual &&
     agreement.processing_condition !== KiloPassOrgProcessingCondition.SuspendedForReview &&
-    (seats > previousSeats || paidIncreaseSupersedesPendingCapacity)
+    expandsPaidCapacity
   ) {
     await createParentSupplement({
       agreementId: agreement.id,

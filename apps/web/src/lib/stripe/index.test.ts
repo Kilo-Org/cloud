@@ -5426,6 +5426,12 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
 
   beforeEach(async () => {
     KNOWN_SEAT_PRICE_IDS.add(seatPriceId);
+    jest.spyOn(client.invoices, 'list').mockResolvedValue({
+      object: 'list',
+      data: [],
+      has_more: false,
+      url: '/v1/invoices',
+    } as never);
     jest.spyOn(client.invoiceItems, 'list').mockResolvedValue({
       object: 'list',
       data: [],
@@ -5588,6 +5594,13 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
             },
           },
         ],
+      },
+      latest_invoice: {
+        id: 'in_seat_only_paid',
+        status: 'paid',
+        amount_paid: 14_500,
+        parent: { subscription_details: { subscription: subscriptionId } },
+        lines: { data: [] },
       },
     } as never);
 

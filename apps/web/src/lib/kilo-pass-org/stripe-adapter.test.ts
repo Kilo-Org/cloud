@@ -418,6 +418,101 @@ describe('organization Kilo Pass Stripe adapter', () => {
     );
   });
 
+  test('does not expand capacity or issue a supplement for a $0 proration invoice', async () => {
+    retrieve.mockResolvedValue(
+      subscription({
+        items: {
+          data: [
+            {
+              id: 'si_seat',
+              quantity: 15,
+              price: { id: 'price_seat', recurring: { interval: 'month' } },
+            },
+            {
+              id: 'si_pass',
+              quantity: 15,
+              price: { id: 'price_pass', recurring: { interval: 'month' } },
+            },
+          ],
+        } as Stripe.ApiList<Stripe.SubscriptionItem>,
+      })
+    );
+    const invoice = {
+      amount_paid: 0,
+      parent: { subscription_details: { subscription: 'sub_1' } },
+      lines: {
+        data: [
+          {
+            id: 'line_pass_zero_proration',
+            quantity: 5,
+            period: { start: 1_767_528_000, end: 1_769_904_000 },
+            parent: { subscription_item_details: { subscription_item: 'si_pass' } },
+          },
+        ],
+      },
+    } as unknown as Stripe.Invoice;
+    const { handleOrganizationKiloPassInvoicePaid } = await import('./stripe-adapter');
+
+    await expect(
+      handleOrganizationKiloPassInvoicePaid({ invoice, paidSeatCount: 15 })
+    ).resolves.toBe(false);
+
+    expect(activatePaidAgreement).not.toHaveBeenCalled();
+    expect(createParentSupplement).not.toHaveBeenCalled();
+  });
+
+  test('does not expand capacity for a $0 proration invoice on a cancel-at-period-end agreement', async () => {
+    const rows = [dbAgreement({ state: 'cancel_at_period_end' })];
+    select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          limit: async () => rows,
+          orderBy: () => ({ limit: async () => rows }),
+        }),
+      }),
+    });
+    retrieve.mockResolvedValue(
+      subscription({
+        items: {
+          data: [
+            {
+              id: 'si_seat',
+              quantity: 15,
+              price: { id: 'price_seat', recurring: { interval: 'month' } },
+            },
+            {
+              id: 'si_pass',
+              quantity: 15,
+              price: { id: 'price_pass', recurring: { interval: 'month' } },
+            },
+          ],
+        } as Stripe.ApiList<Stripe.SubscriptionItem>,
+      })
+    );
+    const invoice = {
+      amount_paid: 0,
+      parent: { subscription_details: { subscription: 'sub_1' } },
+      lines: {
+        data: [
+          {
+            id: 'line_pass_zero_proration_cancel',
+            quantity: 5,
+            period: { start: 1_767_528_000, end: 1_769_904_000 },
+            parent: { subscription_item_details: { subscription_item: 'si_pass' } },
+          },
+        ],
+      },
+    } as unknown as Stripe.Invoice;
+    const { handleOrganizationKiloPassInvoicePaid } = await import('./stripe-adapter');
+
+    await expect(
+      handleOrganizationKiloPassInvoicePaid({ invoice, paidSeatCount: 15 })
+    ).resolves.toBe(false);
+
+    expect(activatePaidAgreement).not.toHaveBeenCalled();
+    expect(createParentSupplement).not.toHaveBeenCalled();
+  });
+
   test('ignores unused-time proration quantity when remaining time is also on the invoice', async () => {
     retrieve.mockResolvedValue(
       subscription({

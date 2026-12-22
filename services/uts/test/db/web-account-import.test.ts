@@ -229,10 +229,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
-    UTS_ACCOUNT_IMPORT_SCOPE,
-    UTS_ACCOUNT_CHECK_SCOPE,
-    UTS_ACCOUNT_IMPORT_SCOPE,
-    UTS_ACCOUNT_CHECK_SCOPE,
   ]);
 
   const fixtureProviders = [

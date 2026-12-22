@@ -613,8 +613,14 @@ async function resolvePartnerRoute(
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
     return 'unsupported-api-kind';
   }
-  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests.
-  if (requestsPaidServerFeatures(input.request)) return 'server-features';
+  // Only the gateways run and bill plugins and server tools, so the gateway serves those requests
+  // when it supports the request's API kind.
+  if (
+    KILO_GATEWAY_CHAT_APIS.includes(input.request.kind) &&
+    requestsPaidServerFeatures(input.request)
+  ) {
+    return 'server-features';
+  }
   if (input.boundedSpending) return 'bounded-spending';
   // Implied by an inference region, which admits only Kilo's Vercel AI Gateway route.
   if (input.openRouterDisabled) return 'openrouter-disabled';

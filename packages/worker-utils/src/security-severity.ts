@@ -1,6 +1,10 @@
-import { SECURITY_SEVERITIES, SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  isSecuritySeverity,
+  SECURITY_SEVERITIES,
+  SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 
-export { SECURITY_SEVERITIES };
+export { SECURITY_SEVERITIES, isSecuritySeverity };
 
 export type SecuritySeverityRank = 0 | 1 | 2 | 3;
 
@@ -12,10 +16,6 @@ export const SECURITY_SEVERITY_RANKS = {
   [SecuritySeverity.MEDIUM]: 2,
   [SecuritySeverity.LOW]: LOWEST_SECURITY_SEVERITY_RANK,
 } as const satisfies Record<SecuritySeverity, SecuritySeverityRank>;
-
-export function isSecuritySeverity(value: string): value is SecuritySeverity {
-  return SECURITY_SEVERITIES.includes(value as SecuritySeverity);
-}
 
 export function getSecuritySeverityRank(severity: string | null): SecuritySeverityRank | null {
   if (!severity || !isSecuritySeverity(severity)) return null;

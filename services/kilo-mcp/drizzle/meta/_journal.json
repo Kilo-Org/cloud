@@ -113,6 +113,13 @@
       "when": 1797000000000,
       "tag": "0015_drop_pending_authorizations",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797100000000,
+      "tag": "0016_refresh_token_role",
+      "breakpoints": true
     }
   ]
 }

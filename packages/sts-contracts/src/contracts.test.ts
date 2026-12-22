@@ -5,20 +5,32 @@ import {
   AUDIT_QUEUE_DLQ_SUFFIX,
   AUDIT_QUEUE_PREFIX,
   AUDIT_QUEUES,
+  AUDIT_SHARD_COUNT,
+  ArchivedBatchSchema,
   AuditBatchDecompressionLimitError,
   AuditBatchSchema,
   AuditBatchTooLargeError,
   type AuditEvent,
   AuditStreamSchema,
   INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX,
+  UTS_AUDIT_EVENT_SOURCES,
+  UtsAuditEventSourceSchema,
+  UtsAuditShardSchema,
   auditDeadLetterQueue,
+  auditProducerEventTypePrefix,
+  auditProducerSource,
+  auditProducerStreamPrefix,
+  auditStreamName,
   decodeAuditBatch,
   encodeAuditBatch,
   encodePrevalidatedAuditBatchJson,
   isAuditDeadLetterQueue,
   isAuditQueueName,
   isInternalReadProxyAuditQueueName,
+  isValidUtsAuditShardName,
+  stsSource,
   stripAuditDeadLetterSuffix,
+  utsSource,
 } from './audit';
 import {
   BUNDLE_DENIED_REASONS,
@@ -33,6 +45,8 @@ import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema }
 import {
   CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
   CREDENTIAL_ISSUANCE_QUEUES,
+  CredentialIssuanceRetrySchema,
+  credentialIssuanceStream,
 } from './credential-issuance';
 import { classifyHttpFailure } from './http-transport';
 import {
@@ -240,6 +254,67 @@ describe('audit queue contract', () => {
       },
     });
     expect(isAuditQueueName(CREDENTIAL_ISSUANCE_QUEUES.development.web)).toBe(true);
+  });
+});
+
+describe('audit topology contract', () => {
+  it('fixes UTS shard bounds and stream names', () => {
+    expect(AUDIT_SHARD_COUNT).toBe(8);
+    expect(auditStreamName('production', 0)).toBe('uts:production:0');
+    expect(auditStreamName('development', 7)).toBe('uts:development:7');
+    for (let shard = 0; shard < AUDIT_SHARD_COUNT; shard += 1) {
+      expect(UtsAuditShardSchema.safeParse(shard).success).toBe(true);
+      expect(isValidUtsAuditShardName(String(shard))).toBe(true);
+    }
+    expect(UtsAuditShardSchema.safeParse(AUDIT_SHARD_COUNT).success).toBe(false);
+    expect(UtsAuditShardSchema.safeParse(-1).success).toBe(false);
+    for (const name of ['8', '10', '01', '-1', 'a', '']) {
+      expect(isValidUtsAuditShardName(name)).toBe(false);
+    }
+  });
+
+  it('derives producer streams, sources, and event-type prefixes', () => {
+    expect(auditProducerStreamPrefix('uts', 'development')).toBe('uts:development:');
+    expect(auditProducerStreamPrefix('sts', 'production')).toBe('sts:production:');
+    expect(auditProducerSource('sts', 'development')).toBe('kilo:sts:development');
+    expect(stsSource('production')).toBe('kilo:sts:production');
+    expect(utsSource('development')).toBe('kilo:uts:development');
+    expect(auditProducerEventTypePrefix('sts')).toBe('ai.kilo.sts.');
+    expect(auditProducerEventTypePrefix('uts')).toBe('ai.kilo.uts.');
+    expect(UTS_AUDIT_EVENT_SOURCES).toEqual(['kilo:uts:development', 'kilo:uts:production']);
+    expect(UtsAuditEventSourceSchema.safeParse('kilo:uts:staging').success).toBe(false);
+  });
+
+  it('validates the strict archived batch envelope and its hash chain', () => {
+    const batch = {
+      schemaVersion: 1 as const,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 1,
+      events: [auditEvent('a')],
+    };
+    const envelope = { batch, prevHash: 'a'.repeat(64), hash: 'b'.repeat(64) };
+    const nonHexPrevHash = { ...envelope, prevHash: 'A'.repeat(64) };
+    const shortHash = { ...envelope, hash: 'a'.repeat(63) };
+    const nonHexHash = { ...envelope, hash: 'g'.repeat(64) };
+    const extraField = { ...envelope, extra: true };
+    const invalidBatch = { ...envelope, batch: { ...batch, toSeq: 2 } };
+    expect(ArchivedBatchSchema.parse(envelope)).toEqual(envelope);
+    expect(ArchivedBatchSchema.safeParse(nonHexPrevHash).success).toBe(false);
+    expect(ArchivedBatchSchema.safeParse(shortHash).success).toBe(false);
+    expect(ArchivedBatchSchema.safeParse(nonHexHash).success).toBe(false);
+    expect(ArchivedBatchSchema.safeParse(extraField).success).toBe(false);
+    expect(ArchivedBatchSchema.safeParse(invalidBatch).success).toBe(false);
+  });
+
+  it('shares the credential issuance retry enum and stream helper', () => {
+    expect(CredentialIssuanceRetrySchema.options).toEqual(['initial', 'code_retry']);
+    expect(credentialIssuanceStream('development', 'uts')).toBe(
+      'credential-issuance:development:uts'
+    );
+    expect(credentialIssuanceStream('production', 'web')).toBe(
+      'credential-issuance:production:web'
+    );
   });
 });
 

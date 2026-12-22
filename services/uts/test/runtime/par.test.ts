@@ -5,7 +5,6 @@ import {
   UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_PAR_REQUEST_URI_PREFIX,
 } from '@kilocode/uts-contracts';
-import { sealPushedRequest } from '../../src/oauth/pushed-request';
 import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -521,7 +520,7 @@ describe('POST /par', () => {
     expect(await errorOf(json)).toBe('invalid_request');
   });
 
-  it('drains legacy sealed request_uris during rollout and serves opaque /par without a seal key', async () => {
+  it('serves opaque /par without a seal key and refuses legacy longer request_uris', async () => {
     const grants = ledgerGrants();
     // Opaque POST /par works even with no seal key configured.
     const noSealDeps = parDeps(grants.access, {}, null);
@@ -531,24 +530,12 @@ describe('POST /par', () => {
         .status
     ).toBe(302);
 
-    // Legacy sealed request_uri still resolves cleanly when sealKey is available and answers 503 if unavailable.
-    const legacyUri = await sealPushedRequest(
-      SEAL_KEY,
-      'kilo-cli',
-      new URLSearchParams(cliPush),
-      Date.now()
-    );
-    const outage = parDeps(grants.access, {}, 'unavailable');
-    const unavailable = await call(
-      authorizeWith({ client_id: 'kilo-cli', request_uri: legacyUri }),
-      outage
-    );
-    expect(unavailable.status).toBe(503);
-    const restored = await call(
-      authorizeWith({ client_id: 'kilo-cli', request_uri: legacyUri }),
+    const legacyLikeUri = `${UTS_PAR_REQUEST_URI_PREFIX}${'A'.repeat(120)}`;
+    const refused = await call(
+      authorizeWith({ client_id: 'kilo-cli', request_uri: legacyLikeUri }),
       parDeps(grants.access)
     );
-    expect(restored.status).toBe(302);
+    expect(refused.status).toBe(400);
   });
 
   it('supports attest_jwt_client_auth and RFC 9449 §10.1 DPoP header binding on POST /par', async () => {

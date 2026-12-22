@@ -11,6 +11,7 @@ import {
   downloadsStoppedWithoutPermissionError,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
@@ -170,6 +171,7 @@ export type BrowserToolRunOutcome =
 export interface BrowserEvalRunInput {
   readonly caller: BrowserCaller;
   readonly code: string;
+  readonly expectedOrigin: string;
   readonly tabId: number;
   readonly timeoutMs?: number;
 }
@@ -276,6 +278,10 @@ export interface BrowserRuntime {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   /** Records a tab the browser opened from one of a session's tabs, so the session may use it. */
   readonly noteTabCreated: (tabId: number, openerTabId: number | undefined) => Promise<void>;
+  /** Revokes the session's access to tabs whose group was dissolved. */
+  readonly noteTabGroupRemoved: (groupId: number) => Promise<void>;
+  /** Revokes the session's access to a tab that left its group for another id (`-1` when ungrouped). */
+  readonly noteTabGroupUpdated: (tabId: number, groupId: number) => Promise<void>;
   /** Drops the caller's ref registries for good; the tab sessions and leases stay alive for others. */
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
@@ -1887,6 +1893,60 @@ export const createSessionAbortRegistry = () => {
 };
 
 /**
+ * Tracks session tabs whose interceptor was released in this worker. A hydration still restoring the record, or a
+ * call that started before the change, must not arm a new one until the session has the tab again.
+ */
+export const createReleasedInterceptorTabs = (
+  isTabAllowed: (session: string, tabId: number) => boolean
+) => {
+  const released = new Map<string, Set<number>>();
+
+  return {
+    /** Drops the session's entries when it closes or its caller is disposed. */
+    forgetSession: (session: string): void => {
+      released.delete(session);
+    },
+    /** Drops the tab from every session when the tab is disposed. */
+    forgetTab: (tabId: number): void => {
+      for (const [session, tabs] of released) {
+        if (tabs.delete(tabId) && tabs.size === 0) {
+          released.delete(session);
+        }
+      }
+    },
+    isReleased: (session: string | undefined, tabId: number): boolean => {
+      if (session === undefined) {
+        return false;
+      }
+
+      const tabs = released.get(session);
+
+      if (tabs?.has(tabId) !== true) {
+        return false;
+      }
+
+      if (isTabAllowed(session, tabId)) {
+        tabs.delete(tabId);
+
+        if (tabs.size === 0) {
+          released.delete(session);
+        }
+
+        return false;
+      }
+
+      return true;
+    },
+    release: (session: string, tabId: number): void => {
+      const tabs = released.get(session) ?? new Set<number>();
+
+      tabs.add(tabId);
+      released.set(session, tabs);
+    },
+  };
+};
+
+/**
  * Tracks each session handle's current incarnation, rotated when the handle closes or a caller is disposed,
  * so a deferred sweep releases only guards armed for the incarnation it observed. Idle handles are forgotten
  * beyond `limit`: a fresh handle starts at 0, leaving 0 to the record restored from a previous worker.
@@ -1997,9 +2057,14 @@ export const createBrowserRuntime = ({
   const interceptHydration = Promise.withResolvers<void>();
   /** Serializes whole-record writes so a woken worker's later state is the last one stored. */
   let interceptWriteTail: Promise<void> = Promise.resolve();
+  const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
+    groups.isTabAllowed(session, tabId)
+  );
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
+  // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
+  const autoAttachedTabs = new Set<number>();
   /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
   interface TabProgress {
     readonly pendingUrl?: string;
@@ -2196,6 +2261,46 @@ export const createBrowserRuntime = ({
     has: hasActiveSessionCall,
     register: registerSessionCallAbort,
   } = createSessionAbortRegistry();
+  // Agent calls waiting on or running in one session's tab, keyed by session and tab, cancelled when that tab leaves.
+  const tabCallAborts = new Map<string, Set<() => void>>();
+  const tabCallKey = (session: string, tabId: number): string => JSON.stringify([session, tabId]);
+  const registerTabCallAbort = (
+    session: string,
+    tabId: number,
+    abort: () => void
+  ): (() => void) => {
+    const key = tabCallKey(session, tabId);
+    const aborts = tabCallAborts.get(key) ?? new Set<() => void>();
+
+    aborts.add(abort);
+    tabCallAborts.set(key, aborts);
+
+    let unregistered = false;
+
+    return () => {
+      if (unregistered) {
+        return;
+      }
+
+      unregistered = true;
+      aborts.delete(abort);
+
+      if (aborts.size === 0 && tabCallAborts.get(key) === aborts) {
+        tabCallAborts.delete(key);
+      }
+    };
+  };
+  const abortTabCalls = (session: string, tabId: number): void => {
+    const aborts = tabCallAborts.get(tabCallKey(session, tabId));
+
+    if (aborts === undefined) {
+      return;
+    }
+
+    for (const abort of aborts) {
+      abort();
+    }
+  };
   /** Cleanups still running for a session handle: its close, its caller disposals, and its interceptor sweeps. */
   const activeSessionCleanups = new Map<string, number>();
   const beginSessionCleanup = (session: string): void => {
@@ -2602,6 +2707,8 @@ export const createBrowserRuntime = ({
 
   /** Drops everything a session's downloads left behind: its records, its steps and its approvals. */
   const clearSessionRecords = (session: string): void => {
+    // The session's released tabs go with its records so a long-lived worker does not retain them.
+    releasedInterceptorTabs.forgetSession(session);
     downloadRecords.delete(session);
 
     if (lateInterceptedDownloads.delete(session)) {
@@ -3607,12 +3714,14 @@ export const createBrowserRuntime = ({
     }: { readonly active?: boolean; readonly incarnation: number }
   ): Promise<ResponseInterceptor | undefined> =>
     serializeTabInterceptor(tabId, async () => {
-      const ownerIncarnationEnded = (): boolean =>
+      const ownerEnded = (): boolean =>
         ownerSession !== undefined &&
-        (closedSessions.has(ownerSession) || sessionIncarnation(ownerSession) !== ownerIncarnation);
+        (closedSessions.has(ownerSession) ||
+          sessionIncarnation(ownerSession) !== ownerIncarnation ||
+          releasedInterceptorTabs.isReleased(ownerSession, tabId));
 
-      // A session that ended while this call was queued must not arm a watcher whose late stops would be dropped.
-      if (ownerIncarnationEnded()) {
+      // A session that ended or lost the tab while this call was queued must not arm a watcher.
+      if (ownerEnded()) {
         return;
       }
 
@@ -3646,8 +3755,8 @@ export const createBrowserRuntime = ({
         return;
       }
 
-      if (ownerIncarnationEnded()) {
-        // The session ended while Fetch.enable was in flight: release the domain that was just armed.
+      if (ownerEnded()) {
+        // The session ended or lost the tab while Fetch.enable was in flight: release the domain that was just armed.
         if (tabInterceptors.get(tabId) === interceptor) {
           tabInterceptors.delete(tabId);
         }
@@ -3721,7 +3830,9 @@ export const createBrowserRuntime = ({
     const { ownerSession, tabId } = armed;
     const ownerEnded = (): boolean =>
       ownerSession !== undefined &&
-      (closedSessions.has(ownerSession) || sessionHasIncarnation(ownerSession));
+      (closedSessions.has(ownerSession) ||
+        sessionHasIncarnation(ownerSession) ||
+        releasedInterceptorTabs.isReleased(ownerSession, tabId));
 
     if (tabInterceptors.has(tabId)) {
       return;
@@ -3857,12 +3968,101 @@ export const createBrowserRuntime = ({
 
   void hydrateResponseInterceptState();
 
+  /**
+   * Revokes one live agent session's access to one tab: aborts its in-flight call there, releases its lease,
+   * drops its agent-only download and approval state, and detaches the debugger when no other caller needs it.
+   */
+  const revokeAgentTab = async (sessionHandle: string, tabId: number): Promise<void> => {
+    // A hydration still restoring the record, or a call that started before this change, must not arm a watcher.
+    releasedInterceptorTabs.release(sessionHandle, tabId);
+    abortTabCalls(sessionHandle, tabId);
+
+    const active = activeCallSessions.get(tabId);
+
+    if (active?.session === sessionHandle) {
+      active.hook();
+    }
+
+    leases.releaseSessionTab(sessionHandle, tabId);
+
+    const watch = tabDownloadWatches.get(tabId);
+
+    if (watch?.session === sessionHandle) {
+      watch.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const registration = tabDownloadRegistrations.get(tabId);
+
+    if (registration?.session === sessionHandle) {
+      endLinger(tabId);
+      forgetDownloadTab(tabId);
+      downloadHold?.tab({ detach: tabId });
+    }
+
+    const openWatch = openWatches.get(tabId);
+
+    if (openWatch?.session === sessionHandle) {
+      openWatches.delete(tabId);
+      endLinger(tabId);
+    }
+
+    const step = tabDownloadSteps.get(tabId);
+
+    if (step?.session === sessionHandle) {
+      tabDownloadSteps.delete(tabId);
+    }
+
+    for (const [key, entry] of stepTabs) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.tabId === tabId) {
+        stepTabs.delete(key);
+      }
+    }
+
+    for (const [key, entry] of approvedStepBindings) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.binding.tabId === tabId) {
+        approvedStepBindings.delete(key);
+      }
+    }
+
+    if (approvedNeeds.get(sessionHandle)?.tabId === tabId) {
+      approvedNeeds.delete(sessionHandle);
+      lastApprovedAt.delete(sessionHandle);
+    }
+
+    const interceptorOwner =
+      tabInterceptors.get(tabId)?.ownerSession() ?? dormantInterceptors.get(tabId)?.ownerSession;
+
+    if (interceptorOwner === sessionHandle) {
+      await disarmTabInterceptor(tabId);
+    }
+
+    sessionOwnedTabs.delete(tabId);
+
+    const remainingHolder = leases.holder(tabId);
+    const remainingActive = activeCallSessions.get(tabId);
+    const heldByOther =
+      remainingHolder !== undefined &&
+      !(
+        remainingHolder.caller.kind === 'agent' &&
+        remainingHolder.caller.sessionHandle === sessionHandle
+      );
+    const activeByOther =
+      remainingActive !== undefined && remainingActive.session !== sessionHandle;
+
+    if (!heldByOther && !activeByOther) {
+      autoAttachedTabs.delete(tabId);
+      await disposeBrowserToolSession(sessions, tabId);
+    }
+  };
+
   const disposeTab = async (tabId: number): Promise<void> => {
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
     // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
     forgetDownloadTab(tabId);
+    releasedInterceptorTabs.forgetTab(tabId);
     tabDownloadWatches.get(tabId)?.stop();
     tabDownloadWatches.delete(tabId);
     tabDownloadSteps.delete(tabId);
@@ -4114,12 +4314,23 @@ export const createBrowserRuntime = ({
       ledger,
       linger: {
         armed: ({ end, since }) => {
+          const session = attribution.step?.session ?? '';
+
+          // A call whose session lost the tab must not arm a guard after the change.
+          if (
+            session !== '' &&
+            (closedSessions.has(session) || !groups.isTabAllowed(session, attribution.tab.tabId))
+          ) {
+            end();
+            return;
+          }
+
           // One linger per tab: the previous one was ended when this call began. The watch is what a later call of
           // This same session searches with, so a file that lands after the window is still stopped and reported.
           lingers.set(attribution.tab.tabId, end);
           openWatches.set(attribution.tab.tabId, {
             attempt,
-            session: attribution.step?.session ?? '',
+            session,
             since,
             step: attribution.step,
             tabId: attribution.tab.tabId,
@@ -4139,9 +4350,6 @@ export const createBrowserRuntime = ({
     return pageOf(tab?.url) === pageOf(destination);
   };
 
-  // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
-  const autoAttachedTabs = new Set<number>();
-
   const ensureFrameAutoAttach = async (
     session: BrowserToolSession,
     tabId: number
@@ -4150,8 +4358,14 @@ export const createBrowserRuntime = ({
       return;
     }
 
+    const tabSession = sessions.get(tabId);
+
     await enableAgentFrameAutoAttach(session);
-    autoAttachedTabs.add(tabId);
+
+    // The tab session may have been disposed while auto-attach was in flight: do not leave a stale entry behind.
+    if (tabSession !== undefined && sessions.get(tabId) === tabSession) {
+      autoAttachedTabs.add(tabId);
+    }
   };
 
   const withheldOriginsFor = async (
@@ -4301,7 +4515,12 @@ export const createBrowserRuntime = ({
       keptFiles,
       ...(step === undefined
         ? {}
-        : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+        : {
+            step: {
+              argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+              tool: step.toolName,
+            },
+          }),
       ...(stepToken === undefined ? {} : { stepToken }),
     });
   };
@@ -4355,7 +4574,12 @@ export const createBrowserRuntime = ({
         // The carrying call did not start the file: the CLI has to bind the token to the step that did.
         ...(step === undefined
           ? {}
-          : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+          : {
+              step: {
+                argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                tool: step.toolName,
+              },
+            }),
         ...(stepToken === undefined ? {} : { stepToken }),
       }
     );
@@ -4449,10 +4673,16 @@ export const createBrowserRuntime = ({
       taken = true;
       markTaken();
     };
+    const accessRevokedTabs = new Set<number>();
+    const accessAbort = new AbortController();
     const sessionClosed = (): boolean => sessionClosedLatched;
     const closedOutcome = (): BrowserToolRunOutcome => ({
       kind: 'result',
       result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    const outsideGroupOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
     });
     // Closing the session aborts this call just like a panel taking its tab. Registered before any await so a close
     // During hydration, preflight or the tab probe still stops this call even if the handle later reopens.
@@ -4463,8 +4693,20 @@ export const createBrowserRuntime = ({
             sessionClosedLatched = true;
             callerHook();
           });
+    const unregisterTabCallAbort =
+      callerSession === undefined
+        ? undefined
+        : registerTabCallAbort(callerSession, tabId, () => {
+            accessRevokedTabs.add(tabId);
+            accessAbort.abort();
+          });
+    const accessAllowed = (targetTabId: number): boolean =>
+      caller.kind !== 'agent' ||
+      (!accessRevokedTabs.has(targetTabId) &&
+        groups.isTabAllowed(caller.sessionHandle, targetTabId));
     const finishEarly = (outcome: BrowserToolRunOutcome): BrowserToolRunOutcome => {
       unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
 
       return outcome;
     };
@@ -4489,11 +4731,8 @@ export const createBrowserRuntime = ({
 
       // An agent reaches only its own session's tabs; the group is the boundary (D9).
       // A session with nothing shared yet is refused too: no group means no reach.
-      if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
-        return finishEarly({
-          kind: 'result',
-          result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
-        });
+      if (!accessAllowed(tabId)) {
+        return finishEarly(outsideGroupOutcome());
       }
 
       // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
@@ -4507,10 +4746,19 @@ export const createBrowserRuntime = ({
         owner: liveSessionOwner(tabId),
         ...(takeOver === undefined ? {} : { takeOver }),
         ...(title === undefined ? {} : { title }),
+        signal: accessAbort.signal,
       });
 
       if (sessionClosed()) {
         return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed(tabId)) {
+        if (lease.kind === 'granted') {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(outsideGroupOutcome());
       }
 
       if (lease.kind === 'needs_take_over') {
@@ -4531,13 +4779,19 @@ export const createBrowserRuntime = ({
       }
     } catch (error) {
       unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
 
       throw error;
     }
 
     return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
-      if (sessionClosed()) {
+      if (taken || sessionClosed()) {
         return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
       }
 
       // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
@@ -4550,8 +4804,13 @@ export const createBrowserRuntime = ({
         await disarmAllTabInterceptors();
       }
 
-      if (sessionClosed()) {
+      if (taken || sessionClosed()) {
         return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
       }
 
       // A download an earlier call left for this session — stopped, kept, or only announced — has no result of its
@@ -4567,8 +4826,13 @@ export const createBrowserRuntime = ({
 
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
 
-        if (sessionClosed()) {
+        if (taken || sessionClosed()) {
           return finishEarly(closedOutcome());
+        }
+
+        if (!accessAllowed(tabId)) {
+          leases.release(tabId, caller);
+          return finishEarly(outsideGroupOutcome());
         }
 
         if (owed !== undefined) {
@@ -4578,12 +4842,17 @@ export const createBrowserRuntime = ({
 
       const unreachable = await reachable(tabId);
 
-      if (sessionClosed()) {
+      if (taken || sessionClosed()) {
         return finishEarly(closedOutcome());
       }
 
       if (unreachable !== undefined) {
         return finishEarly({ kind: 'result', result: unreachable });
+      }
+
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
       }
 
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
@@ -4654,7 +4923,9 @@ export const createBrowserRuntime = ({
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
-        const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
+        const stepHash = hashStepTokenArguments(stepArgumentsRecord);
+        // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
+        const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
         const issueSensitiveToken = (
           sensitive: BrowserSensitiveStep,
           /** The tab the step ran on: a `browser_tabs new` step runs on the tab it opened. */
@@ -4706,7 +4977,12 @@ export const createBrowserRuntime = ({
               error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
               ...(step === undefined
                 ? {}
-                : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+                : {
+                    step: {
+                      argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                      tool: step.toolName,
+                    },
+                  }),
               stepToken: token,
             }
           );
@@ -4743,6 +5019,10 @@ export const createBrowserRuntime = ({
           return closedOutcome();
         }
 
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
+        }
+
         const preflight =
           agentContext === undefined
             ? undefined
@@ -4769,6 +5049,10 @@ export const createBrowserRuntime = ({
           return closedOutcome();
         }
 
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
+        }
+
         const openedDuringPreflight = session.pendingDialog();
 
         // A dialog that opened while the preflight read the page blocked those reads.
@@ -4793,7 +5077,7 @@ export const createBrowserRuntime = ({
 
           return needsPermissionOutcome(preflight.failure.items, {
             // This call is the step: the same shape everywhere, so the CLI has one rule.
-            step: { argumentsHash: stepHash, tool: stepToolName },
+            step: { argumentsHash: wireStepHash, tool: stepToolName },
             ...(preflight.sensitive === undefined
               ? {}
               : { stepToken: issueSensitiveToken(preflight.sensitive) }),
@@ -4822,10 +5106,14 @@ export const createBrowserRuntime = ({
           };
         }
 
-        // The liveness read above awaited: a take-over of the caller tab in that window must not spend a token on a
-        // Call that is already over.
+        // The liveness read above awaited: a take-over or group change of the caller tab in that window must not
+        // Spend a token on a call that is already over.
         if (taken) {
           return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
         }
 
         const presentedTokens = agentContext?.sensitive ?? [];
@@ -5035,12 +5323,26 @@ export const createBrowserRuntime = ({
         // The fresh tab is this call's from the moment it exists: its lease is taken now, so no later step waits on
         // A lock for a tab nobody else has seen. A lease that is not granted releases the tab instead of leaving it.
         if (openedForStep !== undefined) {
-          const openedLease = await leases.acquire(openedForStep.tabId, caller);
+          const openedLease = await leases.acquire(openedForStep.tabId, caller, {
+            signal: accessAbort.signal,
+          });
 
           if (openedLease.kind !== 'granted') {
             await closeOpenedTab(openedForStep.tabId);
 
-            return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+            if (taken || sessionClosed()) {
+              return closedOutcome();
+            }
+
+            return accessAllowed(openedForStep.tabId)
+              ? { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } }
+              : outsideGroupOutcome();
+          }
+
+          if (!accessAllowed(openedForStep.tabId)) {
+            leases.release(openedForStep.tabId, caller);
+            await closeOpenedTab(openedForStep.tabId);
+            return outsideGroupOutcome();
           }
         }
 
@@ -5069,11 +5371,19 @@ export const createBrowserRuntime = ({
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
         // Minute with the caller's hook gone. A fresh tab was leased the moment it existed, so this waits on nobody.
         if (runTabId !== tabId && openedForStep === undefined && !heldBefore) {
-          const drivenLease = await leases.acquire(runTabId, caller);
+          const drivenLease = await leases.acquire(runTabId, caller, {
+            signal: accessAbort.signal,
+          });
 
           if (drivenLease.kind !== 'granted') {
+            if (taken || sessionClosed()) {
+              return closedOutcome();
+            }
+
             // An agent never takes a tab over, so a panel's hold is a refusal here, not a prompt.
-            return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+            return accessAllowed(runTabId)
+              ? { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } }
+              : outsideGroupOutcome();
           }
         }
 
@@ -5089,6 +5399,18 @@ export const createBrowserRuntime = ({
           }
 
           return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        if (!accessAllowed(runTabId)) {
+          if (runTabId !== tabId && !heldBefore) {
+            leases.release(runTabId, caller);
+          }
+
+          if (openedForStep !== undefined) {
+            await closeOpenedTab(openedForStep.tabId);
+          }
+
+          return outsideGroupOutcome();
         }
 
         // The call drives runTabId and now owns it: a take-over of that tab ends this call, and no other call can
@@ -5275,6 +5597,7 @@ export const createBrowserRuntime = ({
                 // The tab the step runs on, which for `browser_tabs new` is the tab it opened: the repeat lands there.
                 tabId: runTabId,
                 toolName: stepToolName,
+                wireArgumentHash: wireStepHash,
               }
             : undefined;
         /** The navigation this call sent, when it sent one: its expectation is re-dated at the settle's entry. */
@@ -5535,6 +5858,15 @@ export const createBrowserRuntime = ({
             }
 
             return closedOutcome();
+          }
+
+          if (!accessAllowed(runTabId)) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            leases.release(runTabId, caller);
+            return outsideGroupOutcome();
           }
 
           dispatched = true;
@@ -5876,7 +6208,7 @@ export const createBrowserRuntime = ({
               ? {}
               : {
                   step: {
-                    argumentsHash: downloadStep.argumentHash,
+                    argumentsHash: downloadStep.wireArgumentHash ?? downloadStep.argumentHash,
                     tool: downloadStep.toolName,
                   },
                 }),
@@ -6143,6 +6475,7 @@ export const createBrowserRuntime = ({
       }
     }).finally(() => {
       unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
 
       if (callerSession !== undefined) {
         pruneSessionIncarnations();
@@ -6153,9 +6486,16 @@ export const createBrowserRuntime = ({
   const evalInTab = async ({
     caller,
     code,
+    expectedOrigin,
     tabId,
     timeoutMs,
   }: BrowserEvalRunInput): Promise<EvalTabResult> => {
+    const normalizedExpectedOrigin = toBrowserOrigin(expectedOrigin);
+
+    if (normalizedExpectedOrigin === undefined) {
+      return { error: `Invalid expected origin for tab evaluation: ${expectedOrigin}.`, ok: false };
+    }
+
     if (responseInterceptPersistence !== undefined) {
       await interceptHydration.promise;
     }
@@ -6167,6 +6507,16 @@ export const createBrowserRuntime = ({
     }
 
     return runExclusive(tabId, async () => {
+      const tab = await tabProgressOf(tabId);
+      const tabOrigin = toBrowserOrigin(tab?.url);
+
+      if (tabOrigin === undefined || tabOrigin !== normalizedExpectedOrigin) {
+        return {
+          error: `Origin mismatch: expected ${normalizedExpectedOrigin}, got ${tabOrigin ?? 'unknown'}.`,
+          ok: false,
+        };
+      }
+
       if (caller.kind !== 'agent') {
         // Workflow page code owns the tab's downloads now: a leftover intercept would keep failing its responses.
         await disarmTabInterceptor(tabId);
@@ -6185,7 +6535,7 @@ export const createBrowserRuntime = ({
         return unreachable;
       }
 
-      return sessionFor(tabId).evaluateInTab(code, timeoutMs);
+      return sessionFor(tabId).evaluateInTab(code, timeoutMs, normalizedExpectedOrigin);
     });
   };
 
@@ -6222,6 +6572,40 @@ export const createBrowserRuntime = ({
     }
 
     return leases.releaseCaller(caller);
+  };
+
+  const noteTabGroupUpdated = async (tabId: number, groupId: number): Promise<void> => {
+    const revoked = new Set(
+      groups
+        .listSessions()
+        .filter(
+          session =>
+            session.groupId !== undefined &&
+            session.groupId !== groupId &&
+            session.tabs.includes(tabId)
+        )
+        .map(session => session.sessionHandle)
+    );
+
+    groups.noteTabGroupUpdated(tabId, groupId);
+
+    await Promise.all([...revoked].map(session => revokeAgentTab(session, tabId)));
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const revoked = new Set<{ readonly session: string; readonly tabId: number }>();
+
+    for (const session of groups.listSessions()) {
+      if (session.groupId === groupId) {
+        for (const tabId of session.tabs) {
+          revoked.add({ session: session.sessionHandle, tabId });
+        }
+      }
+    }
+
+    groups.noteTabGroupRemoved(groupId);
+
+    await Promise.all([...revoked].map(({ session, tabId }) => revokeAgentTab(session, tabId)));
   };
 
   const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
@@ -6328,21 +6712,6 @@ export const createBrowserRuntime = ({
     return tab === undefined ? undefined : { title: tab.title ?? '', url: tab.url ?? '' };
   };
 
-  /** False when the tab is known to exist, or when this browser cannot say. */
-  const tabGone = async (tabId: number): Promise<boolean> => {
-    const get = tabsApi.get?.bind(tabsApi);
-
-    if (get === undefined) {
-      return false;
-    }
-
-    try {
-      return (await get(tabId)) === undefined;
-    } catch {
-      return true;
-    }
-  };
-
   let restoring: Promise<void> | undefined = undefined;
 
   /**
@@ -6360,11 +6729,40 @@ export const createBrowserRuntime = ({
         }
 
         const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
+        const get = tabsApi.get?.bind(tabsApi);
+
+        if (get === undefined) {
+          return;
+        }
 
         await Promise.all(
           [...stored].map(async tabId => {
-            if (await tabGone(tabId)) {
+            const tab = await Promise.resolve()
+              .then(() => get(tabId))
+              .catch(() => null);
+
+            if (tab === null) {
               await disposeTab(tabId);
+              return;
+            }
+
+            const observedGroupId = tab.groupId;
+
+            if (observedGroupId === undefined) {
+              return;
+            }
+
+            const leftGroup = groups
+              .listSessions()
+              .some(
+                session =>
+                  session.groupId !== undefined &&
+                  session.groupId !== observedGroupId &&
+                  session.tabs.includes(tabId)
+              );
+
+            if (leftGroup) {
+              await noteTabGroupUpdated(tabId, observedGroupId);
             }
           })
         );
@@ -6403,6 +6801,8 @@ export const createBrowserRuntime = ({
     evalInTab,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
+    noteTabGroupRemoved,
+    noteTabGroupUpdated,
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);

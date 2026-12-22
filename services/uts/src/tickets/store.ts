@@ -1,7 +1,13 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
-import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+  type WaitUntil,
+} from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../grants/refresh-queries';
 import {
@@ -89,10 +95,20 @@ export function ticketAccess(
   ports: AuthorityPorts,
   mode?: PersonalDomainSsoMode
 ): TicketAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreTickets(store, ports, mode))
+  return work => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = {
+      drizzle: <Result>(run: (db: UtsDb) => PromiseLike<Result>) =>
+        session.access(inner => inner.drizzle(run)),
+      transaction: <Result>(
+        run: (tx: UtsDb) => PromiseLike<Result>,
+        options?: IdentityStoreTransactionOptions
+      ) => session.access(inner => inner.transaction(run, options)),
+    } as unknown as IdentityStore;
+    return session.scope(() =>
+      work(identityStoreTickets(store, ports, mode, () => session.release()))
     );
+  };
 }
 
 /**
@@ -132,14 +148,20 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
 export function identityStoreTickets(
   store: IdentityStore,
   ports: AuthorityPorts,
-  mode: PersonalDomainSsoMode = 'observe'
+  mode: PersonalDomainSsoMode = 'observe',
+  release?: () => void
 ): TicketStore {
   async function issueAuthority(input: IssueTicketInput, requestedOrgId: string | null) {
     const presented = await store.drizzle(db => presentedGrant(db, input));
     if (presented === null) return null;
     if (!presented.keyMatches) return { authority: null, personal: noPersonalGrantSso };
+    const authorityOrgId = presented.orgId ?? requestedOrgId;
+    const personalLookup =
+      presented.orgId === null &&
+      (presented.ssoConnectionId !== null || presented.primaryEmail !== null);
+    if (authorityOrgId !== null || personalLookup) release?.();
     const [authority, personal] = await Promise.all([
-      resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId ?? requestedOrgId),
+      resolveOrgAuthorityOrNull(ports, presented.accountId, authorityOrgId),
       presented.orgId === null
         ? resolvePersonalGrantSso(ports, presented, mode)
         : noPersonalGrantSso,
@@ -177,6 +199,7 @@ export function identityStoreTickets(
       let authority: Awaited<ReturnType<typeof resolveOrgAuthorityOrNull>> = null;
       let sessionSso: Awaited<ReturnType<typeof ssoAuthorityForConnection>> | null = null;
       if (needsAuthority) {
+        if (target.orgId !== null || target.connection !== null) release?.();
         [authority, sessionSso] = await Promise.all([
           resolveOrgAuthorityOrNull(ports, target.accountId, target.orgId),
           target.connection === null

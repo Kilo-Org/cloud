@@ -4,8 +4,51 @@ import {
   parseLlmProxyPath,
   parseLlmProxyRequestBody,
   parseLlmProxyRequest,
+  readLlmProxyHeaders,
   type LlmProxyPath,
 } from './llm-proxy-request';
+
+describe('readLlmProxyHeaders trace context', () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+  function headers(values: Record<string, string>) {
+    return readLlmProxyHeaders({
+      headers: {
+        get: (name: string) => values[name] ?? null,
+      },
+    } as never);
+  }
+
+  test('validates incoming trace context', () => {
+    expect(headers({ traceparent, tracestate: 'congo=t61rcWkgMzE' }).traceContext).toEqual({
+      traceparent,
+      tracestate: 'congo=t61rcWkgMzE',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
+  });
+
+  test('drops a malformed tracestate while keeping a valid traceparent', () => {
+    expect(headers({ traceparent, tracestate: 'evil=1\r\nX-Injected: yes' }).traceContext).toEqual({
+      traceparent,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
+  });
+
+  test.each([
+    ['version ff', 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'],
+    ['an all-zero trace id', '00-00000000000000000000000000000000-00f067aa0ba902b7-01'],
+    ['an all-zero parent id', '00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01'],
+    ['malformed input', 'not-a-traceparent'],
+  ])('drops the whole context for %s', (_description, value) => {
+    expect(
+      headers({ traceparent: value, tracestate: 'congo=t61rcWkgMzE' }).traceContext
+    ).toBeUndefined();
+  });
+
+  test('returns no trace context when traceparent is absent', () => {
+    expect(headers({ tracestate: 'congo=t61rcWkgMzE' }).traceContext).toBeUndefined();
+  });
+});
 
 function parse(pathAndQuery: string) {
   return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));

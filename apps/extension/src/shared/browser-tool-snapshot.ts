@@ -239,7 +239,6 @@ const runtimeEvaluateResultSchema = z.object({
 });
 /** Hoisted so a result value is decoded without building a schema inside the read path. */
 const runtimeValueStringSchema = z.string();
-const runtimeValueNumberSchema = z.number();
 const runtimeValueBooleanSchema = z.boolean();
 const domSnapshotEnvelopeSchema = z.object({
   lines: z.array(
@@ -1235,18 +1234,4 @@ export const readPageBoolean = async (
   const asBoolean = runtimeValueBooleanSchema.safeParse(result?.value);
 
   return asBoolean.success ? asBoolean.data : undefined;
-};
-
-/**
- * The page's navigation start in milliseconds since the epoch
- * (`performance.timeOrigin`), used to scope console messages to the current
- * navigation. Undefined when the page cannot report it.
- */
-export const readPageTimeOrigin = async (
-  session: BrowserToolPageSession
-): Promise<number | undefined> => {
-  const result = await readRuntimeEvaluateValue(session, 'performance.timeOrigin');
-  const asNumber = runtimeValueNumberSchema.safeParse(result?.value);
-
-  return asNumber.success ? asNumber.data : undefined;
 };

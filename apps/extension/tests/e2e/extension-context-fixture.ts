@@ -472,7 +472,12 @@ export const seedExtensionStorageAndReload = async (
       'kiloAgentConversation',
       'kiloAgentConversations',
       'kiloAgentDrafts',
+      'kiloAgentWorkflows',
+      'kiloAgentWorkflowsIndex',
+      'kiloAgentWorkflowsIndexRevision',
+      'kiloPendingWorkflowSave',
       'kiloRemoteMcpServers',
+      'kiloWorkflowSettings',
     ]);
     const mirrored: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(storageItems)) {
@@ -536,7 +541,12 @@ export const setExtensionStorage = async (
           'kiloAgentConversation',
           'kiloAgentConversations',
           'kiloAgentDrafts',
+          'kiloAgentWorkflows',
+          'kiloAgentWorkflowsIndex',
+          'kiloAgentWorkflowsIndexRevision',
+          'kiloPendingWorkflowSave',
           'kiloRemoteMcpServers',
+          'kiloWorkflowSettings',
         ]);
         const mirrored: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(storageItems)) {

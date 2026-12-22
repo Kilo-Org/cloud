@@ -2,20 +2,19 @@ import 'server-only';
 import { waitUntil } from '@vercel/functions';
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
-import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
   BOUNCER_WATCH_BOT,
+  BOUNCER_WATCH_BOT_GRANT,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_FEED_HTTPS_WORKLOADS,
+  matchesInternalBotGrant,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
@@ -31,11 +30,6 @@ import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/k
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { matchAuthorizationBearer } from './catalog-bearer-attempt';
 
-const BENCHMARK_BOT = {
-  workload: 'auto-routing-benchmark',
-  userId: DEFAULT_BENCHMARK_USER_ID,
-  organizationId: DEFAULT_BENCHMARK_ORG_ID,
-} as const;
 type CatalogRoute = { kind: 'gateway' } | { kind: 'organization'; organizationId: string };
 type Audience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 const verifiers: Partial<Record<Audience, Verifier<false> | null>> = {};
@@ -134,17 +128,7 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
   }
   if (verified.credential !== 'access_token') return refuse(401, 'invalid_token');
   const claims = verified.claims;
-  if (
-    claims.bot_user !== true ||
-    claims.sub !== bot.userId ||
-    claims.client_id !== bot.workload ||
-    claims.req !== bot.workload ||
-    claims.act !== undefined ||
-    claims.sid !== undefined ||
-    claims.auth_time !== undefined ||
-    claims.amr !== undefined ||
-    claims.exp - claims.iat > UTS_ACCESS_TOKEN_LIFETIME_SECONDS
-  ) {
+  if (!matchesInternalBotGrant(claims, watch ? BOUNCER_WATCH_BOT_GRANT : BENCHMARK_BOT_GRANT)) {
     return refuse(403, 'insufficient_scope');
   }
   try {

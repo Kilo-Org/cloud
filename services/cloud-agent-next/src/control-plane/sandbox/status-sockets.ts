@@ -4,10 +4,10 @@ import {
   recheckUtsSockets,
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
   utsSocketRecheckDue,
-  utsSocketRecordFromHeaders,
 } from '../../uts-socket-revocation.js';
 import { logger } from '../../logger.js';
 import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
@@ -212,7 +212,9 @@ export function createStatusSockets(
       arm: () => Promise<void>
     ): Promise<Response> {
       const { sessionId, identity, allocation } = input;
-      const utsSocket = utsSocketRecordFromHeaders(input.headers);
+      const utsHeaders = utsSocketHeaderState(input.headers);
+      if (utsHeaders.kind === 'invalid') return new Response('Unauthorized', { status: 401 });
+      const utsSocket = utsHeaders.kind === 'valid' ? utsHeaders.record : null;
       const attachment = {
         kind: STATUS_SOCKET,
         sessionId,

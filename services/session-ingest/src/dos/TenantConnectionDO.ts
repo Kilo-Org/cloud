@@ -1,7 +1,7 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { storedSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -17,7 +17,7 @@ import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 const attachmentSchema = rosterGrantSchema.extend({
   incarnation: z.uuid(),
-  claims: z.array(z.object({ sessionId: sessionIdSchema, fence: z.uuid() })).max(256),
+  claims: z.array(z.object({ sessionId: storedSessionIdSchema, fence: z.uuid() })).max(256),
   instanceId: z.uuid().optional(),
 });
 type Attachment = z.infer<typeof attachmentSchema>;
@@ -26,7 +26,7 @@ const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('heartbeat'),
     instanceId: z.uuid(),
-    sessionIds: z.array(sessionIdSchema).max(256),
+    sessionIds: z.array(storedSessionIdSchema).max(256),
     confirmationId: z.uuid().optional(),
   }),
   z.object({

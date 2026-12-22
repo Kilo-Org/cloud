@@ -112,10 +112,11 @@ export async function grantConsent(
   const session = await readSession(tx, input.sessionTokenHash, sessionSso, clientId);
   if (!session) return { outcome: 'no_session' };
   if (!session.clientActive) return { outcome: 'unknown_client' };
-  await lockAccount(tx, session.accountId, 'no key update');
+  const [lockedAccount] = await lockAccount(tx, session.accountId, 'no key update');
   // The prepared-hold half of the fence is subject-wide: run it for personal consent too, where
   // the version half is a no-op without an organization answer.
   await assertAuthorityFence(tx, session.accountId, authority);
+  if (lockedAccount?.status !== 'active') return { outcome: 'no_session' };
   if (
     orgId !== null &&
     (authority === null || !browserSessionSatisfiesOrgSso(authority, session))
@@ -137,13 +138,36 @@ export async function grantConsent(
   }
 
   const { rows } = await tx.execute<{
+    session_active?: boolean;
+    client_active?: boolean;
     existing_consent_id?: string | null;
     recent?: boolean | null;
     passkey?: boolean | null;
   }>(sql`
+    -- Materialized so the shared row locks are taken in these CTEs rather than inlined into the
+    -- scalar subqueries the outer SELECT uses to read the consent id and gate checks. A
+    -- concurrent sign-out or client block conflicts with FOR SHARE and EvalPlanQual re-checks
+    -- the live predicates after it commits.
+    WITH live_session AS MATERIALIZED (
+      SELECT 1 AS active
+      FROM ${browserSessions}
+      WHERE ${browserSessions.id} = ${session.id}
+        AND ${browserSessions.status} = 'active'
+        AND ${browserSessions.idleExpiresAt} > now()
+        AND ${browserSessions.expiresAt} > now()
+        AND ${subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)}
+      FOR SHARE
+    ),
+    live_client AS MATERIALIZED (
+      SELECT 1 AS active
+      FROM ${thirdPartyClients}
+      WHERE ${thirdPartyClients.clientId} = ${clientId}
+        AND ${thirdPartyClients.status} = 'active'
+      FOR SHARE
+    ),
     -- Materialized so the shared row lock is taken in this CTE rather than inlined into the
     -- scalar subquery the outer SELECT uses to read the consent id.
-    WITH existing_consent AS MATERIALIZED (
+    existing_consent AS MATERIALIZED (
       SELECT id FROM ${thirdPartyConsents}
       WHERE account_id = ${session.accountId} AND client_id = ${clientId}
         AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
@@ -173,10 +197,14 @@ export async function grantConsent(
         AND expires_at > now()
     )
     SELECT
+      EXISTS (SELECT 1 FROM live_session) AS session_active,
+      EXISTS (SELECT 1 FROM live_client) AS client_active,
       (SELECT id FROM existing_consent LIMIT 1) AS existing_consent_id,
       (SELECT recent FROM gate) AS recent,
       (SELECT passkey FROM gate) AS passkey
   `);
+  if (rows[0]?.session_active !== true) return { outcome: 'no_session' };
+  if (rows[0]?.client_active !== true) return { outcome: 'unknown_client' };
   if (typeof rows[0]?.existing_consent_id === 'string') {
     return {
       outcome: 'granted',
@@ -210,7 +238,7 @@ export async function grantConsent(
         account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
       ) VALUES (
         ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-        ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()
+        ${sql.param(checks)}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now()
       ) RETURNING id
     )
     INSERT INTO ${thirdPartyConsents} (

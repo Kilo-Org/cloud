@@ -10,6 +10,10 @@ import {
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
   UTS_SANDBOX_WORKLOAD,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UtsAccessTokenClaimsSchema,
@@ -118,9 +122,9 @@ export type WorkflowGrantServiceDeps = {
   policies: WorkflowTokenPolicies;
 };
 
-const FACTORY_WORKLOAD = UTS_WORKFLOW_PURPOSES['factory-workflow'];
+const FACTORY_WORKLOAD = UTS_FACTORY_WORKFLOW_WORKLOAD;
 const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
-const BITBUCKET_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
+const BITBUCKET_WORKLOAD = UTS_GIT_FORGE_WORKLOAD;
 
 function factoryWorkflowEnabled({
   config,
@@ -139,7 +143,7 @@ function factoryWorkflowEnabled({
     workflowScopeEligible(SANDBOX_V1_SCOPES.use, entry) &&
     policies.status === 'on' &&
     workflowTokenPoliciesFor(policies.policies, FACTORY_WORKLOAD, SANDBOX_V1_SCOPES.use).includes(
-      'factory-workflow'
+      UTS_FACTORY_WORKFLOW_PURPOSE
     )
   );
 }
@@ -192,12 +196,12 @@ async function createGrant(
   }
   const { purpose, scopes, target, org } = parsed.data;
   const orgId = org?.toLowerCase() ?? null;
-  if (purpose === 'factory-workflow' && !factoryWorkflowEnabled(deps)) {
+  if (purpose === UTS_FACTORY_WORKFLOW_PURPOSE && !factoryWorkflowEnabled(deps)) {
     return oauthError('access_denied', 403);
   }
   if (
     scopes.some(scope => BITBUCKET_SCOPES.has(scope)) &&
-    (purpose !== 'git-forge' ||
+    (purpose !== UTS_GIT_FORGE_PURPOSE ||
       orgId === null ||
       scopes.length !== BITBUCKET_SCOPES.size ||
       scopes.some(scope => !BITBUCKET_SCOPES.has(scope)))
@@ -389,7 +393,7 @@ export async function handleWorkflowTokenRequest(
   if (
     workload === FACTORY_WORKLOAD &&
     (scope !== SANDBOX_V1_SCOPES.use ||
-      stored.purpose !== 'factory-workflow' ||
+      stored.purpose !== UTS_FACTORY_WORKFLOW_PURPOSE ||
       stored.orgId === null ||
       !deps.config.sandboxV1EnabledIds ||
       !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, subject, stored.orgId))
@@ -397,7 +401,7 @@ export async function handleWorkflowTokenRequest(
     return oauthError('access_denied', 403, 'grant_inactive');
   if (BITBUCKET_SCOPES.has(scope)) {
     if (
-      stored.purpose !== 'git-forge' ||
+      stored.purpose !== UTS_GIT_FORGE_PURPOSE ||
       stored.orgId === null ||
       workload !== BITBUCKET_WORKLOAD
     ) {
@@ -543,7 +547,7 @@ export async function handleFactoryWorkflowManageRequest(
 }
 
 /** The one workload that consents to and mints from a `git-forge` grant: the web app. */
-const FORGE_WORKLOAD = 'web';
+const FORGE_WORKLOAD = UTS_GIT_FORGE_WORKLOAD;
 
 function forgeMigrationCaller(
   request: Request,

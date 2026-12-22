@@ -3,6 +3,7 @@ import type {
   CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
+import { parseGitHubOwnerRepo } from '@kilocode/worker-utils/git-url';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
 import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
@@ -149,11 +150,9 @@ type PullRequestRevalidation =
 function parseGitHubRepository(
   gitUrl: string
 ): { owner: string; repo: string; repoFullName: string } | null {
-  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/.exec(normalizeGitUrl(gitUrl));
-  if (!match) return null;
-  const [, owner, repo] = match;
-  if (!owner || !repo) return null;
-  return { owner, repo, repoFullName: `${owner}/${repo}` };
+  const parsed = parseGitHubOwnerRepo(normalizeGitUrl(gitUrl));
+  if (parsed === null) return null;
+  return { ...parsed, repoFullName: `${parsed.owner}/${parsed.repo}` };
 }
 
 async function githubRequest(

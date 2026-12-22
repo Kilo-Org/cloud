@@ -7,8 +7,11 @@ import {
   buildProfileConfigIndicatorState,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
+  dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
+  ensureSelectedCustomModeOption,
   INTERNAL_CLOUD_AGENT_MODES,
+  isBuiltinAgentMode,
   isRedundantAgentSlug,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
@@ -31,6 +34,7 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   mergePermissions,
+  parseSkillFrontmatter,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
@@ -38,6 +42,7 @@ import {
   RESERVED_ENVIRONMENT_KEY_NAMES,
   RESERVED_ENVIRONMENT_KEY_PREFIXES,
   SKILL_NAME_PATTERN,
+  skillCompanionFileSegments,
   type PermissionTool,
 } from './agent-profile';
 
@@ -104,6 +109,43 @@ describe('agent mode contract', () => {
     expect(normalizeLegacyAgentMode('')).toBe('');
     expect(normalizeLegacyAgentMode(null)).toBe('');
     expect(normalizeLegacyAgentMode(undefined)).toBe('');
+  });
+
+  it('recognizes only the canonical built-in modes', () => {
+    for (const mode of BUILTIN_AGENT_MODES) {
+      expect(isBuiltinAgentMode(mode)).toBe(true);
+    }
+    expect(isBuiltinAgentMode('build')).toBe(false);
+    expect(isBuiltinAgentMode('custom')).toBe(false);
+    expect(isBuiltinAgentMode('')).toBe(false);
+  });
+
+  it('dedupes custom options by dropping built-ins, empty slugs, and later duplicates', () => {
+    const options = [
+      { value: '', label: '', description: '' },
+      { value: 'code', label: 'Built-in', description: '' },
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'reviewer', label: 'Reviewer again', description: 'Later' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ];
+    expect(dedupeCustomModeOptions(options)).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ]);
+    expect(dedupeCustomModeOptions(options, [...BUILTIN_AGENT_MODES, 'architect'])).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+    ]);
+  });
+
+  it('appends a selected custom slug once and skips built-ins or empty values', () => {
+    const createOption = (value: string) => ({ value, label: value, description: '' });
+    expect(ensureSelectedCustomModeOption([], 'reviewer', createOption)).toEqual([
+      { value: 'reviewer', label: 'reviewer', description: '' },
+    ]);
+    expect(ensureSelectedCustomModeOption([], 'code', createOption)).toEqual([]);
+    expect(ensureSelectedCustomModeOption([], '', createOption)).toEqual([]);
+    const existing = [{ value: 'reviewer', label: 'Reviewer', description: '' }];
+    expect(ensureSelectedCustomModeOption(existing, 'reviewer', createOption)).toBe(existing);
   });
 });
 
@@ -359,5 +401,29 @@ describe('profile validation contract', () => {
     expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
     expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
     expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+  });
+});
+
+describe('skill frontmatter and companion contract', () => {
+  it('parses +++ delimiters, trailing whitespace, and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
+      name: 'deploy',
+      description: 'Deploys',
+    });
+    expect(parseSkillFrontmatter('--- \t\nname: deploy\n--- \t')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({
+      name: null,
+      description: null,
+    });
+  });
+
+  it('rejects dot and empty path segments in companion files', () => {
+    expect(skillCompanionFileSegments('scripts/run.sh')).toEqual(['scripts', 'run.sh']);
+    for (const path of ['./SKILL.md', 'a/./b.md', 'a/../b.md', 'x/', '/x']) {
+      expect(skillCompanionFileSegments(path)).toBeNull();
+    }
   });
 });

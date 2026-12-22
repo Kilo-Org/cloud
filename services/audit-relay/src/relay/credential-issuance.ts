@@ -3,6 +3,8 @@ import {
   CREDENTIAL_ISSUANCE_STREAM,
   CREDENTIAL_ISSUANCE_TYPE,
   credentialIssuanceReceiptSchema,
+  credentialIssuanceSource,
+  credentialIssuanceStream,
   webCredentialIssuanceReceipt,
 } from '@kilocode/sts-contracts';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
@@ -11,6 +13,8 @@ export {
   CREDENTIAL_ISSUANCE_SOURCE,
   CREDENTIAL_ISSUANCE_STREAM,
   CREDENTIAL_ISSUANCE_TYPE,
+  credentialIssuanceSource,
+  credentialIssuanceStream,
   webCredentialIssuanceReceipt,
 };
 

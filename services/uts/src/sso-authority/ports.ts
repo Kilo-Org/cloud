@@ -18,6 +18,13 @@ import type {
  */
 export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolveResponse>;
 
+/**
+ * How long one live authority port call may run: a cold STS token mint bounded by its attempt
+ * timeout (10 s) plus `postWeb`'s 8 s HTTP timeout. Callers that budget for an authority phase
+ * count this whole bound, not only the Web request's timeout.
+ */
+export const AUTHORITY_CALL_DEADLINE_MS = 18_000;
+
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
 

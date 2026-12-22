@@ -61,13 +61,8 @@ export function readFeedRpcSecretKeys(
 
 const BUCKET_MS = 30_000;
 const BUCKET_OFFSETS = [0, -1, 1] as const;
-// One unpadded SHA-256 MAC: the last character carries four bits, with two zero pad bits.
-type Version = 'v1' | 'v2';
 
-// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
-const ProofSchema = z
-  .string()
-  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
+const ProofSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
 const KeysSchema = z.array(FeedRpcKeySchema).nonempty();
 const encoder = new TextEncoder();
 
@@ -88,14 +83,10 @@ export async function importFeedRpcKey(key: string): Promise<CryptoKey> {
   );
 }
 
-async function importKey(key: string, version: Version): Promise<CryptoKey> {
-  // Domain-separate the cache fingerprint from HMAC-SHA-256's SHA-256(key) reduction for keys > 64 bytes.
+async function importKey(key: string): Promise<CryptoKey> {
   const digest = encodeBase64Url(
     new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        encoder.encode(`${CACHE_DIGEST_PREFIX}${version}:${key}`)
-      )
+      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}v2:${key}`))
     )
   );
   const imported =
@@ -103,7 +94,7 @@ async function importKey(key: string, version: Version): Promise<CryptoKey> {
     (await crypto.subtle.importKey(
       'raw',
       encoder.encode(key),
-      { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     ));
@@ -117,13 +108,12 @@ async function importKey(key: string, version: Version): Promise<CryptoKey> {
 }
 
 async function sign(
-  version: Version,
   key: CryptoKey,
   { entrypoint, method, environment, caller }: FeedRpcTarget,
   bucket: number
 ): Promise<Uint8Array<ArrayBuffer>> {
   const message = encoder.encode(
-    `${version}\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
+    `v2\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
   );
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
 }
@@ -144,37 +134,21 @@ export async function mintFeedRpcProofWithKey(
   target: FeedRpcTarget,
   nowMs = Date.now()
 ): Promise<string> {
-  return mintWithKey('v2', key, target, nowMs);
-}
-
-async function mintWithKey(
-  version: Version,
-  key: CryptoKey,
-  target: FeedRpcTarget,
-  nowMs: number
-): Promise<string> {
   const parsedTarget = FeedRpcTargetSchema.parse(target);
   if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
-  const tag = encodeBase64Url(
-    await sign(version, key, parsedTarget, Math.floor(nowMs / BUCKET_MS))
-  );
-  return version === 'v2' ? `v2.${tag}` : tag;
+  const tag = encodeBase64Url(await sign(key, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+  return `v2.${tag}`;
 }
 
 /** Mints a proof for a single RPC target in the current time bucket. */
-// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
-export const mintFeedRpcProof = mint.bind(null, 'v2');
-export const mintFeedRpcProofV2 = mint.bind(null, 'v2');
-
-async function mint(
-  version: Version,
+export async function mintFeedRpcProof(
   key: string,
   target: FeedRpcTarget,
   nowMs = Date.now()
 ): Promise<string> {
   const parsedKey = FeedRpcKeySchema.parse(key);
-  const imported = await importKey(parsedKey, version);
-  return mintWithKey(version, imported, target, nowMs);
+  const imported = await importKey(parsedKey);
+  return mintFeedRpcProofWithKey(imported, target, nowMs);
 }
 
 /** Checks the current and adjacent buckets under the current key and, during rotation, the old key. */
@@ -191,18 +165,11 @@ export async function verifyFeedRpcProof(
   if (!parsedTarget.success || !parsedKeys.success) return false;
   const bucket = Math.floor(nowMs / BUCKET_MS);
   try {
-    const version = proof.data.startsWith('v2.') ? 'v2' : 'v1';
-    const tag = version === 'v2' ? proof.data.slice(3) : proof.data;
-    const supplied = decodeBase64Url(tag);
+    const supplied = decodeBase64Url(proof.data.slice(3));
     for (const key of parsedKeys.data) {
-      const imported = await importKey(key, version);
+      const imported = await importKey(key);
       for (const offset of BUCKET_OFFSETS) {
-        if (
-          constantTimeEqual(
-            await sign(version, imported, parsedTarget.data, bucket + offset),
-            supplied
-          )
-        ) {
+        if (constantTimeEqual(await sign(imported, parsedTarget.data, bucket + offset), supplied)) {
           return true;
         }
       }

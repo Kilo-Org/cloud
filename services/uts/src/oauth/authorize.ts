@@ -682,7 +682,6 @@ async function authorize(
       );
     }
     const resolution = await resolvePushedRequest(
-      deps.sealKey,
       deps.grants,
       pushedClientId.value,
       requestUri.value,

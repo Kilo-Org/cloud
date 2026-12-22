@@ -5,7 +5,13 @@ import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import {
+  device_sessions,
+  kilocode_users,
+  support_access_grant_events,
+  support_access_grants,
+} from '@kilocode/db/schema';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { count, eq, inArray } from 'drizzle-orm';
 
 describe('bulkBlockUsers (integration)', () => {
@@ -361,6 +367,110 @@ describe('bulkBlockUsers (integration)', () => {
     const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, bot.id) });
     expect(row?.blocked_reason).toBe(retiredReason);
     expect(row?.blocked_at).not.toBeNull();
+  });
+
+  test('revokes open support access grants for bulk-blocked users only', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const targetA = await insertTestUser();
+    const targetB = await insertTestUser();
+    const other = await insertTestUser();
+    const owner = await insertTestUser();
+    const orgA = await createTestOrganization(
+      `bulk-block-support-a-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const orgB = await createTestOrganization(
+      `bulk-block-support-b-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const orgOther = await createTestOrganization(
+      `bulk-block-support-other-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const now = new Date();
+    const [grantA, grantB, otherGrant] = await db
+      .insert(support_access_grants)
+      .values([
+        {
+          actor_kilo_user_id: targetA.id,
+          organization_id: orgA.id,
+          action_class: 'support_read',
+          status: 'active',
+          reason: 'bulk block active support grant',
+          requested_duration_seconds: 1800,
+          issued_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+        },
+        {
+          actor_kilo_user_id: targetB.id,
+          organization_id: orgB.id,
+          action_class: 'support_read',
+          status: 'pending',
+          reason: 'bulk block pending support grant',
+          requested_duration_seconds: 1800,
+          request_expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+        },
+        {
+          actor_kilo_user_id: other.id,
+          organization_id: orgOther.id,
+          action_class: 'support_read',
+          status: 'active',
+          reason: 'unrelated user support grant',
+          requested_duration_seconds: 1800,
+          issued_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+        },
+      ])
+      .returning();
+
+    const result = await bulkBlockUsers(
+      [targetA.id, targetB.id],
+      `bulk support block ${crypto.randomUUID()}`,
+      admin.id
+    );
+
+    expect(result).toMatchObject({ success: true, updatedCount: 2 });
+    const grants = await db
+      .select()
+      .from(support_access_grants)
+      .where(inArray(support_access_grants.id, [grantA!.id, grantB!.id, otherGrant!.id]));
+    const byId = new Map(grants.map(grant => [grant.id, grant]));
+    for (const id of [grantA!.id, grantB!.id]) {
+      expect(byId.get(id)).toMatchObject({
+        status: 'revoked',
+        revoked_at: expect.any(String),
+        revoked_by_kilo_user_id: admin.id,
+        request_expires_at: null,
+      });
+      expect(byId.get(id)?.revoke_reason).toBeTruthy();
+    }
+    expect(byId.get(otherGrant!.id)).toMatchObject({
+      status: 'active',
+      revoked_at: null,
+      revoke_reason: null,
+    });
+    const events = await db
+      .select()
+      .from(support_access_grant_events)
+      .where(inArray(support_access_grant_events.grant_id, [grantA!.id, grantB!.id]));
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          grant_id: grantA!.id,
+          event_type: 'revoked',
+          performed_by_kilo_user_id: admin.id,
+        }),
+        expect.objectContaining({
+          grant_id: grantB!.id,
+          event_type: 'revoked',
+          performed_by_kilo_user_id: admin.id,
+        }),
+      ])
+    );
   });
 
   test('refuses to bulk-block when any target is a superadmin', async () => {

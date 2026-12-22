@@ -8,7 +8,6 @@ import {
   caughtMessage,
   describeUnsupportedFilename,
   readPageBoolean,
-  readPageTimeOrigin,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
 } from './browser-tool-snapshot';
@@ -321,47 +320,22 @@ const normalizeConsoleLevel = (raw: string): ConsoleLevel => {
   return 'debug';
 };
 
-/** The current document's navigation start, or undefined when the page cannot report it. */
-const readNavigationTimeOrigin = async (
-  session: BrowserToolPageSession
-): Promise<number | undefined> => {
-  try {
-    return await readPageTimeOrigin(session);
-  } catch {
-    // The page kept no navigation timing; fall back to the whole buffer rather than failing the read.
-    return undefined;
-  }
-};
-
 /**
- * Console messages since the last navigation by default. `Runtime.Timestamp` is
- * milliseconds since the epoch, and `performance.timeOrigin` is the current
- * document's navigation start on the same clock, so messages older than the
- * current document are dropped. A message without a timestamp is kept rather
- * than silently lost.
+ * Console messages buffered since the last top-level navigation, filtered by
+ * severity. The session clears its buffer when the document is replaced, so
+ * no in-page timing value is needed to scope messages to the current document.
  */
-const filterConsoleMessages = async (
-  session: BrowserToolPageSession,
+const filterConsoleMessages = (
   messages: readonly BrowserConsoleMessage[],
   options: {
-    readonly all: boolean;
     readonly level: ConsoleLevel;
   }
-): Promise<BrowserConsoleMessage[]> => {
+): BrowserConsoleMessage[] => {
   const minimumRank = CONSOLE_LEVEL_RANK[options.level];
-  const timeOrigin = options.all ? undefined : await readNavigationTimeOrigin(session);
 
-  return messages.filter(message => {
-    if (CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] < minimumRank) {
-      return false;
-    }
-
-    if (timeOrigin === undefined || message.timestamp === undefined) {
-      return true;
-    }
-
-    return message.timestamp >= timeOrigin;
-  });
+  return messages.filter(
+    message => CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] >= minimumRank
+  );
 };
 
 const formatConsoleMessage = (message: BrowserConsoleMessage): string => {
@@ -1387,8 +1361,7 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
   }
 
   const messages = filterAgentConsoleMessages(
-    await filterConsoleMessages(deps.session, deps.session.consoleMessages(), {
-      all: parsed.data.all === true,
+    filterConsoleMessages(deps.session.consoleMessages({ all: parsed.data.all === true }), {
       level: parsed.data.level ?? 'info',
     }),
     await withheldFramesFor(deps)

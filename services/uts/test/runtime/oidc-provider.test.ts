@@ -174,8 +174,14 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
  * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    omitCombinedSigning?: boolean;
+  } = {}
+) {
+  const { amr = ['passkey'], tokenConfig = config, omitCombinedSigning = false } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -215,6 +221,7 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
     oauthDeps(grants.access, {
       config: tokenConfig,
       signIdToken: idTokenSignerAccess(env, config),
+      ...(omitCombinedSigning ? { signWithIdToken: undefined } : {}),
     })
   );
   expect(tokenResponse.status).toBe(200);
@@ -389,6 +396,7 @@ describe('OIDC authorization code flow', () => {
 
     const idToken = body.id_token ?? '';
     expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
     const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
@@ -432,6 +440,19 @@ describe('OIDC authorization code flow', () => {
       await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
     );
     expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
+  });
+
+  it('keeps the OIDC flow working when the combined signer is absent', async () => {
+    const { body } = await oidcSignIn({ omitCombinedSigning: true });
+    const idToken = body.id_token ?? '';
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    expect(payload.at_hash).toBe(await computeAtHash(body.access_token, 'ML-DSA-87'));
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {

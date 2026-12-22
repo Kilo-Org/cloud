@@ -15,6 +15,7 @@ import {
 } from '../db/schema';
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
+import { browserSessionLivenessSql, refreshGrantLivenessSql } from '../subjects/predicates';
 import { originalConnectionLive } from '../subjects/selected-sso';
 
 const AuthMethods = z.array(z.enum(authMethod.enumValues)).nullable();
@@ -97,10 +98,12 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
       and(
         eq(refreshGrants.id, grantId),
         eq(refreshGrants.accountId, accountId),
-        eq(refreshGrants.status, 'active'),
-        gt(refreshGrants.expiresAt, now),
-        gt(refreshGrants.idleExpiresAt, now),
-        eq(deviceSessions.status, 'active'),
+        refreshGrantLivenessSql({
+          status: refreshGrants.status,
+          deviceStatus: deviceSessions.status,
+          expiresAt: refreshGrants.expiresAt,
+          idleExpiresAt: refreshGrants.idleExpiresAt,
+        }),
         eq(accounts.status, 'active'),
         ...tokenKidLive(db, kid)
       )
@@ -129,23 +132,14 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
             eq(browserSessions.id, grantId),
             eq(browserSessions.accountId, accountId),
             isNotNull(browserSessions.handleHash),
-            eq(browserSessions.status, 'active'),
-            gt(browserSessions.idleExpiresAt, now),
-            gt(browserSessions.expiresAt, now),
+            browserSessionLivenessSql({
+              status: browserSessions.status,
+              idleExpiresAt: browserSessions.idleExpiresAt,
+              expiresAt: browserSessions.expiresAt,
+              accountId: browserSessions.accountId,
+              issuedAt: browserSessions.handleIssuedAt,
+            }),
             eq(accounts.status, 'active'),
-            sql`(${accounts.revokedBefore} >= ${browserSessions.handleIssuedAt}) IS NOT TRUE`,
-            notExists(
-              db
-                .select({ one: sql`1` })
-                .from(revocations)
-                .where(
-                  and(
-                    eq(revocations.kind, 'subject'),
-                    eq(revocations.subjectId, accountId),
-                    sql`${revocations.revokedBefore} >= ${browserSessions.handleIssuedAt}`
-                  )
-                )
-            ),
             ...tokenKidLive(db, kid)
           )
         )

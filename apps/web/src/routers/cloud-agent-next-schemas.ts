@@ -13,6 +13,7 @@ import {
   CloudAgentSafeFailureSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
+  cloudRuntimeAgentsSchema,
   cloudSessionMetadataSchema,
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -30,13 +31,9 @@ import {
 } from '@cloud-agent-shared/runtime-profile';
 import { PermissionConfigSchema } from '@kilocode/db/schema-types';
 import {
-  MAX_ENCRYPTED_DATA_LENGTH,
-  MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
-  MAX_MCP_TIMEOUT_MS,
-  mcpCommandSchema,
-  mcpEnvOrHeadersRecordSchema,
-  mcpRemoteUrlSchema,
+  mcpSecretValueSchema,
+  mcpServerConfigSchema,
   mcpServersRecordSchema,
 } from '@cloud-agent-shared/prepare-session-limits';
 import { GetEgressAuditInputSchema } from '@kilocode/worker-utils/egress-audit';
@@ -169,41 +166,6 @@ export const messageIdNextSchema = z
   .string()
   .regex(MESSAGE_ID_PATTERN, 'Invalid message ID format');
 
-// Encrypted envelope shape (the shared limits module carries only the caps).
-const encryptedEnvelopeInputSchema = z.object({
-  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH),
-  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
-
-// MCP env / remote-header value: plain string or encrypted envelope. Plain
-// strings pass straight through to the sandbox; envelopes are decrypted
-// per key by the worker before materializing KILO_CONFIG_CONTENT.mcp.
-const mcpSecretValueSchema = z.union([z.string().max(4096), encryptedEnvelopeInputSchema]);
-
-// Local MCP server configuration (runs a command).
-const mcpLocalServerConfigSchema = z
-  .object({
-    type: z.literal('local'),
-    command: mcpCommandSchema,
-    environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
-  })
-  .strict();
-
-// Remote MCP server configuration (connects to a URL).
-const mcpRemoteServerConfigSchema = z
-  .object({
-    type: z.literal('remote'),
-    url: mcpRemoteUrlSchema,
-    headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
-  })
-  .strict();
-
 /**
  * The shared runtime agent schema keeps `permission` flat and permissive so the
  * persisted `MetadataSchema` inference stays tractable. The web boundary
@@ -250,10 +212,7 @@ export const agentSessionModeSchema = z
 export const agentVariantSchema = z.string().min(1).max(50);
 
 // Combined MCP server configuration schema — CLI-native local/remote format
-export const mcpServerConfigNextSchema = z.discriminatedUnion('type', [
-  mcpLocalServerConfigSchema,
-  mcpRemoteServerConfigSchema,
-]);
+export const mcpServerConfigNextSchema = mcpServerConfigSchema(mcpSecretValueSchema);
 
 /**
  * Discriminated execution payload for follow-up messages and prepared-session
@@ -960,21 +919,7 @@ export const baseGetSessionNextOutputSchema = z.object({
   branchName: z.string().optional(),
 
   /** Custom agents stored on this session, including agents excluded from the chat picker. */
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        /** Optional model override so the chat UI can lock its model picker. */
-        model: z.string().optional(),
-        /** Optional thinking-effort variant override so the chat UI can lock its variant picker. */
-        variant: z.string().optional(),
-      })
-    )
-    .optional(),
+  runtimeAgents: cloudRuntimeAgentsSchema,
 
   // Execution status (grouped for cleaner API)
   execution: executionStatusNextSchema,

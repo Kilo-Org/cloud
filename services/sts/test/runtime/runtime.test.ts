@@ -109,9 +109,10 @@ it('lets a fill that outlives the deadline finish in the bundle object and serve
   expect(next.ms).toBeLessThan(SLOW_FILL_MS);
 }, 30_000);
 
-// In each race the first racer's call never answers (the fixture's slow dependencies hang on
-// their first call), so `completed` counting only the second racer's call shows the second racer
-// was served by a call of its own, never by the first racer's.
+// In each race the first racer's calls never answer (the fixture's slow dependencies hang on
+// their first call and cancel their later calls with the request), so `completed` counting only
+// the second racer's calls shows the second racer was served by calls of its own, never by the
+// first racer's.
 
 it('serves the key set to a request that arrives while a cancelled request was fetching it', async () => {
   const result = await race('jwks');
@@ -140,13 +141,15 @@ it('checks a webhook that arrives while a cancelled request was loading the secr
 it('verifies a workload token that arrives while a cancelled request was discovering its provider', async () => {
   const issuedAt = Math.floor(Date.now() / 1000);
   const result = await race('identity', `&issuedAt=${issuedAt}`);
-  // The first racer's discovery never answers; the second racer's discovery and key set fetch do.
+  // The first racer starts discovery and a speculative key set fetch, both cancelled with its
+  // request. The second takes over after the follower wait and starts both again; both answer.
   expect(result).toMatchObject({
     first: 'cancelled',
     second: 200,
-    calls: { started: 3, completed: 2 },
+    calls: { started: 4, completed: 2 },
   });
-  // Discovery and the key set fetch take 500 ms each.
+  // The takeover wait plus the second racer's concurrent 500 ms discovery and key set fetch stays
+  // inside this bound.
   expect(result.secondMs).toBeLessThan(PROMPT_MS + 500);
   expect(JSON.parse(result.body)).toMatchObject({
     status: 'verified',

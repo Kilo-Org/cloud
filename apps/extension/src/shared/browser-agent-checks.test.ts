@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAgentSnapshotLine,
   canStartDownload,
+  canonicalizeBrowserToolArguments,
   classifyFormField,
   createStepTokenStore,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOAuthConsentUrl,
   isOriginGranted,
   isUploadCall,
@@ -315,6 +317,51 @@ describe('argument hashing', () => {
 
   it('changes with a value', () => {
     expect(hashBrowserToolArguments({ first: 1 })).not.toBe(hashBrowserToolArguments({ first: 2 }));
+  });
+
+  it('canonicalizes arguments deterministically regardless of key order', () => {
+    // eslint-disable-next-line sort-keys -- key order is the point: canonicalization must ignore it
+    const unordered = { beta: 1, alpha: [2, { delta: 3, gamma: 4 }] };
+    const expected = '{"alpha":[2,{"delta":3,"gamma":4}],"beta":1}';
+
+    expect(canonicalizeBrowserToolArguments(unordered)).toBe(expected);
+    // eslint-disable-next-line sort-keys -- key order is reversed on purpose
+    expect(canonicalizeBrowserToolArguments({ alpha: [2, { gamma: 4, delta: 3 }], beta: 1 })).toBe(
+      expected
+    );
+    expect(canonicalizeBrowserToolArguments({ alpha: undefined })).toBe('{"alpha":null}');
+    const absent: unknown = undefined;
+    expect(canonicalizeBrowserToolArguments(absent)).toBe('null');
+  });
+
+  it('binds step tokens to the SHA-256 digest of canonical arguments', async () => {
+    const firstArgs = { target: 'e12', text: '5tzlaaaa' };
+    const secondArgs = { target: 'e12', text: 'k3apaaaa' };
+
+    // The legacy correlation hash agrees; the digest bound by the token must not.
+    expect(hashBrowserToolArguments(firstArgs)).toBe(hashBrowserToolArguments(secondArgs));
+
+    const firstDigest = hashStepTokenArguments(firstArgs);
+    const secondDigest = hashStepTokenArguments(secondArgs);
+
+    for (const digest of [firstDigest, secondDigest]) {
+      expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+    }
+    expect(firstDigest).not.toBe(secondDigest);
+    expect(hashStepTokenArguments({ first: 1, second: [2] })).toBe(
+      hashStepTokenArguments(reversedArgumentKeys())
+    );
+
+    const sample = { note: 'naïve ☃', path: ['/tmp/a', '/tmp/b'] };
+    const canonicalSample = canonicalizeBrowserToolArguments(sample);
+    const reference = Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalSample))
+      ),
+      byte => byte.toString(16).padStart(2, '0')
+    ).join('');
+
+    expect(hashStepTokenArguments(sample)).toBe(reference);
   });
 });
 

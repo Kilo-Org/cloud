@@ -1,6 +1,7 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import { scopedStoreKey } from '@/src/shared/account-scope';
 import {
   AGENT_WORKFLOWS_STORAGE_KEY,
   loadAgentWorkflows,
@@ -81,7 +82,7 @@ export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
   useEffect(() => {
     void refreshWithFailureHandling({ isInitialLoad: true });
 
-    const unwatch = storage.watch(AGENT_WORKFLOWS_STORAGE_KEY, () => {
+    const unwatch = storage.watch(scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY), () => {
       void refreshWithFailureHandling({ isInitialLoad: false });
     });
 

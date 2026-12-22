@@ -11,6 +11,7 @@ import {
   clampAssistantCostUsd,
   computeSessionMetrics,
   decideLivePersist,
+  missingActivityReason,
   MAX_ASSISTANT_COST_USD,
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
@@ -748,6 +749,97 @@ function baseDecideArgs(overrides: Partial<DecideLivePersistArgs> = {}): DecideL
     ...overrides,
   };
 }
+
+describe('missingActivityReason', () => {
+  const base = {
+    decision: { persistActivity: false, persistCost: false },
+    currentCostMicrodollars: null,
+    lastActivityPersistedValueMs: null,
+    activityPersistInFlight: false,
+    isClonedSession: false,
+    hasStoredActivityItem: true,
+    idleTransition: false,
+    hadPriorStatus: false,
+  };
+
+  it('reports cost recorded with no activity ever written', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+      })
+    ).toBe('cost_without_activity');
+  });
+
+  it('reports a completed turn with stored messages and no activity ever written', () => {
+    expect(missingActivityReason({ ...base, idleTransition: true, hadPriorStatus: true })).toBe(
+      'turn_without_activity'
+    );
+  });
+
+  it('stays silent when activity is written now, already persisted, or in flight', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: true, persistCost: true },
+        currentCostMicrodollars: 500,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        lastActivityPersistedValueMs: 90_000,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        activityPersistInFlight: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+  });
+
+  it('stays silent for empty busy->idle turns, cloned sessions, fresh sessions, and zero cost', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        idleTransition: true,
+        hadPriorStatus: true,
+        hasStoredActivityItem: false,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        isClonedSession: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(missingActivityReason({ ...base, idleTransition: true })).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 0,
+      })
+    ).toBeNull();
+    expect(missingActivityReason(base)).toBeNull();
+  });
+});
 
 describe('decideLivePersist', () => {
   it('no-ops when nothing was written and cost was not computed', () => {

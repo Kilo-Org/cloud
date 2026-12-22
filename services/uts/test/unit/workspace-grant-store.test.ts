@@ -799,6 +799,49 @@ describe('sidebarGrant query and admission optimization', () => {
     expect((state.sidebarStored as Row).subjectIssuedAt).toBe(issuedAt.toISOString());
   });
 
+  it('refuses a fresh registration whose post-write revalidation loses the browser session', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.browserRowCalls = 1;
+    const { parent } = sidebarFixture();
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(state.browserDeadlineCalls).toBe(2);
+  });
+
+  it('refuses a renewal whose post-write revalidation loses the browser session', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.browserRowCalls = 1;
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({
+      subjectIssuedAt: new Date(issuedAt.getTime() - 60_000).toISOString(),
+      parent,
+    });
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(state.browserDeadlineCalls).toBe(2);
+    expect(state.sidebarUpdateCalls).toBe(1);
+  });
+
   it('revalidates an idempotent matching replay after the write', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;

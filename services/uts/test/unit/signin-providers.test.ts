@@ -388,19 +388,24 @@ function bodyOf(call: Recorded): string {
 }
 
 /** Answers `fetch` by URL prefix and records each call. */
-function standIn(routes: Record<string, (init: RequestInit | undefined) => Response>) {
+function standIn(
+  routes: Record<string, (init: RequestInit | undefined) => Response | Promise<Response>>
+) {
   const calls: Recorded[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     calls.push({ url, init });
     const route = Object.keys(routes).find(prefix => url.startsWith(prefix));
     if (route === undefined) throw new TypeError(`no stand-in for ${url}`);
-    return routes[route](init);
+    return await routes[route](init);
   });
   return calls;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 const ISSUER = 'https://idp.test';
 let signingKey: CryptoKey;
@@ -1091,6 +1096,706 @@ describe('OpenID Connect identity', () => {
       audience: 'https://auth.test/app',
     });
     expect(typeof payload.jti).toBe('string');
+  });
+});
+
+describe('OpenID Connect JWKS fault injection', () => {
+  function jwksStandIn(
+    spec: OidcSpec,
+    token: string,
+    faults: Array<() => Response | Promise<Response>>
+  ) {
+    let index = 0;
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        const fault = faults[Math.min(index, faults.length - 1)];
+        index += 1;
+        if (fault === undefined) throw new Error('no JWKS fault scripted');
+        return fault();
+      },
+    });
+    return {
+      jwksCalls: () => calls.filter(call => call.url === spec.endpoints.jwks).length,
+    };
+  }
+
+  it('classifies a JWKS 429 with Retry-After as retryable', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => new Response(null, { status: 429, headers: { 'Retry-After': '20' } }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_429', retryAfterSeconds: 20 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  const upstreamCases: Array<[number, Record<string, string>, string, number]> = [
+    [502, {}, 'jwks_502', 1],
+    [503, { 'Retry-After': '9999' }, 'jwks_503', 300],
+    [429, { 'Retry-After': '0' }, 'jwks_429', 1],
+  ];
+  it.each(upstreamCases)(
+    'classifies a JWKS %i upstream failure as retryable with a clamped delay',
+    async (status, headers, reason, retryAfterSeconds) => {
+      const spec = testSpec();
+      const token = await idToken({ sub: 'u', nonce: 'n-1' });
+      const proxy = jwksStandIn(spec, token, [() => new Response(null, { status, headers })]);
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'retryable', reason, retryAfterSeconds },
+      });
+      expect(proxy.jwksCalls()).toBe(1);
+    }
+  );
+
+  it('classifies a JWKS timeout as retryable', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => {
+        const error = new Error('The operation was aborted due to timeout');
+        error.name = 'TimeoutError';
+        throw error;
+      },
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_timeout', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('classifies truncated JWKS JSON as retryable', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => new Response('{"keys":[{"kty":"RSA","kid":"idp-key"', { status: 200 }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_unreachable', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('classifies a mid-stream JWKS reset as retryable', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => {
+        const encoder = new TextEncoder();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('{"keys":['));
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status: 200 }
+        );
+      },
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_unreachable', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('suppresses JWKS refetches during backoff and recovers after it expires', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => new Response(null, { status: 503 }),
+      () => new Response(null, { status: 503 }),
+      () => Response.json({ keys: [publicJwk] }),
+    ]);
+
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+
+    // During the backoff window the next call fails fast without touching the upstream.
+    now += 500;
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+
+    // Once the window expires, the next attempt fetches and doubles the backoff.
+    now += 500;
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 2 },
+    });
+    expect(proxy.jwksCalls()).toBe(2);
+
+    now += 2000;
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { subject: 'u' },
+    });
+    expect(proxy.jwksCalls()).toBe(3);
+
+    // A successful fetch resets backoff and caches the valid key set.
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    expect(proxy.jwksCalls()).toBe(3);
+  });
+
+  it('honors a Retry-After longer than the exponential backoff', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => new Response(null, { status: 429, headers: { 'Retry-After': '20' } }),
+      () => Response.json({ keys: [publicJwk] }),
+    ]);
+
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_429', retryAfterSeconds: 20 },
+    });
+    now += 19_000;
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_429', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+
+    now += 1000;
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    expect(proxy.jwksCalls()).toBe(2);
+  });
+
+  it('honors x-ratelimit-reset on a JWKS 429 regardless of remaining budget', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const reset = String(Math.floor(Date.now() / 1000) + 60);
+    const proxy = jwksStandIn(spec, token, [
+      () =>
+        new Response(null, {
+          status: 429,
+          headers: { 'x-ratelimit-remaining': '10', 'x-ratelimit-reset': reset },
+        }),
+    ]);
+    const result = await providerIdentity(spec, secret, callback);
+    expect(result).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_429' },
+    });
+    if (result.status !== 'failed') throw new Error('expected a failure');
+    expect(result.failure.retryAfterSeconds).toBeGreaterThanOrEqual(55);
+    expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(60);
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('negative-caches a refused JWKS answer and recovers after the cooldown', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () => new Response(null, { status: 403 }),
+      () => Response.json({ keys: [publicJwk] }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'jwks_403' },
+    });
+    now += 29_000;
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'jwks_403' },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+    now += 1_000;
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    expect(proxy.jwksCalls()).toBe(2);
+  });
+
+  it('bounds unknown-kid refresh attempts when the refresh is refused', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const valid = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotated = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(signingKey);
+    const proxy = jwksStandIn(spec, valid, [
+      () => Response.json({ keys: [publicJwk] }),
+      () => new Response(null, { status: 403 }),
+      () => Response.json({ keys: [publicJwk] }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    expect(proxy.jwksCalls()).toBe(1);
+
+    now += 31_000;
+    await expect(verifyIdToken(spec, 'client-1', rotated)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_403' },
+    });
+    expect(proxy.jwksCalls()).toBe(2);
+    await expect(verifyIdToken(spec, 'client-1', rotated)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_403' },
+    });
+    expect(proxy.jwksCalls()).toBe(2);
+
+    now += 31_000;
+    await expect(verifyIdToken(spec, 'client-1', rotated)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_ERR_JWKS_NO_MATCHING_KEY' },
+    });
+    expect(proxy.jwksCalls()).toBe(3);
+  });
+
+  it('charges concurrent JWKS failures once per backoff window', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const pending: Array<PromiseWithResolvers<Response>> = [];
+    const bothRequested = Promise.withResolvers<void>();
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        if (pending.length < 2) {
+          const deferred = Promise.withResolvers<Response>();
+          pending.push(deferred);
+          if (pending.length === 2) bothRequested.resolve();
+          return deferred.promise;
+        }
+        return new Response(null, { status: 503 });
+      },
+    });
+    const first = providerIdentity(spec, secret, callback);
+    const second = providerIdentity(spec, secret, callback);
+    await bothRequested.promise;
+    for (const deferred of pending) {
+      deferred.resolve(new Response(null, { status: 503 }));
+    }
+    expect(await Promise.all([first, second])).toEqual([
+      {
+        status: 'failed',
+        failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 1 },
+      },
+      {
+        status: 'failed',
+        failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 1 },
+      },
+    ]);
+    const jwksCalls = () => calls.filter(call => call.url === spec.endpoints.jwks).length;
+    expect(jwksCalls()).toBe(2);
+
+    now += 1_000;
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_503', retryAfterSeconds: 2 },
+    });
+    expect(jwksCalls()).toBe(3);
+  });
+
+  const malformedKeys: Array<[string, Record<string, unknown>]> = [
+    [
+      'an RSA key without a modulus',
+      { kty: 'RSA', kid: 'idp-key', alg: 'RS256', use: 'sig', e: 'AQAB' },
+    ],
+    [
+      'an RSA key with a weak modulus',
+      {
+        kty: 'RSA',
+        kid: 'idp-key',
+        alg: 'RS256',
+        use: 'sig',
+        n: Buffer.alloc(128, 0xff).toString('base64url'),
+        e: 'AQAB',
+      },
+    ],
+    [
+      'an RSA key with an invalid exponent',
+      {
+        kty: 'RSA',
+        kid: 'idp-key',
+        alg: 'RS256',
+        use: 'sig',
+        n: Buffer.alloc(256, 0xff).toString('base64url'),
+        e: 'AQ',
+      },
+    ],
+    [
+      'an EC key with an invalid point',
+      { kty: 'EC', kid: 'idp-key', alg: 'ES256', crv: 'P-256', use: 'sig', x: 'AAAA', y: 'AAAA' },
+    ],
+  ];
+  it.each(malformedKeys)(
+    'refuses a JWKS containing %s without caching it',
+    async (_description, malformed) => {
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const spec = testSpec({ idTokenAlgorithms: ['RS256', 'ES256'] });
+      const token = await idToken({ sub: 'u', nonce: 'n-1' });
+      const proxy = jwksStandIn(spec, token, [
+        () => Response.json({ keys: [malformed] }),
+        () => Response.json({ keys: [publicJwk] }),
+      ]);
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'refused', reason: 'jwks_invalid' },
+      });
+      now += 10_000;
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'refused', reason: 'jwks_invalid' },
+      });
+      expect(proxy.jwksCalls()).toBe(1);
+      now += 20_000;
+      expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+      expect(proxy.jwksCalls()).toBe(2);
+    }
+  );
+
+  it('refuses a JWKS with duplicate signing kids before caching it', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const duplicatePair = await generateKeyPair('RS256', { extractable: true });
+    const duplicateJwk: JWK = {
+      ...(await exportJWK(duplicatePair.publicKey)),
+      kid: 'idp-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const proxy = jwksStandIn(spec, token, [
+      () => Response.json({ keys: [publicJwk, duplicateJwk] }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('does not let a stale JWKS success overwrite a newer cached key set', async () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const pending: Array<PromiseWithResolvers<Response>> = [];
+    const bothRequested = Promise.withResolvers<void>();
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        if (pending.length >= 2) throw new Error('unexpected extra JWKS fetch');
+        const deferred = Promise.withResolvers<Response>();
+        pending.push(deferred);
+        if (pending.length === 2) bothRequested.resolve();
+        return deferred.promise;
+      },
+    });
+    const stale = providerIdentity(spec, secret, callback);
+    const fresh = providerIdentity(spec, secret, callback);
+    await bothRequested.promise;
+    const staleFetch = pending[0];
+    const freshFetch = pending[1];
+    if (staleFetch === undefined || freshFetch === undefined) throw new Error('missing fetch');
+    freshFetch.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    expect(await fresh).toMatchObject({ status: 'ok' });
+    staleFetch.resolve(Response.json({ keys: [publicJwk] }));
+    expect(await stale).toMatchObject({ status: 'ok' });
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(2);
+  });
+
+  it('lets a later-started JWKS success replace an earlier stale response', async () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const pending: Array<PromiseWithResolvers<Response>> = [];
+    const bothRequested = Promise.withResolvers<void>();
+    const calls = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        if (pending.length >= 2) throw new Error('unexpected extra JWKS fetch');
+        const deferred = Promise.withResolvers<Response>();
+        pending.push(deferred);
+        if (pending.length === 2) bothRequested.resolve();
+        return deferred.promise;
+      },
+    });
+    const stale = providerIdentity(spec, secret, callback);
+    const fresh = providerIdentity(spec, secret, callback);
+    await bothRequested.promise;
+    const staleFetch = pending[0];
+    const freshFetch = pending[1];
+    if (staleFetch === undefined || freshFetch === undefined) throw new Error('missing fetch');
+    // The earlier request answers with the old key set first and installs it; the later-started
+    // request then returns the rotated set and must replace those stale keys.
+    staleFetch.resolve(Response.json({ keys: [publicJwk] }));
+    expect(await stale).toMatchObject({ status: 'ok' });
+    freshFetch.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    expect(await fresh).toMatchObject({ status: 'ok' });
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(2);
+  });
+
+  it('does not let a fetch in flight across an invalidation re-cache keys or clear the refusal', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const valid = await idToken({ sub: 'u', nonce: 'n-1' });
+    const sparePair = await generateKeyPair('RS256', { extractable: true });
+    const spareJwk: JWK = {
+      ...(await exportJWK(sparePair.publicKey)),
+      kid: 'spare-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const spareToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'spare-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(sparePair.privateKey);
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const deferred = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    let jwksCall = 0;
+    const proxy = standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: valid, access_token: 'at' }),
+      [spec.endpoints.jwks]: () => {
+        jwksCall += 1;
+        if (jwksCall === 1) return Response.json({ keys: [publicJwk, spareJwk] });
+        if (jwksCall === 2) {
+          started.resolve();
+          return deferred.promise;
+        }
+        return Response.json({ keys: [publicJwk, rotatedJwk] });
+      },
+    });
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    now += 31_000;
+    const refresh = verifyIdToken(spec, 'client-1', rotatedToken);
+    await started.promise;
+    // The spare key was cached with the set but never used by an earlier verification, so a
+    // WebCrypto import failure exercises the non-JOSE verification failure path.
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(verifyIdToken(spec, 'client-1', spareToken)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    importKey.mockRestore();
+    deferred.resolve(Response.json({ keys: [publicJwk, rotatedJwk] }));
+    await expect(refresh).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    await expect(verifyIdToken(spec, 'client-1', valid)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'jwks_invalid' },
+    });
+    const jwksCalls = () => proxy.filter(call => call.url === spec.endpoints.jwks).length;
+    expect(jwksCalls()).toBe(2);
+    now += 30_000;
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(jwksCalls()).toBe(3);
+  });
+
+  it('ignores non-signing JWKS keys while validating signing keys', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    jwksStandIn(spec, token, [
+      () =>
+        Response.json({
+          keys: [publicJwk, { kty: 'RSA', kid: 'enc-key', alg: 'RSA-OAEP', use: 'enc' }],
+        }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+  });
+
+  it('refuses a malformed or disallowed-algorithm ID token before fetching JWKS', async () => {
+    const spec = testSpec();
+    const proxy = jwksStandIn(spec, 'unused', [() => new Response(null, { status: 503 })]);
+    await expect(verifyIdToken(spec, 'client-1', 'not-a-jwt')).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_ERR_JWS_INVALID' },
+    });
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', kid: 'idp-key' })).toString(
+      'base64url'
+    );
+    await expect(verifyIdToken(spec, 'client-1', `${header}.e30.c2ln`)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_ERR_JOSE_ALG_NOT_ALLOWED' },
+    });
+    expect(proxy.jwksCalls()).toBe(0);
+  });
+
+  const timeoutCases: Array<[number, string]> = [
+    [200, 'TimeoutError'],
+    [403, 'AbortError'],
+  ];
+  it.each(timeoutCases)('reports a JWKS %i body %s as jwks_timeout', async (status, errorName) => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    const proxy = jwksStandIn(spec, token, [
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"keys":['));
+              const error = new Error('stream aborted');
+              error.name = errorName;
+              controller.error(error);
+            },
+          }),
+          { status }
+        ),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_timeout', retryAfterSeconds: 1 },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+  });
+
+  it('refreshes a rotated key after the cooldown and verifies the new token', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spec = testSpec();
+    const valid = await idToken({ sub: 'u', nonce: 'n-1' });
+    const rotatedPair = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotatedPair.publicKey)),
+      kid: 'rotated-key',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const rotatedToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rotated-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(rotatedPair.privateKey);
+    const proxy = jwksStandIn(spec, valid, [
+      () => Response.json({ keys: [publicJwk] }),
+      () => Response.json({ keys: [publicJwk, rotatedJwk] }),
+    ]);
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+    expect(proxy.jwksCalls()).toBe(1);
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_ERR_JWKS_NO_MATCHING_KEY' },
+    });
+    expect(proxy.jwksCalls()).toBe(1);
+    now += 31_000;
+    await expect(verifyIdToken(spec, 'client-1', rotatedToken)).resolves.toMatchObject({
+      sub: 'u',
+    });
+    expect(proxy.jwksCalls()).toBe(2);
+  });
+
+  it('preserves refusal semantics for non-transient JWKS answers and bad signatures', async () => {
+    const cases: Array<[string, () => Response, string]> = [
+      [
+        'redirect',
+        () => new Response(null, { status: 302, headers: { Location: 'https://other.test/jwks' } }),
+        'jwks_302',
+      ],
+      ['forbidden', () => new Response(null, { status: 403 }), 'jwks_403'],
+      [
+        'forbidden with reset',
+        () =>
+          new Response(null, {
+            status: 403,
+            headers: {
+              'x-ratelimit-remaining': '10',
+              'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+            },
+          }),
+        'jwks_403',
+      ],
+      ['not a key set', () => Response.json({ hello: 'world' }), 'jwks_invalid'],
+    ];
+    for (const [, respond, reason] of cases) {
+      const spec = testSpec();
+      const token = await idToken({ sub: 'u', nonce: 'n-1' });
+      jwksStandIn(spec, token, [respond]);
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'refused', reason },
+      });
+      vi.restoreAllMocks();
+    }
+
+    const other = await generateKeyPair('RS256');
+    const forged = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'idp-key' })
+      .setIssuer(ISSUER)
+      .setAudience('client-1')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(other.privateKey);
+    const spec = testSpec();
+    oidcStandIn(spec, forged);
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'refused' },
+    });
   });
 });
 

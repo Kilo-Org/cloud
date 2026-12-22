@@ -4,6 +4,10 @@ import * as shared from '@kilocode/app-shared/cloud-agent';
 export {
   PR_OBSERVATION_LIMIT,
   getPrObservationSummary,
+  normalizePrCacheReview,
+  normalizePrCacheTimestamp,
+  normalizePrHeadSha,
+  summarizePrCacheObservations,
   prObservationStoredSummarySchema,
   prCheckRunStatusSchema,
   prCommitStatusStateSchema,

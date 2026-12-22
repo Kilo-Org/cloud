@@ -129,6 +129,17 @@ describe('scoped interrupt dispatch', () => {
     expect(dispatchInterrupt).not.toHaveBeenCalled();
   });
 
+  it('rejects malformed session ids and accepts legacy stored ids', async () => {
+    expect((await interrupt({ ...selection, sessionId: 'bad/session' })).status).toBe(400);
+    expect((await interrupt({ ...selection, sessionId: '' })).status).toBe(400);
+    expect((await interrupt({ ...selection, sessionId: 'a'.repeat(256) })).status).toBe(400);
+    expect((await mintTicket({ ...selection, sessionId: 'bad/session' })).status).toBe(400);
+    expect(dispatchInterrupt).not.toHaveBeenCalled();
+
+    expect((await interrupt({ ...selection, sessionId: 'legacy_session-1' })).status).toBe(204);
+    expect(dispatchInterrupt).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['stale', 409],
     ['denied', 403],

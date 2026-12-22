@@ -23,9 +23,11 @@ import { AnimatedDollars } from './AnimatedDollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatDollars } from '@/lib/utils';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
-import { PiggyBank, Bell, Clock } from 'lucide-react';
+import { PiggyBank, Bell, Clock, ChevronRight } from 'lucide-react';
+import Link from 'next/link';
 import { useExpiringCredits } from './useExpiringCredits';
 import { OrganizationCreditPurchaseHistory } from './OrganizationCreditPurchaseHistory';
+import { OrganizationCreditActivity } from './OrganizationCreditActivity';
 import { OrganizationBillingDetailsCard } from './OrganizationBillingDetailsCard';
 import { LockableContainer } from './LockableContainer';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
@@ -76,6 +78,13 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
           backButtonText="Organization Details"
           backButtonHref={`/organizations/${organizationId}`}
         />
+
+        <Link
+          href={`/organizations/${organizationId}/subscriptions`}
+          className="type-body text-link hover:text-link-hover focus-visible:ring-ring/50 inline-flex min-h-control-touch w-fit items-center gap-1 rounded-md hover:underline focus-visible:ring-[3px] focus-visible:outline-none sm:min-h-0"
+        >
+          Manage subscriptions <ChevronRight className="size-4" />
+        </Link>
 
         {/* Buy Credits and Auto Top-Up Section */}
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -162,7 +171,10 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
         )}
 
         {(canManageOrganizationBilling(userRole) || isKiloAdmin) && (
-          <OrganizationCreditPurchaseHistory organizationId={organizationId} />
+          <>
+            <OrganizationCreditPurchaseHistory organizationId={organizationId} />
+            <OrganizationCreditActivity organizationId={organizationId} />
+          </>
         )}
 
         <Tabs value={timePeriod} onValueChange={value => setTimePeriod(value as TimePeriod)}>

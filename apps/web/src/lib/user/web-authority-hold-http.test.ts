@@ -47,6 +47,9 @@ import type {
   revokeAllDirectoryMemberships as RevokeAllDirectoryMemberships,
   upsertDirectoryUser as UpsertDirectoryUser,
 } from '@/lib/scim/directory-sync';
+
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+
 const { db } = sharedDrizzle;
 
 let blockUser: typeof BlockUser;

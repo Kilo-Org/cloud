@@ -14,6 +14,8 @@ On the last DLQ delivery, if the R2 write still fails the relay preserves the ex
 
 **R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
+Retained Durable Object custody of raw payloads — dead-letter backup active and conflict rows, and legacy `pending:`/`pending_parked:` envelopes — expires after the same 400-day window measured from its immutable intake timestamp. Expired rows are purged from Durable Object storage with their counters and index entries; this path never deletes or rewrites R2 objects and logs only metadata, never payload bytes.
+
 Audit stream environments are `production` and `development`. Queues with the `-local` suffix carry `development`, the environment used for local development.
 
 **Axiom is at-least-once.** An R2 match does not prove Axiom accepted a previous attempt, and the Axiom ingest API does not enforce event-ID uniqueness. A timeout or partial receipt can lead to another ingest of the same event. Use its `id` to deduplicate before computing counts, sums, or percentiles. For counts of distinct events, `dcount(id)` gives a distinct estimate; for replay-sensitive latencies, select the earliest ingestion of each `id` before aggregating. Use R2 when exact evidence is required.
@@ -66,7 +68,7 @@ Removing the legacy drain class or bindings is a separate change. Before doing s
    | summarize lastDrain = max(_time) by stream = tostring(event.stream)
    ```
 
-3. Require that no legacy-format R2 object has been written for 24 hours. Preserve any parked or otherwise retained custody that is still a unique copy. If the inventory or evidence is incomplete, retain the class and its storage.
+3. Require that no legacy-format R2 object has been written for 24 hours. Preserve any parked or otherwise retained custody that is still a unique copy until its 400-day Durable Object retention expiry. If the inventory or evidence is incomplete, retain the class and its storage.
 
 After deployment, watch backlog depth and oldest-message age on the primary queues and DLQs. Local load proof uses simulated R2 and Axiom and does not establish production headroom.
 

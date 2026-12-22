@@ -1,13 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   BuiltinAgentSettingsInputSchema,
   BuiltinAgentSettingsSchema,
+  CLOUD_AGENT_BUILTIN_AGENTS,
   mergeBuiltinAgentSettingsPreservingUnknown,
   normalizeBuiltinAgentSettings,
   parsePersistedBuiltinAgentSettings,
 } from './builtin-agents';
 
 describe('builtin agent settings', () => {
+  it('keeps primary built-in agents in canonical mode order', () => {
+    const primary = CLOUD_AGENT_BUILTIN_AGENTS.filter(agent => agent.kind === 'primary');
+    expect(primary.map(agent => agent.slug)).toEqual([...BUILTIN_AGENT_MODES]);
+    expect(primary.map(agent => agent.name)).toEqual([
+      'Code',
+      'Plan',
+      'Debug',
+      'Orchestrator',
+      'Ask',
+    ]);
+    expect(primary.map(agent => agent.canDisable)).toEqual([false, true, true, true, true]);
+  });
   it('accepts model and visibility overrides', () => {
     const settings = BuiltinAgentSettingsInputSchema.parse({
       explore: { model: 'kilo/anthropic/claude-haiku-4.5' },

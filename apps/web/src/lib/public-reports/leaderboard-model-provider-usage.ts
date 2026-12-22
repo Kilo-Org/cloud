@@ -46,9 +46,7 @@ function ratio(numerator: number, denominator: number): number {
   return denominator === 0 ? 0 : numerator / denominator;
 }
 
-async function aggregateUsage(
-  rows: LeaderboardModelProviderUsageRow[]
-): Promise<ModelProviderUsage[]> {
+function aggregateUsage(rows: LeaderboardModelProviderUsageRow[]): ModelProviderUsage[] {
   const usageByModelAndProvider = new Map<string, AggregatedUsage>();
 
   for (const row of rows) {
@@ -60,7 +58,7 @@ async function aggregateUsage(
       sum_request_count: sumRequestCount,
       sum_error_count: sumErrorCount,
     } = row;
-    const model = await resolveLeaderboardModel(row.model ?? '', row.served_model ?? undefined);
+    const model = resolveLeaderboardModel(row.model, row.served_model);
     const provider = normalizePublicInferenceProvider(row.provider?.trim() || 'unknown');
 
     if (!model) {
@@ -148,7 +146,7 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
       if (modelProviderRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      const usage = await aggregateUsage(modelProviderRows);
+      const usage = aggregateUsage(modelProviderRows);
       if (usage.length === 0) {
         throw new Error('Leaderboard model provider usage has no reportable models');
       }

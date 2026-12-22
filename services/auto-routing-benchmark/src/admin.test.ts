@@ -124,6 +124,12 @@ vi.mock('./probe/eligibility', async importOriginal => ({
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
   const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
+  const getLatestRoutingTableForResponse = vi.fn<typeof actual.getLatestRoutingTableForResponse>(
+    async (...args) => {
+      const latest = await getLatestRoutingTable(...args);
+      return latest ? { table: latest.table, publishedAt: latest.publishedAt } : null;
+    }
+  );
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -136,6 +142,7 @@ vi.mock('./db', async importOriginal => {
     listRunModelIds: vi.fn(),
     listRunModelTotals: vi.fn(),
     getLatestRoutingTable,
+    getLatestRoutingTableForResponse,
     getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
       async (...args) => {
         const latest = await getLatestRoutingTable(...args);

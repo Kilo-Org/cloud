@@ -244,10 +244,40 @@ describe('Pylon HTML-to-text projection', () => {
 
   it('skips quoted `>` in attributes and drops comments', () => {
     expect(htmlToText('<div title="a > Secret">hello</div>')).toBe('hello');
+    expect(htmlToText('<div title = "a > b">ok</div>')).toBe('ok');
     expect(htmlToText("<span data-x='1 > 2'>ok</span>")).toBe('ok');
     expect(htmlToText('<!-- a > b Secret -->visible')).toBe('visible');
     expect(htmlToText('shown <!-- unclosed Secret')).toBe('shown');
     expect(htmlToText('<b>bold</b> < 3')).toBe('bold < 3');
+  });
+
+  it('keeps bare quotes in tags literal and closes declarations at the first `>`', () => {
+    expect(htmlToText("<img alt=Jane's>hello")).toBe('hello');
+    expect(htmlToText('<img alt=1"2>hello')).toBe('hello');
+    expect(htmlToText("<span 'data-x=1>hello")).toBe('hello');
+    expect(htmlToText('<a data-x="1" "title=2>hello')).toBe('hello');
+    expect(htmlToText('<!DOCTYPE html "a>kept')).toBe('kept');
+    expect(htmlToText('<!DOCTYPE html "a>b>kept')).toBe('b>kept');
+    expect(htmlToText('<![CDATA["unterminated>kept')).toBe('kept');
+    expect(htmlToText('<?php "unterminated>kept')).toBe('kept');
+    expect(htmlToText('</3 "unterminated>kept')).toBe('kept');
+  });
+
+  it('fails closed on unclosed tags and unclosed quoted attribute values', () => {
+    expect(htmlToText('before <span class=x')).toBe('before');
+    expect(htmlToText('before <img alt=Jane')).toBe('before');
+    expect(htmlToText('before <span title="Secret > still open')).toBe('before');
+    expect(htmlToText("before <span title='Secret > still open")).toBe('before');
+  });
+
+  it('strips tags with bare quotes and scrubs PII once the tag closes', () => {
+    expect(projectPylonHtml("<span title=Jane's>jane@customer.example.com</span>", 3_000)).toBe(
+      '[email]'
+    );
+    expect(projectPylonHtml('<b data-x=1"2>card 4111111111111111</b>', 3_000)).toBe('card [card]');
+    expect(projectPylonHtml('before <span title="Secret >jane@customer.example.com', 3_000)).toBe(
+      'before'
+    );
   });
 
   it('separates table cells so labels never glue to card numbers or IBANs', () => {
@@ -278,6 +308,9 @@ describe('Pylon HTML-to-text projection', () => {
     htmlToText('&#'.repeat(100_000));
     htmlToText('<style>x</style>'.repeat(30_000));
     htmlToText(`${'\u0130'.repeat(10_000)}${'<script>x</script>'.repeat(20_000)}`);
+    htmlToText(`<a ${"'".repeat(100_000)}`);
+    htmlToText(`<a title=${'"'.repeat(100_000)}`);
+    htmlToText(`<a b=${'x'.repeat(100_000)}`);
     scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
     expect(Date.now() - started).toBeLessThan(2_000);
   });

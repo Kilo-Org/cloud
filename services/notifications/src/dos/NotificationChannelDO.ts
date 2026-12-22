@@ -560,7 +560,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
 
       let title: string;
       let body: string;
-      if (previews === 'generic' || input.push.data.type === 'agent_briefing') {
+      if (
+        previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews ||
+        input.push.data.type === 'agent_briefing'
+      ) {
         ({ title, body } = genericPushContentForPushData(input.push.data, resolvedLocale));
       } else if (input.push.i18nKey !== undefined) {
         // Per-token translation of the system copy. User-authored fields

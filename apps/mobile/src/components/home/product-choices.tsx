@@ -9,7 +9,6 @@ import { GitMerge, GitPullRequest, ShieldCheck, Terminal } from '@/components/ui
 import { getCodeReviewerProfilePath, getPrReviewEntryPath } from '@/lib/profile-agent-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
-import { useSshClientEnabled } from '@/lib/ssh/use-ssh-client-enabled';
 
 type ProductChoicesProps = {
   organizationId: string | null;
@@ -20,7 +19,6 @@ export function ProductChoices({ organizationId, contextReady }: Readonly<Produc
   const router = useRouter();
   const { t } = useTranslation();
   const scope = organizationId ?? PERSONAL_SECURITY_SCOPE;
-  const sshEnabled = useSshClientEnabled();
 
   const rows = [
     ...(contextReady
@@ -47,20 +45,16 @@ export function ProductChoices({ organizationId, contextReady }: Readonly<Produc
           />,
         ]
       : []),
-    ...(sshEnabled
-      ? [
-          <ConfigureRow
-            key="ssh"
-            icon={Terminal}
-            title={t('ssh.title')}
-            subtitle={t('ssh.subtitle')}
-            hue="sage"
-            onPress={() => {
-              router.push(SSH_HOSTS_ROUTE);
-            }}
-          />,
-        ]
-      : []),
+    <ConfigureRow
+      key="ssh"
+      icon={Terminal}
+      title={t('ssh.title')}
+      subtitle={t('ssh.subtitle')}
+      hue="sage"
+      onPress={() => {
+        router.push(SSH_HOSTS_ROUTE);
+      }}
+    />,
     <ConfigureRow
       key="pr-review"
       icon={GitMerge}

@@ -1,9 +1,28 @@
-import { encryptWithSymmetricKey } from '@kilocode/encryption';
-import { describe, expect, it, vi } from 'vitest';
+import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
+import type * as EncryptionModule from '@kilocode/encryption';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearGitHubSessionCapabilityCache,
+  createGitHubSessionCapabilityCache,
   GitHubSessionCapabilityCodec,
   GitHubSessionCapabilityError,
+  invalidateGitHubSessionCapability,
 } from './github-session-capability.js';
+
+vi.mock('@kilocode/encryption', async importOriginal => {
+  const actual = await importOriginal<typeof EncryptionModule>();
+  return {
+    ...actual,
+    decryptWithSymmetricKey: vi.fn(actual.decryptWithSymmetricKey),
+  };
+});
+
+const decryptMock = vi.mocked(decryptWithSymmetricKey);
+
+beforeEach(() => {
+  clearGitHubSessionCapabilityCache();
+  decryptMock.mockClear();
+});
 
 const encryptionKey = Buffer.alloc(32, 7).toString('base64');
 const anotherEncryptionKey = Buffer.alloc(32, 8).toString('base64');
@@ -220,6 +239,175 @@ describe('read-only GitHub capability', () => {
     expect(() =>
       codec.decode(`kgh2.${encryptWithSymmetricKey(payload, encryptionKey)}`)
     ).toThrowError(expect.objectContaining({ reason: 'invalid_capability' }));
+  });
+});
+
+describe('validated capability cache', () => {
+  const start = new Date('2026-05-30T12:00:00.000Z');
+  const fourHours = 4 * 60 * 60 * 1000;
+
+  function freezeClock(time = start) {
+    vi.useFakeTimers();
+    vi.setSystemTime(time);
+  }
+
+  it('reuses validated claims across codec instances and skips decryption work', () => {
+    freezeClock();
+    const capability = new GitHubSessionCapabilityCodec(encryptionKey).issue(claims);
+    decryptMock.mockClear();
+
+    const first = new GitHubSessionCapabilityCodec(encryptionKey).decode(capability);
+    const second = new GitHubSessionCapabilityCodec(encryptionKey).decode(capability);
+    const third = new GitHubSessionCapabilityCodec(encryptionKey).decode(capability);
+
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('enforces claim expiry on every cache hit and evicts expired entries', () => {
+    freezeClock();
+    const cache = createGitHubSessionCapabilityCache({ ttlMs: 24 * 60 * 60 * 1000 });
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey, cache);
+    const capability = codec.issue(claims);
+    decryptMock.mockClear();
+
+    expect(codec.decode(capability)).toMatchObject({ source: 'user' });
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    expect(cache.size).toBe(1);
+
+    vi.setSystemTime(new Date(start.getTime() + fourHours));
+    expect(() => codec.decode(capability)).toThrowError(
+      expect.objectContaining({ reason: 'expired_capability' })
+    );
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    expect(cache.size).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('re-decodes after the cache TTL elapses', () => {
+    freezeClock();
+    const cache = createGitHubSessionCapabilityCache({ ttlMs: 1000 });
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey, cache);
+    const capability = codec.issue(claims);
+    decryptMock.mockClear();
+
+    codec.decode(capability);
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date(start.getTime() + 1000));
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('evicts the least recently used entry beyond maxEntries', () => {
+    freezeClock();
+    const cache = createGitHubSessionCapabilityCache({
+      maxEntries: 2,
+      ttlMs: 24 * 60 * 60 * 1000,
+    });
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey, cache);
+    const firstCapability = codec.issue(claims);
+    const secondCapability = codec.issue(claims);
+    const thirdCapability = codec.issue(claims);
+    decryptMock.mockClear();
+
+    codec.decode(firstCapability);
+    codec.decode(secondCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    codec.decode(firstCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    codec.decode(thirdCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+    expect(cache.size).toBe(2);
+
+    codec.decode(firstCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+
+    codec.decode(secondCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(4);
+    vi.useRealTimers();
+  });
+
+  it('never returns a cached capability decoded under a different encryption key', () => {
+    freezeClock();
+    const capability = new GitHubSessionCapabilityCodec(encryptionKey).issue(claims);
+    decryptMock.mockClear();
+
+    new GitHubSessionCapabilityCodec(encryptionKey).decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    expect(() =>
+      new GitHubSessionCapabilityCodec(anotherEncryptionKey).decode(capability)
+    ).toThrowError(expect.objectContaining({ reason: 'invalid_capability' }));
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    new GitHubSessionCapabilityCodec(encryptionKey).decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('supports explicit per-capability invalidation and full clearing', () => {
+    freezeClock();
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    const capability = codec.issue(claims);
+    decryptMock.mockClear();
+
+    codec.decode(capability);
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    invalidateGitHubSessionCapability(capability);
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    clearGitHubSessionCapabilityCache();
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it('deeply freezes cached claims', () => {
+    freezeClock();
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    const decoded = codec.decode(codec.issue(claims));
+
+    expect(Object.isFrozen(decoded)).toBe(true);
+    expect(Object.isFrozen(decoded.identity)).toBe(true);
+    expect(Object.isFrozen(decoded.identity.gitAuthor)).toBe(true);
+    expect(() => {
+      (decoded as { owner: string }).owner = 'mutated';
+    }).toThrow(TypeError);
+    vi.useRealTimers();
+  });
+
+  it('does not cache invalid capabilities', () => {
+    freezeClock();
+    const issuedAt = Date.now();
+    const serializedClaims = JSON.stringify({
+      purpose: 'another_use',
+      version: 2,
+      ...claims,
+      issuedAt,
+      expiresAt: issuedAt + 60_000,
+    });
+    const capability = `kgh2.${encryptWithSymmetricKey(serializedClaims, encryptionKey)}`;
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    decryptMock.mockClear();
+
+    expect(() => codec.decode(capability)).toThrowError(
+      expect.objectContaining({ reason: 'invalid_capability' })
+    );
+    expect(() => codec.decode(capability)).toThrowError(
+      expect.objectContaining({ reason: 'invalid_capability' })
+    );
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 });
 

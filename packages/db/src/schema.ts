@@ -3206,8 +3206,6 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Retired in v2. Keep the nullable UUID for existing rows and older deployments only.
-    organization_id: uuid(),
     // Both numeric ids are null for anonymous usage. Organization bots have only an org.
     organization_numeric_id: integer(),
     user_numeric_id: integer(),
@@ -3264,18 +3262,43 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Build on empty partitions ahead of backfill: time-window rollups, user and org
-    // request logs, and session-scoped code-review costs will need these at cutover.
+    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
+    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
-    index('IDX_microdollar_usage_v2_org_created_at')
-      .on(table.organization_id, table.created_at)
-      .where(isNotNull(table.organization_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
+  ]
+);
+
+// Empty until an operator inserts the checkpoint. The exclusive upper bound covers the
+// reset day in full, including demo rows seeded ahead of the wall clock. The cursor is
+// inclusive at the start of an interval, exclusive of the last copied tuple thereafter.
+export const microdollar_usage_v2_backfill = pgTable(
+  'microdollar_usage_v2_backfill',
+  {
+    singleton: boolean().primaryKey().default(true),
+    cursor_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2025-03-01 00:00:00+00'::timestamptz`),
+    cursor_id: uuid(),
+    end_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2026-12-23 00:00:00+00'::timestamptz`),
+    paused: boolean().notNull().default(false),
+    scanned: bigint({ mode: 'number' }).notNull().default(0),
+    inserted: bigint({ mode: 'number' }).notNull().default(0),
+    last_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    check('usage_backfill_singleton', sql`${table.singleton}`),
+    check(
+      'usage_backfill_range',
+      sql`${table.cursor_at} >= '2025-03-01 00:00:00+00' AND ${table.cursor_at} <= ${table.end_at}`
+    ),
   ]
 );
 
@@ -14402,14 +14425,19 @@ export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_cl
 
 /**
  * Durable outbox for live side effects that must be written atomically with
- * the primary write (P2-B-11). The only operation today is the organization
- * invite email, which the invite mutation enqueues instead of sending inline.
- * The cron drainer claims due `pending` rows, sends the mail, and marks
- * `delivered`; on error it backs off and retries, failing a row after 8
- * attempts. `sending` claims older than 5 minutes are reclaimed. A unique
- * `invitation_id` prevents a retry from enqueueing the same invite twice.
+ * the primary write (P2-B-11). The invite-email operation enqueues mail
+ * instead of sending inline; the cron drainer claims due `pending` rows, sends
+ * the mail, and marks `delivered`; on error it backs off and retries, failing
+ * a row after 8 attempts. `sending` claims older than 5 minutes are reclaimed.
+ * A unique `invitation_id` prevents a retry from enqueueing the same invite
+ * twice.
+ *
+ * `purge_bot_identity_links` durably records a deleted account whose Redis
+ * chat-identity cleanup still needs to run. Its deterministic `invitation_id`
+ * is derived from `userId` so a retry of the same deletion cannot enqueue a
+ * duplicate row.
  */
-export type ExternalSideEffectOutboxPayload = {
+export type InviteEmailOutboxPayload = {
   invitationId: string;
   to: string;
   organizationName: string;
@@ -14422,6 +14450,18 @@ export type ExternalSideEffectOutboxPayload = {
   acceptInviteUrl: string;
 };
 
+export type BotIdentityLinkPurgeOutboxPayload = {
+  userId: string;
+};
+
+export type ExternalSideEffectOutboxPayload =
+  | InviteEmailOutboxPayload
+  | BotIdentityLinkPurgeOutboxPayload;
+
+export type ExternalSideEffectOutboxOperation =
+  | 'send_org_invite_email'
+  | 'purge_bot_identity_links';
+
 export const external_side_effect_outbox = pgTable(
   'external_side_effect_outbox',
   {
@@ -14429,7 +14469,10 @@ export const external_side_effect_outbox = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`)
       .primaryKey()
       .notNull(),
-    operation: text().$type<'send_org_invite_email'>().notNull().default('send_org_invite_email'),
+    operation: text()
+      .$type<ExternalSideEffectOutboxOperation>()
+      .notNull()
+      .default('send_org_invite_email'),
     invitation_id: uuid().notNull(),
     payload: jsonb().$type<ExternalSideEffectOutboxPayload>().notNull(),
     status: text()

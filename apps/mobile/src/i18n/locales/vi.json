@@ -3518,7 +3518,7 @@
         "dataCollection": {
           "allowed": "Được phép",
           "denied": "Bị từ chối",
-          "followSetting": "Theo cài đặt của tiện ích"
+          "followSetting": "Mặc định của Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Trang {{page}} · Tối đa 100 dòng",
       "previous": "Trước",
       "next": "Tiếp"
+    },
+    "filters": {
+      "title": "Lọc mức sử dụng",
+      "open": "Thêm bộ lọc",
+      "dimensionPicker": "Chiều lọc",
+      "directionPicker": "Hướng lọc",
+      "exclude": "Loại trừ",
+      "searchPlaceholder": "Tìm giá trị",
+      "emptyTitle": "Không có giá trị phù hợp",
+      "emptyDescription": "Hãy thử tìm kiếm hoặc chiều khác.",
+      "activeFilters": "Bộ lọc đang áp dụng",
+      "removeFilter": "Xóa bộ lọc {{filter}}",
+      "chipInclude": "Bao gồm {{dimension}}: {{value}}",
+      "chipExclude": "Loại trừ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Tính năng"
+      }
     }
   },
   "integrations": {

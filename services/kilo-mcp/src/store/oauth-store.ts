@@ -1,6 +1,6 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, desc, eq, gt, inArray, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle/migrations';
@@ -8,6 +8,7 @@ import {
   mcpAdminAuthenticators,
   mcpProtectedRequests,
   oauthRefreshTokenHistory,
+  type RefreshTokenRole,
 } from '../db/sqlite-schema';
 import type { RefreshReuseStore, RefreshTokenParts } from '../oauth/refresh-reuse';
 import { verifyTotp } from '../otp/totp';
@@ -32,6 +33,9 @@ import type { OtpSubmitOutcome, ProtectedRequestKind, ProtectedRequestsApi } fro
 
 /** Fixed instance name for the single global registry. */
 const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
+
+/** One-time Durable Object storage marker for the refresh-token role backfill. */
+const REFRESH_TOKEN_ROLE_BACKFILL_KEY = 'refresh_token_role_backfilled';
 
 /**
  * Early interval for a housekeeping run that hit an error. When a run finds no
@@ -83,6 +87,29 @@ function plusSeconds(nowIso: string, seconds: number): string {
   return new Date(Date.parse(nowIso) + seconds * 1000).toISOString();
 }
 
+/** Legacy fallback when a row predates the role column or an older writer set it. */
+function legacyRefreshTokenRole(current: boolean, previous: boolean): RefreshTokenRole {
+  if (current) return 'current';
+  if (previous) return 'previous';
+  return 'superseded';
+}
+
+/**
+ * Resolve the effective role against the dual-written legacy flags. A pre-role
+ * writer (rolling deploy or rollback) updates `current`/`previous` without
+ * touching `role`, so non-contradictory flags are fresher than a non-null
+ * `role` column. Both flags set is contradictory and only exists on legacy
+ * rows; there the stored role, or legacy precedence, decides.
+ */
+function resolveRefreshTokenRole(
+  current: boolean,
+  previous: boolean,
+  role: RefreshTokenRole | null
+): RefreshTokenRole {
+  if (current && previous) return role ?? 'current';
+  return legacyRefreshTokenRole(current, previous);
+}
+
 export class KiloMcpOAuthStore
   extends DurableObject<Env>
   implements RefreshReuseStore, ProtectedRequestsApi
@@ -105,11 +132,31 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      await this.backfillRefreshTokenRoles(ctx);
       const next = this.earliestExpiryMs();
       if (next !== null && shouldReplaceAlarm(await ctx.storage.getAlarm(), next)) {
         await ctx.storage.setAlarm(next);
       }
     });
+  }
+
+  /**
+   * Populate canonical `role` on legacy rows whose column is still null after
+   * the additive 0016 migration. A storage flag makes this a one-time pass, so
+   * cold starts do not rescan the history table as it grows. Rows a pre-role
+   * writer inserts during a rolling deploy or rollback are still read
+   * correctly because `resolveRefreshTokenRole` reconciles the legacy flags.
+   */
+  private async backfillRefreshTokenRoles(ctx: DurableObjectState): Promise<void> {
+    if (await ctx.storage.get<boolean>(REFRESH_TOKEN_ROLE_BACKFILL_KEY)) return;
+    this.db
+      .update(oauthRefreshTokenHistory)
+      .set({
+        role: sql<RefreshTokenRole>`CASE WHEN ${oauthRefreshTokenHistory.current} = 1 THEN 'current' WHEN ${oauthRefreshTokenHistory.previous} = 1 THEN 'previous' ELSE 'superseded' END`,
+      })
+      .where(isNull(oauthRefreshTokenHistory.role))
+      .run();
+    await ctx.storage.put(REFRESH_TOKEN_ROLE_BACKFILL_KEY, true);
   }
 
   /**
@@ -442,14 +489,14 @@ export class KiloMcpOAuthStore
         )
       )
       .get();
-    return row
-      ? {
-          userId: row.user_id,
-          grantId: row.grant_id,
-          current: row.current,
-          previous: row.previous,
-        }
-      : null;
+    if (!row) return null;
+    const role = resolveRefreshTokenRole(row.current, row.previous, row.role);
+    return {
+      userId: row.user_id,
+      grantId: row.grant_id,
+      current: role === 'current',
+      previous: role === 'previous',
+    };
   }
 
   async rememberRefreshToken(
@@ -461,7 +508,7 @@ export class KiloMcpOAuthStore
     this.ctx.storage.transactionSync(() => {
       this.db
         .update(oauthRefreshTokenHistory)
-        .set({ current: false, previous: false })
+        .set({ role: 'superseded', current: false, previous: false })
         .where(
           and(
             eq(oauthRefreshTokenHistory.user_id, parts.userId),
@@ -475,7 +522,7 @@ export class KiloMcpOAuthStore
       if (presentedHash !== null) {
         this.db
           .update(oauthRefreshTokenHistory)
-          .set({ previous: true, expires_at: expiresAt })
+          .set({ role: 'previous', current: false, previous: true, expires_at: expiresAt })
           .where(
             and(
               eq(oauthRefreshTokenHistory.token_hash, presentedHash),
@@ -491,13 +538,14 @@ export class KiloMcpOAuthStore
           token_hash: hash,
           user_id: parts.userId,
           grant_id: parts.grantId,
+          role: 'current',
           current: true,
           previous: false,
           expires_at: expiresAt,
         })
         .onConflictDoUpdate({
           target: oauthRefreshTokenHistory.token_hash,
-          set: { current: true, previous: false, expires_at: expiresAt },
+          set: { role: 'current', current: true, previous: false, expires_at: expiresAt },
         })
         .run();
       // Every write uses `now + REFRESH_HISTORY_TTL_MS`, so ordering by

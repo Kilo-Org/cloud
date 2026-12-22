@@ -2,6 +2,9 @@ import {
   FORWARDED_UPSTREAM_HEADERS,
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
+  parseTraceContext,
+  traceHeaders,
+  traceLogFields,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { WaitUntil } from '@kilocode/verify';
 import { NextResponse, after } from 'next/server';
@@ -72,12 +75,15 @@ export const handleSecureProxyRequest = createSecureProxyHandler();
 
 // Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
 async function forward(request: Request): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
+  const traceFields = traceLogFields(traceContext);
   const parsed = SecureProxyRequestBodySchema.safeParse(
     await request.json().catch(() => undefined)
   );
   if (!parsed.success) {
     console.warn('[secure-proxy] Rejected invalid request body', {
       issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
+      ...traceFields,
     });
     return errorResponse(400, 'Invalid secure proxy request');
   }
@@ -91,8 +97,14 @@ async function forward(request: Request): Promise<Response> {
     console.warn('[secure-proxy] Rejected invalid upstream headers', {
       upstreamHost,
       headerNames: Object.keys(config.headers),
+      ...traceFields,
     });
     return errorResponse(400, 'Invalid secure proxy headers');
+  }
+  headers.delete('traceparent');
+  headers.delete('tracestate');
+  for (const [key, value] of Object.entries(traceHeaders(traceContext))) {
+    headers.set(key, value);
   }
   headers.set('Content-Type', 'application/json');
 
@@ -112,7 +124,7 @@ async function forward(request: Request): Promise<Response> {
       signal: request.signal,
     });
   } catch (error) {
-    const details = { upstreamHost, ...describeFetchError(error) };
+    const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
     if (request.signal.aborted) {
       console.warn('[secure-proxy] Client disconnected before upstream responded', details);
     } else {
@@ -127,6 +139,7 @@ async function forward(request: Request): Promise<Response> {
     console.error('[secure-proxy] Upstream responded with a redirect', {
       upstreamHost,
       status: response.status,
+      ...traceFields,
     });
     return errorResponse(
       502,
@@ -139,6 +152,7 @@ async function forward(request: Request): Promise<Response> {
     upstreamHost,
     status: response.status,
     headersAfterMs,
+    ...traceFields,
   });
 
   return wrapInSafeNextResponse(response);

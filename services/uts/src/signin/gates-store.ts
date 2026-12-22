@@ -214,7 +214,7 @@ async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Pr
     rows: [pass],
   } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${g} (${col(g.accountId)}, ${col(sessionColumn)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.emailProofId)})
-    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + interval '10 minutes',
+    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + ${recentSignInInterval},
       ${action === 'passkey_add' || action === 'method_add' ? currentCode : null})
     returning ${g.id}, ${g.expiresAt}
   `);

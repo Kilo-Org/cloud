@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Toegelaat",
           "denied": "Geweier",
-          "followSetting": "Volg die uitbreiding se instelling"
+          "followSetting": "Kilo-verstek"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Bladsy {{page}} · Tot 100 rye",
       "previous": "Vorige",
       "next": "Volgende"
+    },
+    "filters": {
+      "title": "Filtreer gebruik",
+      "open": "Voeg filter by",
+      "dimensionPicker": "Filterdimensie",
+      "directionPicker": "Filterrigting",
+      "exclude": "Sluit uit",
+      "searchPlaceholder": "Soek waardes",
+      "emptyTitle": "Geen ooreenstemmende waardes nie",
+      "emptyDescription": "Probeer 'n ander soektog of dimensie.",
+      "activeFilters": "Aktiewe filters",
+      "removeFilter": "Verwyder filter {{filter}}",
+      "chipInclude": "Sluit {{dimension}} in: {{value}}",
+      "chipExclude": "Sluit {{dimension}} uit: {{value}}",
+      "dimensions": {
+        "feature": "Funksie"
+      }
     }
   },
   "integrations": {

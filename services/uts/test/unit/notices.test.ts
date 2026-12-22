@@ -283,6 +283,27 @@ describe('notice kinds', () => {
     expect(bot.text).not.toContain('evil');
   });
 
+  it('tells admins which credentials of an offboarded member need a review', () => {
+    const keys = renderNotice('bot_key_flagged', { flaggedKeys: 2 }, CREATED_AT);
+    expect(keys.title).toBe('Organization bot keys flagged');
+    expect(keys.text).not.toContain('OIDC');
+
+    const policies = renderNotice(
+      'bot_key_flagged',
+      { oidcPolicies: 3, oidcPolicyIds: ['https://evil.example/policy-1'] },
+      CREATED_AT
+    );
+    expect(policies.title).toBe('Organization OIDC trust policies need review');
+    expect(policies.text).toContain('owner or admin role: 3.');
+    expect(policies.text).not.toContain('bot key');
+    expect(policies.text).not.toContain('evil');
+
+    const both = renderNotice('bot_key_flagged', { flaggedKeys: 2, oidcPolicies: 3 }, CREATED_AT);
+    expect(both.title).toBe('Organization bot keys flagged');
+    expect(both.text).toContain('2 bot key(s)');
+    expect(both.text).toContain('owner or admin role: 3.');
+  });
+
   it('tells the owner an OIDC trust policy was created, and no other detail', () => {
     const rendered = renderNotice(
       'credential_created',

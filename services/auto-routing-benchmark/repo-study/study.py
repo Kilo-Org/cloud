@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import io
 import json
+import keyword
 import math
 import os
 from pathlib import Path
@@ -1244,18 +1245,30 @@ def smoke(out, task_id):
         env.cleanup()
 
 
+def repo_import_module(repo):
+    if not isinstance(repo, str):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    module = parts[1].replace("-", "_")
+    if not module.isidentifier() or keyword.iskeyword(module):
+        raise ValueError(f"Invalid repository identity: {repo!r}")
+    return module
+
+
 def runtime_preflight(out):
     from minisweagent.agents.default import DefaultAgent
     from minisweagent.models.test_models import DeterministicModel
     import docker
 
     panel, _ = check_panel(out)
-    modules = {"psf/requests": "requests", "pytest-dev/pytest": "pytest", "pylint-dev/pylint": "pylint", "pydata/xarray": "xarray", "sphinx-doc/sphinx": "sphinx", "matplotlib/matplotlib": "matplotlib"}
     summary = []
     for task in panel["tasks"]:
+        module = repo_import_module(task["repo"])
         env = solver_environment(task, out)
         try:
-            imported = env.execute({"command": f"python -c 'import {modules[task['repo']]}; print(\"public-import-ok\")'"}, timeout=180)
+            imported = env.execute({"command": f"python -c 'import {module}; print(\"public-import-ok\")'"}, timeout=180)
             fixture = load(out / "fixtures" / f"{task['instance_id']}.json")
             baseline = fixture["baseline"]["result"][1][task["instance_id"]]
             public_tests = baseline.get("tests_status", {}).get("PASS_TO_PASS", {}).get("success", [])

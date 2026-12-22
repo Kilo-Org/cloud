@@ -777,6 +777,12 @@ async function exchangeThirdPartyDeviceCode(
     }
   }
   if (orgId !== null) {
+    // Resolve the organization's requirement first so an unavailable authority fails retryably
+    // instead of being masked as a mismatch by the connection check.
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
@@ -788,17 +794,15 @@ async function exchangeThirdPartyDeviceCode(
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
-    const requirement = selectedOrgSsoRequirement(authority);
     if (
-      requirement === 'not_member' ||
-      (requirement === 'required' &&
-        (family.browserSessionId === null ||
-          !(await browserSessionSatisfiesOrgSsoById(
-            tx,
-            authority,
-            family.browserSessionId,
-            accountId
-          ))))
+      requirement === 'required' &&
+      (family.browserSessionId === null ||
+        !(await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          accountId
+        )))
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }

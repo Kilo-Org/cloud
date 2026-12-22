@@ -237,7 +237,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     vi.restoreAllMocks();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }))
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
     );
   });
 
@@ -262,11 +264,10 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     expect(result).toMatchObject({ selected: true, token: 'access-token' });
   });
 
-  it('uses a bounded, manual-redirect probe for attachment user authorization', async () => {
+  it('uses a bounded, manual-redirect probe for user authorization by default', async () => {
     const result = await makeService().selectUserAuthorization({
       userId: 'user_1',
       githubRepo: 'acme/repo',
-      strictRepositoryLookup: true,
     });
 
     expect(result).toMatchObject({ selected: true, token: 'access-token' });
@@ -280,8 +281,68 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     );
   });
 
+  it('rejects a relocated repository whose full_name disagrees with the request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ full_name: 'attacker/repo', permissions: { push: true } })
+        )
+    );
+
+    await expect(
+      makeService().selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('accepts a matching repository full_name case-insensitively', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'Acme/Repo', permissions: { push: true } }))
+    );
+
+    await expect(
+      makeService().selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+  });
+
+  it.each(['acme', 'acme/repo/extra', '/repo', 'acme/', './repo', 'acme/..'])(
+    'rejects invalid repository input %s before probing GitHub',
+    async githubRepo => {
+      await expect(
+        makeService().selectUserAuthorization({ userId: 'user_1', githubRepo })
+      ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['missing body', new Response(null, { status: 200 })],
+    ['non-JSON body', new Response('not json', { status: 200 })],
+  ])('fails closed on a %s', async (_label, response) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    await expect(
+      makeService().selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+    expect(database.updates).toEqual([]);
+  });
+
   it.each([302, 403, 404, 503])(
-    'rejects and cancels attachment authorization probes returning %s',
+    'rejects and cancels authorization probes returning %s',
     async status => {
       const cancel = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal(
@@ -293,7 +354,6 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
         makeService().selectUserAuthorization({
           userId: 'user_1',
           githubRepo: 'acme/repo',
-          strictRepositoryLookup: true,
         })
       ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
       expect(cancel).toHaveBeenCalledOnce();
@@ -301,7 +361,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
   );
 
   it.each([false, true])(
-    'revokes a GitHub-rejected attachment token even when body cancellation rejects=%s',
+    'revokes a GitHub-rejected token even when body cancellation rejects=%s',
     async cancellationRejects => {
       const cancel = vi.fn(() =>
         cancellationRejects ? Promise.reject(new Error('cancellation failed')) : Promise.resolve()
@@ -315,7 +375,6 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
         makeService().selectUserAuthorization({
           userId: 'user_1',
           githubRepo: 'acme/repo',
-          strictRepositoryLookup: true,
         })
       ).resolves.toEqual({ selected: false, reason: 'revoked' });
       expect(database.updates).toHaveLength(1);
@@ -327,11 +386,12 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     }
   );
 
-  it('rejects oversized attachment authorization metadata before accepting push access', async () => {
+  it('fails closed on oversized authorization metadata before accepting push access', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
         Response.json({
+          full_name: 'acme/repo',
           permissions: { push: true },
           padding: 'x'.repeat(64 * 1024),
         })
@@ -342,28 +402,31 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
       makeService().selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
-        strictRepositoryLookup: true,
       })
-    ).rejects.toThrow();
+    ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+    expect(database.updates).toEqual([]);
   });
 
-  it('rejects attachment authorization without repository push access', async () => {
+  it('rejects authorization without repository push access', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(Response.json({ permissions: { push: false } }))
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: false } }))
     );
 
     await expect(
       makeService().selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
-        strictRepositoryLookup: true,
       })
     ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
   });
 
   it('probes the repo through a configured GitHub API base override', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await makeService({
@@ -378,7 +441,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
   });
 
   it('keeps the real api.github.com probe when no base override is configured', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
 
     await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
@@ -387,7 +452,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
   });
 
   it('keeps a user-token probe direct for an organization enrolled in the egress', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
 
     await makeService({
@@ -399,7 +466,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
   });
 
   it('treats an empty base override as unset and keeps the real api.github.com probe', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
 
     // `.dev.vars.example` ships `GITHUB_API_BASE_URL=`, so a copied .dev.vars
@@ -429,7 +498,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
             refresh_token_expires_in: 7200,
           })
         )
-        .mockResolvedValueOnce(Response.json({ permissions: { push: true } }))
+        .mockResolvedValueOnce(
+          Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+        )
     );
 
     await makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
@@ -1564,7 +1635,9 @@ describe('provided credential lifecycle', () => {
     vi.restoreAllMocks();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }))
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
     );
   });
 
@@ -1590,7 +1663,6 @@ describe('provided credential lifecycle', () => {
         makeService().selectUserAuthorization({
           userId: 'user_1',
           githubRepo: 'acme/repo',
-          strictRepositoryLookup: true,
         })
       ).resolves.toMatchObject({ selected: true, token: 'access-token' });
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -1623,7 +1695,6 @@ describe('provided credential lifecycle', () => {
         makeService().selectUserAuthorization({
           userId: 'user_1',
           githubRepo: 'acme/repo',
-          strictRepositoryLookup: true,
         })
       ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
       expect(database.updates).toEqual([]);
@@ -1719,7 +1790,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
             refresh_token: 'next-refresh-token',
             refresh_token_expires_in: 7200,
           })
-        : Response.json({ permissions: { push: true } })
+        : Response.json({ full_name: 'acme/repo', permissions: { push: true } })
     );
   }
 

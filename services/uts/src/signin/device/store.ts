@@ -546,7 +546,7 @@ export async function decideDeviceCode(
     insert into ${g} (${col(g.accountId)}, ${col(g.browserSessionId)}, ${col(g.tier)}, ${col(g.action)},
       ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.status)}, ${col(g.consumedAt)})
     values (${accountId}, ${live.id}, 'b', 'device_approve', ${sql.param(checks)}::uts.gate_check[],
-      now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
+      now() + ${recentSignInInterval}, 'consumed', now()) returning ${g.id}
   `);
   const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
   const [approved] = await tx

@@ -593,7 +593,7 @@ export async function completeStepUp(
   }>(sql`
     with inserted as (
       insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.challengeHash)}, ${col(s.expiresAt)})
-      values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, ${bytes(input.challengeHash)}, now() + interval '10 minutes')
+      values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, ${bytes(input.challengeHash)}, now() + ${recentSignInInterval})
       returning ${col(s.id)} as id, ${col(s.expiresAt)} as expires_at
     ),
     updated as (

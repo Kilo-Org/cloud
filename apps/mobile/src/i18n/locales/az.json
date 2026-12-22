@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "İcazə verilir",
           "denied": "İcazə verilmir",
-          "followSetting": "Uzantı ayarını izləyir"
+          "followSetting": "Kilo standart dəyəri"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Səhifə {{page}} · 100 sətirə qədər",
       "previous": "Əvvəlki",
       "next": "Növbəti"
+    },
+    "filters": {
+      "title": "İstifadəni filtrlə",
+      "open": "Filtr əlavə et",
+      "dimensionPicker": "Filtr ölçüsü",
+      "directionPicker": "Filtr istiqaməti",
+      "exclude": "Xaric et",
+      "searchPlaceholder": "Dəyərləri axtar",
+      "emptyTitle": "Uyğun dəyər yoxdur",
+      "emptyDescription": "Fərqli axtarış və ya ölçü sınayın.",
+      "activeFilters": "Aktiv filtrlər",
+      "removeFilter": "{{filter}} filtrini sil",
+      "chipInclude": "Daxil et {{dimension}}: {{value}}",
+      "chipExclude": "Xaric et {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funksiya"
+      }
     }
   },
   "integrations": {

@@ -5385,7 +5385,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         );
         if (stored !== null && stored.id !== 0 && TRANSCRIPT_EVENT_TYPES.has(event.type))
           this.transcriptActivityAt = Date.now();
-        if (rootRename !== undefined) this.pendingRootRename = rootRename;
+        if (rootRename !== undefined && stored !== null) this.pendingRootRename = rootRename;
         if (stored !== null) this.broadcast(stored, buffered);
         if (
           (event.type === 'session.created' || event.type === 'session.updated') &&

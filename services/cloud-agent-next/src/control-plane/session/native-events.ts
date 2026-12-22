@@ -5,7 +5,7 @@ import {
   publicEventProperties,
   type SandboxControlSessionEventInput,
 } from '../../sandbox-session/sandbox-control-event.js';
-import { slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
+import { isWithinIngestEventLimit, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { persistConversationEvent } from './conversation-events.js';
@@ -62,8 +62,6 @@ export function persistSessionEvent(input: {
   onBuffered?: () => void;
 }): StoredEvent | null {
   if (input.event.type.startsWith('conversation.')) return persistConversationEvent(input);
-  // Every other event sees, and is ordered after, the text streamed before it.
-  if (input.event.type !== 'message.part.delta') input.partText.flush();
   const { queries, seed = false } = input;
   let type = input.event.type;
   let liveProperties = publicEventProperties(input.event);
@@ -73,19 +71,49 @@ export function persistSessionEvent(input: {
   let timestamp =
     input.event.timestamp === undefined ? Date.now() : Date.parse(input.event.timestamp);
   if (!Number.isFinite(timestamp)) timestamp = Date.now();
-  const stored = (id: number, cursor: number): StoredEvent => ({
-    id,
-    execution_id: '',
-    session_id: input.sessionId,
-    stream_event_type: 'kilocode',
-    payload: JSON.stringify({
+  const testPayload = (eventType: string, eventProperties: Record<string, unknown>) =>
+    JSON.stringify(
+      slimPersistedKilocodeEvent({
+        type: eventType,
+        event: eventType,
+        properties: eventProperties,
+      })
+    );
+  const initialLive = JSON.stringify({
+    type: input.event.type,
+    event: input.event.type,
+    properties: liveProperties,
+  });
+  if (
+    !isWithinIngestEventLimit(initialLive) &&
+    !isWithinIngestEventLimit(testPayload(type, properties))
+  )
+    return null;
+  // Every other event sees, and is ordered after, the text streamed before it.
+  if (input.event.type !== 'message.part.delta') input.partText.flush();
+  const livePayload = (): string | null => {
+    const raw = JSON.stringify({
       type: input.event.type,
       event: input.event.type,
       properties: liveProperties,
-    }),
-    timestamp,
-    ...(id === 0 ? {} : { mutation_cursor: cursor }),
-  });
+    });
+    if (isWithinIngestEventLimit(raw)) return raw;
+    const slimmed = testPayload(type, properties);
+    return isWithinIngestEventLimit(slimmed) ? slimmed : null;
+  };
+  const stored = (id: number, cursor: number): StoredEvent | null => {
+    const payload = livePayload();
+    if (payload === null) return null;
+    return {
+      id,
+      execution_id: '',
+      session_id: input.sessionId,
+      stream_event_type: 'kilocode',
+      payload,
+      timestamp,
+      ...(id === 0 ? {} : { mutation_cursor: cursor }),
+    };
+  };
   // A payload this store cannot key is still a valid live event; deliver it unpersisted.
   const liveOnly = () => stored(0, 0);
 
@@ -152,11 +180,21 @@ export function persistSessionEvent(input: {
     }
     if (buffered !== undefined) {
       if (buffered.part.sessionID !== parsed.data.sessionID) return null;
+      const nextText = buffered.text + parsed.data.delta;
+      if (
+        !isWithinIngestEventLimit(
+          testPayload('message.part.updated', {
+            part: { ...buffered.part, text: nextText },
+          })
+        ) ||
+        livePayload() === null
+      )
+        return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
       const cursor = queries.advanceCursor();
       input.partText.set(entityId, {
         ...buffered,
-        text: buffered.text + parsed.data.delta,
+        text: nextText,
         timestamp,
       });
       input.onBuffered?.();
@@ -223,7 +261,9 @@ export function persistSessionEvent(input: {
     }
   }
 
-  const payload = JSON.stringify(slimPersistedKilocodeEvent({ type, event: type, properties }));
+  const payload = testPayload(type, properties);
+  if (!isWithinIngestEventLimit(payload)) return null;
+  if (livePayload() === null) return null;
   const params = {
     executionId: '',
     sessionId: input.sessionId,

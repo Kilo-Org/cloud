@@ -5991,7 +5991,7 @@ describe('kiloPassRouter', () => {
         stripe_subscription_id: stripeSubId,
         related_credit_transaction_id: topUpCredit.id,
         related_monthly_issuance_id: issuance.id,
-        payload: { kind: 'base_upgrade_topup' },
+        payload_json: { kind: 'base_upgrade_topup' },
       });
 
       const caller = await createCallerForUser(user.id);

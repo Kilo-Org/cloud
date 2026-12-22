@@ -6799,11 +6799,9 @@ describe('handleKiloPassInvoicePaid', () => {
       const starterStartSeconds = Math.floor(Date.parse('2026-10-10T08:50:43.000Z') / 1000);
       const starterEndSeconds = Math.floor(Date.parse('2027-10-10T08:50:43.000Z') / 1000);
       const novStartSeconds = Math.floor(Date.parse('2026-11-10T08:50:43.000Z') / 1000);
-      const novEndSeconds = Math.floor(Date.parse('2027-11-10T08:50:43.000Z') / 1000);
       const decStartSeconds = Math.floor(Date.parse('2026-12-10T08:50:43.000Z') / 1000);
       const decEndSeconds = Math.floor(Date.parse('2027-12-10T08:50:43.000Z') / 1000);
       const febStartSeconds = Math.floor(Date.parse('2027-02-10T08:50:43.000Z') / 1000);
-      const febEndSeconds = Math.floor(Date.parse('2028-02-10T08:50:43.000Z') / 1000);
 
       await db.insert(kilo_pass_subscriptions).values({
         kilo_user_id: user.id,
@@ -6879,31 +6877,26 @@ describe('handleKiloPassInvoicePaid', () => {
         },
       };
 
-      const proSubB = createMockStripeSubscription({
-        id: stripeSubId,
-        status: 'active',
-        priceId: proYearlyPriceId,
-        currentPeriodStart: decStartSeconds,
-        currentPeriodEnd: decEndSeconds,
-        metadata: {
-          ...kiloPassMetadata({
-            kiloUserId: user.id,
-            tier: KiloPassTier.Tier49,
-            cadence: KiloPassCadence.Yearly,
-          }),
-          kiloPassScheduledChangeId: changeBId,
-        },
+      const metaB = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: changeBId,
       });
-      const invoiceB = createMockStripeInvoice({
+      const proSubB = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: starterStartSeconds,
+        metadata: metaB,
+      });
+      const invoiceB = makeStripeInvoice({
         id: invoiceBId,
-        amountPaid: 58_800,
-        created: decStartSeconds,
-        paidAt: decStartSeconds,
+        amount_paid_cents: 58_800,
+        created_seconds: decStartSeconds,
+        paid_seconds: decStartSeconds,
         priceId: proYearlyPriceId,
-        periodStart: decStartSeconds,
-        periodEnd: decEndSeconds,
+        period_start_seconds: decStartSeconds,
         subscriptionIdOrExpanded: stripeSubId,
-        metadata: proSubB.metadata,
+        metadata: metaB,
       });
 
       // Step 1: Change B settles in Dec -> grants 10 remaining Starter months ($190).
@@ -6924,31 +6917,26 @@ describe('handleKiloPassInvoicePaid', () => {
 
       // Step 2: Change A's uncollectible Nov invoice settles later -> must NOT double-grant Starter remainder.
       const invoiceAId = `in_change_a_${crypto.randomUUID()}`;
-      const proSubA = createMockStripeSubscription({
-        id: stripeSubId,
-        status: 'active',
-        priceId: proYearlyPriceId,
-        currentPeriodStart: novStartSeconds,
-        currentPeriodEnd: novEndSeconds,
-        metadata: {
-          ...kiloPassMetadata({
-            kiloUserId: user.id,
-            tier: KiloPassTier.Tier49,
-            cadence: KiloPassCadence.Yearly,
-          }),
-          kiloPassScheduledChangeId: changeAId,
-        },
+      const metaA = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: changeAId,
       });
-      const invoiceA = createMockStripeInvoice({
+      const proSubA = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: starterStartSeconds,
+        metadata: metaA,
+      });
+      const invoiceA = makeStripeInvoice({
         id: invoiceAId,
-        amountPaid: 58_800,
-        created: novStartSeconds,
-        paidAt: decStartSeconds + 86_400,
+        amount_paid_cents: 58_800,
+        created_seconds: novStartSeconds,
+        paid_seconds: decStartSeconds + 86_400,
         priceId: proYearlyPriceId,
-        periodStart: novStartSeconds,
-        periodEnd: novEndSeconds,
+        period_start_seconds: novStartSeconds,
         subscriptionIdOrExpanded: stripeSubId,
-        metadata: proSubA.metadata,
+        metadata: metaA,
       });
 
       await handleKiloPassInvoicePaid({
@@ -6982,31 +6970,26 @@ describe('handleKiloPassInvoicePaid', () => {
       });
 
       const invoiceCId = `in_change_c_${crypto.randomUUID()}`;
-      const expertSubC = createMockStripeSubscription({
-        id: stripeSubId,
-        status: 'active',
-        priceId: expertYearlyPriceId,
-        currentPeriodStart: febStartSeconds,
-        currentPeriodEnd: febEndSeconds,
-        metadata: {
-          ...kiloPassMetadata({
-            kiloUserId: user.id,
-            tier: KiloPassTier.Tier199,
-            cadence: KiloPassCadence.Yearly,
-          }),
-          kiloPassScheduledChangeId: changeCId,
-        },
+      const metaC = kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier199,
+        cadence: KiloPassCadence.Yearly,
+        kiloPassScheduledChangeId: changeCId,
       });
-      const invoiceC = createMockStripeInvoice({
+      const expertSubC = makeStripeSubscription({
+        id: stripeSubId,
+        start_date_seconds: decStartSeconds,
+        metadata: metaC,
+      });
+      const invoiceC = makeStripeInvoice({
         id: invoiceCId,
-        amountPaid: 238_800,
-        created: febStartSeconds,
-        paidAt: febStartSeconds,
+        amount_paid_cents: 238_800,
+        created_seconds: febStartSeconds,
+        paid_seconds: febStartSeconds,
         priceId: expertYearlyPriceId,
-        periodStart: febStartSeconds,
-        periodEnd: febEndSeconds,
+        period_start_seconds: febStartSeconds,
         subscriptionIdOrExpanded: stripeSubId,
-        metadata: expertSubC.metadata,
+        metadata: metaC,
       });
 
       await handleKiloPassInvoicePaid({
@@ -7041,7 +7024,6 @@ describe('handleKiloPassInvoicePaid', () => {
         cadence: KiloPassCadence.Yearly,
       });
       const decStartSeconds = Math.floor(Date.parse('2026-12-10T08:50:43.000Z') / 1000);
-      const decEndSeconds = Math.floor(Date.parse('2027-12-10T08:50:43.000Z') / 1000);
 
       const [subRow] = await db
         .insert(kilo_pass_subscriptions)
@@ -7101,22 +7083,18 @@ describe('handleKiloPassInvoicePaid', () => {
         tier: KiloPassTier.Tier49,
         cadence: KiloPassCadence.Yearly,
       });
-      const proSub = createMockStripeSubscription({
+      const proSub = makeStripeSubscription({
         id: stripeSubId,
-        status: 'active',
-        priceId: proYearlyPriceId,
-        currentPeriodStart: decStartSeconds,
-        currentPeriodEnd: decEndSeconds,
+        start_date_seconds: decStartSeconds,
         metadata: meta,
       });
-      const upgradeInvoice = createMockStripeInvoice({
+      const upgradeInvoice = makeStripeInvoice({
         id: upgradeInvoiceId,
-        amountPaid: 58_800,
-        created: decStartSeconds,
-        paidAt: decStartSeconds,
+        amount_paid_cents: 58_800,
+        created_seconds: decStartSeconds,
+        paid_seconds: decStartSeconds,
         priceId: proYearlyPriceId,
-        periodStart: decStartSeconds,
-        periodEnd: decEndSeconds,
+        period_start_seconds: decStartSeconds,
         subscriptionIdOrExpanded: stripeSubId,
         metadata: meta,
       });
@@ -7148,14 +7126,13 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(itemAfter?.amount_usd).toBe(19);
 
       // Replaying with a different invoice ID must see the existing audit-linked $30 top-up and add $0.
-      const replayInvoice = createMockStripeInvoice({
+      const replayInvoice = makeStripeInvoice({
         id: `in_overage_replay_${crypto.randomUUID()}`,
-        amountPaid: 58_800,
-        created: decStartSeconds,
-        paidAt: decStartSeconds,
+        amount_paid_cents: 58_800,
+        created_seconds: decStartSeconds,
+        paid_seconds: decStartSeconds,
         priceId: proYearlyPriceId,
-        periodStart: decStartSeconds,
-        periodEnd: decEndSeconds,
+        period_start_seconds: decStartSeconds,
         subscriptionIdOrExpanded: stripeSubId,
         metadata: meta,
       });

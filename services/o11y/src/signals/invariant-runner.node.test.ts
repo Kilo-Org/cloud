@@ -8,10 +8,7 @@ import {
   runInvariants,
   type InvariantPostgresSource,
 } from './invariant-runner';
-import {
-  BYOK_TRANSITION_ALERT_COST_MICROUSD,
-  invariantFingerprint,
-} from './invariants';
+import { BYOK_TRANSITION_ALERT_COST_MICROUSD, invariantFingerprint } from './invariants';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 
 const NOW = Date.UTC(2026, 0, 5, 12, 0, 0);
@@ -59,7 +56,11 @@ describe('invariant runner', () => {
 
   it('a healthy run observes every check and fires nothing', async () => {
     const { source } = postgresSource();
-    const result = await runInvariants({ postgres: source, axiomClient: compliantAxiom, nowMs: NOW });
+    const result = await runInvariants({
+      postgres: source,
+      axiomClient: compliantAxiom,
+      nowMs: NOW,
+    });
     expect(result.findings).toEqual([]);
     expect(result.unobservedFingerprints.size).toBe(0);
     expect(Object.values(result.statuses).every(status => status === 'ok')).toBe(true);
@@ -120,15 +121,23 @@ describe('invariant runner', () => {
 
   it('a primary behind the binding disables every Postgres check and runs none', async () => {
     const { source, queries } = postgresSource({ isInRecovery: async () => false });
-    const result = await runInvariants({ postgres: source, axiomClient: compliantAxiom, nowMs: NOW });
+    const result = await runInvariants({
+      postgres: source,
+      axiomClient: compliantAxiom,
+      nowMs: NOW,
+    });
     expect(queries).toEqual([]);
     expect(result.statuses.byok_covered_model_billed_managed).toBe('unavailable:not_in_recovery');
     expect(result.statuses.live_session_null_last_activity).toBe('unavailable:not_in_recovery');
     expect(result.statuses.uts_outbox_dead_rows).toBe('unavailable:not_in_recovery');
     // The Axiom check does not depend on the database and still ran.
     expect(result.statuses.stuck_job_zero_completions).toBe('ok');
-    expect(result.unobservedFingerprints.has(invariantFingerprint('uts_outbox_dead_rows'))).toBe(true);
-    expect(result.unobservedFingerprints.has(invariantFingerprint('stuck_job_zero_completions'))).toBe(false);
+    expect(result.unobservedFingerprints.has(invariantFingerprint('uts_outbox_dead_rows'))).toBe(
+      true
+    );
+    expect(
+      result.unobservedFingerprints.has(invariantFingerprint('stuck_job_zero_completions'))
+    ).toBe(false);
   });
 
   it('one failing query makes only its own check unavailable', async () => {
@@ -149,10 +158,16 @@ describe('invariant runner', () => {
         return [];
       },
     });
-    const result = await runInvariants({ postgres: source, axiomClient: compliantAxiom, nowMs: NOW });
+    const result = await runInvariants({
+      postgres: source,
+      axiomClient: compliantAxiom,
+      nowMs: NOW,
+    });
     expect(result.statuses.uts_outbox_dead_rows).toBe('unavailable:pg_42501');
     expect(result.statuses.byok_covered_model_billed_managed).toBe('ok');
-    expect([...result.unobservedFingerprints]).toEqual([invariantFingerprint('uts_outbox_dead_rows')]);
+    expect([...result.unobservedFingerprints]).toEqual([
+      invariantFingerprint('uts_outbox_dead_rows'),
+    ]);
   });
 
   it('a database failure closes no episode, while a compliant check still can', async () => {
@@ -161,7 +176,11 @@ describe('invariant runner', () => {
         throw Object.assign(new Error('statement timeout'), { code: '57014' });
       },
     });
-    const failed = await runInvariants({ postgres: source, axiomClient: compliantAxiom, nowMs: NOW });
+    const failed = await runInvariants({
+      postgres: source,
+      axiomClient: compliantAxiom,
+      nowMs: NOW,
+    });
     const config = parseSignalConfig({
       O11Y_SIGNALS_ENABLED: 'true',
       SIGNALS_DISPATCH_MODE: 'shadow',

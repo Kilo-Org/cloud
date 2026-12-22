@@ -21,11 +21,7 @@ import {
   muteSignalEpisode,
   transitionSignalEpisode,
 } from './episode-machine';
-import {
-  BYOK_TRANSITION_ALERT_COST_MICROUSD,
-  evaluateInvariant,
-  INVARIANTS,
-} from './invariants';
+import { BYOK_TRANSITION_ALERT_COST_MICROUSD, evaluateInvariant, INVARIANTS } from './invariants';
 import { servedKey, type SignalEventRow } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 
@@ -304,9 +300,9 @@ describe('invariants', () => {
       { nowMs }
     );
     expect(compliant.kind).toBe('compliant');
-    expect(
-      evaluateInvariant('byok_covered_model_billed_managed', [], { nowMs }).kind
-    ).toBe('compliant');
+    expect(evaluateInvariant('byok_covered_model_billed_managed', [], { nowMs }).kind).toBe(
+      'compliant'
+    );
   });
 
   it('live_session_null_last_activity fires only for live sessions missing activity', () => {
@@ -437,9 +433,7 @@ describe('invariants', () => {
     );
     // The transition exists only when the same pair was BYOK-served before
     // the window and the account never opted into managed fallback.
-    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
-      'p.is_user_byok IS TRUE'
-    );
+    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain('p.is_user_byok IS TRUE');
     expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
       'ku.byok_kilo_credits_fallback IS FALSE'
     );

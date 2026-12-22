@@ -64,9 +64,17 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
+const ABOUT_BLANK_URL = 'about:blank';
+const MAX_FRESH_PAIRING_TABS = 256;
 /* A URL parser turns backslashes into separators, so match the path without its leading slash. */
 const PAIRING_PATH_MARKER = PAIRING_PATH.slice(1);
 type PendingControllerRegistration = { stale: boolean; promise: Promise<void> };
+
+const isPairingCandidateUrl = (url: string): boolean =>
+  url.includes(PAIRING_PATH_MARKER) && url.includes('#');
+
+const isAdmissibleFreshTabUrl = (url: string | undefined): boolean =>
+  url === undefined || url === '' || url === ABOUT_BLANK_URL || isPairingCandidateUrl(url);
 
 export type LocalAgentAlarmsApi = {
   create(name: string, info: { periodInMinutes: number }): void;
@@ -75,17 +83,35 @@ export type LocalAgentAlarmsApi = {
 };
 
 export type LocalAgentTabsApi = {
+  onCreated?: {
+    addListener(
+      listener: (tab: {
+        id?: number;
+        openerTabId?: number;
+        pendingUrl?: string;
+        url?: string;
+        windowId?: number;
+      }) => void
+    ): void;
+  };
+  onRemoved?: {
+    addListener(listener: (tabId: number) => void): void;
+  };
   onUpdated: {
     addListener(
       listener: (
         tabId: number,
         changeInfo: { url?: string },
-        tab: { openerTabId?: number; url?: string }
+        tab: { openerTabId?: number; url?: string; windowId?: number }
       ) => void
     ): void;
   };
   get(tabId: number): Promise<{ url?: string }>;
   remove(tabId: number): Promise<void> | void;
+};
+
+export type LocalAgentWindowsApi = {
+  get(windowId: number): Promise<{ type?: string } | undefined>;
 };
 
 export type LocalAgentRuntimeApi = NativeMessagingRuntime & {
@@ -124,6 +150,7 @@ export type LocalAgentsHostApis = {
   timers?: LocalAgentTimers;
   userAgent: string;
   watch?: LocalAgentStorageWatch;
+  windows?: LocalAgentWindowsApi;
 };
 
 export type LocalAgentsHost = {
@@ -141,6 +168,7 @@ export type LocalAgentGlobalScope = {
   tabGroups?: unknown;
   tabs?: LocalAgentTabsApi;
   webRequest?: unknown;
+  windows?: LocalAgentWindowsApi;
 };
 
 /** Enough of an unexpected error's own text to say what failed, without a page's worth of it. */
@@ -195,6 +223,7 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
   const commands = resolveExtensionApi(scope, 'commands');
   const runtime = resolveExtensionApi(scope, 'runtime');
   const tabs = resolveExtensionApi(scope, 'tabs');
+  const windows = resolveExtensionApi(scope, 'windows');
   const storage: LocalAgentStorageArea = {
     getItem: key => extensionStorage.getItem(key),
     removeItem: key => extensionStorage.removeItem(key),
@@ -218,6 +247,7 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
     ...(commands === undefined ? {} : { commands }),
     ...(runtime === undefined ? {} : { runtime }),
     ...(tabs === undefined ? {} : { tabs }),
+    ...(windows === undefined ? {} : { windows }),
     watch: storageWatch,
   };
 };
@@ -256,7 +286,8 @@ const statusOf = (
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
-  const { alarms, availability, commands, runtime, storage, tabs, userAgent, watch } = options;
+  const { alarms, availability, commands, runtime, storage, tabs, userAgent, watch, windows } =
+    options;
   const now = options.now ?? (() => Date.now());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const timers = options.timers ?? localAgentTimers;
@@ -284,11 +315,17 @@ export const startLocalAgentsHost = (
   const cleanup: (() => void)[] = [];
   const publish = createSerialAsyncChain();
   /* Pairing navigations can arrive before the first settings read answers. */
-  const pendingPairings: { endpoint: LocalAgentPairingEndpoint; tabId: number }[] = [];
+  const pendingPairings: {
+    endpoint: LocalAgentPairingEndpoint;
+    tabId: number;
+    windowId: number | undefined;
+  }[] = [];
   /* One fragment pairs once, and only once its handshake succeeded. */
   const consumedPairings: LocalAgentPairingConsumption = createPairingConsumption({ now });
   /* Fragments being processed now: the second navigation must not duplicate it. */
   const inFlightPairings = new Set<string>();
+  /* Tabs created clean by the CLI; only these may pair or show a broken-link notice. */
+  const freshPairingTabs = new Map<number, { windowId: number | undefined }>();
   /* Fragment key per connection attempt, so only the connection that proved it can consume it. */
   const pairingKeysByConnection = new WeakMap<LocalAgentConnection, string>();
   const ready = Promise.withResolvers<void>();
@@ -808,12 +845,35 @@ export const startLocalAgentsHost = (
     void savePairingNotice(storage, null);
   };
 
+  const isNormalPairingWindow = async (
+    windowsApi: LocalAgentWindowsApi,
+    windowId: number
+  ): Promise<boolean> => {
+    try {
+      const target = await windowsApi.get(windowId);
+
+      return target?.type === 'normal';
+    } catch {
+      return false;
+    }
+  };
+
   const acceptPairing = async (
     endpoint: LocalAgentPairingEndpoint,
     tabId: number,
-    fragmentKey: string
+    fragmentKey: string,
+    windowId: number | undefined
   ): Promise<void> => {
     try {
+      // Only a normal window can host a CLI pairing tab; popup windows and failed lookups are refused.
+      if (
+        windows !== undefined &&
+        windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, windowId))
+      ) {
+        return;
+      }
+
       // The fragment is single-use: close the tab before redeeming.
       // The token then never lingers in the address bar.
       try {
@@ -860,11 +920,16 @@ export const startLocalAgentsHost = (
     }
   };
 
-  const startPairing = (endpoint: LocalAgentPairingEndpoint, tabId: number, key: string): void => {
+  const startPairing = (
+    endpoint: LocalAgentPairingEndpoint,
+    tabId: number,
+    key: string,
+    windowId: number | undefined
+  ): void => {
     inFlightPairings.add(key);
     void (async (): Promise<void> => {
       try {
-        await acceptPairing(endpoint, tabId, key);
+        await acceptPairing(endpoint, tabId, key, windowId);
       } catch {
         inFlightPairings.delete(key);
       }
@@ -872,12 +937,20 @@ export const startLocalAgentsHost = (
   };
 
   /** A pairing link this extension cannot read: its tab closes and the notice says the link is invalid. */
-  const rejectBrokenPairing = (tabId: number, url: string): void => {
+  const rejectBrokenPairing = (tabId: number, url: string, windowId: number | undefined): void => {
     void (async (): Promise<void> => {
       // The switch value is unknown until the first settings read answers.
       await ready.promise;
 
       if (!enabled || stopped) {
+        return;
+      }
+
+      if (
+        windows !== undefined &&
+        windowId !== undefined &&
+        !(await isNormalPairingWindow(windows, windowId))
+      ) {
         return;
       }
 
@@ -901,11 +974,11 @@ export const startLocalAgentsHost = (
   };
 
   const flushPendingPairings = (): void => {
-    for (const { endpoint, tabId } of pendingPairings.splice(0)) {
+    for (const { endpoint, tabId, windowId } of pendingPairings.splice(0)) {
       const key = pairingKey(endpoint);
 
       if (enabled && !stopped && !consumedPairings.has(key) && !inFlightPairings.has(key)) {
-        startPairing(endpoint, tabId, key);
+        startPairing(endpoint, tabId, key, windowId);
       }
     }
   };
@@ -950,6 +1023,34 @@ export const startLocalAgentsHost = (
     }
   });
 
+  tabs?.onCreated?.addListener(tab => {
+    const { id } = tab;
+
+    if (stopped || id === undefined || tab.openerTabId !== undefined) {
+      return;
+    }
+
+    if (!isAdmissibleFreshTabUrl(tab.pendingUrl) || !isAdmissibleFreshTabUrl(tab.url)) {
+      return;
+    }
+
+    freshPairingTabs.delete(id);
+
+    if (freshPairingTabs.size >= MAX_FRESH_PAIRING_TABS) {
+      const oldest = freshPairingTabs.keys().next();
+
+      if (!oldest.done) {
+        freshPairingTabs.delete(oldest.value);
+      }
+    }
+
+    freshPairingTabs.set(id, { windowId: tab.windowId });
+  });
+
+  tabs?.onRemoved?.addListener(tabId => {
+    freshPairingTabs.delete(tabId);
+  });
+
   tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (stopped) {
       return;
@@ -962,6 +1063,19 @@ export const startLocalAgentsHost = (
       return;
     }
 
+    if (!freshPairingTabs.has(tabId)) {
+      return;
+    }
+
+    const freshWindowId = freshPairingTabs.get(tabId)?.windowId;
+
+    // The first real URL spends the tab's fresh status, whether or not it can pair.
+    if (url === ABOUT_BLANK_URL) {
+      return;
+    }
+
+    freshPairingTabs.delete(tabId);
+
     // A page can open this URL itself; the CLI opens a fresh tab without an opener.
     if (tab.openerTabId !== undefined) {
       return;
@@ -971,15 +1085,16 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    if (!url.includes(PAIRING_PATH_MARKER) || !url.includes('#')) {
+    if (!isPairingCandidateUrl(url)) {
       return;
     }
 
     const endpoint = parsePairingUrl(url);
+    const windowId = tab.windowId ?? freshWindowId;
 
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {
-        rejectBrokenPairing(tabId, url);
+        rejectBrokenPairing(tabId, url, windowId);
       }
 
       return;
@@ -994,13 +1109,13 @@ export const startLocalAgentsHost = (
     // Before the first settings read the switch value is unknown, so buffer the pairing.
     if (!settingsLoaded) {
       if (!pendingPairings.some(item => pairingKey(item.endpoint) === key)) {
-        pendingPairings.push({ endpoint, tabId });
+        pendingPairings.push({ endpoint, tabId, windowId });
       }
 
       return;
     }
 
-    startPairing(endpoint, tabId, key);
+    startPairing(endpoint, tabId, key, windowId);
   });
 
   commands?.onCommand.addListener(command => {
@@ -1046,6 +1161,7 @@ export const startLocalAgentsHost = (
     ready: ready.promise,
     stop: () => {
       stopped = true;
+      freshPairingTabs.clear();
       registry.invalidate();
 
       for (const remove of cleanup) {

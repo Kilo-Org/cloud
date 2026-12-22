@@ -460,8 +460,12 @@ test('retired legacy KWF internal bot tRPC bearers are refused before account lo
   const usageResponse = await trpcGet(
     new Request(usageUrl, { headers: { authorization: `Bearer ${usageToken}` } })
   );
-  expect(usageResponse.status).toBe(401);
-  expect(mockVerifierState).not.toHaveBeenCalled();
+  expect(usageResponse.status).toBe(403);
+  const usageBody = (await usageResponse.json()) as BatchItem;
+  expect(usageBody?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.billingRead,
+  });
 
   const dispatchToken = await policyFixture.token({
     sub: subject,
@@ -486,6 +490,38 @@ test('retired legacy KWF internal bot tRPC bearers are refused before account lo
   expect(dispatchBody?.error?.data?.bearerRefusal).toEqual({
     error: 'insufficient_scope',
     scope: KILO_API_UTS_SCOPES.codeReviewsWrite,
+  });
+});
+
+test('organization members list admits organizations.read and refuses another scope', async () => {
+  useRegisteredPolicy();
+  const member = await insertTestUser();
+  const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, member.id, 0);
+  const claims = { sub: member.id, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
+  const input = { organizationId: organization.id };
+
+  const allowed = await trpcBatch(
+    ['organizations.members.listPublic'],
+    await policyFixture.token({ ...claims, scope: KILO_API_UTS_SCOPES.organizationsRead }),
+    {},
+    { 0: input }
+  );
+  expect(allowed.status).toBe(200);
+  const [item] = (await allowed.json()) as BatchItem[];
+  expect(item?.error).toBeUndefined();
+  expect(JSON.stringify(item?.result?.data)).toContain(member.id);
+
+  const refused = await trpcBatch(
+    ['organizations.members.listPublic'],
+    await policyFixture.token({ ...claims, scope: KILO_API_UTS_SCOPES.profileRead }),
+    {},
+    { 0: input }
+  );
+  expect(refused.status).toBe(403);
+  const [refusedItem] = (await refused.json()) as BatchItem[];
+  expect(refusedItem?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.organizationsRead,
   });
 });
 

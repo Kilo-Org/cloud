@@ -1079,6 +1079,55 @@ describe('OIDC authorization code flow', () => {
     expect(unstamped.headers.get('Location')).toBeNull();
   });
 
+  it('clears the sealed max_age re-auth cookie when consent is denied', async () => {
+    const t0 = Date.now();
+    const url = await authorizeUrl({ scope: 'openid', max_age: '10' });
+    const sessionCookie = `__Host-uts_session=${randomCredential()}`;
+    let authTime = new Date(t0 - 60_000);
+    const store = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: ACCOUNT,
+        amr: ['passkey'],
+        authTime,
+      }),
+    });
+    const handoff = signInHandoff(store.deps, async request =>
+      request.method === 'POST'
+        ? { status: 'denied' }
+        : { status: 'interaction', response: new Response('consent page') }
+    );
+    const at = async (offsetMs: number, method: 'GET' | 'POST', cookies: string[]) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + offsetMs);
+      try {
+        return await call(
+          new Request(url, {
+            method,
+            headers: {
+              Cookie: [sessionCookie, ...cookies].join('; '),
+              ...(method === 'POST'
+                ? { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' }
+                : {}),
+            },
+            ...(method === 'POST' ? { body: 'decision=deny' } : {}),
+          }),
+          withReauthKey(oauthDeps(fakeGrants().access, { clients: cimdClients, handoff }))
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    };
+
+    const stale = await at(0, 'GET', []);
+    const stamp = stale.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+
+    authTime = new Date(t0 + 5_000);
+    const denied = await at(65_000, 'POST', [stamp]);
+    expect(locationOf(denied).searchParams.get('error')).toBe('access_denied');
+    expect(denied.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+  });
+
   it.each<[string, Record<string, string>]>([
     ['prompt=login', { prompt: 'login' }],
     ['a longer max_age', { max_age: '300' }],

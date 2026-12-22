@@ -1361,7 +1361,10 @@ async function authorize(
       ? decision.response
       : withSetCookie(decision.response, oidcReauthCookieToSet);
   }
-  if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'denied') {
+    const denied = fail('access_denied', 'the user denied the request');
+    return clearOidcReauth ? withSetCookie(denied, clearOidcReauthCookie()) : denied;
+  }
   if (decision.status === 'refused') {
     if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
     if (

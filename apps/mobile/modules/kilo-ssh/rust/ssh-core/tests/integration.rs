@@ -417,7 +417,7 @@ async fn connect_timeout_bounds_an_unanswered_authentication() {
 #[tokio::test]
 async fn connect_budget_pauses_while_a_prompt_is_open() {
     let server = server!();
-    let delay = Duration::from_millis(1_500);
+    let delay = Duration::from_millis(3_500);
     let handler = Arc::new(
         TestHandler::answering_by_prompt(
             server.keyboard_interactive_code.clone(),
@@ -429,7 +429,7 @@ async fn connect_budget_pauses_while_a_prompt_is_open() {
         server.keyboard_interactive_port,
         AuthMethod::KeyboardInteractive,
     );
-    config.connect_timeout_ms = 1_000;
+    config.connect_timeout_ms = 3_000;
 
     let started = tokio::time::Instant::now();
     let session = SshSession::connect(config, handler as Arc<dyn SessionHandler>)

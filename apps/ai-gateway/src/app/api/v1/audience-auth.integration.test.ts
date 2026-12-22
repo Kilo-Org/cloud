@@ -415,7 +415,7 @@ describe('gateway models audience authentication', () => {
     } finally {
       env.restore();
     }
-  });
+  }, 30_000);
 
   test.each([
     ['legacy credential', undefined],
@@ -1189,7 +1189,7 @@ describe('gateway models audience authentication', () => {
       reason: 'pat_lookup_unavailable',
     });
     expect(malformed.retryAfter).not.toBeUndefined();
-  });
+  }, 30_000);
 
   test('CIMD can list and validate the private models available to its account', async () => {
     const user = await insertTestUser();

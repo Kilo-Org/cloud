@@ -925,6 +925,50 @@ describe('browser_take_screenshot', () => {
     expect(incompleteResult.ok).toBe(false);
   });
 
+  it('fails closed when the main frame moves to a page outside the read set during capture', async () => {
+    const mainFrame: BrowserAgentFrame = {
+      id: 'main',
+      origin: 'https://app.example.com',
+      url: 'https://app.example.com/dashboard',
+    };
+    const movedMainFrame: BrowserAgentFrame = {
+      id: 'main',
+      origin: 'https://other.example.com',
+      url: 'https://other.example.com/landing',
+    };
+    const layoutMetrics = {
+      cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+      cssVisualViewport: { pageX: 0, pageY: 0 },
+      layoutViewport: { clientHeight: 400, clientWidth: 800 },
+    };
+    let reads = 0;
+    const readFrames = async (): Promise<AgentFrameInventory> => {
+      reads += 1;
+
+      return {
+        childSessions: new Map(),
+        complete: true,
+        frames: reads === 1 ? [mainFrame] : [movedMainFrame],
+      };
+    };
+    let maskCalls = 0;
+    const { session } = createSession({ layoutMetrics });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: [mainFrame.origin] },
+      maskScreenshot: async () => {
+        maskCalls += 1;
+
+        return { dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true };
+      },
+      readFrames,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(reads).toBe(2);
+    expect(maskCalls).toBe(0);
+  });
+
   it('measures an element box and layout metrics concurrently', async () => {
     const base = createSession({
       layoutMetrics: {

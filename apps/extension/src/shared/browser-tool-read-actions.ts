@@ -18,7 +18,7 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError } from './browser-agent-checks';
+import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { EvalTabResult } from './tab-debugger';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
@@ -34,6 +34,7 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  mainFrameOf,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -718,6 +719,8 @@ interface AgentMaskBoxes {
 
 const INCOMPLETE_FRAME_INVENTORY_ERROR =
   'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const UNREADABLE_MAIN_FRAME_ERROR =
+  'The tab’s current page could not be read, so no screenshot was returned. Try again once the page has loaded.';
 
 const probeAgentMaskBoxes = async (
   deps: BrowserReadActionDeps,
@@ -733,6 +736,17 @@ const probeAgentMaskBoxes = async (
   }
 
   const { frames } = inventory;
+  const mainFrame = mainFrameOf(frames);
+
+  if (
+    mainFrame === undefined ||
+    !deps.agentScope.readableOrigins.some(pattern =>
+      originPatternMatches(pattern, mainFrame.origin)
+    )
+  ) {
+    return { error: UNREADABLE_MAIN_FRAME_ERROR };
+  }
+
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
   const [maskedRegions, fields] = await Promise.all([
     readWithheldFrameBoxes(deps.session, frames, withheld),

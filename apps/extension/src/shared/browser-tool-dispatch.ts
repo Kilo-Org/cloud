@@ -211,7 +211,7 @@ export interface RunKiloBrowserToolInput {
   readonly toolName: string;
 }
 
-/** Frames present with the same origin and parent in both inventories: only these may stay unmasked. */
+/** Frames present with the same origin, url and parent in both inventories: only these may stay unmasked. */
 const framesInBothInventories = (
   pre: AgentFrameInventory,
   post: AgentFrameInventory
@@ -225,7 +225,12 @@ const framesInBothInventories = (
   return pre.frames.filter(frame => {
     const live = postById.get(frame.id);
 
-    return live !== undefined && live.origin === frame.origin && live.parentId === frame.parentId;
+    return (
+      live !== undefined &&
+      live.origin === frame.origin &&
+      live.parentId === frame.parentId &&
+      live.url === frame.url
+    );
   });
 };
 

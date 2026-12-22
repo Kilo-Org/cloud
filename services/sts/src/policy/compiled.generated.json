@@ -2002,6 +2002,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main"
@@ -2053,6 +2054,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/community-sweep.yml@refs/heads/main"
       ],
@@ -2118,6 +2120,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/outdated-kilo-deps.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main",
@@ -2314,6 +2317,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "automation",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/security-findings-notify.yml@refs/heads/main"
       ],

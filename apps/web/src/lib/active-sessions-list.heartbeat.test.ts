@@ -167,6 +167,37 @@ describe('listActiveSessions heartbeat enrichment', () => {
     }
   );
 
+  it.each(['', '   '])(
+    'falls back to the heartbeat title when the stored title is blank (%j)',
+    async blankTitle => {
+      where.mockResolvedValueOnce(enrichmentRows.map(row => ({ ...row, title: blankTitle })));
+
+      const result = await listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: false,
+      });
+
+      expect(result.sessions.find(session => session.id === 'personal')?.title).toBe(
+        'Live personal'
+      );
+    }
+  );
+
+  it('prefers a non-blank stored title over the heartbeat title', async () => {
+    where.mockResolvedValueOnce(enrichmentRows.map(row => ({ ...row, title: 'Renamed Session' })));
+
+    const result = await listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+    });
+
+    expect(result.sessions.find(session => session.id === 'personal')?.title).toBe(
+      'Renamed Session'
+    );
+  });
+
   it.each(['question', 'permission', 'busy'])(
     'keeps the dated stored %s status when it remains the resolved status',
     async storedStatus => {

@@ -1563,8 +1563,8 @@ api.get('/session/:sessionId/diff', async c => {
  *
  * The read runs alongside the history read and the page is complete without
  * its result, so it may never extend the page. It is a `withCallScope` bound
- * rather than `withinBudget` because the bound also caps the stub's native
- * retry window and abandons an answer the page can no longer use.
+ * because the bound also caps the stub's native retry window and abandons an
+ * answer the page can no longer use.
  * Comfortably above this read's normal cost and above the history read's own
  * p95, and far below the budget the control plane allows the page.
  */
@@ -2595,105 +2595,10 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ title: session.title ?? bodyParse.data.title, applied: true }, 200);
 });
 
-/**
- * Budget for the best-effort `cli_sessions_v2` title overlay on
- * `/sessions/active`. The heartbeat answer is already complete without it, so
- * the overlay may never extend the request: a stalled Postgres hop falls back
- * to the heartbeat titles instead of spending the caller's budget. Generous
- * against this route's normal p99, and a small fraction of the budget its
- * control-plane caller allows.
- */
-const ACTIVE_SESSION_TITLE_OVERLAY_BUDGET_MS = 1_500;
-
-/**
- * Resolve with `work` when it settles inside `budgetMs`, otherwise reject with
- * a budget error. `PromiseLike` rather than `Promise` because the caller passes
- * a Drizzle query builder, which is thenable but not a platform promise, and
- * `Promise.resolve` is what normalizes a thenable that forwards its own pending
- * value onward. `work` keeps its handlers, so an abandoned query that settles
- * late is consumed instead of surfacing as an unhandled rejection.
- */
-function withinBudget<T>(work: PromiseLike<T>, budgetMs: number, label: string): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  const timer = setTimeout(
-    () => reject(new Error(`${label} exceeded its ${budgetMs}ms budget`)),
-    budgetMs
-  );
-  Promise.resolve(work).then(
-    value => {
-      clearTimeout(timer);
-      resolve(value);
-    },
-    error => {
-      clearTimeout(timer);
-      reject(error);
-    }
-  );
-  return promise;
-}
-
 api.get('/sessions/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessions = await stub.getActiveSessions();
-
-  // Overlay the heartbeat snapshot titles with the latest persisted
-  // `cli_sessions_v2.title` for this user, so that a rename (which writes
-  // only to Postgres) is reflected on the next poll instead of waiting for
-  // the CLI's next heartbeat. The overlay is best-effort: a DB failure must
-  // not blank the entire Remote section, so we fall back to the heartbeat
-  // titles and return 200. It is also bounded: it is an embellishment on an
-  // answer that is already complete, so it may never hold the request open
-  // and spend the caller's budget on a stalled Postgres hop.
-  if (sessions.length > 0) {
-    const ids = sessions.map(s => s.id);
-    try {
-      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-      const titleRows = await withinBudget(
-        db
-          .select({
-            session_id: cli_sessions_v2.session_id,
-            title: cli_sessions_v2.title,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              inArray(cli_sessions_v2.session_id, ids)
-            )
-          ),
-        ACTIVE_SESSION_TITLE_OVERLAY_BUDGET_MS,
-        'active-session title overlay'
-      );
-
-      const titleBySessionId = new Map<string, string>();
-      for (const row of titleRows) {
-        // `cli_sessions_v2.title` is nullable, unconstrained text, and
-        // ingest can persist `''` or whitespace. Only honor DB titles that
-        // are actually meaningful; otherwise keep the heartbeat title so we
-        // never blank a valid row.
-        if (typeof row.title === 'string' && row.title.trim().length > 0) {
-          titleBySessionId.set(row.session_id, row.title);
-        }
-      }
-
-      if (titleBySessionId.size > 0) {
-        for (const session of sessions) {
-          const dbTitle = titleBySessionId.get(session.id);
-          if (dbTitle !== undefined) {
-            session.title = dbTitle;
-          }
-        }
-      }
-    } catch (error) {
-      console.warn('Failed to overlay active-session titles from Postgres (non-fatal)', {
-        kiloUserId,
-        sessionCount: sessions.length,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   return c.json({ sessions }, 200);
 });
 

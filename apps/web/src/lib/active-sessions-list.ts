@@ -283,9 +283,9 @@ function mapEnrichedHeartbeatSession(
     status: resolveActiveSessionStatus(session.status, row.status),
     // The tray title must be what a rename wrote, not what the CLI still
     // reports: nothing propagates a cloud rename back to the CLI, so the
-    // heartbeat title stays stale forever. A NULL title (never-ingested
-    // placeholder row) falls back to the live one.
-    title: row.title ?? session.title,
+    // heartbeat title stays stale forever. A NULL or blank title (ingest can
+    // persist '' or whitespace) falls back to the live one.
+    title: row.title?.trim() ? row.title : session.title,
     organizationId: row.organization_id,
     createdOnPlatform: row.created_on_platform ?? undefined,
     worktreeId: row.cloud_agent_worktree_id ?? undefined,

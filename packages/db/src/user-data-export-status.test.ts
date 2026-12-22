@@ -6,7 +6,7 @@ import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
-} from '../../uts-contracts/src/user-data-export-status';
+} from '@kilocode/app-shared/control-plane';
 import { user_data_exports } from './schema';
 
 const dialect = new PgDialect();

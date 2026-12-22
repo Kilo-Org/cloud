@@ -2,7 +2,7 @@ import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type UserDataExportStatus,
-} from '../../uts-contracts/src/user-data-export-status';
+} from '@kilocode/app-shared/control-plane';
 import {
   ENVIRONMENT_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,

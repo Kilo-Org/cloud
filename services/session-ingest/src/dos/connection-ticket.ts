@@ -1,3 +1,4 @@
+import { CONNECTION_TICKET_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
 
 type ConnectionTicketNamespace = Pick<
@@ -88,6 +89,7 @@ export async function signConnectionTicket(
  * strict and canonical; the secret is a UUID, optionally capability-marked for subscription.
  */
 export function parseConnectionTicket(ticket: string): ParsedConnectionTicket | null {
+  if (ticket.length > CONNECTION_TICKET_MAX_LENGTH) return null;
   const parts = ticket.split('.');
   if (parts.length < 2 || parts.length > 3) return null;
   const [prefix, first, third] = parts;

@@ -111,6 +111,7 @@ describe('isConnectionTicketFormat', () => {
     ],
     ['zero expiry', () => `${OBJECT_ID}_0_${'a'.repeat(64)}.${UUID}`],
     ['overflow expiry', () => `${OBJECT_ID}_${'f'.repeat(20)}_${'a'.repeat(64)}.${UUID}`],
+    ['over maximum length', async () => `${await sign()}.${UUID}${'0'.repeat(256)}`],
   ];
 
   it.each(malformedTickets)('rejects malformed ticket %s', async (_name, build) => {

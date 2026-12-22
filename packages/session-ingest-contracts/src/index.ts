@@ -36,4 +36,11 @@ export * from './sandbox-id';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';
 
+/**
+ * Maximum length of a one-use session-ingest connection ticket, shared by its producer
+ * and consumers. The current form is an object id, expiry, authenticity tag, and secret,
+ * optionally subscription-marked; valid tickets fit well inside this bound.
+ */
+export const CONNECTION_TICKET_MAX_LENGTH = 256;
+
 export * from './session-snapshot';

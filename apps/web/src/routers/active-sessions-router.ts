@@ -39,7 +39,10 @@ import {
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  CONNECTION_TICKET_MAX_LENGTH,
+  gitBranchValueSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
   assertSignedOrganizationScope,
@@ -1223,7 +1226,9 @@ export const activeSessionsRouter = createTRPCRouter({
           if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
           throw bodyReadFailureError(error, 'Invalid interrupt ticket');
         }
-        const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(rawTicket);
+        const ticket = z
+          .object({ ticket: z.string().min(1).max(CONNECTION_TICKET_MAX_LENGTH) })
+          .safeParse(rawTicket);
         if (!ticket.success)
           throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
         response = await send('interrupt', ticket.data);

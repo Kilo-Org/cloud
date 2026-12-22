@@ -1473,6 +1473,40 @@ describe('idle workspace disk checkpoint', () => {
     }
   });
 
+  it('omits canonical wakeup state when wakeup eligibility is denied', async () => {
+    const test = await setup({ cloudWakeups: true, cloudWakeupState: true });
+    try {
+      await authorizeWakeups(test);
+      const scheduled = await test.session.changeWakeup(
+        {
+          action: 'schedule',
+          callId: 'denied-canonical',
+          delay: '20s',
+          prompt: 'wake up',
+        },
+        {
+          sandboxId: test.sandboxId,
+          kiloSessionId: KILO,
+          directory: test.registration.spec.directory,
+          capability: 'snapshot',
+        }
+      );
+      if (!scheduled.ok) throw new Error(scheduled.error);
+      await runInDurableObject(test.sandbox, instance => {
+        setEnv(instance, { CLOUD_WAKEUP_ORG_IDS: '' });
+      });
+      await test.session.send(prompt('m1'));
+      const { wrapper, frame } = await test.connect();
+      if (!frame || !('spec' in frame)) throw new Error('Missing route spec');
+      expect(frame.spec.cloudWakeup).toBeUndefined();
+      expect(frame.spec.cloudWakeupState).toBeUndefined();
+      wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
+      await test.messageState('m1', 'accepted');
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
   it('ignores a pending wakeup after its organization is removed', async () => {
     const test = await setup({ cloudWakeups: true });
     const wrapper = await test.start();

@@ -976,6 +976,13 @@ export const controlPlanePrepareInputSchema = z
         message: 'prepare spec must not carry secret env key names',
       });
     }
+    if (value.spec.cloudWakeupState !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['spec', 'cloudWakeupState'],
+        message: 'canonical wakeup state is frame-only',
+      });
+    }
   });
 
 export type ControlPlaneCredentialRepository = z.infer<

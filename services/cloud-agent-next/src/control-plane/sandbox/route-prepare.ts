@@ -1293,7 +1293,11 @@ async function canonicalWakeupState(
     if (ownerId === null) return undefined;
     const peer = owners.sessions.peer(ownerId, route.sessionId);
     if (!peer?.getWakeup) return undefined;
-    const wakeup = await peer.getWakeup();
+    const wakeup = await withTimeout(
+      peer.getWakeup(),
+      owners.credentials.issueTimeoutMs(),
+      'Canonical wakeup read timed out'
+    );
     return wakeup === null ? null : { id: wakeup.id, state: wakeup.state };
   } catch {
     return undefined;
@@ -1340,14 +1344,16 @@ async function materializePrepareFrame(
     delete wireSpec.webSearchProvider;
   }
   const wakeup = freshOnly ? undefined : owners.wakeup.eligibility(route, socket);
-  if (wakeup) wireSpec.cloudWakeup = wakeup;
-  else {
+  if (wakeup) {
+    wireSpec.cloudWakeup = wakeup;
+    const wakeupState = await canonicalWakeupState(owners, route, socket);
+    if (wakeupState === undefined) delete wireSpec.cloudWakeupState;
+    else wireSpec.cloudWakeupState = wakeupState;
+  } else {
     delete wireSpec.cloudWakeup;
+    delete wireSpec.cloudWakeupState;
     wireSpec.permission = { ...wireSpec.permission, ...NATIVE_WAKEUP_DENIALS };
   }
-  const wakeupState = await canonicalWakeupState(owners, route, socket);
-  if (wakeupState === undefined) delete wireSpec.cloudWakeupState;
-  else wireSpec.cloudWakeupState = wakeupState;
   // Pre-deploy wrappers reject unknown fields in both prepare and attach frames.
   if (attachment?.runtimeInstructions !== true) delete wireSpec.runtimeInstructions;
   if (attachment?.runtimeWebSearch !== true) {

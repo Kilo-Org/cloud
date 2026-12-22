@@ -3361,18 +3361,17 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
-  // Provider cards use `prompt` for both token and duration rates. Keep the unit,
-  // not the duplicate (potentially discounted) prices in the display metadata.
+  // Provider cards list charges here that `prompt` and `completion` omit, such as per-image prices,
+  // and the unit of `prompt` when it is not a token. `price` includes `discount`.
   display_pricing: z
     .array(
-      z.discriminatedUnion('kind', [
-        z.object({ kind: z.literal('token') }),
-        z.object({
-          kind: z.literal('unit'),
-          unitLabel: z.enum(['/hour', '/second']),
-          displayMultiplier: z.literal(1),
-        }),
-      ])
+      z.object({
+        kind: z.string(),
+        sku_label: z.string().optional(),
+        unitLabel: z.string().optional(),
+        displayMultiplier: z.number().optional(),
+        price: z.string().optional(),
+      })
     )
     .optional()
     .catch(undefined),

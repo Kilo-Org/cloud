@@ -243,10 +243,11 @@ export function newSignerKeysCache(): SignerKeysCache {
   };
 }
 
-/** `answers` without the signer keys whose kid is a key of `kids`. */
+/** `answers` without the signer keys whose eviction hold in `kids` is still active at `now`. */
 function withoutKids(
   answers: SignerAnswers,
-  kids: ReadonlyMap<string, number> | undefined
+  kids: ReadonlyMap<string, number> | undefined,
+  now: number
 ): SignerAnswers {
   if (kids === undefined || kids.size === 0) return answers;
   return {
@@ -254,7 +255,13 @@ function withoutKids(
       answer.status === 'fulfilled' && answer.value.status === 'ok'
         ? {
             ...answer,
-            value: { ...answer.value, keys: answer.value.keys.filter(key => !kids.has(key.kid)) },
+            value: {
+              ...answer.value,
+              keys: answer.value.keys.filter(key => {
+                const until = kids.get(key.kid);
+                return until === undefined || until <= now;
+              }),
+            },
           }
         : answer
     ),
@@ -508,7 +515,7 @@ export async function signerKeysAnswer(
     return await waitForRead(cache, cache.read.startedAt);
   }
   cache.read = { status: 'reading', startedAt: now };
-  return finishRead(cache, now, withoutKids(await readSigners(now), evicted));
+  return finishRead(cache, now, withoutKids(await readSigners(now), evicted, Date.now()));
 }
 
 /**

@@ -65,8 +65,7 @@ export function removalReceiptUntil(removal: KidRemoval): number {
   return removal.removedAt + KID_REMOVAL_RECEIPT_MS;
 }
 
-/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
-export const SignerStateSchema = z.strictObject({
+const BaseSignerStateSchema = z.strictObject({
   signer: UtsSignerIndexSchema,
   /** The key that signs now. */
   current: z.strictObject({ ...KeyMaterialShape, activatedAt: TimestampSchema }),
@@ -92,6 +91,30 @@ export const SignerStateSchema = z.strictObject({
    * without a removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
+});
+
+/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
+export const SignerStateSchema = BaseSignerStateSchema.superRefine((state, ctx) => {
+  const rejectOidcKey = (
+    path: (string | number)[],
+    entry: { kid: string; publicJwk: UtsPublicJwk; privateJwk?: { kty: string } }
+  ) => {
+    if (
+      signerOfOidcKid(entry.kid) !== null ||
+      signerOfOidcKid(entry.publicJwk.kid) !== null ||
+      entry.publicJwk.alg === 'ES384' ||
+      entry.privateJwk?.kty === 'EC'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'token/feed key ring must not hold an ES384 OIDC key',
+      });
+    }
+  };
+  rejectOidcKey(['current'], state.current);
+  rejectOidcKey(['next'], state.next);
+  state.retired.forEach((entry, index) => rejectOidcKey(['retired', index], entry));
 });
 
 /** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose
@@ -142,7 +165,7 @@ const OidcKeyMaterialShape = {
  * The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. Every
  * key is a P-384 key under an OIDC kid of this signer, never a token key.
  */
-export const OidcEs384StateSchema = SignerStateSchema.extend({
+export const OidcEs384StateSchema = BaseSignerStateSchema.extend({
   current: z.strictObject({ ...OidcKeyMaterialShape, activatedAt: TimestampSchema }),
   next: z.strictObject({
     ...OidcKeyMaterialShape,

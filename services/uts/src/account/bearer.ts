@@ -292,7 +292,14 @@ export function cachedAccessTokenKeys(
         ? [entry.signer]
         : []
     );
-    const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
+    const evictedOidcKids = new Set(result.answer.evictedOidcKids ?? []);
+    const keys = result.answer.signers.flatMap(entry =>
+      entry.status === 'ok'
+        ? evictedOidcKids.size === 0
+          ? entry.keys
+          : entry.keys.filter(candidate => !evictedOidcKids.has(candidate.kid))
+        : []
+    );
     // `readAts` is consumed by signer index, but the answer guarantees each signer's identity,
     // not the entries' order: index by `entry.signer`, never by position.
     const readAts: (number | null)[] = [];

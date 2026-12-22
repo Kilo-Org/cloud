@@ -13,7 +13,10 @@ import { isSameOriginPost } from '../signin/requests';
 import { endSessionCookie, sessionCookieValue } from '../signin/session';
 import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
-import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
+import {
+  isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
+} from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
@@ -137,12 +140,15 @@ async function registeredReturn(
     case 'refused':
       return false;
     case 'client':
-      return isPreregisteredThirdPartyClientId(clientId)
-        ? isPreregisteredThirdPartyRedirect(uri)
-        : matchesRegisteredThirdPartyRedirect(
-            resolved.client.postLogoutRedirectUris ?? resolved.client.redirectUris,
-            uri
-          );
+      if (isPreregisteredThirdPartyClientId(clientId)) {
+        return isPreregisteredThirdPartyRedirect(uri);
+      }
+      // OIDC RP-Initiated Logout 1.0 §2: declared `post_logout_redirect_uris` require an exact
+      // registered match (including port on loopback URIs). When omitted, fall back to the
+      // client's `redirect_uris` matcher for backwards compatibility.
+      return resolved.client.postLogoutRedirectUris !== undefined
+        ? isAllowedThirdPartyRedirect(uri) && resolved.client.postLogoutRedirectUris.includes(uri)
+        : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
   }
 }
 

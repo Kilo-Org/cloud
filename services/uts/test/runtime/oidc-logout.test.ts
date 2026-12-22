@@ -220,6 +220,27 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
       logoutDeps().deps
     );
     expect(absent.status).toBe(400);
+
+    // Explicit `post_logout_redirect_uris` require an exact match, including loopback port.
+    const loopbackRegistered = 'http://127.0.0.1:3000/signed-out';
+    const loopbackDeps = logoutDeps({ clients: clientsWithPostLogout([loopbackRegistered]) }).deps;
+    expect(
+      (
+        await call(
+          browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: loopbackRegistered }),
+          loopbackDeps
+        )
+      ).status
+    ).toBe(200);
+    const wrongPort = await call(
+      browserGet({
+        client_id: CLIENT_ID,
+        post_logout_redirect_uri: 'http://127.0.0.1:4000/signed-out',
+      }),
+      loopbackDeps
+    );
+    expect(wrongPort.status).toBe(400);
+    expect(wrongPort.headers.get('Location')).toBeNull();
   });
 
   it('takes an ES384 id_token_hint, and refuses one whose alg, signature or key class is wrong', async () => {

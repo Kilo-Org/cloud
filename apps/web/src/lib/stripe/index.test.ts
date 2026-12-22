@@ -5631,7 +5631,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
           ],
           has_more: false,
           url: '/v1/subscription_items',
-        },
+        } as never,
       });
       const updatedSubscription = orgSubscription({
         ...seatSubscription,

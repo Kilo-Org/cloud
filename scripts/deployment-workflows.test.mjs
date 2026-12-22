@@ -4375,9 +4375,11 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   // The handoff is the platform package's ELF executable. dist/vc.js downloads a
   // native binary at runtime when that package is missing, so a credential-bearing
   // job must never run the launcher.
+  assert.match(installStep.run, /x86_64\) arch=x64 ;;/);
+  assert.match(installStep.run, /aarch64\|arm64\) arch=arm64 ;;/);
   assert.match(
     installStep.run,
-    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-x64\/bin\/vercel"/
+    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-\$\{arch\}\/bin\/vercel"/
   );
   assert.match(installStep.run, /\[ ! -x "\$native" \]/);
   assert.match(installStep.run, /7f454c46/);

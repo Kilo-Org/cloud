@@ -49,7 +49,8 @@ export const GIT_TOKEN_USER_ASSERTION_HEADER = 'x-kilo-git-user-assertion';
 export const BALANCE_BYPASS_AUTHORIZATION_HEADER = 'x-kilo-balance-bypass-authorization';
 
 /** `legacy_shared_secret` compared a shared secret; `sts` verified an STS service token. */
-export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
+export const INTERNAL_AUTH_METHODS = ['legacy_shared_secret', 'sts'] as const;
+export type InternalAuthMethod = (typeof INTERNAL_AUTH_METHODS)[number];
 
 /** Receives each line this module would log; see `observeInternalAuth`. */
 export type InternalAuthSink = (line: InternalAuthLine) => void;
@@ -60,6 +61,11 @@ export type InternalAuthSink = (line: InternalAuthLine) => void;
  */
 export const INTERNAL_AUTH_COUNTER_DATASET = INTERNAL_AUTH_ANALYTICS_DATASET;
 
+/** AE layout shared with `o11y`'s reader: blob order, count double, minute index. */
+export const INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS = ['receiver', 'route', 'auth', 'caller'] as const;
+export const INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN = 'double1';
+export const INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN = 'index1';
+
 /** The part of a Workers Analytics Engine binding this module uses. */
 export type InternalAuthAnalyticsBinding = {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
@@ -67,9 +73,8 @@ export type InternalAuthAnalyticsBinding = {
 
 /**
  * A sink that writes the same line as one Analytics Engine data point, for a Worker whose totals
- * come from `o11y`'s relay. Column order is fixed and shared with `o11y`'s reader:
- * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
- * Undefined without the binding, so a local or test run writes no data points.
+ * come from `o11y`'s relay. Column order and names are shared with `o11y`'s reader through the
+ * layout constants below. Undefined without the binding, so a local or test run writes no points.
  */
 export function internalAuthAnalyticsSink(
   binding: InternalAuthAnalyticsBinding | undefined
@@ -77,7 +82,7 @@ export function internalAuthAnalyticsSink(
   if (binding === undefined) return undefined;
   return line => {
     binding.writeDataPoint({
-      blobs: [line.receiver, line.route, line.auth, line.caller],
+      blobs: INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS.map(field => line[field]),
       doubles: [line.count],
       indexes: [String(line.minute)],
     });

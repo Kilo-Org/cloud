@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
+  INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS,
+  INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN,
+  INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN,
+  INTERNAL_AUTH_METHODS,
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_AUTH_OBSERVATION_FLAG,
   INTERNAL_CALLERS,
@@ -193,6 +197,13 @@ describe('sink and Analytics Engine delivery', () => {
 
   it('writes no data points without the binding', () => {
     expect(internalAuthAnalyticsSink(undefined)).toBeUndefined();
+  });
+
+  it('exports one shared Analytics Engine layout and auth method contract', () => {
+    expect(INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS).toEqual(['receiver', 'route', 'auth', 'caller']);
+    expect(INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN).toBe('double1');
+    expect(INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN).toBe('index1');
+    expect(INTERNAL_AUTH_METHODS).toEqual(['legacy_shared_secret', 'sts']);
   });
 });
 

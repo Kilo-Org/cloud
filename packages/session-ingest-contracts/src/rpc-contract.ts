@@ -12,6 +12,7 @@ import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
 import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { MAX_GIT_URL_LENGTH } from './session-fields';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
 import { cloudAgentSandboxIdSchema } from './sandbox-id';
@@ -139,7 +140,7 @@ export const registerCloudAgentWorkspaceSchema = z
     sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
     sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
     name: z.string().min(1).max(200).optional(),
-    gitUrl: z.string().min(1).max(2048).optional(),
+    gitUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseSha: z

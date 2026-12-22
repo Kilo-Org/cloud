@@ -955,7 +955,7 @@ describe('queue', () => {
     const where = vi.fn(() => ({ limit }));
     const from = vi.fn(() => ({ where }));
     vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
-    const data = { status: 'x'.repeat(100), previousStatus: 'busy' };
+    const data = { status: 'x'.repeat(64), previousStatus: 'y'.repeat(64) };
     const body = JSON.stringify({ data: [{ type: 'session_status', data }] });
     const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
     const deleteObject = vi.fn(async () => undefined);

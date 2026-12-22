@@ -1,3 +1,10 @@
+import {
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+} from '@kilocode/session-ingest-contracts';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import type { IngestBatch } from '../types/session-sync';
 
@@ -110,31 +117,30 @@ export function extractSessionPrLink(item: IngestBatch[number]): SessionPrLinkEx
     return { prPlatform: null, prUrl: null, prNumber: null, prHeadRef: null, prHeadSha: null };
   }
 
-  // A non-null set must be well-formed; otherwise drop all five keys (metadata no-op).
-  if (
-    typeof platform !== 'string' ||
-    platform.length === 0 ||
-    typeof prUrl !== 'string' ||
-    prUrl.length === 0 ||
-    typeof prNumber !== 'number' ||
-    !Number.isInteger(prNumber) ||
-    prNumber <= 0
-  ) {
+  // A non-null set must satisfy the shared field schemas; otherwise drop all
+  // five keys (metadata no-op).
+  const parsedPlatform = prPlatformSchema.safeParse(platform);
+  const parsedUrl = prUrlSchema.safeParse(prUrl);
+  const parsedNumber = prNumberSchema.safeParse(prNumber);
+  if (!parsedPlatform.success || !parsedUrl.success || !parsedNumber.success) {
     return undefined;
   }
 
   // Head evidence is optional: a malformed value reads as absent (null) rather
   // than dropping an otherwise well-formed link, so the repo/head-ref fallback
   // still applies.
-  const normalizedHeadRef =
-    typeof headRef === 'string' && headRef.trim().length > 0 ? headRef.trim() : null;
-  const normalizedHeadSha =
-    typeof headSha === 'string' && headSha.trim().length > 0 ? headSha.trim() : null;
+  const normalizeHead = (value: unknown, schema: typeof prHeadRefSchema): string | null => {
+    if (typeof value !== 'string') return null;
+    const parsed = schema.safeParse(value.trim());
+    return parsed.success ? parsed.data : null;
+  };
+  const normalizedHeadRef = normalizeHead(headRef, prHeadRefSchema);
+  const normalizedHeadSha = normalizeHead(headSha, prHeadShaSchema);
 
   return {
-    prPlatform: platform,
-    prUrl,
-    prNumber: String(prNumber),
+    prPlatform: parsedPlatform.data,
+    prUrl: parsedUrl.data,
+    prNumber: String(parsedNumber.data),
     prHeadRef: normalizedHeadRef,
     prHeadSha: normalizedHeadSha,
   };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COMMANDS } from '../kilo-read.mjs';
+import { COMMANDS, SUPPORTED_SERVICES, TOKEN_PATTERN } from '../kilo-read.mjs';
 import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const ORIGIN = 'https://example.test';
@@ -191,6 +191,19 @@ test('CLI commands post to the shared contract paths', async () => {
     assert.equal(calls.length, 1, command);
     assert.equal(calls[0].path, expectedPath, command);
   }
+});
+
+test('CLI validates Pylon time fields and PostHog active filters from the shared contract', () => {
+  for (const timeField of internalReadProxyCliContract.pylonTimeFields) {
+    assert.doesNotThrow(() => parse('pylon', ['search', '--time-field', timeField]));
+  }
+  assert.throws(() => parse('pylon', ['search', '--time-field', 'closed_at']));
+  for (const active of internalReadProxyCliContract.posthogActiveValues) {
+    assert.doesNotThrow(() => parse('posthog', ['flags', '--active', active]));
+  }
+  assert.throws(() => parse('posthog', ['flags', '--active', 'yes']));
+  assert.deepEqual(SUPPORTED_SERVICES, [...internalReadProxyCliContract.services]);
+  assert.equal(TOKEN_PATTERN.source, internalReadProxyCliContract.tokenPattern);
 });
 
 test('CLI next-page hints accept only cursors allowed by the shared regexes', async () => {

@@ -1,3 +1,15 @@
+const internalReadProxyServices = [
+  'db',
+  'axiom',
+  'sentry',
+  'r2',
+  'analytics-engine',
+  'billing',
+  'posthog',
+  'pylon',
+  'perf-profile',
+] as const;
+
 const internalReadProxyCliContract = {
   paths: {
     tokensMint: '/v1/internal/tokens/mint',
@@ -37,6 +49,10 @@ const internalReadProxyCliContract = {
     pylon: '^[A-Za-z0-9+/=_~.%-]{1,1024}$',
     sentry: '^\\d{1,20}:\\d{1,20}:[01]$',
   },
+  services: internalReadProxyServices,
+  pylonTimeFields: ['created_at', 'updated_at'],
+  posthogActiveValues: ['true', 'false', 'STALE'],
+  tokenPattern: `^kilo_irp_(${internalReadProxyServices.join('|')})_[A-Za-z0-9_-]{43}$`,
   bounds: {
     maxResultRows: 1000,
     maxResultColumns: 200,

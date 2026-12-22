@@ -11,14 +11,30 @@ export type SpendAlertScope =
   | { type: 'personal'; userId: string }
   | { type: 'organization'; organizationId: string };
 
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Whether `value` has the shape of a Postgres `uuid`. */
+export function isOrganizationId(value: string): boolean {
+  return ORGANIZATION_ID_PATTERN.test(value);
+}
+
+/**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for map keys and lookups, so an uppercase scope id
+ * does not miss rows the database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return isOrganizationId(organizationId) ? organizationId.toLowerCase() : organizationId;
+}
+
 /** `user:<kilocode_users.id>` — the personal scope key. */
 export function personalScopeKey(userId: string): string {
   return `${PERSONAL_SCOPE_PREFIX}${userId}`;
 }
 
-/** `org:<organizations.id>` — the organization scope key. */
+/** `org:<organizations.id>` — the organization scope key, with a canonical lowercase UUID. */
 export function organizationScopeKey(organizationId: string): string {
-  return `${ORGANIZATION_SCOPE_PREFIX}${organizationId}`;
+  return `${ORGANIZATION_SCOPE_PREFIX}${canonicalOrganizationId(organizationId)}`;
 }
 
 /** The stored `scope_key` for a scope. Shared with the sweep. */

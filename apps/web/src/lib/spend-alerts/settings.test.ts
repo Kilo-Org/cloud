@@ -65,6 +65,13 @@ describe('spend alert scope keys', () => {
     });
   });
 
+  it('stores organization scope keys with the canonical lowercase UUID', () => {
+    const id = '01234567-89ab-4cde-8f01-23456789abcd';
+
+    expect(organizationScopeKey(id)).toBe(`org:${id}`);
+    expect(organizationScopeKey(id.toUpperCase())).toBe(`org:${id}`);
+  });
+
   it('rejects a key that names neither scope', () => {
     expect(parseSpendAlertScopeKey('team:1')).toBeNull();
     expect(parseSpendAlertScopeKey('user:')).toBeNull();

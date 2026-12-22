@@ -672,7 +672,7 @@ describe('drainPendingSpendAlertDeliveries', () => {
     const organization = await createOrganization('Spend alert uppercase drain', owner.id);
     createdOrganizationIds.push(organization.id);
     const id = await insertDelivery({
-      scope_key: organizationScopeKey(organization.id.toUpperCase()),
+      scope_key: `org:${organization.id.toUpperCase()}`,
       recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
     });
     const { deps, emails } = recordingDeps();

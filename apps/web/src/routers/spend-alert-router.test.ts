@@ -278,13 +278,7 @@ describe('spendAlertRouter', () => {
     const caller = await createCallerForUser(billingManager.id);
     const canonicalId = organization.id.toLowerCase();
     const upperId = canonicalId.toUpperCase();
-    const mixedId = canonicalId
-      .split('')
-      .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char))
-      .join('');
-
-    expect(mixedId).not.toBe(canonicalId);
-    expect(mixedId).not.toBe(upperId);
+    const mixedId = canonicalId.replace(/[a-f]/, char => char.toUpperCase());
 
     await caller.spendAlerts.save({
       organizationId: canonicalId,

@@ -528,6 +528,68 @@ it('migration 0464 drops the abuse classification column and the index that carr
   ]);
 });
 
+it('migration 0549 normalizes organization scope keys and reconciles duplicates', async () => {
+  const statements = fs
+    .readFileSync(
+      path.join(__dirname, 'migrations/0549_normalize_spend_alert_org_scope_keys.sql'),
+      'utf8'
+    )
+    .split('--> statement-breakpoint')
+    .map(statement => statement.trim())
+    .filter(Boolean);
+  expect(statements).toHaveLength(2);
+
+  await expect(
+    schemaTestDb.db.transaction(async tx => {
+      await tx.execute(
+        sql.raw(
+          'CREATE TEMP TABLE spend_alert_settings (LIKE public.spend_alert_settings INCLUDING ALL) ON COMMIT DROP'
+        )
+      );
+      const singleOrgId = '10000000-0000-4000-a000-000000000001';
+      const duplicateOrgId = '20000000-0000-4000-b000-000000000002';
+      const singleRowId = '30000000-0000-4000-c000-000000000003';
+      const duplicateCanonicalId = '40000000-0000-4000-d000-000000000004';
+      const duplicateUppercaseId = '50000000-0000-4000-e000-000000000005';
+      await tx.insert(schema.organizations).values([
+        { id: singleOrgId, name: 'Spend alert migration single' },
+        { id: duplicateOrgId, name: 'Spend alert migration duplicate' },
+      ]);
+      await tx.execute(sql`
+        INSERT INTO spend_alert_settings (id, scope_key, organization_id, enabled, updated_at)
+        VALUES
+          (${singleRowId}, ${`org:${singleOrgId.toUpperCase()}`}, ${singleOrgId}, true, '2026-01-01T00:00:00Z'),
+          (${duplicateCanonicalId}, ${`org:${duplicateOrgId}`}, ${duplicateOrgId}, true, '2026-01-01T00:00:00Z'),
+          (${duplicateUppercaseId}, ${`org:${duplicateOrgId.toUpperCase()}`}, ${duplicateOrgId}, false, '2026-01-02T00:00:00Z')
+      `);
+      for (const statement of statements) await tx.execute(sql.raw(statement));
+
+      const rows = await tx.execute<{
+        id: string;
+        scope_key: string;
+        organization_id: string;
+      }>(sql`
+        SELECT id, scope_key, organization_id
+        FROM spend_alert_settings
+        ORDER BY organization_id
+      `);
+      expect(rows.rows).toEqual([
+        {
+          id: singleRowId,
+          scope_key: `org:${singleOrgId}`,
+          organization_id: singleOrgId,
+        },
+        {
+          id: duplicateUppercaseId,
+          scope_key: `org:${duplicateOrgId}`,
+          organization_id: duplicateOrgId,
+        },
+      ]);
+      throw new Error('rollback migration 0549 execution test');
+    })
+  ).rejects.toThrow('rollback migration 0549 execution test');
+});
+
 it('migration 0462 builds the production microdollar_usage organization index', async () => {
   const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
     SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid

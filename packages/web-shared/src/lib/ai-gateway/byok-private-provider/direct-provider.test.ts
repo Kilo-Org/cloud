@@ -404,17 +404,15 @@ describe('createByokPrivateProviderDirectProvider', () => {
     }
   );
 
-  it('applies a configured effort over the client effort without dropping other options', async () => {
+  it('removes only the client effort shadowed by a configured transform override', async () => {
     const privateProvider = definition({ extra_body: { reasoning_effort: 'none' } });
     const request = chatRequest();
     Object.assign(request.body, { reasoning: { effort: 'high', exclude: true } });
 
     const { body } = await transform(privateProvider, request);
 
-    expect(body).toMatchObject({
-      reasoning_effort: 'none',
-      reasoning: { effort: 'none', exclude: true },
-    });
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.reasoning).toEqual({ exclude: true });
   });
 
   it('maps the effort mistral-thinking defaults to through the reasoning effort map', async () => {

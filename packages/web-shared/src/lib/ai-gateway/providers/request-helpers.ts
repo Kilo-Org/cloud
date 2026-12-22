@@ -41,19 +41,16 @@ export function removeChatCompletionsMessageNames(request: OpenRouterChatComplet
   }
 }
 
-/** A configured effort overrides the client's effort, even when they use different spellings. */
-export function applyConfiguredExtraBody(
+/**
+ * A reasoning transform will collapse both spellings into one upstream setting. Drop the
+ * client's nested effort before merging an explicit flat override, leaving extra_body as-is.
+ */
+export function removeOverriddenClientEffort(
   request: GatewayRequest,
-  extraBody: Record<string, unknown>
+  extraBody: Record<string, unknown> | undefined
 ) {
-  Object.assign(request.body, extraBody);
-  if (request.kind !== 'chat_completions') return;
-  const { body } = request;
-  if (body.reasoning?.effort == null || body.reasoning_effort == null) return;
-  if (Object.hasOwn(extraBody, 'reasoning')) {
-    body.reasoning_effort = body.reasoning.effort;
-  } else if (typeof extraBody.reasoning_effort === 'string') {
-    body.reasoning = { ...body.reasoning, effort: body.reasoning_effort };
+  if (request.kind === 'chat_completions' && typeof extraBody?.reasoning_effort === 'string') {
+    delete request.body.reasoning?.effort;
   }
 }
 

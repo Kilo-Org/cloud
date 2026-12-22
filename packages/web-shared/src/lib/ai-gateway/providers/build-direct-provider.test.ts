@@ -470,15 +470,29 @@ describe('buildDirectProvider reasoning effort map', () => {
     }
   });
 
-  it('uses a configured reasoning.effort over the client alias on passthrough routes', async () => {
+  it('forwards explicit extra_body fields as written on passthrough routes', async () => {
     const request: GatewayRequest = {
       kind: 'chat_completions',
-      body: { model: 'public-model', messages: [], reasoning_effort: 'high' },
+      body: { model: 'public-model', messages: [] },
     };
 
-    await transformRequest(request, { extra_body: { reasoning: { effort: 'low' } } });
+    const extra_body = { reasoning: { effort: 'low', exclude: true }, reasoning_effort: 'high' };
+    await transformRequest(request, { extra_body });
 
-    expect(request.body).toMatchObject({ reasoning: { effort: 'low' }, reasoning_effort: 'low' });
+    expect(request.body.reasoning).toEqual({ effort: 'low', exclude: true });
+    expect(request.body.reasoning_effort).toBe('high');
+  });
+
+  it('does not copy a flat passthrough setting into the client reasoning object', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: 'public-model', messages: [], reasoning: { effort: 'low', exclude: true } },
+    };
+
+    await transformRequest(request, { extra_body: { reasoning_effort: 'high' } });
+
+    expect(request.body.reasoning).toEqual({ effort: 'low', exclude: true });
+    expect(request.body.reasoning_effort).toBe('high');
   });
 
   it('lets extra_body override the mapped effort', async () => {

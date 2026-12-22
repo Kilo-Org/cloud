@@ -19,7 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import {
-  applyConfiguredExtraBody,
+  removeOverriddenClientEffort,
   removeUnsupportedFields,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
@@ -274,8 +274,9 @@ function createProvider(
       }
       applyReasoningEffortMap(request, route.reasoningEffortMap);
       removeConfiguredRequestFields(body, route.removeFromBody);
+      if (route.responseTransforms) removeOverriddenClientEffort(request, route.extraBody);
       // A copy, so later request transforms never change the loaded definition.
-      if (route.extraBody) applyConfiguredExtraBody(request, structuredClone(route.extraBody));
+      if (route.extraBody) Object.assign(body, structuredClone(route.extraBody));
       // Keep Gemini's thought signature transform, but don't request thoughts by default on
       // models without reasoning. Vertex rejects include_thoughts when thinking is disabled.
       if (

@@ -44,14 +44,12 @@ export type RevokeKidDeps = {
   staff: (authorization: string | null) => Promise<StaffCheck>;
   /** The signer object's `removeKid`; a deploy error or an unknown `kid` answers without a write. */
   removeKid: (kid: string) => Promise<RemoveKidResult>;
-  /** The revocation row and its audit row, one transaction; null while the store is unbound. */
-  record:
-    | ((
-        kid: string,
-        removal: KidRemoval,
-        staff: { accountId: string; sessionId: string }
-      ) => Promise<FeedEntry[]>)
-    | null;
+  /** The revocation row and its audit row, one transaction. */
+  record: (
+    kid: string,
+    removal: KidRemoval,
+    staff: { accountId: string; sessionId: string }
+  ) => Promise<FeedEntry[]>;
   publish: FeedPublish;
 };
 
@@ -123,11 +121,6 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (removed.status === 'unknown_kid') {
     return jsonResponse({ error: 'unknown_kid' }, 404);
   }
-  if (deps.record === null) {
-    logFailure('uts.keys.revoke_kid.store_unavailable', { kid, signer });
-    return retryLater(5);
-  }
-
   let entries: FeedEntry[];
   try {
     entries = await deps.record(kid, removed.removal, {

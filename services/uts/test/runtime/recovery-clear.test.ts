@@ -44,7 +44,7 @@ type Recorded = {
 function deps(
   overrides: {
     staff?: () => Promise<StaffCheck>;
-    outcome?: ClearCredentialRecoveryOutcome | 'throws' | 'unbound';
+    outcome?: ClearCredentialRecoveryOutcome | 'throws';
     published?: 'published' | 'unpublished';
   } = {}
 ) {
@@ -57,14 +57,11 @@ function deps(
     route: {
       callers: developmentServiceTokens,
       staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
-      record:
-        outcome === 'unbound'
-          ? null
-          : async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
-              recorded.push(input);
-              if (outcome === 'throws') throw new Error('connection reset');
-              return outcome;
-            },
+      record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+        recorded.push(input);
+        if (outcome === 'throws') throw new Error('connection reset');
+        return outcome;
+      },
       publish: async (entries: readonly FeedEntry[]) => {
         published.push([...entries]);
         return overrides.published ?? ('published' as const);
@@ -192,15 +189,6 @@ describe('the credential-recovery clear route', () => {
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
     expect(recorded).toEqual([]);
-    expect(published).toEqual([]);
-  });
-
-  it('fails closed with a retryable 503 while the operator store is unbound', async () => {
-    const { published, route } = deps({ outcome: 'unbound' });
-    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     expect(published).toEqual([]);
   });
 

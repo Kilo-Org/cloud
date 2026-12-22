@@ -752,13 +752,20 @@ def validate(out, ids):
         print(json.dumps({"task": task["instance_id"], "baseline_resolved": baseline_case.get("resolved"), "gold_resolved": gold_case.get("resolved"), "eligible": passed}))
 
 
+def action_timeout(cfg):
+    value = cfg.get("action_timeout_seconds", 60)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError("action_timeout_seconds must be positive and finite")
+    return value
+
+
 def solver_environment(task, out, *, cfg=None):
     from minisweagent.environments.docker import DockerEnvironment
     import docker
 
     image_record = load(out / "images" / f"{task['instance_id']}.json")
     cfg = config() if cfg is None else cfg
-    env = DockerEnvironment(image=image_record["id"], cwd="/testbed", run_args=ISOLATION, timeout=cfg.get("action_timeout_seconds", 60))
+    env = DockerEnvironment(image=image_record["id"], cwd="/testbed", run_args=ISOLATION, timeout=action_timeout(cfg))
     network_proof = blackhole_network(docker.from_env().containers.get(env.container_id))
     setup = env.execute({"command": f"rm -f /root/.gitconfig && git config --global --add safe.directory /testbed && git checkout --detach {shlex.quote(task['base_commit'])} && git reset --hard {shlex.quote(task['base_commit'])} && tracked=$(mktemp) && git ls-files -z > \"$tracked\" && rm -rf .git && git init -q && git add -f --pathspec-from-file=\"$tracked\" --pathspec-file-nul && rm \"$tracked\" && git write-tree && rm -f /root/.gitconfig"})
     if setup["returncode"] != 0:
@@ -1137,7 +1144,7 @@ def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("WallTimeLimited before action execution")
-        output = original_execute(action, cwd, timeout=min(timeout or env.config.timeout, cfg.get("action_timeout_seconds", 60), remaining))
+        output = original_execute(action, cwd, timeout=min(timeout or env.config.timeout, action_timeout(cfg), remaining))
         if output.get("extra", {}).get("exception_type") == "TimeoutExpired":
             raise TimeoutError("ActionTimeLimited: container command may still be running")
         return output
@@ -1198,7 +1205,7 @@ def resource_summary(out, ledger_out, run, cfg, result, *, wall_exhausted=False)
         caps.append("provider_money_or_token_bound_breach")
     return {
         "configured": {key: cfg[key] for key in ("step_limit", "max_input_tokens", "max_output_tokens", "run_token_limit", "wall_seconds", "run_cost_limit_usd")},
-        "action_timeout_seconds": cfg.get("action_timeout_seconds", 60),
+        "action_timeout_seconds": action_timeout(cfg),
         "http_request_timeout_seconds": http_request_timeout(cfg),
         "caps_fired": sorted(set(caps)),
         "request_ids": [row["id"] for row in rows],

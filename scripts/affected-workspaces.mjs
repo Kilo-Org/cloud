@@ -64,7 +64,7 @@ import { fileURLToPath } from 'node:url';
 // their key scripts are attributed in OWNED, which is consulted first.
 const GLOBAL = [
   /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/,
-  /^\.github\/workflows\/(ci|kilo-app-ci)\.yml$/,
+  /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/actions\//,
   /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/,
 ];

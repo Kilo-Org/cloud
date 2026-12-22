@@ -318,6 +318,24 @@ test('a formatter config change selects no check', () => {
   assert.deepEqual(selectGroups(result), { typecheck_groups: [], lint_groups: [] });
 });
 
+test('kilo-app-ci.yml change is owned by kilo-app CI and ci-wiring, not every workspace', () => {
+  // The mobile workflow runs its own change detection for this path, and the
+  // ci.yml wiring job reads every workflow file, so keeping it global would
+  // force every workspace's typecheck and lint for a workflow-only edit.
+  const result = select(['.github/workflows/kilo-app-ci.yml']);
+  assert.deepEqual(result, {
+    full: false,
+    reasons: [],
+    full_checks: [],
+    dirs: [],
+    deploy_dirs: [],
+    packages: [],
+    ...noTests,
+  });
+  // ci.yml still defines the whole pipeline and stays global.
+  assert.equal(select(['.github/workflows/ci.yml']).full, true);
+});
+
 const groups = selection => selectGroups({ dirs: [], packages: [], ...selection });
 
 test('a selection that affects the extension leaves both trpc rows out', () => {

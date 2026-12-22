@@ -1495,6 +1495,56 @@ describe('native sign-in token', () => {
     expect(provider.calls.map(call => call.method)).toEqual(['readFlow']);
   });
 
+  it.each([
+    ['a 503', () => new Response('down', { status: 503 })],
+    ['a 429', () => new Response('slow down', { status: 429 })],
+    ['truncated JSON', () => new Response('{"keys":[', { status: 200 })],
+  ])('answers 503 when Google keys answer %s, and keeps the challenge', async (_name, jwks) => {
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    };
+    const provider = fakeProviderStore({ readFlow: async () => flow });
+    const deps = nativeDeps({
+      providerStore: provider.store,
+      settings: readSignInConfig(
+        signInInput({
+          SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+          SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        }),
+        config
+      ),
+    });
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const idToken = `${part({ alg: 'RS256', kid: 'k1' })}.${part({ sub: 'user-1' })}.c2ln`;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jwks());
+    try {
+      const response = await handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({
+            method: 'google',
+            id_token: idToken,
+            challenge_id: 'E'.repeat(43),
+            challenge: 'F'.repeat(43),
+          })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      expect(response?.status).toBe(503);
+      expect(response?.headers.get('Retry-After')).toBe('2');
+      expect(await response?.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(provider.calls.map(entry => entry.method)).toEqual(['readFlow']);
+  });
+
   it('limits token settlements per writer before any statement runs (B3-11)', async () => {
     const provider = fakeProviderStore({ readFlow: async () => null });
     const deps = nativeDeps({ providerStore: provider.store });

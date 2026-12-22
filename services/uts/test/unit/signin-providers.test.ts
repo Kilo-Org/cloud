@@ -359,14 +359,18 @@ function testSpec(overrides: Partial<OidcSpec> = {}): OidcSpec {
   };
 }
 
-async function idToken(claims: Record<string, unknown>, audience: string | string[] = 'client-1') {
+async function idToken(
+  claims: Record<string, unknown>,
+  audience: string | string[] = 'client-1',
+  { key = signingKey, kid = 'idp-key', issuedAt = Math.floor(Date.now() / 1000) } = {}
+) {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: 'RS256', kid: 'idp-key' })
+    .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(ISSUER)
     .setAudience(audience)
-    .setIssuedAt()
-    .setExpirationTime('5m')
-    .sign(signingKey);
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + 300)
+    .sign(key);
 }
 
 function oidcStandIn(spec: OidcSpec, token: string, tokenStatus = 200) {
@@ -656,6 +660,93 @@ describe('OpenID Connect identity', () => {
       apple: 'required',
       gitlab: 'required',
       linkedin: 'if_present',
+    });
+  });
+
+  it.each([
+    ['a 503', () => new Response('down', { status: 503 })],
+    ['a 429', () => new Response('slow down', { status: 429 })],
+    ['truncated JSON', () => new Response('{"keys":[', { status: 200 })],
+    ['JSON that is no key set', () => Response.json({ keys: 'none' })],
+  ])('retries when the key set endpoint answers %s, and recovers with it', async (_name, jwks) => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'u', nonce: 'n-1' });
+    standIn({
+      [spec.endpoints.token]: () => Response.json({ id_token: token }),
+      [spec.endpoints.jwks]: jwks,
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'jwks_unavailable' },
+    });
+    vi.restoreAllMocks();
+    oidcStandIn(spec, token);
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
+  });
+
+  it('refuses a bad signature, a wrong audience and an expired token, with a cold or cached key set', async () => {
+    const stranger = await generateKeyPair('RS256');
+    const cases: [string, string][] = [
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', { key: stranger.privateKey }),
+        'id_token_ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+      ],
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'another-client'),
+        'id_token_ERR_JWT_CLAIM_VALIDATION_FAILED',
+      ],
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', {
+          issuedAt: Math.floor(Date.now() / 1000) - 600,
+        }),
+        'id_token_ERR_JWT_EXPIRED',
+      ],
+    ];
+    for (const [token, reason] of cases) {
+      const spec = testSpec();
+      const calls = oidcStandIn(spec, token);
+      for (const keySet of ['cold', 'cached']) {
+        expect(await providerIdentity(spec, secret, callback), `${reason} ${keySet}`).toEqual({
+          status: 'failed',
+          failure: { kind: 'refused', reason },
+        });
+      }
+      expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(1);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('retries a key that rotated in during the refresh cooldown, and accepts it after', async () => {
+    const spec = testSpec();
+    const rotated = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk = { ...(await exportJWK(rotated.publicKey)), kid: 'idp-key-2', alg: 'RS256' };
+    const before = await idToken({ sub: 'u', nonce: 'n-1' });
+    const after = await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', {
+      key: rotated.privateKey,
+      kid: 'idp-key-2',
+    });
+    let keys: JWK[] = [publicJwk];
+    const calls = standIn({ [spec.endpoints.jwks]: () => Response.json({ keys }) });
+    await verifyIdToken(spec, 'client-1', before);
+
+    keys = [publicJwk, rotatedJwk];
+    await expect(verifyIdToken(spec, 'client-1', after)).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_refresh_cooldown', retryAfterSeconds: 30 },
+    });
+    expect(calls).toHaveLength(1);
+
+    const later = Date.now() + 31_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    expect(await verifyIdToken(spec, 'client-1', after)).toMatchObject({ sub: 'u' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('refuses a key that a freshly fetched key set does not hold', async () => {
+    const spec = testSpec();
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', { kid: 'unknown' }));
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'id_token_ERR_JWKS_NO_MATCHING_KEY' },
     });
   });
 

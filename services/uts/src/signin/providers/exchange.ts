@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
-  type JWTVerifyGetKey,
+  type RemoteJWKSet,
   SignJWT,
   createRemoteJWKSet,
   errors,
@@ -366,9 +366,9 @@ export function normalizeEmail(value: string | null | undefined): string | null 
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+const keySets = new Map<string, RemoteJWKSet>();
 
-function keySet(jwksUri: string): JWTVerifyGetKey {
+function keySet(jwksUri: string): RemoteJWKSet {
   let keys = keySets.get(jwksUri);
   if (keys === undefined) {
     keys = createRemoteJWKSet(new URL(jwksUri), {
@@ -437,14 +437,40 @@ function displayNameOf(payload: JWTPayload, email?: string | null): string | und
   return name ?? fullName;
 }
 
+/**
+ * The failure of one `jwtVerify`. Only a key set the provider did not serve is retryable; every
+ * verdict on the token itself (signature, claims, expiry, algorithm) is a refusal.
+ */
+function idTokenFailure(error: unknown, refreshSuppressed: boolean): ProviderError {
+  if (error instanceof errors.JWKSTimeout) return new ProviderError('retryable', 'jwks_timeout');
+  // jose throws its base error only for a key set answer that is not 200 or not JSON, and
+  // `JWKSInvalid` only for a JSON answer that is not a usable key set.
+  if (
+    error instanceof errors.JWKSInvalid ||
+    (error instanceof errors.JOSEError && error.code === errors.JOSEError.code)
+  )
+    return new ProviderError('retryable', 'jwks_unavailable');
+  // The key can have rotated in after the last fetch; the cooldown kept jose from looking.
+  if (error instanceof errors.JWKSNoMatchingKey && refreshSuppressed)
+    return new ProviderError('retryable', 'jwks_refresh_cooldown', KEY_SET_COOLDOWN_MS / 1000);
+  if (error instanceof errors.JOSEError)
+    return new ProviderError('refused', `id_token_${error.code}`);
+  // createRemoteJWKSet rethrows a failed key-set fetch as it came.
+  return new ProviderError('retryable', 'jwks_unreachable');
+}
+
 export async function verifyIdToken(
   spec: OidcSpec,
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  const keys = keySet(spec.endpoints.jwks);
+  // Read before the call: a fetch the call itself makes starts a cooldown too, and a key missing
+  // from that fresh set is unknown to the provider.
+  const refreshSuppressed = keys.coolingDown;
   let payload: JWTPayload;
   try {
-    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
+    ({ payload } = await jwtVerify(idToken, keys, {
       issuer: [...spec.endpoints.issuers],
       audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
@@ -453,11 +479,7 @@ export async function verifyIdToken(
       clockTolerance: 60,
     }));
   } catch (error) {
-    if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
-    if (error instanceof errors.JOSEError)
-      throw new ProviderError('refused', `id_token_${error.code}`);
-    // createRemoteJWKSet rethrows a failed key-set fetch as it came.
-    throw new ProviderError('retryable', 'jwks_unreachable');
+    throw idTokenFailure(error, refreshSuppressed);
   }
   // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
   // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the

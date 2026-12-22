@@ -868,7 +868,7 @@ export async function handleNativeToken(
   } catch (error) {
     if (error instanceof ProviderError) {
       return error.failure.kind === 'retryable'
-        ? retryLater()
+        ? retryLater(error.failure.retryAfterSeconds)
         : refusal('invalid_grant', error.failure.reason);
     }
     return classifyFailure(error, 'native_sign_in') === 'retryable'

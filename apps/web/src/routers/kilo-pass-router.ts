@@ -128,6 +128,31 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logHostingActivationInfo = sentryLogger('kilo-pass-hosting-activation', 'info');
 const logHostingActivationWarning = sentryLogger('kilo-pass-hosting-activation', 'warning');
+
+function preservedSchedulePhaseSettings(
+  phase: Stripe.SubscriptionSchedule.Phase | undefined
+): Pick<
+  Stripe.SubscriptionScheduleUpdateParams.Phase,
+  'discounts' | 'default_tax_rates' | 'automatic_tax'
+> {
+  if (!phase) return {};
+
+  const discountIds = (phase.discounts ?? [])
+    .map(entry => entry.discount)
+    .filter((discount): discount is NonNullable<typeof discount> => discount != null)
+    .map(discount => (typeof discount === 'string' ? discount : discount.id))
+    .filter(id => id.length > 0);
+  const defaultTaxRateIds = (phase.default_tax_rates ?? [])
+    .map(rate => rate.id)
+    .filter(id => id.length > 0);
+
+  return {
+    ...(discountIds.length > 0 ? { discounts: discountIds.map(discount => ({ discount })) } : {}),
+    ...(defaultTaxRateIds.length > 0 ? { default_tax_rates: defaultTaxRateIds } : {}),
+    ...(phase.automatic_tax?.enabled ? { automatic_tax: { enabled: true } } : {}),
+  };
+}
+
 const logScheduledChangeWarning = sentryLogger('kilo-pass-scheduled-change', 'warning');
 
 const CursorInputSchema = z.object({
@@ -2486,18 +2511,21 @@ export const kiloPassRouter = createTRPCRouter({
         });
 
         stripeScheduleId = schedule.id;
-        const currentPhaseStartDate = schedule.current_phase?.start_date;
+        const firstPhase = schedule.phases[0];
+        const currentPhaseStartDate = firstPhase?.start_date ?? schedule.current_phase?.start_date;
         if (typeof currentPhaseStartDate !== 'number') {
           throw new Error(
             `Stripe subscription schedule missing phases[0].start_date (schedule=${schedule.id})`
           );
         }
+        const preservedPhaseSettings = preservedSchedulePhaseSettings(firstPhase);
 
         const newPhase: Stripe.SubscriptionScheduleUpdateParams.Phase = {
           items: [{ price: targetPriceId, quantity: 1 }],
           start_date: effectiveAtUnix,
           metadata,
           proration_behavior: 'none',
+          ...preservedPhaseSettings,
         };
 
         // Cadence changes need a billing cycle reset so Stripe generates an invoice
@@ -2518,6 +2546,7 @@ export const kiloPassRouter = createTRPCRouter({
               items: [{ price: currentPriceId, quantity: 1 }],
               start_date: currentPhaseStartDate,
               end_date: effectiveAtUnix,
+              ...preservedPhaseSettings,
             },
             newPhase,
           ],

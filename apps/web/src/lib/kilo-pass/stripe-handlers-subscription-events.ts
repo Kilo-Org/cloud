@@ -1,9 +1,13 @@
 import 'server-only';
 
-import { kilo_pass_audit_log, kilo_pass_subscriptions } from '@kilocode/db/schema';
+import {
+  kilo_pass_audit_log,
+  kilo_pass_scheduled_changes,
+  kilo_pass_subscriptions,
+} from '@kilocode/db/schema';
 
-import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, sql } from 'drizzle-orm';
+import { auto_deleted_at, db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 
 import { KiloPassError } from '@/lib/kilo-pass/errors';
@@ -17,6 +21,7 @@ import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
   KiloPassPaymentProvider,
+  KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
@@ -213,6 +218,18 @@ export async function handleKiloPassSubscriptionEvent(params: {
           if (!upsertedRow)
             throw new Error(`Failed to reconcile Kilo Pass subscription ${eventSubscription.id}`);
           row = upsertedRow;
+        }
+
+        if (isNowEnded) {
+          await tx
+            .update(kilo_pass_scheduled_changes)
+            .set({ status: KiloPassScheduledChangeStatus.Canceled, ...auto_deleted_at })
+            .where(
+              and(
+                eq(kilo_pass_scheduled_changes.stripe_subscription_id, eventSubscription.id),
+                isNull(kilo_pass_scheduled_changes.deleted_at)
+              )
+            );
         }
 
         const pauseCollection = currentSubscription.pause_collection;

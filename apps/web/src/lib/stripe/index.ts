@@ -2029,7 +2029,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       break;
     }
 
-    case 'subscription_schedule.updated': {
+    case 'subscription_schedule.updated':
+    case 'subscription_schedule.canceled':
+    case 'subscription_schedule.aborted':
+    case 'subscription_schedule.released':
+    case 'subscription_schedule.completed': {
       const schedule = event.data.object;
 
       // Try KiloClaw schedule handling first
@@ -2055,7 +2059,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           stripeEventId: event.id,
           payload: {
             scope: 'kilo_pass_scheduled_change',
-            type: 'subscription_schedule.updated',
+            type: event.type,
             scheduleId,
             scheduleStatus,
             reason: 'unrecognized_schedule_status',
@@ -2100,7 +2104,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
             stripeEventId: event.id,
             payload: {
               scope: 'kilo_pass_scheduled_change',
-              type: 'subscription_schedule.updated',
+              type: event.type,
               scheduleId,
               scheduleStatus,
               reason: 'scheduled_change_not_found_or_already_terminal',
@@ -2117,7 +2121,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           stripeSubscriptionId: row.stripe_subscription_id,
           payload: {
             scope: 'kilo_pass_scheduled_change',
-            type: 'subscription_schedule.updated',
+            type: event.type,
             scheduleId,
             scheduledChangeId: row.id,
             scheduleStatus,

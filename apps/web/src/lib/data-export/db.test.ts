@@ -18,6 +18,11 @@ type DataExportModule = {
 
 const VALID_EXPORT_URL = 'postgresql://user:password@127.0.0.1:5432/data_export';
 
+const mockAttachDatabasePool = jest.fn();
+jest.mock('@vercel/functions', () => ({
+  attachDatabasePool: (...args: unknown[]) => mockAttachDatabasePool(...args),
+}));
+
 // Assigning undefined to process.env stores the truthy string 'undefined', which would leak into
 // every other test file sharing this Jest worker and give their drizzle pools a bogus PEM CA.
 // Delete the key instead.
@@ -32,12 +37,17 @@ function restoreEnv(key: string, value: string | undefined): void {
 const originalVercel = process.env.VERCEL;
 const originalNextPhase = process.env.NEXT_PHASE;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
+const originalServerSecretRead = globalThis.__kilocodeServerSecretRead;
+
+beforeEach(() => {
+  mockAttachDatabasePool.mockClear();
+});
 
 afterEach(() => {
   restoreEnv('VERCEL', originalVercel);
   restoreEnv('NEXT_PHASE', originalNextPhase);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
-  globalThis.__kilocodeServerSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = originalServerSecretRead;
 });
 
 /**
@@ -127,6 +137,93 @@ describe('dataExportClientConfig', () => {
     const ssl = resolveSslConfig('db.example.supabase.co');
     expect(ssl).toMatchObject({
       ca: '-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----',
+    });
+  });
+});
+
+describe('production TLS policy for remote hosts', () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalUseProductionDb = process.env.USE_PRODUCTION_DB;
+  const originalCa = process.env.DATABASE_CA;
+  const originalExportCa = process.env.DATA_EXPORT_DATABASE_CA;
+
+  afterEach(() => {
+    restoreEnv('NODE_ENV', originalNodeEnv);
+    restoreEnv('USE_PRODUCTION_DB', originalUseProductionDb);
+    restoreEnv('DATABASE_CA', originalCa);
+    restoreEnv('DATA_EXPORT_DATABASE_CA', originalExportCa);
+  });
+
+  const remoteUrlCases = [
+    ['bare URL', ''],
+    ['sslmode=disable', '?sslmode=disable'],
+    ['sslmode=require', '?sslmode=require'],
+  ] as const;
+
+  it.each(remoteUrlCases)(
+    'applies verified TLS in production for a remote %s without a CA',
+    (_label, query) => {
+      restoreEnv('NODE_ENV', 'production');
+      restoreEnv('USE_PRODUCTION_DB', undefined);
+      restoreEnv('DATABASE_CA', undefined);
+      restoreEnv('DATA_EXPORT_DATABASE_CA', undefined);
+
+      expect(
+        dataExportClientConfig(
+          `postgresql://user:password@aws-0-eu-central-1.pooler.supabase.com:5432/data_export${query}`
+        ).ssl
+      ).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
+    }
+  );
+
+  it.each(remoteUrlCases)(
+    'applies verified TLS in production for a remote %s with only the export CA',
+    (_label, query) => {
+      restoreEnv('NODE_ENV', 'production');
+      restoreEnv('USE_PRODUCTION_DB', undefined);
+      restoreEnv('DATABASE_CA', undefined);
+      restoreEnv('DATA_EXPORT_DATABASE_CA', 'export-ca');
+
+      expect(
+        dataExportClientConfig(
+          `postgresql://user:password@aws-0-eu-central-1.pooler.supabase.com:5432/data_export${query}`
+        ).ssl
+      ).toMatchObject({
+        ca: 'export-ca',
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+    }
+  );
+
+  it('creates the export pool in production for a remote URL lacking verify-full', async () => {
+    restoreEnv('NODE_ENV', 'production');
+    restoreEnv('USE_PRODUCTION_DB', undefined);
+    restoreEnv('VERCEL', undefined);
+    restoreEnv('NEXT_PHASE', undefined);
+    restoreEnv('DATABASE_CA', undefined);
+    restoreEnv('DATA_EXPORT_DATABASE_CA', undefined);
+    globalThis.__kilocodeServerSecretRead = undefined;
+    restoreEnv(
+      'DATA_EXPORT_POSTGRES_URL',
+      'postgresql://user:password@aws-0-eu-central-1.pooler.supabase.com:5432/data_export?sslmode=disable'
+    );
+
+    await jest.isolateModulesAsync(async () => {
+      const { getDataExportDb, closeDataExportDbConnection } = await import('./db');
+      try {
+        await expect(getDataExportDb()).resolves.toBeDefined();
+        expect(mockAttachDatabasePool).toHaveBeenCalledTimes(1);
+        const pool = mockAttachDatabasePool.mock.calls[0][0] as {
+          options?: { ssl?: unknown };
+        };
+        expect(pool.options?.ssl).toEqual({
+          minVersion: 'TLSv1.3',
+          rejectUnauthorized: true,
+        });
+      } finally {
+        await closeDataExportDbConnection();
+      }
     });
   });
 });

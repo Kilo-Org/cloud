@@ -4871,10 +4871,7 @@ export async function getLatestRoutingTable(
 
 // Only runs measured under the current classifier engine count: a winner from
 // the earlier chat-completions classifier is not a System One model id.
-export async function getClassifierWinner(
-  db: D1Database,
-  engineIdentity: string
-): Promise<ClassifierWinner | null> {
+async function selectClassifierWinner(db: D1Database, engineIdentity: string) {
   const orm = drizzle(db);
   // Find the latest completed classifier run.
   const runRow = await orm
@@ -4907,6 +4904,17 @@ export async function getClassifierWinner(
   );
   if (!winner) return null;
 
+  return { runRow, winner };
+}
+
+export async function getClassifierWinner(
+  db: D1Database,
+  engineIdentity: string
+): Promise<ClassifierWinner | null> {
+  const selected = await selectClassifierWinner(db, engineIdentity);
+  if (!selected) return null;
+  const { runRow, winner } = selected;
+
   return {
     engine: 'system-one',
     model: winner.model,
@@ -4915,4 +4923,13 @@ export async function getClassifierWinner(
     p95LatencyMs: winner.p95LatencyMs,
     generatedAt: runRow.completed_at ?? new Date().toISOString(),
   };
+}
+
+/** Route accuracy of the canonical classifier winner, for scoreboard reporting. */
+export async function getClassifierRouteAccuracy(
+  db: D1Database,
+  engineIdentity: string
+): Promise<number | null> {
+  const selected = await selectClassifierWinner(db, engineIdentity);
+  return selected?.winner.routeAccuracy ?? null;
 }

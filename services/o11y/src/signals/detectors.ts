@@ -394,6 +394,18 @@ export type RefusalAggregate = RefusalKeyInput & {
   peakWindowActors: number;
 };
 
+export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
+
+/**
+ * Fingerprint of the new-refusal finding for `refusalKey` on `surface`: the identity an episode,
+ * an active-refusal lookup and a withheld history sighting all share. It depends on nothing a
+ * merge can reorder (no sample route, no evidence).
+ */
+export function newRefusalFingerprint(surface: Surface, key: string): string {
+  const mechanism = boundMechanism(surface, `new_refusal:${key}`, NEW_REFUSAL_FAILURE);
+  return computeSignalFingerprint({ surface, mechanism, failure: NEW_REFUSAL_FAILURE });
+}
+
 export type NewRefusalContext = DetectorContext & {
   /** Refusal keys observed at least once in the prior 14 days. */
   priorRefusalKeys: ReadonlySet<string>;
@@ -413,12 +425,16 @@ export function evaluateNewRefusalReason(
   aggregates: readonly RefusalAggregate[],
   context: NewRefusalContext
 ): SignalFinding[] {
+  const surfaceOf = (aggregate: RefusalAggregate): Surface =>
+    context.surface ?? aggregate.surface ?? 'api';
+  // One refusal per (surface, key): the fingerprint hashes the surface, so merging surfaces would
+  // let row order decide which identity a still-active episode is matched against.
   const merged = mergeByKey(
     aggregates.filter(
       aggregate =>
         isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
     ),
-    refusalKey,
+    aggregate => `${surfaceOf(aggregate)}\u001f${refusalKey(aggregate)}`,
     (into, next) => ({
       ...into,
       failCount: into.failCount + next.failCount,
@@ -428,13 +444,14 @@ export function evaluateNewRefusalReason(
   );
   const findings: SignalFinding[] = [];
 
-  for (const [key, aggregate] of merged) {
+  for (const aggregate of merged.values()) {
     if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) continue;
+    const key = refusalKey(aggregate);
     const candidate = finding({
       detectorId: 'new_refusal_reason',
-      surface: context.surface ?? aggregate.surface ?? 'api',
+      surface: surfaceOf(aggregate),
       mechanism: `new_refusal:${key}`,
-      failure: 'refusal_reason_absent_prior_14d',
+      failure: NEW_REFUSAL_FAILURE,
       route: aggregate.route,
       ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
       evidence: {
@@ -463,7 +480,10 @@ export function detectNewRefusalReason(
 ): SignalFinding[] {
   const kept = filterSignalRows(rows).filter(row => isFailureStatus(row.status));
   const aggregates: RefusalAggregate[] = [];
-  for (const group of groupBy(kept, refusalKey).values()) {
+  for (const group of groupBy(
+    kept,
+    row => `${row.surface ?? ''}\u001f${refusalKey(row)}`
+  ).values()) {
     const first = group[0];
     if (first === undefined) continue;
     aggregates.push({

@@ -105,6 +105,43 @@ describe('SignalStateDO run lease', () => {
   });
 });
 
+describe('SignalStateDO episode writes', () => {
+  it('stores no episode row the next load would reject', async () => {
+    const finding = {
+      detectorId: 'repetition_loop' as const,
+      signalClass: 'C' as const,
+      fingerprint: 'sig_v1_0123456789abcdef',
+      surface: 'api' as const,
+      severity: 'ticket' as const,
+      mechanism: 'repetition_loop:GET /api/x',
+      failure: 'actors_retrying_without_success',
+      evidence: { distinctActors: 3, okCount: 0, failCount: 90, windowMinutes: 10 },
+    };
+    const episode = {
+      state: 'open' as const,
+      openedAtMs: T0,
+      consecutiveBelowCount: 0 as const,
+      cycleTimestampsMs: [T0],
+    };
+    await commitOnce(runId => ({
+      ...emptyCommit(runId, T0),
+      episodes: [
+        // An off-manifest flowId passes the wire contract but not the stored finding schema.
+        {
+          fingerprint: finding.fingerprint,
+          episode,
+          finding: { ...finding, flowId: 'not_a_registered_flow' },
+          dispatchedOpen: true,
+        } as unknown as SignalRunCommit['episodes'][number],
+      ],
+    }));
+    const rows = await runInDurableObject(getSignalStateDOStub(env), (_instance, state) =>
+      state.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM signal_episodes').one()
+    );
+    expect(rows.n).toBe(0);
+  });
+});
+
 describe('SignalStateDO history retention', () => {
   it('keeps a refusal key until its retention plus the refresh lag has passed', async () => {
     await commitOnce(runId => ({

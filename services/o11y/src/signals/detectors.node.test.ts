@@ -11,6 +11,7 @@ import {
   evaluateRepetitionLoop,
   evaluateZeroSuccess,
   MAX_MECHANISM_CHARS,
+  newRefusalFingerprint,
   refusalKey,
   trpcProcedureFromRoute,
 } from './detectors';
@@ -404,6 +405,34 @@ describe('tRPC procedure labels', () => {
     expect(findings[0]?.mechanism).toBe(
       'new_refusal:route:/app-shell/api/trpc/[procedure]|status:403|code:'
     );
+  });
+});
+
+describe('new-refusal identity', () => {
+  it('matches an active episode on its own surface whatever the row order', () => {
+    const route = '/api/shared';
+    const aggregate = { route, status: 403, failCount: 10, distinctActors: 4, peakWindowActors: 4 };
+    const key = refusalKey({ route, status: 403 });
+    const apiFingerprint = newRefusalFingerprint('api', key);
+    const context = {
+      priorRefusalKeys: new Set([key]),
+      activeFingerprints: new Set([apiFingerprint]),
+      windowMinutes: 60,
+    };
+    for (const rows of [
+      [
+        { ...aggregate, surface: 'gateway' as const },
+        { ...aggregate, surface: 'api' as const },
+      ],
+      [
+        { ...aggregate, surface: 'api' as const },
+        { ...aggregate, surface: 'gateway' as const },
+      ],
+    ]) {
+      expect(evaluateNewRefusalReason(rows, context).map(finding => finding.fingerprint)).toEqual([
+        apiFingerprint,
+      ]);
+    }
   });
 });
 

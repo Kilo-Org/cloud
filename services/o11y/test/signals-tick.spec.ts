@@ -87,6 +87,9 @@ function installUpstreams(intakeUrl: string) {
     loopRows: loopRows(LOOP_ROUTE),
     refusalRows: [] as unknown[][],
     axiomAuthorizations: new Set<string | null>(),
+    /** The intake's answer; only a 2xx POST is recorded in `intake`. */
+    intakeStatus: 202,
+    intakeAttempts: 0,
   };
   const intake: Intake[] = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -103,11 +106,12 @@ function installUpstreams(intakeUrl: string) {
       return tabular(['project'], []);
     }
     if (request.url === intakeUrl && request.method === 'POST') {
-      intake.push({
-        authorization: request.headers.get('authorization'),
-        body: await request.json(),
-      });
-      return new Response(null, { status: 202 });
+      telemetry.intakeAttempts += 1;
+      const body: unknown = await request.json();
+      if (telemetry.intakeStatus >= 300)
+        return new Response(null, { status: telemetry.intakeStatus });
+      intake.push({ authorization: request.headers.get('authorization'), body });
+      return new Response(null, { status: telemetry.intakeStatus });
     }
     throw new Error(`unexpected fetch: ${request.method} ${request.url}`);
   });
@@ -382,6 +386,31 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
       [REFUSAL_MECHANISM, 'open'],
       [REFUSAL_MECHANISM, 'closed'],
     ]);
+  });
+
+  it('keeps retrying a new refusal whose open POST fails for longer than the refusal window', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    telemetry.loopRows = [];
+    telemetry.refusalRows = [['kilocode-app', 'api', REFUSAL_ROUTE, 403, 50, 5]];
+
+    // A 90-minute intake outage, longer than the 60-minute refusal window.
+    telemetry.intakeStatus = 503;
+    for (let minute = 0; minute <= 90; minute += 5) {
+      await scheduledTick(testEnv, T0 + minute * MINUTE);
+    }
+    expect(intake).toEqual([]);
+    expect(telemetry.intakeAttempts).toBe(19);
+
+    telemetry.intakeStatus = 202;
+    await scheduledTick(testEnv, T0 + 95 * MINUTE);
+    expect(posted(intake)).toEqual([[REFUSAL_MECHANISM, 'open']]);
   });
 
   it('seeds a persisting failure as a silent chronic episode while the baseline is incomplete', async () => {

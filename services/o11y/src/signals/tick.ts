@@ -25,6 +25,7 @@ import {
   evaluateRepetitionLoop,
   evaluateZeroSuccess,
   MAX_FINDINGS_PER_DETECTOR,
+  newRefusalFingerprint,
   refusalKey,
   RELEASE_DELTA_WINDOW_MINUTES,
   routeAggregateKey,
@@ -128,13 +129,16 @@ export function nextDeployments(
   return changed;
 }
 
+/** A refusal history sighting, with the fingerprint of the new-refusal finding it would feed. */
+export type EvaluatedRefusalSighting = RefusalKeySighting & { fingerprint?: string };
+
 export type SignalEvaluation = {
   findings: SignalFinding[];
   observedDetectors: Set<DetectorId>;
   /** Per query: `ok` or `unavailable:<reason>`, for the run log. */
   detectorStatus: Record<string, string>;
   servedSightings: ServedRouteSighting[];
-  refusalSightings: RefusalKeySighting[];
+  refusalSightings: EvaluatedRefusalSighting[];
   deployments: DeploymentRecord[];
   baseline: SignalBaselineRecord;
   /** A backfill slice skipped after `BACKFILL_MAX_ATTEMPTS` failed reads. */
@@ -282,7 +286,13 @@ export async function evaluateSignals(
       })
     );
     for (const row of refusals.rows) {
-      evaluation.refusalSightings.push({ refusalKey: refusalKey(row), atMs: nowMs });
+      const key = refusalKey(row);
+      evaluation.refusalSightings.push({
+        refusalKey: key,
+        atMs: nowMs,
+        // The same surface default `evaluateNewRefusalReason` applies.
+        fingerprint: newRefusalFingerprint(row.surface ?? 'api', key),
+      });
     }
     evaluation.observedDetectors.add('new_refusal_reason');
   }
@@ -362,6 +372,34 @@ export async function evaluateSignals(
     evaluation.detectorStatus[detectorId] = 'capped';
   }
   return evaluation;
+}
+
+/**
+ * Refusal sightings to record. A new refusal whose finding has no active stored episode after
+ * this run (its open POST failed, was deferred, or was rejected) is left out of the history, so it stays
+ * new and its open is retried every run, however long the intake is down. Recording it would let
+ * the key age into the prior set after one refusal window and silence it for 14 days.
+ */
+export function deliverableRefusalSightings(
+  evaluation: SignalEvaluation,
+  stored: ReadonlyMap<string, StoredSignalEpisode>,
+  changed: ReadonlyMap<string, StoredSignalEpisode>
+): RefusalKeySighting[] {
+  const undelivered = new Set(
+    evaluation.findings
+      .filter(finding => {
+        if (finding.detectorId !== 'new_refusal_reason') return false;
+        const episode = changed.get(finding.fingerprint) ?? stored.get(finding.fingerprint);
+        return episode === undefined || episode.episode.state === 'closed';
+      })
+      .map(finding => finding.fingerprint)
+  );
+  const sightings: RefusalKeySighting[] = [];
+  for (const { refusalKey: key, atMs, fingerprint } of evaluation.refusalSightings) {
+    if (fingerprint !== undefined && undelivered.has(fingerprint)) continue;
+    sightings.push({ refusalKey: key, atMs });
+  }
+  return sightings;
 }
 
 export type ScheduledSignalDeps = {
@@ -473,7 +511,7 @@ export async function runScheduledSignals(
           ...episode,
         })),
         servedSightings: evaluation.servedSightings,
-        refusalSightings: evaluation.refusalSightings,
+        refusalSightings: deliverableRefusalSightings(evaluation, episodes, summary.changed),
         deployments: evaluation.deployments,
       });
       committed = true;

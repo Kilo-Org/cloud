@@ -215,14 +215,17 @@ export async function runSignalRunner(
 
   /**
    * The wire payload for `finding` in `episode`, or null after counting and logging a schema
-   * error. Every state is validated this way before it is persisted or sent, so a malformed
-   * finding never reaches storage, where the next load would drop it with its history.
+   * error. Every state is validated this way before it is persisted or sent: against the wire
+   * contract and against the stored shape (`SignalFindingSchema`, stricter on `flowId` and on
+   * unknown keys), so a finding never reaches storage that the next load would drop with its
+   * history.
    */
   function payloadFor(
     finding: SignalFinding,
     episode: EpisodeState
   ): SignalEpisodeWebhookPayload | null {
     try {
+      SignalFindingSchema.parse(finding);
       return buildWebhookPayload({
         finding,
         episode,

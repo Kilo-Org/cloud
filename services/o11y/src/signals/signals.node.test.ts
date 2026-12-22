@@ -937,6 +937,23 @@ describe('signal runner', () => {
     expect(progressed.episodes.get(finding.fingerprint)?.finding).toEqual(finding);
   });
 
+  it('never persists a finding the stored schema rejects though the wire schema accepts it', async () => {
+    const finding = sampleFinding();
+    // The wire contract takes any 1-64 char flowId and ignores unknown keys; storage does not.
+    // The cast is the point: this finding is deliberately outside the FlowId type.
+    const offManifest = { ...finding, flowId: 'not_a_registered_flow' } as unknown as SignalFinding;
+    const extraKey = { ...finding, sampleRoute: '/github/link' };
+    const { requests, fetchImpl } = recordingFetch();
+    for (const broken of [offManifest, extraKey]) {
+      const seeded = await run({ findings: [broken], baseline: ['zero_success'], fetchImpl });
+      expect(seeded.episodes.has(finding.fingerprint)).toBe(false);
+      const notified = await run({ findings: [broken], fetchImpl });
+      expect(notified.summary.schemaErrors).toBe(1);
+      expect(notified.episodes.has(finding.fingerprint)).toBe(false);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
   it('evaluates nothing while disabled', async () => {
     const { summary } = await run({
       findings: [sampleFinding()],

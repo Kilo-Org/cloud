@@ -240,6 +240,22 @@ export class SignalStateDO extends DurableObject<Env> {
         .run();
 
       for (const episode of commit.episodes) {
+        // Validated on write as on read: a row the next load would reject is never stored, so
+        // it cannot replace a good row and take its history with it.
+        const valid = StoredSignalEpisodeSchema.safeParse({
+          episode: episode.episode,
+          finding: episode.finding,
+          dispatchedOpen: episode.dispatchedOpen,
+        });
+        if (!valid.success) {
+          console.warn(
+            JSON.stringify({
+              event: 'o11y.signal.state_write_invalid',
+              fingerprint: episode.fingerprint,
+            })
+          );
+          continue;
+        }
         const values = {
           state: episode.episode.state,
           episode_json: JSON.stringify(episode.episode),

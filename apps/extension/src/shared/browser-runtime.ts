@@ -72,7 +72,12 @@ import type {
   BrowserTabGroupOpenResult,
   BrowserTabGroupSessionSummary,
 } from './browser-tab-groups';
-import { browserCallerKey, TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from './browser-caller';
+import {
+  agentSessionOfCallerKey,
+  browserCallerKey,
+  TAB_BUSY_ERROR,
+  TAB_TAKEN_ERROR,
+} from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import { clearBrowserToolResize } from './browser-tool-page-actions';
 import {
@@ -3956,6 +3961,19 @@ export const createBrowserRuntime = ({
       return true;
     }
 
+    const tabSession = sessions.get(tabId);
+
+    if (
+      tabSession !== undefined &&
+      tabSession.hasCallerState(key => {
+        const sessionHandle = agentSessionOfCallerKey(key);
+
+        return sessionHandle === undefined || !revokedSessions.has(sessionHandle);
+      })
+    ) {
+      return true;
+    }
+
     return false;
   };
 
@@ -3976,33 +3994,32 @@ export const createBrowserRuntime = ({
     await disposeTab(tabId);
   };
 
-  const liveSessionsForTab = (tabId: number): string[] =>
+  const sessionsForTab = (tabId: number): string[] =>
     groups
       .listSessions()
-      .filter(session => !session.ended && session.tabs.includes(tabId))
+      .filter(session => session.tabs.includes(tabId))
       .map(session => session.sessionHandle);
 
   const noteTabGroupChanged = async (tabId: number, groupId: number): Promise<void> => {
-    const before = liveSessionsForTab(tabId);
+    const before = sessionsForTab(tabId);
     const pending = groups.noteTabGroupChanged(tabId, groupId);
 
     if (pending !== undefined) {
       await pending;
     }
 
-    const revoked = new Set(before.filter(session => !groups.isTabAllowed(session, tabId)));
+    const remaining = new Set(sessionsForTab(tabId));
+    const revoked = new Set(before.filter(session => !remaining.has(session)));
 
     await withdrawTabAccess(tabId, revoked);
   };
 
   const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
-    const affected = groups
-      .listSessions()
-      .filter(session => !session.ended && session.groupId === groupId);
+    const affected = groups.listSessions().filter(session => session.groupId === groupId);
     const revokedSessions = new Set(affected.map(session => session.sessionHandle));
-    const liveTabs = [...new Set(affected.flatMap(session => session.tabs))];
+    const tabs = [...new Set(affected.flatMap(session => session.tabs))];
     groups.noteGroupRemoved(groupId);
-    await Promise.all(liveTabs.map(tabId => withdrawTabAccess(tabId, revokedSessions)));
+    await Promise.all(tabs.map(tabId => withdrawTabAccess(tabId, revokedSessions)));
   };
 
   const runExclusive = async <Result>(

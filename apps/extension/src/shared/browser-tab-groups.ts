@@ -593,6 +593,43 @@ export const createBrowserTabGroupController = ({
 
     return otherTabs.length > 0;
   };
+  /**
+   * Whether a group an adopted session still records is live in the browser. A
+   * failed `tabGroups.update` can be transient, so the group or one of its tabs
+   * has to confirm it before the id and its tabs are discarded.
+   */
+  const adoptedGroupIsLive = async (session: SessionState, groupId: number): Promise<boolean> => {
+    const { get, tabGroupOf } = api;
+
+    if (get !== undefined) {
+      try {
+        const group = await get(groupId);
+
+        if (group !== undefined && (group.id === undefined || group.id === groupId)) {
+          return true;
+        }
+      } catch {
+        // The group lookup failed: tab membership can still confirm the group.
+      }
+    }
+
+    if (tabGroupOf === undefined) {
+      return false;
+    }
+
+    for (const tabId of session.tabs) {
+      try {
+        // eslint-disable-next-line no-await-in-loop -- one live membership read per tab, in order
+        if ((await tabGroupOf(tabId)) === groupId) {
+          return true;
+        }
+      } catch {
+        // A failed tab read does not confirm the group; try the next tab.
+      }
+    }
+
+    return false;
+  };
   const applyTabGroupChange = (tabId: number, groupId: number): void => {
     if (!restored) {
       if (
@@ -859,8 +896,14 @@ export const createBrowserTabGroupController = ({
     });
 
     if (!updated && api.update !== undefined) {
-      // The recorded group did not accept the update: forget it so the next share starts a fresh one.
+      // A rejected update can be transient: only forget the recorded group when the browser no longer
+      // Reports it, and drop its tabs with it so they are not left reachable outside a group.
+      if (await adoptedGroupIsLive(adopted, adoptedGroupId)) {
+        return { groupId: adoptedGroupId, kind: 'adopted' };
+      }
+
       delete adopted.groupId;
+      adopted.tabs = [];
       await persist();
       return { kind: 'adopted' };
     }

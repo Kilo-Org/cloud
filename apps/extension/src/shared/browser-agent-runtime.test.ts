@@ -9070,6 +9070,80 @@ describe('agent browser calls', () => {
     });
   });
 
+  it('detaches an ended session tab when a group change removes it', async () => {
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({
+      downloadsGranted: false,
+      share: false,
+      tabGroups: controller,
+    });
+    const agentCaller = agent();
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agentCaller,
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    runtime.releaseCaller(agentCaller);
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    expect(cdp.attachedTabs()).toContain(TAB_ID);
+
+    await runtime.noteTabGroupChanged(TAB_ID, -1);
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: true, groupId: 42, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+    ]);
+    expect(cdp.attachedTabs()).not.toContain(TAB_ID);
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(leases.holder(TAB_ID)).toBeUndefined();
+  });
+
+  it('detaches an ended session tab when its group is dissolved', async () => {
+    const { controller } = createGroups();
+    const { cdp, leases, runtime } = await createHarness({
+      downloadsGranted: false,
+      share: false,
+      tabGroups: controller,
+    });
+    const agentCaller = agent();
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agentCaller,
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    runtime.releaseCaller(agentCaller);
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    expect(cdp.attachedTabs()).toContain(TAB_ID);
+
+    await runtime.noteTabGroupRemoved(42);
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: true, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+    ]);
+    expect(cdp.attachedTabs()).not.toContain(TAB_ID);
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(leases.holder(TAB_ID)).toBeUndefined();
+  });
+
   it('drops an ended group without disturbing a side-panel session or adopting its tabs', async () => {
     const { controller } = createGroups();
     const { cdp, leases, runtime } = await createHarness({
@@ -9377,6 +9451,7 @@ describe('agent browser calls', () => {
     ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
     expect(cdp.attachedTabs()).toContain(TAB_ID);
     leases.release(TAB_ID, panel());
+    runtime.disposeCaller(panel());
     await expect(leases.acquire(TAB_ID, agent())).resolves.toMatchObject({ kind: 'granted' });
 
     await runtime.noteTabGroupChanged(TAB_ID, -1);

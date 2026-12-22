@@ -629,6 +629,12 @@ export interface BrowserToolSession {
    * page handles; only a navigation, a tab dispose or this call clears them.
    */
   readonly disposeCaller: (callerKey: string) => void;
+  /**
+   * Whether any caller view still holds refs or focus state on this tab, other
+   * than the callers `keep` excludes. A caller's state outlives its lease
+   * release, so it still owns what the tab keeps for it.
+   */
+  readonly hasCallerState: (keep?: (callerKey: string) => boolean) => boolean;
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   /**
    * One CDP command on the tab's session. `sessionId` addresses a flattened
@@ -1689,6 +1695,22 @@ export const createBrowserToolSession = ({
     const created = new Map<string, BrowserToolRefEntry>();
     refsByCaller.set(callerKey, created);
     return created;
+  };
+
+  const hasCallerState = (keep?: (callerKey: string) => boolean): boolean => {
+    for (const [callerKey, refs] of refsByCaller) {
+      if (refs.size > 0 && (keep === undefined || keep(callerKey))) {
+        return true;
+      }
+    }
+
+    for (const callerKey of focusedFrames.keys()) {
+      if (keep === undefined || keep(callerKey)) {
+        return true;
+      }
+    }
+
+    return defaultRefs.size > 0 && (keep === undefined || keep(UNBOUND_CALLER_KEY));
   };
 
   const clearRefs = (): void => {
@@ -4258,6 +4280,7 @@ export const createBrowserToolSession = ({
       downloads: () => [...downloadBuffer],
       evaluateInTab: trackedEvaluateInTab,
       getToolUnavailableError,
+      hasCallerState,
       isAttached: () => attached,
       networkRequests: () => [...networkById.values()],
       networkRequestsSinceLoad,
@@ -4320,6 +4343,7 @@ export const createBrowserToolSession = ({
     downloads: () => [...downloadBuffer],
     evaluateInTab: trackedEvaluateInTab,
     getToolUnavailableError,
+    hasCallerState,
     isAttached: () => attached,
     networkRequests: () => [...networkById.values()],
     networkRequestsSinceLoad,

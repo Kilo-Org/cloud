@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { createTabLeaseRegistry } from './browser-tab-leases';
 import { createBrowserRuntime } from './browser-runtime';
+import { createBrowserTabGroupController } from './browser-tab-groups';
+import type { BrowserTabGroupController } from './browser-tab-groups';
 import type { BrowserRuntime } from './browser-runtime';
 import type { BrowserCaller } from './browser-caller';
 import { STALE_REF_ERROR } from './browser-agent-checks';
@@ -63,7 +65,9 @@ const clickToolCall = (runtime: BrowserRuntime, caller: BrowserCaller, target: s
  * snapshot payload keys off the aria builder in the code, like the session
  * tests do, so a real snapshot registers `e1 -> button.go` for its caller.
  */
-const createScriptingHarness = () => {
+const createScriptingHarness = (
+  options: { readonly tabGroups?: BrowserTabGroupController } = {}
+) => {
   const codes: string[] = [];
   const scriptingApi: BrowserScriptingApi = {
     executeScript: <InjectionResult>(details: {
@@ -94,6 +98,7 @@ const createScriptingHarness = () => {
     debuggerApi: undefined,
     leases,
     scriptingApi,
+    ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: createFakeTabsApi(),
   });
 
@@ -143,5 +148,40 @@ describe('browser runtime ref lifetime', () => {
       kind: 'result',
       result: { error: STALE_REF_ERROR, ok: false },
     });
+  });
+
+  it("keeps a panel's refs when its tab leaves an agent session's group", async () => {
+    const controller = createBrowserTabGroupController({ api: {} });
+    const { codes, leases, runtime } = createScriptingHarness({ tabGroups: controller });
+    const panelCaller = panel('conversation-a');
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+    await expect(
+      runtime.runTool({
+        arguments: {},
+        caller: panelCaller,
+        tabId: TAB_ID,
+        takeOver: true,
+        toolName: 'kilo_browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    runtime.releaseCaller(panelCaller);
+    expect(leases.holder(TAB_ID)).toBeUndefined();
+
+    await runtime.noteTabGroupChanged(TAB_ID, -1);
+
+    expect(runtime.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
+    ]);
+    await expect(clickToolCall(runtime, panelCaller, 'e1')).resolves.toMatchObject({
+      kind: 'result',
+      result: { ok: true },
+    });
+    expect(codes.at(-1)).toContain('button.go');
   });
 });

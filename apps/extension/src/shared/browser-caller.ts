@@ -39,6 +39,26 @@ export const browserCallerKey = (caller: BrowserCaller): string => {
   }
 };
 
+/** The agent session handle a caller key names, or `undefined` for a panel or workflow caller. */
+export const agentSessionOfCallerKey = (key: string): string | undefined => {
+  const parts = key.split(':');
+  const [kind, , encoded] = parts;
+
+  if (parts.length !== 3 || kind !== 'agent') {
+    return undefined;
+  }
+
+  if (encoded === undefined || encoded === '') {
+    return undefined;
+  }
+
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * A retryable tool error: a tab leased to another caller did not come free
  * before the caller's wait ran out. The message names the state the retry

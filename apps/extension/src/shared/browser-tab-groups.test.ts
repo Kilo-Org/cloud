@@ -481,6 +481,92 @@ describe('browser tab groups', () => {
     expect(controller.tabsForSession('b')).toStrictEqual([31]);
   });
 
+  it('keeps an adopted group and its tabs when the update fails but the group is still live', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const group = createGroupMock(9);
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({
+      api: { get: async () => ({ id: 9 }), group, update },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'a', title: 'Alpha' });
+    await controller.shareActiveTab({ sessionHandle: 'a', tabId: 31 });
+    await controller.closeSession({ sessionHandle: 'a' });
+    update.mockImplementationOnce(async () => {
+      throw new Error('update failed');
+    });
+
+    await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      groupId: 9,
+      kind: 'adopted',
+    });
+    expect(controller.tabsForSession('b')).toStrictEqual([31]);
+    expect(controller.isTabAllowed('b', 31)).toBe(true);
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, groupId: 9, sessionHandle: 'b', tabs: [31], title: 'Alpha' },
+    ]);
+    warn.mockRestore();
+  });
+
+  it('keeps an adopted group confirmed by a live tab when the group read fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const group = createGroupMock(9);
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({
+      api: {
+        get: async () => {
+          throw new Error('read failed');
+        },
+        group,
+        tabGroupOf: async () => 9,
+        update,
+      },
+    });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'a', title: 'Alpha' });
+    await controller.shareActiveTab({ sessionHandle: 'a', tabId: 31 });
+    await controller.closeSession({ sessionHandle: 'a' });
+    update.mockImplementationOnce(async () => {
+      throw new Error('update failed');
+    });
+
+    await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      groupId: 9,
+      kind: 'adopted',
+    });
+    expect(controller.tabsForSession('b')).toStrictEqual([31]);
+    warn.mockRestore();
+  });
+
+  it('clears adopted tabs when the recorded group no longer exists', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let nextGroupId = 9;
+    const group = vi.fn(async (_options: { readonly tabIds: number[] }) => nextGroupId++);
+    const update = createUpdateMock();
+    const get = vi.fn(async (groupId: number) => (groupId === 9 ? undefined : { id: groupId }));
+    const controller = createBrowserTabGroupController({ api: { get, group, update } });
+    await controller.openSession({ controllerId: 'c1', sessionHandle: 'a', title: 'Alpha' });
+    await controller.shareActiveTab({ sessionHandle: 'a', tabId: 31 });
+    await controller.closeSession({ sessionHandle: 'a' });
+    update.mockImplementationOnce(async () => {
+      throw new Error('No group with id: 9');
+    });
+
+    await expect(controller.adoptEnded({ sessionHandle: 'b' })).resolves.toStrictEqual({
+      kind: 'adopted',
+    });
+    expect(controller.tabsForSession('b')).toStrictEqual([]);
+    expect(controller.isTabAllowed('b', 31)).toBe(false);
+    expect(controller.listSessions()).toStrictEqual([
+      { ended: false, sessionHandle: 'b', tabs: [], title: 'Alpha' },
+    ]);
+
+    await expect(
+      controller.shareActiveTab({ sessionHandle: 'b', tabId: 32 })
+    ).resolves.toStrictEqual({ groupId: 10, kind: 'shared', tabId: 32 });
+    expect(group).toHaveBeenLastCalledWith({ tabIds: [32] });
+    expect(controller.tabsForSession('b')).toStrictEqual([32]);
+    warn.mockRestore();
+  });
+
   it('reports no tab when the browser has no active tab', async () => {
     const controller = createBrowserTabGroupController({ api: { tabQuery: async () => [] } });
     await controller.openSession({ controllerId: 'c1', sessionHandle: 's1', title: 'Report' });

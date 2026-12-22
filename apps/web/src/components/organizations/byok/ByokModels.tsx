@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState, type ReactNode } from 'react';
+import React, { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, Minus, Table2, X } from 'lucide-react';
+import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import {
   Dialog,
   DialogContent,
@@ -23,8 +24,10 @@ import {
 } from '@/components/ui/table';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ByokModel } from '@/lib/byok/types';
+import { cn } from '@/lib/utils';
 
 const disclaimer = 'Cost tracking is best effort and may differ from your bill.';
+const keyPreviewRows = 5;
 const subscriptionNote =
   'We assume a subscription covers this usage, so we don’t estimate per-request costs.';
 
@@ -71,14 +74,33 @@ export function ByokModelsTable({
   compact?: boolean;
 }) {
   const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const preferred = usePreferredModels();
+  const orderedModels = useMemo(() => {
+    const preferredRanks = new Map(preferred.map((id, index) => [id, index]));
+    // Keep the catalog order within each group, including lists without availability data.
+    function rank({ id, available }: ByokModel) {
+      const index = preferredRanks.get(id);
+      if (index !== undefined) return index;
+      if (available === true) return preferred.length;
+      if (available === false) return preferred.length + 2;
+      return preferred.length + 1;
+    }
+    return models.toSorted((a, b) => rank(a) - rank(b));
+  }, [models, preferred]);
   const query = search.trim().toLowerCase();
-  const rows = models.filter(({ name, id }) => `${name} ${id}`.toLowerCase().includes(query));
+  const matches = orderedModels.filter(({ name, id }) =>
+    `${name} ${id}`.toLowerCase().includes(query)
+  );
+  const rows = compact && !expanded ? matches.slice(0, keyPreviewRows) : matches;
   const showAvailability = models.some(model => model.available !== undefined);
+  // A gateway can report costs even for managed plans, such as MiniMax via Vercel.
+  const showSubscriptionNote = subscription && models.some(model => !model.costTracking);
 
   return (
-    <div className="min-w-0 space-y-2">
+    <div className="flex min-h-0 min-w-0 flex-col gap-2">
       {compact && <p className="text-muted-foreground text-xs">{disclaimer}</p>}
-      {subscription && (
+      {showSubscriptionNote && (
         <p className="text-muted-foreground hidden text-xs pointer-coarse:block">
           {subscriptionNote}
         </p>
@@ -86,13 +108,20 @@ export function ByokModelsTable({
       {(models.length > 8 || search.length > 0) && (
         <Input
           type="search"
+          className="shrink-0"
           aria-label="Filter models"
           placeholder="Filter by name or model ID"
           value={search}
           onChange={event => setSearch(event.target.value)}
         />
       )}
-      <div className={`overflow-auto rounded-md border ${compact ? 'max-h-48' : 'max-h-[55dvh]'}`}>
+      {/* Contain the absolute screen-reader labels here, and let the key form own its scroll. */}
+      <div
+        className={cn(
+          'relative rounded-md border',
+          !compact && 'min-h-0 max-h-[55dvh] overflow-auto'
+        )}
+      >
         <Table
           aria-label="Models and cost tracking"
           className="table-fixed [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2 [&_tr]:h-8"
@@ -134,7 +163,7 @@ export function ByokModelsTable({
                   </TableCell>
                 )}
                 <TableCell>
-                  {subscription ? (
+                  {subscription && !costTracking ? (
                     <SubscriptionIndicator />
                   ) : (
                     <ModelIndicator
@@ -158,6 +187,16 @@ export function ByokModelsTable({
           </TableBody>
         </Table>
       </div>
+      {compact && matches.length > keyPreviewRows && (
+        <button
+          type="button"
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 w-fit rounded-sm text-xs underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}
+        >
+          {expanded ? 'Show fewer models' : `Show all ${matches.length} models`}
+        </button>
+      )}
     </div>
   );
 }
@@ -179,7 +218,7 @@ function ModelsDialog({
         <Table2 aria-hidden className="size-4" />
         {label}
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl gap-3 overflow-y-auto p-4">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl grid-rows-[auto_minmax(0,1fr)] gap-3 p-4">
         <DialogHeader className="text-left">
           <DialogTitle className="pr-8 wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="text-xs">

@@ -144,11 +144,11 @@ describe('ClaudeBillingCardView', () => {
 
   it.each([
     ['personal', 'your Claude usage in Kilo'],
-    ['organization', "both members' requests and Kilo services such as code review"],
+    ['organization', 'Claude requests from all members and shared services'],
   ] as const)('says what the %s connection bills', (scope, description) => {
     const text = parseHTML(render({ status: status('not_connected'), scope })).document
       .documentElement.textContent;
-    expect(text).toContain('Claude (linked billing)');
+    expect(text).toContain('Claude linked billing');
     expect(text).toContain(description);
   });
 
@@ -167,9 +167,7 @@ describe('ClaudeBillingCardView', () => {
       const details = document.querySelectorAll('details');
       expect(details).toHaveLength(1);
       expect(details[0].hasAttribute('open')).toBe(false);
-      expect(details[0].querySelector('summary')?.textContent).toBe(
-        'How Linked billing with Claude Platform works'
-      );
+      expect(details[0].querySelector('summary')?.textContent).toBe('How billing works');
       expect(details[0].textContent).toContain('unless "Fall back to Kilo credits" is turned on.');
       expect(details[0].textContent).toContain('owner, admin, or billing admin');
       expect(details[0].textContent).toContain('Claude API organizations only');
@@ -242,7 +240,7 @@ describe('ClaudeBillingCardView', () => {
       const { document } = parseHTML(render({ status: status(state) }));
       const links = Array.from(document.querySelectorAll('a'));
       expect(links).toHaveLength(1);
-      expect(links[0].textContent).toBe(
+      expect(links[0].getAttribute('aria-label')).toBe(
         'Set a spend limit or unlink under Linked platforms in Claude Console'
       );
       expect(links[0].getAttribute('href')).toBe('https://platform.claude.com/linked-platforms');

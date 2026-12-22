@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import {
@@ -8,6 +8,7 @@ import {
   useEffectiveOrganizationRole,
 } from './OrganizationContextWrapper';
 import { BYOKKeysManager } from './byok/BYOKKeysManager';
+import { ByokConnections } from './byok/ByokConnections';
 import { OpenAiChatGptCard } from './byok/OpenAiChatGptCard';
 import {
   canManageSharedServices,
@@ -18,31 +19,6 @@ import { ClaudeBillingCard } from './byok/ClaudeBillingCard';
 import { ByokKiloCreditsFallbackCard } from './byok/ByokKiloCreditsFallbackCard';
 import { ByokPropagationNote } from './byok/ByokPropagationNote';
 import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
-
-/**
- * A titled group of connection cards. The cards decide for themselves whether
- * to render (release flags, existing links), so the group hides in CSS when
- * none of them did instead of repeating each card's gate here.
- */
-function ConnectionSection({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="@container space-y-3 has-[>div:empty]:hidden">
-      <header className="space-y-1">
-        <h2 className="type-heading">{title}</h2>
-        <p className="type-body text-muted-foreground">{description}</p>
-      </header>
-      <div className="grid gap-4 *:only:col-span-full @3xl:grid-cols-2">{children}</div>
-    </section>
-  );
-}
 
 export function BYOKContent({
   organizationId,
@@ -70,39 +46,22 @@ export function BYOKContent({
         />
         <ByokPropagationNote />
         <div className="space-y-8">
-          <ConnectionSection
-            title="Your connections"
-            description="Used only for the requests you make in this organization. Every member links their own."
-          >
+          <ByokConnections organization>
             <OpenAiChatGptCard
               organizationId={organizationId}
               codeChallenge={codeChallenge}
               onCodeChallengeChange={setCodeChallenge}
             />
-          </ConnectionSection>
-          <ConnectionSection
-            title="Claude billing"
-            description="Members’ requests and Kilo services such as code review bill through one Claude organization. Only owners and admins can link or remove it."
-          >
             <ClaudeBillingCard organizationId={organizationId} scope="organization" />
-          </ConnectionSection>
-          {hasPermission ? (
-            <>
-              <ConnectionSection
-                title="Shared services"
-                description="Used by Kilo shared services in this organization, such as code review. Only owners and admins can manage these."
-              >
-                {canManageSharedServices(currentRole) ? (
-                  <ChatGptSharedServicesCard
-                    organizationId={organizationId}
-                    codeChallenge={codeChallenge}
-                    onCodeChallengeChange={setCodeChallenge}
-                  />
-                ) : null}
-              </ConnectionSection>
-              <BYOKKeysManager organizationId={organizationId} />
-            </>
-          ) : null}
+            {hasPermission && canManageSharedServices(currentRole) ? (
+              <ChatGptSharedServicesCard
+                organizationId={organizationId}
+                codeChallenge={codeChallenge}
+                onCodeChallengeChange={setCodeChallenge}
+              />
+            ) : null}
+          </ByokConnections>
+          {hasPermission ? <BYOKKeysManager organizationId={organizationId} /> : null}
           <ByokKiloCreditsFallbackCard organizationId={organizationId} canEdit={hasPermission} />
         </div>
       </div>

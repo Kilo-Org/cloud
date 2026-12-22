@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { PageLayout } from '@/components/PageLayout';
 import { BYOKKeysManager } from '@/components/organizations/byok/BYOKKeysManager';
+import { ByokConnections } from '@/components/organizations/byok/ByokConnections';
 import { OpenAiChatGptCard } from '@/components/organizations/byok/OpenAiChatGptCard';
 import { ClaudeBillingCard } from '@/components/organizations/byok/ClaudeBillingCard';
 import { ByokKiloCreditsFallbackCard } from '@/components/organizations/byok/ByokKiloCreditsFallbackCard';
@@ -26,22 +27,13 @@ export function PersonalBYOKPageClient() {
 
         <BYOKKeysManager />
 
-        <section className="@container space-y-3">
-          <header className="space-y-1">
-            <h2 className="type-heading">Direct connections</h2>
-            <p className="type-body text-muted-foreground">
-              Use a ChatGPT subscription or a linked Claude API organization you already pay for
-              instead of an API key.
-            </p>
-          </header>
-          <div className="grid gap-4 *:only:col-span-full @3xl:grid-cols-2">
-            <OpenAiChatGptCard
-              codeChallenge={codeChallenge}
-              onCodeChallengeChange={setCodeChallenge}
-            />
-            <ClaudeBillingCard />
-          </div>
-        </section>
+        <ByokConnections>
+          <OpenAiChatGptCard
+            codeChallenge={codeChallenge}
+            onCodeChallengeChange={setCodeChallenge}
+          />
+          <ClaudeBillingCard />
+        </ByokConnections>
 
         <section className="space-y-3">
           <header className="space-y-1">

@@ -4,8 +4,7 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { ConnectionModelsDialog } from './ByokModels';
+import { ByokConnectionRow, connectionActionClass } from './ByokConnections';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -43,18 +42,15 @@ const AUTH_ERROR_PARAM = 'openai_error';
  * below this card offers a pasted 'OpenAI API key' entry, so a bare 'OpenAI'
  * here would read as the same thing twice on one page.
  */
-const CARD_TITLE = 'OpenAI (ChatGPT subscription)';
+const CARD_TITLE = 'Your ChatGPT subscription';
 
-const CONNECT_DESCRIPTION =
-  'Connect with your ChatGPT subscription to use OpenAI models in Kilo. No API key needed.';
+const CONNECT_DESCRIPTION = 'Use your ChatGPT plan for OpenAI models. No API key needed.';
 /**
  * The organization variant. The connection is personal, so the copy must not
  * read as an organization-wide setting that one member configures for everyone.
  */
-const ORGANIZATION_CONNECT_DESCRIPTION =
-  'Connect your own ChatGPT subscription. This connection is yours and applies only to your requests in this organization.';
 const ORGANIZATION_SCOPE_NOTE =
-  'This connection is yours and applies only to your requests in this organization.';
+  'For your requests only. Other members connect their own ChatGPT accounts.';
 const CONNECT_LABEL = 'Sign in with ChatGPT';
 const RECONNECT_LABEL = 'Reconnect with ChatGPT';
 const TRY_AGAIN_LABEL = 'Try again';
@@ -78,29 +74,7 @@ const TURNED_OFF_NOTE =
   'Turned off. Requests do not use this ChatGPT subscription until you turn it back on.';
 const SET_ENABLED_ERROR_MESSAGE = "We couldn't update your ChatGPT connection. Try again.";
 
-/**
- * Shared by every state so the card keeps one padding and one reserved height:
- * switching between loading, disconnected, connected and error never moves the
- * key list below it. The minimum fits the tallest body at the narrowest
- * supported width (375px): the returned-authorization alert above its one
- * action row. The alert is part of this reservation (see `CardBody`), so it
- * never adds a row on top of the body and the error page keeps the same offset
- * as the clean page.
- */
-const CARD_BODY_CLASS = 'flex min-h-[7rem] flex-col justify-center gap-3';
-
-/**
- * The header's status column. It is rendered in every state, including the
- * loading skeleton, and keeps room for the longest indicator label
- * ('Needs reconnect'), so the title wraps to the same number of lines whether
- * or not the card currently shows an indicator. Sizing the column to the badge
- * alone makes the resolved expired card one title line taller than the loading
- * skeleton at 375px, which pushes the key list 23px down when the status
- * arrives.
- */
-const CARD_STATUS_SLOT_CLASS = 'flex min-w-[7.625rem] justify-end';
-
-const CARD_ACTION_CLASS = 'w-fit';
+const CARD_ACTION_CLASS = 'pointer-coarse:min-h-11';
 
 /** The declined/failed authorization copy, keyed by the returned error code. */
 function openAiChatGptAuthErrorMessage(code: string): string {
@@ -131,11 +105,7 @@ function connectionIdentity(status: OpenAiChatGptStatus): string {
 export type OpenAiChatGptCardViewProps = {
   /** `undefined` while the status query is loading. */
   status: OpenAiChatGptStatus | undefined;
-  /**
-   * A returned `openai_error` code. It renders as the body's own alert, in the
-   * reserved height, so the page never moves when it mounts; the stored
-   * connection's indicator and actions stay visible beside it.
-   */
+  /** A returned `openai_error` replaces the message but keeps the stored connection's actions. */
   authErrorCode?: string | null;
   /** The status query failed: show a message and a retry instead of a skeleton. */
   hasLoadError?: boolean;
@@ -156,10 +126,6 @@ export type OpenAiChatGptCardViewProps = {
   isUpdatingEnabled?: boolean;
 };
 
-/**
- * The connection's own indicator. It renders inside the reserved status column
- * (`CARD_STATUS_SLOT_CLASS`) so its label never changes how the title wraps.
- */
 function CardIndicator({ status }: Pick<OpenAiChatGptCardViewProps, 'status'>) {
   if (!status) {
     return null;
@@ -177,12 +143,6 @@ function CardIndicator({ status }: Pick<OpenAiChatGptCardViewProps, 'status'>) {
   return null;
 }
 
-/**
- * The returned authorization error, rendered as the body's message inside the
- * reserved height. The body keeps the stored connection's actions, so the
- * reconnect or connect control is the retry and Disconnect stays one click
- * away.
- */
 function AuthErrorAlert({ code }: { code: string }) {
   return (
     <Alert variant="destructive">
@@ -230,7 +190,7 @@ function ReconnectDisconnectActions({
   );
 }
 
-function CardBody({
+function connectionContent({
   status,
   authErrorCode,
   hasLoadError,
@@ -245,22 +205,22 @@ function CardBody({
   isUpdatingEnabled,
 }: OpenAiChatGptCardViewProps) {
   if (hasLoadError) {
-    return (
-      <>
-        <p className="type-body text-muted-foreground">{LOAD_ERROR_MESSAGE}</p>
+    return {
+      message: <p className="type-body text-muted-foreground">{LOAD_ERROR_MESSAGE}</p>,
+      actions: (
         <Button variant="outline" size="sm" className={CARD_ACTION_CLASS} onClick={onRetry}>
           {TRY_AGAIN_LABEL}
         </Button>
-      </>
-    );
+      ),
+    };
   }
 
   if (hasDisconnectError) {
     // A failed disconnect keeps the disconnect action so one more click
     // retries; the message replaces the identity line in the same body.
-    return (
-      <>
-        <p className="type-body text-muted-foreground">{DISCONNECT_ERROR_MESSAGE}</p>
+    return {
+      message: <p className="type-body text-muted-foreground">{DISCONNECT_ERROR_MESSAGE}</p>,
+      actions: (
         <Button
           variant="outline"
           size="sm"
@@ -270,25 +230,16 @@ function CardBody({
         >
           {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
         </Button>
-      </>
-    );
+      ),
+    };
   }
 
   if (authErrorCode && status?.state !== 'connected') {
-    // A returned authorization failure is the card's message for this load: it
-    // fills the body's single message slot (and carries the retry itself)
-    // instead of stacking a second row above the stored body, so the reserved
-    // height already covers it and the key list below the card stays put. The
-    // stored connection keeps its own actions, so a declined reconnect still
-    // offers its Reconnect and Disconnect controls.
-    //
-    // A live `connected` status is left out on purpose: there is nothing to
-    // recover, and a failure alert beside 'Connected as ...' would contradict
-    // the connection the card is reporting.
-    return (
-      <>
-        <AuthErrorAlert code={authErrorCode} />
-        {status?.state === 'error' ? (
+    // A declined reconnect still needs both actions. A live connection needs no retry.
+    return {
+      message: <AuthErrorAlert code={authErrorCode} />,
+      actions:
+        status?.state === 'error' ? (
           <ReconnectDisconnectActions
             onConnect={onConnect}
             onDisconnect={onDisconnect}
@@ -305,22 +256,15 @@ function CardBody({
           >
             {isConnecting ? CONNECTING_LABEL : TRY_AGAIN_LABEL}
           </Button>
-        )}
-      </>
-    );
+        ),
+    };
   }
 
   if (!status) {
-    // Same text lines and same action size as the connected body.
-    return (
-      <>
-        <div className="space-y-1">
-          <Skeleton className="h-5 w-64" />
-          <Skeleton className="h-5 w-40" />
-        </div>
-        <Skeleton className="h-8 w-36" />
-      </>
-    );
+    return {
+      message: <Skeleton className="h-5 w-full max-w-80" />,
+      actions: <Skeleton className="h-8 w-40" />,
+    };
   }
 
   if (status.state === 'disconnected') {
@@ -329,41 +273,41 @@ function CardBody({
     // This card never receives `reconnect_required`: only the organization's
     // shared-services owner scope produces that state, and this card manages
     // the caller's own connection.
-    return (
-      <>
+    return {
+      message: (
         <p className="type-body text-muted-foreground">
-          {isOrganization ? ORGANIZATION_CONNECT_DESCRIPTION : CONNECT_DESCRIPTION}
+          {isOrganization ? ORGANIZATION_SCOPE_NOTE : CONNECT_DESCRIPTION}
         </p>
+      ),
+      actions: (
         <Button
           variant="outline"
           size="sm"
-          className={CARD_ACTION_CLASS}
+          className={connectionActionClass}
           onClick={onConnect}
           disabled={isConnecting}
         >
           {isConnecting ? CONNECTING_LABEL : CONNECT_LABEL}
         </Button>
-      </>
-    );
+      ),
+    };
   }
 
   if (status.state === 'connected') {
     const enabled = status.enabled !== false;
-    return (
-      <>
-        <div className="space-y-1">
-          <p className="type-body">Connected as {connectionIdentity(status)}</p>
-          {status.connectedAt ? (
-            <p className="type-body text-muted-foreground">
-              Connected on {formatByokDate(status.connectedAt)}
-            </p>
-          ) : null}
-          {isOrganization ? (
-            <p className="type-body text-muted-foreground">{ORGANIZATION_SCOPE_NOTE}</p>
-          ) : null}
-          {enabled ? null : <p className="type-body text-muted-foreground">{TURNED_OFF_NOTE}</p>}
+    return {
+      message: (
+        <div className="type-body text-muted-foreground space-y-1">
+          <p>
+            Connected as {connectionIdentity(status)}
+            {status.connectedAt ? <span> since {formatByokDate(status.connectedAt)}</span> : null}
+          </p>
+          {isOrganization && <p>{ORGANIZATION_SCOPE_NOTE}</p>}
+          {!enabled && <p>{TURNED_OFF_NOTE}</p>}
         </div>
-        <ChatGptUsageLinkView />
+      ),
+      links: <ChatGptUsageLinkView compact />,
+      actions: (
         <div className="flex flex-wrap items-center gap-4">
           <ChatGptEnabledSwitch
             enabled={enabled}
@@ -380,48 +324,44 @@ function CardBody({
             {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
           </Button>
         </div>
-      </>
-    );
+      ),
+    };
   }
 
   // Expired or otherwise failed connection: the stored message says what
   // happened, reconnecting is the way out, and disconnect stays available so a
   // stored connection can always be removed in one click.
-  return (
-    <>
+  return {
+    message: (
       <p className="type-body text-muted-foreground">
         {status.errorMessage ?? FALLBACK_ERROR_MESSAGE}
       </p>
+    ),
+    actions: (
       <ReconnectDisconnectActions
         onConnect={onConnect}
         onDisconnect={onDisconnect}
         isConnecting={isConnecting}
         isDisconnecting={isDisconnecting}
       />
-    </>
-  );
+    ),
+  };
 }
 
 /** The card in every state; the container below wires it to tRPC and OAuth. */
 export function OpenAiChatGptCardView(props: OpenAiChatGptCardViewProps) {
+  const content = connectionContent(props);
   return (
     <>
-      <Card>
-        <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
-          <div className="flex flex-col gap-2">
-            <CardTitle>{CARD_TITLE}</CardTitle>
-          </div>
-          <div className={CARD_STATUS_SLOT_CLASS}>
-            <CardIndicator status={props.status} />
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className={CARD_BODY_CLASS}>
-            <CardBody {...props} />
-          </div>
-          <ConnectionModelsDialog connection="chatgpt" />
-        </CardContent>
-      </Card>
+      <ByokConnectionRow
+        connection="chatgpt"
+        title={CARD_TITLE}
+        badge={<CardIndicator status={props.status} />}
+        actions={content.actions}
+        links={content.links}
+      >
+        {content.message}
+      </ByokConnectionRow>
       {props.status?.usageLimit && !props.isUsageLimitDismissed ? (
         <ChatGptUsageLimitDialog
           open
@@ -590,7 +530,7 @@ type OpenAiChatGptCardProps = {
 
 export function OpenAiChatGptCard(props: OpenAiChatGptCardProps) {
   // `useSearchParams` needs a Suspense boundary; the fallback is the card's own
-  // loading state, so the reserved height covers it too.
+  // loading state.
   return (
     <Suspense
       fallback={

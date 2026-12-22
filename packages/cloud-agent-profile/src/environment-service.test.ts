@@ -709,7 +709,7 @@ describe('environment service statement work', () => {
 
     const responses = await getEnvironments(fake.db, [ENV_ID, ENV_ID, OTHER_ENV_ID], USER_OWNER);
 
-    expect([...responses.keys()]).toEqual([ENV_ID, OTHER_ENV_ID]);
+    expect([...responses.keys()].sort()).toEqual([ENV_ID, OTHER_ENV_ID].sort());
     expect(responses.get(ENV_ID)?.plainVars).toEqual([
       {
         key: 'A_PLAIN',

@@ -7,7 +7,6 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { TRPCError } from '@trpc/server';
 import { toSetupRunResponse, type SetupRunAgentState } from './response';
 import {
   readEnvironmentSetupUtsSession,
@@ -21,12 +20,7 @@ async function readEnvironments(
 ): Promise<Map<string, EnvironmentResponse>> {
   const environmentIds = ids.filter((id): id is string => id !== null);
   if (environmentIds.length === 0) return new Map();
-  try {
-    return await getEnvironments(db, environmentIds, owner);
-  } catch (error) {
-    if (error instanceof TRPCError && error.code === 'NOT_FOUND') return new Map();
-    throw error;
-  }
+  return getEnvironments(db, environmentIds, owner);
 }
 
 function environmentIdOf(

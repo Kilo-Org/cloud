@@ -199,7 +199,17 @@ it('leaves agent state null without a context so list responses skip session rea
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
 });
 
-it('propagates non-NOT_FOUND errors from batched environment reads', async () => {
+it('propagates NOT_FOUND errors from batched environment reads', async () => {
+  mockGetEnvironments.mockRejectedValue(
+    new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' })
+  );
+
+  await expect(setupRunResponses([runFixture()], owner)).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+});
+
+it('propagates unexpected errors from batched environment reads', async () => {
   mockGetEnvironments.mockRejectedValue(
     new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'db down' })
   );

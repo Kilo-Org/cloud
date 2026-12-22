@@ -1361,6 +1361,47 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('unsupported caller fields', () => {
+    it.each([
+      {
+        label: 'OpenRouter',
+        route: { provider: OPENROUTER, userByok: null, isFree: false },
+        hasGatewayOptions: false,
+      },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+        hasGatewayOptions: true,
+      },
+    ])(
+      'does not forward plugins, tools, tool_choice, or unknown fields on $label',
+      async ({ route, hasGatewayOptions }) => {
+        mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+        const { handleEmbeddingsRequest } = await import('./embeddings');
+        const response = await handleEmbeddingsRequest(
+          makeRequest({
+            plugins: [{ id: 'web' }],
+            tools: [{ type: 'function' }],
+            tool_choice: 'auto',
+            unknown_field: 'value',
+            encoding_format: 'float',
+          })
+        );
+
+        expect(response.status).toBe(200);
+        const upstreamBody = getUpstreamBody();
+        expect(upstreamBody).toEqual({
+          model,
+          input: 'hello world',
+          encoding_format: 'float',
+          safety_identifier: expect.any(String),
+          ...(hasGatewayOptions ? { providerOptions: { gateway: expect.any(Object) } } : {}),
+        });
+      }
+    );
+  });
+
   describe('client providerOptions', () => {
     it.each([
       { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },

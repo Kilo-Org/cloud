@@ -40,6 +40,8 @@ export type {
 } from './keyed-envelope';
 
 export {
+  KILO_KMS_KEY_RING,
+  KILO_KMS_KEY_NAMES,
   GCP_KMS_ENVELOPE_SCHEME,
   GCP_KMS_ENVELOPE_VERSION,
   GCP_KMS_IV_BYTES,
@@ -66,6 +68,7 @@ export {
 } from './gcp-kms';
 
 export type {
+  KiloKmsKeyName,
   AnyEncryptedEnvelope,
   AadBoundGcpKmsEnvelope,
   AadBoundEnvelope,

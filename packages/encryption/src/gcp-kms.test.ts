@@ -18,6 +18,8 @@ import {
   GCP_KMS_ENVELOPE_SCHEME,
   GCP_KMS_IV_BYTES,
   GCP_KMS_TAG_BYTES,
+  KILO_KMS_KEY_NAMES,
+  KILO_KMS_KEY_RING,
   isGcpKmsEnvelope,
   isLegacyRsaEnvelope,
   parseGcpKmsEnvelope,
@@ -1367,5 +1369,25 @@ describe('Wave 2 AAD builders', () => {
     ['a colon in the parameter name', () => buildAwsEc2PutSecretAad(environmentId, 'a:b')],
   ])('rejects %s', (_label, build) => {
     expect(build).toThrow(GcpKmsFormatError);
+  });
+});
+
+describe('Kilo Cloud KMS key catalog', () => {
+  test('pins the canonical key ring and CryptoKey resource names', () => {
+    expect(KILO_KMS_KEY_RING).toBe(
+      'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes'
+    );
+    expect(KILO_KMS_KEY_NAMES).toEqual({
+      'scm-oauth':
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/scm-oauth',
+      'slack-oauth':
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/slack-oauth',
+      'byoc-credentials':
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/byoc-credentials',
+      'cloud-agent-env':
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env',
+      'kiloclaw-env':
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env',
+    });
   });
 });

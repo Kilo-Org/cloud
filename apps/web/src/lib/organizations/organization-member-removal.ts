@@ -289,7 +289,12 @@ export async function removeUserFromOrganization(
               next_attempt_at: null,
               last_error: 'revoked',
             })
-            .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
+            .where(
+              and(
+                eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
+                eq(external_side_effect_outbox.invitation_id, invitation.id)
+              )
+            );
         }
       }
 

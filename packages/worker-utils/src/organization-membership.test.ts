@@ -1,11 +1,20 @@
+import { organization_memberships, organizations } from '@kilocode/db/schema';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
+
+function renderSql(fragment: SQL) {
+  return new PgDialect().sqlToQuery(fragment);
+}
 
 function createMembershipDb(fixture: MembershipFixture) {
   const rows =
@@ -43,6 +52,36 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('active service account membership filtering', () => {
+  it('excludes suspended and soft-deleted service accounts from direct membership', () => {
+    const query = renderSql(
+      directOrganizationMembershipCondition({ organizationId: 'org_1', kiloUserId: 'usr_1' })
+    );
+
+    expect(query.sql).toContain('NOT EXISTS');
+    expect(query.sql).toContain(
+      '"membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(query.sql).toContain(`"membership_service_account"."status" <> 'active'`);
+    expect(query.sql).toContain('"membership_service_account"."deleted_at" IS NOT NULL');
+    expect(query.params).toEqual(['org_1', 'usr_1']);
+  });
+
+  it('excludes suspended and soft-deleted service accounts from inherited membership', () => {
+    const query = renderSql(
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, 'usr_1')
+    );
+
+    expect(query.sql).toContain('NOT EXISTS');
+    expect(query.sql).toContain(
+      '"membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(query.sql).toContain(`"membership_service_account"."status" <> 'active'`);
+    expect(query.sql).toContain('"membership_service_account"."deleted_at" IS NOT NULL');
+    expect(query.params).toEqual(['usr_1', 'owner', 'admin', 'billing_manager']);
   });
 });
 

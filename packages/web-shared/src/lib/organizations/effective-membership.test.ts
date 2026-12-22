@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   loadEffectiveMembershipNames,
+  loadEffectiveMembershipRows,
   loadEffectiveMembershipRowsForUser,
 } from './effective-membership';
 
@@ -10,6 +11,7 @@ type CapturedSelection = Record<string, unknown>;
 
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
+  const whereConditions: SQL[] = [];
   const orderByCalls: unknown[][] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
@@ -17,7 +19,10 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        where: jest.fn((condition: unknown) => {
+          whereConditions.push(condition as SQL);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,13 +33,30 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, whereConditions, orderByCalls };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
   const clause = selection.sourceOrder as SQL & { sql?: SQL };
   return new PgDialect().sqlToQuery(clause.sql ?? clause).sql;
 }
+
+describe('loadEffectiveMembershipRows', () => {
+  it('excludes suspended and soft-deleted service accounts from the direct branch', async () => {
+    const { reader, whereConditions } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRows('user-1', 'org-1', reader as never);
+
+    const directWhere = new PgDialect().sqlToQuery(whereConditions[0]!);
+    expect(directWhere.sql).toContain('NOT EXISTS');
+    expect(directWhere.sql).toContain(
+      '"membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(directWhere.sql).toContain(`"membership_service_account"."status" <> 'active'`);
+    expect(directWhere.sql).toContain('"membership_service_account"."deleted_at" IS NOT NULL');
+    expect(directWhere.params).toEqual(['user-1', 'org-1']);
+  });
+});
 
 describe('loadEffectiveMembershipRowsForUser', () => {
   it('projects only role and organizationId on both UNION ALL branches', async () => {

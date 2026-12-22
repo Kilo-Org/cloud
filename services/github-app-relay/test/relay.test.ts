@@ -104,6 +104,7 @@ function setup(
 ) {
   const upstream: Upstream[] = [];
   const logs: RelayLog[] = [];
+  const background: Promise<unknown>[] = [];
   const relay = createRelay({
     verifiers: [verifierOf(production), verifierOf(development)],
     fetch: async (url, init) => {
@@ -111,10 +112,12 @@ function setup(
       return await answer(url, init);
     },
     log: line => logs.push({ ...line }),
-    waitUntil: promise => void promise.catch(() => undefined),
+    waitUntil: promise => {
+      background.push(promise.catch(() => undefined));
+    },
     ...extra,
   });
-  return { relay, upstream, logs };
+  return { relay, upstream, logs, background };
 }
 
 function request(
@@ -173,6 +176,11 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       scope: STS_SCOPE,
       ...overrides,
     });
+  }
+
+  async function stsAuthorization(from: Issuer = production): Promise<string> {
+    const token = await stsMintToken(from);
+    return ['Bearer', token].join(' ');
   }
 
   function jsonBody(value: unknown): {
@@ -910,7 +918,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
 
   it('refuses an upstream 201 access token with unexpected scope, revokes it, and never logs the token', async () => {
     const leakedToken = ['ghs', 'unverified_synthetic_token_02'].join('_');
-    const { relay, upstream, logs } = setup(
+    const { relay, upstream, logs, background } = setup(
       async (url, init) => {
         if (init.method === 'DELETE' && url === 'https://api.github.com/installation/token') {
           return new Response(null, { status: 204 });
@@ -942,6 +950,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       )
     );
     expect(response.status).toBe(502);
+    await Promise.all(background);
     expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
     expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
     expect(upstream.map(call => `${call.init.method} ${call.url}`)).toEqual([
@@ -1031,6 +1040,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         }
       )
     );
+    await Promise.all(widened.background);
     expect(refused.status).toBe(502);
     expect(widened.upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
     expect(widened.logs[0]?.detail).toEqual({
@@ -1111,7 +1121,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     ] as const;
 
     for (const testCase of cases) {
-      const { relay, logs } = setup(
+      const { relay, logs, background } = setup(
         async (_url, init) => {
           if (init.method === 'DELETE') return new Response(null, { status: 204 });
           return new Response(testCase.upstreamBody, {
@@ -1138,6 +1148,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         )
       );
       expect(response.status, testCase.label).toBe(502);
+      await Promise.all(background);
       expect(logs, testCase.label).toHaveLength(1);
       expect(logs[0]?.reason, testCase.label).toBe('sts_upstream_invalid_response');
       expect(logs[0]?.detail, testCase.label).toEqual(testCase.expectedDetail);
@@ -1258,7 +1269,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         })
       );
       const revocationSignals: (AbortSignal | null | undefined)[] = [];
-      const { relay, upstream, logs } = setup(
+      const { relay, upstream, logs, background } = setup(
         async (_url, init) => {
           if (init.method === 'DELETE') {
             if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
@@ -1294,7 +1305,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         request(
           STS_MINT_PATH,
           {
-            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
             authorization: stsAppAssertion(),
           },
           {
@@ -1305,6 +1316,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         )
       );
       expect(response.status).toBe(502);
+      await Promise.all(background);
       expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
       expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
       expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
@@ -1318,6 +1330,75 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs[0]?.detail?.check).toBe('extra_permission');
     }
   );
+
+  it('returns 502 without waiting for a stalled compensating revocation and contains its failure', async () => {
+    const leakedToken = ['ghs', 'stalled_revoke_synthetic_05'].join('_');
+    const revocationStarted = Promise.withResolvers<void>();
+    const releaseRevocation = Promise.withResolvers<void>();
+    const { relay, upstream, logs, background } = setup(
+      async (url, init) => {
+        if (init.method === 'DELETE') {
+          revocationStarted.resolve();
+          await releaseRevocation.promise;
+          throw new Error('simulated revocation transport failure');
+        }
+        if (url.endsWith('/orgs/Kilo-Org/installation')) {
+          return Response.json({
+            id: STS_GITHUB_APP_RELAY.installationId,
+            app_slug: STS_GITHUB_APP_RELAY.appSlug,
+            account: { login: STS_GITHUB_APP_RELAY.owner },
+          });
+        }
+        return Response.json(
+          {
+            token: leakedToken,
+            expires_at: STS_EXPIRY,
+            repository_selection: 'selected',
+            repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+            permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW, maxInFlight: 1 }
+    );
+    const stsAuth = await stsAuthorization();
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: stsAuth,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+    await revocationStarted.promise;
+    expect(background).toHaveLength(1);
+    // The stalled background revocation no longer occupies the only in-flight slot.
+    const lookup = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: stsAuth,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(lookup.status).toBe(200);
+    expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE', 'GET']);
+    expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(
+      `token ${leakedToken}`
+    );
+    expect(logs).toHaveLength(2);
+    expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+    expect(logs[1]?.status).toBe(200);
+    releaseRevocation.resolve();
+    await expect(Promise.all(background)).resolves.toEqual([undefined]);
+    expect(JSON.stringify(logs)).not.toContain(leakedToken);
+  });
 
   it.each([
     ['sts-revoke', 'DELETE', STS_REVOKE_PATH, { authorization: `token ${INSTALLATION_TOKEN}` }, {}],
@@ -1347,7 +1428,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         request(
           target,
           {
-            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
             ...extraHeaders,
           },
           { method, ...bodyOverrides }
@@ -1378,7 +1459,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       );
       const response = await relay(
         request(STS_INSTALL_PATH, {
-          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
           authorization: stsAppAssertion(),
         })
       );
@@ -1406,7 +1487,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     });
     const response = await relay(
       request(STS_INSTALL_PATH, {
-        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
         authorization: stsAppAssertion(),
       })
     );
@@ -1451,7 +1532,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     const pending = relay(
       request(STS_INSTALL_PATH, {
-        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
         authorization: stsAppAssertion(),
       })
     );
@@ -1476,7 +1557,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       });
       const response = await relay(
         request(STS_INSTALL_PATH, {
-          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
           authorization: stsAppAssertion(),
         })
       );

@@ -682,6 +682,7 @@ export async function forwardStsGithubAppRequest(options: {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   signal: AbortSignal;
   now: () => number;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<StsUpstreamResult> {
   const { route, githubOrigin, githubAuthorization, mintRequest, signal, now } = options;
   const headers: Record<string, string> = {
@@ -805,7 +806,14 @@ export async function forwardStsGithubAppRequest(options: {
         );
   if (!validated.ok) {
     if (validated.unverifiedToken !== null) {
-      await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken);
+      // The 502 does not depend on revocation; keep the in-flight slot and response off the
+      // compensation path while its independent deadline still bounds the attempt.
+      const revocation = revokeUnverifiedToken(
+        options.fetch,
+        githubOrigin,
+        validated.unverifiedToken
+      ).catch(() => undefined);
+      options.waitUntil?.(revocation);
     }
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),

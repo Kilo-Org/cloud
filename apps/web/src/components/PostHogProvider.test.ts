@@ -44,6 +44,7 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
 const mockPostHog = posthog as unknown as {
   init: jest.Mock;
   capture: jest.Mock;
+  identify: jest.Mock;
   setPersonProperties: jest.Mock;
   stopSessionRecording: jest.Mock;
 };
@@ -58,7 +59,16 @@ let mounted: Mounted | undefined;
 const originalNodeEnv = process.env.NODE_ENV;
 const originalPostHogKey = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 
-function installDom(pathname: string): { container: HTMLElement; cleanup: () => void } {
+function setNodeEnv(value: string | undefined): void {
+  const env = process.env as Record<string, string | undefined>;
+  if (value === undefined) delete env.NODE_ENV;
+  else env.NODE_ENV = value;
+}
+
+function installDom(
+  pathname: string,
+  cookie?: string
+): { container: HTMLElement; cleanup: () => void } {
   const requireFromHere = createRequire(__filename);
   const linkedom = requireFromHere('linkedom') as LinkedomModule;
   const { window, document } = linkedom.parseHTML(
@@ -69,6 +79,13 @@ function installDom(pathname: string): { container: HTMLElement; cleanup: () => 
     configurable: true,
     writable: true,
   });
+  if (cookie) {
+    Object.defineProperty(document, 'cookie', {
+      value: cookie,
+      configurable: true,
+      writable: true,
+    });
+  }
   Object.defineProperty(window, 'localStorage', {
     value: {
       getItem: () => null,
@@ -117,9 +134,9 @@ function installDom(pathname: string): { container: HTMLElement; cleanup: () => 
   };
 }
 
-function mountProvider(pathname: string) {
+function mountProvider(pathname: string, cookie?: string) {
   mockPathname = pathname;
-  const dom = installDom(pathname);
+  const dom = installDom(pathname, cookie);
   const entry: Mounted = {
     root: undefined as unknown as Root,
     cleanup: () => {
@@ -145,33 +162,33 @@ beforeEach(() => {
   mockPathname = '/pricing';
   mockSearchParams = '';
   process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test_key';
-  process.env.NODE_ENV = 'production';
+  setNodeEnv('production');
 });
 
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
-  process.env.NODE_ENV = originalNodeEnv;
+  setNodeEnv(originalNodeEnv);
   if (originalPostHogKey === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
   else process.env.NEXT_PUBLIC_POSTHOG_KEY = originalPostHogKey;
 });
 
 describe('PostHogProvider', () => {
-  it('never exports a third-party advertising cookie canary as a person property', () => {
+  it('never exports a third-party advertising cookie canary to PostHog', () => {
     const canary = 'CANARY_FBP_DO_NOT_EXPORT';
-    mountProvider('/pricing');
-    Object.defineProperty(globalThis.document, 'cookie', {
-      value: `_fbp=fb.1.1700000000000.${canary}`,
-      configurable: true,
-    });
+    mountProvider('/pricing', `_fbp=fb.1.1700000000000.${canary}`);
+    expect(globalThis.document.cookie).toContain(canary);
 
     const options = initOptions();
     act(() => {
       options.loaded(mockPostHog);
     });
 
-    expect(mockPostHog.setPersonProperties).not.toHaveBeenCalled();
     expect(JSON.stringify(mockPostHog.init.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(mockPostHog.capture.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(mockPostHog.setPersonProperties.mock.calls)).not.toContain(canary);
+    expect(mockPostHog.setPersonProperties).not.toHaveBeenCalled();
     expect(JSON.stringify(options.session_recording)).not.toContain(canary);
   });
 

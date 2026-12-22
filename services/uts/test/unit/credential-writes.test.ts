@@ -703,6 +703,7 @@ describe('createOidcPolicy', () => {
       'session',
       'insert-pass',
       'execute-other',
+      'execute-other',
       'select-other',
       'select-other',
       'insert-oidc-policy',

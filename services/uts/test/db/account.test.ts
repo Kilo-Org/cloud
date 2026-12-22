@@ -1022,6 +1022,94 @@ describe('org bot keys', () => {
     );
   });
 
+  /** `count` active policies of `orgId` created just now, for `botUserId` or a bot each. */
+  async function insertOidcPolicies(
+    holder: Caller,
+    orgId: string,
+    count: number,
+    botUserId: string | null = null
+  ) {
+    await owner.query(
+      `INSERT INTO uts.oidc_trust_policies
+         (org_id, bot_user_id, name, issuer, subject_pattern, created_by)
+       SELECT $1, coalesce($2::text, 'bot-sa-' || gen_random_uuid()::text), 'bulk',
+         'https://idp.example.com', 'repo:acme/app', $3
+       FROM generate_series(1, $4::integer)`,
+      [orgId, botUserId, holder.accountId, count]
+    );
+  }
+
+  /**
+   * Runs two creates on their own connections while the test holds the policy lock of `lockKey`,
+   * releases it once both wait there, and answers their sorted outcomes.
+   */
+  async function createTogether(
+    lockKey: string,
+    inputs: readonly [
+      Parameters<AccountStore['createOidcPolicy']>[0],
+      Parameters<AccountStore['createOidcPolicy']>[0],
+    ]
+  ) {
+    const connections = [await secondConnection(), await secondConnection()] as const;
+    const holder = await db.connect('uts_app_a');
+    try {
+      await holder.query('BEGIN');
+      await holder.query("SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || $1::text))", [
+        lockKey,
+      ]);
+      const creates = Promise.all([
+        connections[0].account.createOidcPolicy(inputs[0]),
+        connections[1].account.createOidcPolicy(inputs[1]),
+      ]);
+      // A failed wait below must not leave this rejection unhandled.
+      creates.catch(() => undefined);
+      await waitUntilBlocked(connections[0].pid);
+      await waitUntilBlocked(connections[1].pid);
+      await holder.query('COMMIT');
+      return (await creates).map(result => result.outcome).sort();
+    } finally {
+      await Promise.all([holder.end(), ...connections.map(({ client }) => client.end())]);
+    }
+  }
+
+  it('holds the hourly organization cap under concurrent creates for two service accounts', async () => {
+    const { orgId, admin } = await organization();
+    // Two admins, so no lock on a shared session orders the creates.
+    const other = await webSession();
+    await membership(orgId, other.accountId, 'admin');
+    const bots = [`bot-sa-${randomUUID()}`, `bot-sa-${randomUUID()}`] as const;
+    for (const bot of bots) authorityFixture.member(bot, orgId, 'member');
+    await insertOidcPolicies(admin, orgId, 19);
+
+    expect(
+      await createTogether(orgId, [
+        oidcPolicyInput(admin, orgId, bots[0]),
+        oidcPolicyInput(other, orgId, bots[1]),
+      ])
+    ).toEqual(['created', 'rate_limited']);
+  });
+
+  it('holds the active-policy cap of one service account under concurrent creates in two organizations', async () => {
+    const first = await organization();
+    const second = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    for (const { orgId } of [first, second]) authorityFixture.member(botUserId, orgId, 'member');
+    await insertOidcPolicies(first.admin, first.orgId, 9, botUserId);
+
+    expect(
+      await createTogether(botUserId, [
+        oidcPolicyInput(first.admin, first.orgId, botUserId),
+        oidcPolicyInput(second.admin, second.orgId, botUserId),
+      ])
+    ).toEqual(['created', 'invalid_request']);
+    const { rows } = await owner.query<{ count: number }>(
+      `SELECT count(*)::integer AS count FROM uts.oidc_trust_policies
+       WHERE bot_user_id = $1 AND status = 'active'`,
+      [botUserId]
+    );
+    expect(rows).toEqual([{ count: 10 }]);
+  });
+
   it('audits a workload mint only once it is signed, and the refusal of a verified token', async () => {
     const { orgId, admin } = await organization();
     const botUserId = `bot-sa-${randomUUID()}`;

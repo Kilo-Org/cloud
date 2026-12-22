@@ -399,15 +399,17 @@ export function prepareOidcTrustPolicyInput(
 /**
  * Inserts a prepared policy in the caller's transaction, bound to the fresh Tier B gate pass
  * issued for this create. The caller writes the matching audit event and notice before commit.
- * One organization lock orders the creates, so both the per-service-account cap and the hourly cap
- * hold under concurrency. The hourly count includes revoked rows: each revoke adds a global feed
- * entry, so a create-and-revoke loop must not reset it.
+ * The organization lock orders the creates the hourly cap counts, and the service-account lock those
+ * the active cap counts, which can come from several organizations. Every create takes the
+ * organization lock first, so two creates cannot deadlock. The hourly count includes
+ * revoked rows: each revoke adds a global feed entry, so a create-and-revoke loop must not reset it.
  */
 export async function createOidcTrustPolicy(
   tx: UtsDb,
   input: PreparedOidcTrustPolicyInput & { gatePassId: string }
 ): Promise<StoredOidcTrustPolicy> {
   await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.orgId}`)}`);
+  await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.botUserId}`)}`);
   const existing = await tx
     .select({ id: oidcTrustPolicies.id })
     .from(oidcTrustPolicies)

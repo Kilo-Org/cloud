@@ -511,6 +511,9 @@ export async function mintForTrustPolicies(
   }
 
   if (!matchedPolicy || !matchedPayload) {
+    if (verifiedRefusal) {
+      await auditDenied(verifiedRefusal.policy, verifiedRefusal.payload, verifiedRefusal.reason);
+    }
     if (issuerUnavailable) {
       return {
         ok: false,
@@ -519,9 +522,6 @@ export async function mintForTrustPolicies(
         description:
           'OIDC issuer metadata or JWKS is unavailable, or its metadata does not name the trusted issuer',
       };
-    }
-    if (verifiedRefusal) {
-      await auditDenied(verifiedRefusal.policy, verifiedRefusal.payload, verifiedRefusal.reason);
     }
     return {
       ok: false,

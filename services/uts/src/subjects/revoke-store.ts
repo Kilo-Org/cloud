@@ -153,9 +153,13 @@ function audit(
  */
 type CredentialScope = { proof?: 'email'; orgId?: string };
 
-/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
-export const botKeyStopsAt = sql<string>`to_char((now() + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
+/** When a bot key flagged at `flaggedAt` stops, unless an admin keeps it, as UTC ISO text. */
+const stopsAtOf = (flaggedAt: SQL) =>
+  sql<string>`to_char((${flaggedAt} + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
   'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
+export const botKeyStopsAt = stopsAtOf(now);
 
 async function revokePatRows(
   tx: UtsDb,
@@ -282,6 +286,34 @@ export async function flagBotKeys(
     }))
   );
   return flagged.length;
+}
+
+/**
+ * The bot keys of the subject in one organization that an earlier operation flagged and that still
+ * work: how many, and when the first of them stops (null when there are none).
+ */
+export async function pendingFlaggedBotKeys(
+  tx: UtsDb,
+  subject: string,
+  orgId: string
+): Promise<{ count: number; stopsAt: string | null }> {
+  const keys = orgBotKeys;
+  const [pending] = await tx
+    .select({
+      count: sql<number>`count(*)::integer`,
+      stopsAt: stopsAtOf(sql`min(${keys.flaggedAt})`),
+    })
+    .from(keys)
+    .where(
+      and(
+        eq(keys.createdBy, subject),
+        eq(keys.orgId, orgId),
+        eq(keys.status, 'flagged'),
+        sql`${keys.flaggedAt} > now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`,
+        gt(keys.expiresAt, now)
+      )
+    );
+  return pending;
 }
 
 /**

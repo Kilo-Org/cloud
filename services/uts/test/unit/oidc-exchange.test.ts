@@ -1556,6 +1556,33 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
   });
 
+  it.each(['first', 'last'])(
+    'audits a verified refusal although the issuer of the %s policy is unavailable',
+    async position => {
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const audited = auditedStore();
+      const refusing = makePolicy({
+        id: 'pol-audit',
+        issuer: 'https://oidc-audit.example.com',
+        subjectPattern: 'repo:other/*',
+      });
+      // The fetcher answers this issuer with metadata that names the other one.
+      const unavailable = makePolicy({ id: 'pol-down', issuer: 'https://oidc-down.example.com' });
+      const result = await auditedMint(
+        audited,
+        {},
+        { policies: position === 'first' ? [unavailable, refusing] : [refusing, unavailable] }
+      );
+      expect(result).toMatchObject({ ok: false, status: 503, error: 'temporarily_unavailable' });
+      expect(warnings).toHaveBeenCalledTimes(1);
+      expect(audited.audits).toHaveLength(1);
+      expect(audited.audits[0]).toMatchObject({
+        type: 'ai.kilo.uts.token.denied',
+        data: { attributes: { reason: 'subject_mismatch', policyId: 'pol-audit' } },
+      });
+    }
+  );
+
   it('audits no refusal of a token whose signature does not verify', async () => {
     const audited = auditedStore();
     const result = await auditedMint(audited, {}, { token: 'not-a-jwt' });

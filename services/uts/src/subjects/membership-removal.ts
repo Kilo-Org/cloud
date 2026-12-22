@@ -39,6 +39,7 @@ import {
   auditCreatedOidcPolicies,
   botKeyStopsAt,
   flagBotKeys,
+  pendingFlaggedBotKeys,
   revokePatsDeferred,
 } from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
@@ -61,15 +62,17 @@ async function notifyAdmins(
     orgId: string;
     notify: readonly string[];
     flaggedKeys: number;
+    /** When the first flagged key stops. */
+    stopsAt: SQL | string | null;
     oidcPolicyIds: readonly string[];
   }
 ): Promise<number> {
-  const { subject, orgId, notify, flaggedKeys, oidcPolicyIds } = input;
+  const { subject, orgId, notify, flaggedKeys, stopsAt, oidcPolicyIds } = input;
   if (flaggedKeys === 0 && oidcPolicyIds.length === 0) return 0;
   const keys =
     flaggedKeys === 0
       ? sql``
-      : sql` || jsonb_build_object('flaggedKeys', ${flaggedKeys}::integer, 'stopsAt', ${botKeyStopsAt})`;
+      : sql` || jsonb_build_object('flaggedKeys', ${flaggedKeys}::integer, 'stopsAt', ${stopsAt}::text)`;
   const policies =
     oidcPolicyIds.length === 0
       ? sql``
@@ -140,8 +143,17 @@ export async function syncMembershipRemoval(
     orgId
   );
   if (!account) {
-    // The account's deletion can arrive before its removal; its policies outlive both.
-    await notifyAdmins(tx, { subject, orgId, notify, flaggedKeys: 0, oidcPolicyIds });
+    // The account's deletion can arrive before its removal. The deletion flagged its bot keys but
+    // could name no admin to notify, and its policies outlive both.
+    const pending = await pendingFlaggedBotKeys(tx, subject, orgId);
+    await notifyAdmins(tx, {
+      subject,
+      orgId,
+      notify,
+      flaggedKeys: pending.count,
+      stopsAt: pending.stopsAt,
+      oidcPolicyIds,
+    });
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -535,6 +547,7 @@ export async function syncMembershipRemoval(
     orgId,
     notify,
     flaggedKeys: counts.flaggedKeys,
+    stopsAt: botKeyStopsAt,
     oidcPolicyIds,
   });
 

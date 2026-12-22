@@ -2473,6 +2473,45 @@ describe('membership removal authority', () => {
     expect(await policyStatus(policy.id)).toBe('active');
   });
 
+  it('counts the bot keys a deletion flagged when the removal arrives after it', async () => {
+    const accountId = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgId = randomUUID();
+    const botKey = async (org: string, flaggedDaysAgo: number | null) => {
+      const { rows } = await owner.query<{ stops_at: string | null }>(
+        `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+           scope, gate_pass_id, created_at, expires_at, status, flagged_at)
+         VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() - interval '20 days',
+           now() + interval '30 days',
+           CASE WHEN $5::integer IS NULL THEN 'active' ELSE 'flagged' END::uts.bot_key_status,
+           now() - make_interval(days => $5::integer))
+         RETURNING to_char((flagged_at + interval '168 hours') AT TIME ZONE 'UTC',
+           'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at`,
+        [
+          org,
+          accountId,
+          randomBytes(32),
+          await insertGatePass(owner, accountId, 'bot_key_create'),
+          flaggedDaysAgo,
+        ]
+      );
+      return rows[0].stops_at;
+    };
+    // The deletion flags the active key. Another was flagged before, and a third already stopped.
+    await botKey(orgId, null);
+    const firstStop = await botKey(orgId, 2);
+    await botKey(orgId, 8);
+    // A key of another organization stays out of this organization's notice.
+    await botKey(randomUUID(), null);
+    expect((await operation('revoke', accountId, 'account_deleted', 4)).outcome).toBe('applied');
+
+    expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
+
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgId, flaggedKeys: 2, stopsAt: firstStop },
+    ]);
+  });
+
   it('flags only the bot keys of a demoted member', async () => {
     const member = await insertAccount(owner);
     const admin = await insertAccount(owner);

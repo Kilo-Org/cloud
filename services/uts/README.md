@@ -1093,7 +1093,8 @@ organization a request names against the subject itself.
   does not break, and each gets an `ai.kilo.uts.oidc_policy.creator_offboarded` audit row with its
   name, issuer and service account. Each account in `notify` UTS holds, other than the member, gets
   one `bot_key_flagged` notice that counts the flagged keys and the surviving policies. A block or
-  deletion of the account names no recipients, so it writes the audit rows alone. Web's live
+  deletion of the account names no recipients, so it writes the audit rows alone; a removal that
+  arrives after the deletion sends the notice, with the keys the deletion flagged. Web's live
   directory owns membership and its version; UTS keeps no
   membership state and is only the removal-event consumer here, so nothing is version-compared. A
   repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and

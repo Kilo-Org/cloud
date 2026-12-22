@@ -200,7 +200,7 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
       }
       const keys =
         details.flaggedKeys === undefined ? 'Bot keys' : `${details.flaggedKeys} bot key(s)`;
-      const flagged = `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days unless an owner or admin keeps them.`;
+      const flagged = `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days after they were flagged unless an owner or admin keeps them.`;
       return {
         title: 'Organization bot keys flagged',
         line: policies === null ? flagged : `${flagged} ${policies}`,

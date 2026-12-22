@@ -431,7 +431,7 @@ describe('paid seat coverage webhook dispatch', () => {
           ...(type === 'charge.dispute.created' ? { invoice: null } : {}),
         });
         expect(getStripeChargeInvoice).toHaveBeenCalledTimes(
-          type === 'charge.dispute.created' ? 1 : 0
+          type === 'charge.dispute.created' || type === 'charge.dispute.closed' ? 1 : 0
         );
       } finally {
         retrieveCharge.mockRestore();

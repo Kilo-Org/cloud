@@ -11,6 +11,9 @@ import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
  * `>` / `<` in SQLite and clone cleanly over DO RPC.
  */
 
+export const REFRESH_TOKEN_ROLES = ['current', 'previous', 'superseded'] as const;
+export type RefreshTokenRole = (typeof REFRESH_TOKEN_ROLES)[number];
+
 /** Issued hashes authenticate replays; public token parts alone never do. */
 export const oauthRefreshTokenHistory = sqliteTable(
   'oauth_refresh_token_history',
@@ -18,11 +21,13 @@ export const oauthRefreshTokenHistory = sqliteTable(
     token_hash: text('token_hash').primaryKey(),
     user_id: text('user_id').notNull(),
     grant_id: text('grant_id').notNull(),
-    /** The token the provider currently accepts. */
+    /** Legacy redundant flag, dual-written with `role` for compatibility. */
     current: integer('current', { mode: 'boolean' }).notNull(),
-    /** The single token the provider also still accepts after a rotation. */
+    /** Legacy redundant flag, dual-written with `role` for compatibility. */
     previous: integer('previous', { mode: 'boolean' }).notNull().default(false),
     expires_at: text('expires_at').notNull(),
+    /** Canonical role; null only on pre-migration or in-flight legacy rows. */
+    role: text('role', { enum: REFRESH_TOKEN_ROLES }),
   },
   table => [
     index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id),

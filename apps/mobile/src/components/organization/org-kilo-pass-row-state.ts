@@ -1,5 +1,7 @@
 import {
   KILO_PASS_TIER_CONFIG,
+  type KiloPassOrgAgreementState,
+  type KiloPassOrgProcessingCondition,
   type KiloPassTier,
   type KiloPassTierValue,
 } from '@kilocode/app-shared/commerce';
@@ -25,15 +27,8 @@ export type OrgKiloPassSummary = {
     | 'ended'
     | 'blocked'
     | 'failed';
-  commercialState: 'pending_payment' | 'active' | 'cancel_at_period_end' | 'ended' | null;
-  processingCondition:
-    | 'ready'
-    | 'manual'
-    | 'blocked'
-    | 'overallocated'
-    | 'failed'
-    | 'suspended_for_review'
-    | null;
+  commercialState: KiloPassOrgAgreementState | null;
+  processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
     tier: KiloPassTierValue;
     paidSeatCount: number;

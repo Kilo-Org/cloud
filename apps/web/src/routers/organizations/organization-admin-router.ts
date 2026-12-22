@@ -41,6 +41,10 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
+import {
+  KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_PROCESSING_CONDITIONS,
+} from '@kilocode/app-shared/commerce';
 import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -248,15 +252,8 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
-      state: z.enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended']),
-      processingCondition: z.enum([
-        'ready',
-        'manual',
-        'blocked',
-        'overallocated',
-        'failed',
-        'suspended_for_review',
-      ]),
+      state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES),
+      processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),

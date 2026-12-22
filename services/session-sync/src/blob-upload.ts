@@ -41,7 +41,6 @@ export async function uploadBlob(
   let received = 0;
   let failure: SyncError | undefined;
   let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const verify = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
@@ -72,7 +71,7 @@ export async function uploadBlob(
     void verifyWriter.abort(reason).catch(() => {});
   };
 
-  timer = setTimeout(() => {
+  const timer = setTimeout(() => {
     timedOut = true;
     failure = { code: 'upload_timeout', message: UPLOAD_TIMEOUT_MESSAGE };
     stop(new Error(UPLOAD_TIMEOUT_MESSAGE));
@@ -101,6 +100,14 @@ export async function uploadBlob(
   })();
   void pump.catch(() => {});
 
+  const deleteLateObject = async (): Promise<void> => {
+    try {
+      await bucket.delete(target.key);
+    } catch {
+      // Preserve the timeout result; the reservation sweep is the backstop.
+    }
+  };
+
   try {
     let put: Promise<unknown>;
     try {
@@ -127,13 +134,10 @@ export async function uploadBlob(
     if (outcome.kind === 'timeout') {
       const cleanup = settled.then(async result => {
         if (!result.ok) return;
-        try {
-          await bucket.delete(target.key);
-        } catch {
-          // Preserve the timeout result; the reservation sweep is the backstop.
-        }
+        await deleteLateObject();
       });
-      waitUntil?.(cleanup);
+      if (waitUntil) waitUntil(cleanup);
+      else void cleanup;
       return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
     }
 
@@ -142,11 +146,9 @@ export async function uploadBlob(
       if (timedOut || Date.now() >= target.deadline) {
         clearTimeout(timer);
         stop(new Error(UPLOAD_TIMEOUT_MESSAGE));
-        try {
-          await bucket.delete(target.key);
-        } catch {
-          // Preserve the timeout result; the reservation sweep is the backstop.
-        }
+        const cleanup = deleteLateObject();
+        if (waitUntil) waitUntil(cleanup);
+        else await cleanup;
         return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
       }
       return ok(null);

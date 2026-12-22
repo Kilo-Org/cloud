@@ -1669,7 +1669,10 @@ export class SessionSyncDO extends DurableObject<Env> {
         ? Date.now() + PURGE_RETRY_MS
         : null;
     const nextBlobSweep = blob.nextSweep(this.db);
-    const blobDue = nextBlobSweep === null ? null : Math.max(nextBlobSweep, this.purgeRetryAt);
+    const blobDue =
+      nextBlobSweep === null
+        ? this.purgeRetryAt || null
+        : Math.max(nextBlobSweep, this.purgeRetryAt);
     const relayDue =
       meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
         ? Math.max(Date.now() + 1, this.relayPurgeRetryAt)

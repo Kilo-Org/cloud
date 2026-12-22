@@ -330,6 +330,59 @@ describe('uploadBlob', () => {
     expect(deleteSpy).toHaveBeenCalledWith(key);
   });
 
+  it('hands an at-deadline delete to waitUntil without delaying the timeout result', async () => {
+    const bytes = encoder.encode('late delete');
+    const hash = await sha256(bytes);
+    const key = 'blob/late-delete';
+    const flushed = Promise.withResolvers<void>();
+    const putGate = Promise.withResolvers<void>();
+    const deleteGate = Promise.withResolvers<void>();
+    const deleteSpy = vi.fn(async () => {
+      await deleteGate.promise;
+    });
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      flushed.resolve();
+      await putGate.promise;
+    });
+    const bucket = { put: putSpy, delete: deleteSpy } as unknown as R2Bucket;
+    const waited: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      waited.push(promise);
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let now = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const resultPromise = uploadBlob(
+      bucket,
+      { key, deadline: now + 1000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength,
+      waitUntil
+    );
+    try {
+      await flushed.promise;
+      now += 1000;
+      putGate.resolve();
+      for (let attempt = 0; attempt < 50 && waitUntil.mock.calls.length === 0; attempt++) {
+        await Promise.resolve();
+      }
+
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(deleteSpy).toHaveBeenCalledWith(key);
+      expect(await resultPromise).toEqual({
+        ok: false,
+        error: { code: 'upload_timeout', message: 'The upload did not finish in time' },
+      });
+      deleteGate.resolve();
+      await Promise.all(waited);
+    } finally {
+      deleteGate.resolve();
+    }
+  });
+
   it('aborts an unfinished stream transfer when the deadline expires before put settles', async () => {
     const bytes = encoder.encode('streaming');
     const hash = await sha256(bytes);

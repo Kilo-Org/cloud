@@ -837,6 +837,73 @@ it('backs off the tombstoned prefix sweep on R2 errors and resumes from the stor
   expect(await testEnv.SESSION_SYNC_R2.head(orphanKey)).toBeNull();
 });
 
+it('re-arms a failed prefix-sweep retry when an earlier alarm clears its own deadline', async () => {
+  const { principal, sessionID, stub } = await fixture();
+  const prefix = blobPrefix(principal, sessionID);
+  const orphanKey = `${prefix}${'b'.repeat(64)}/${crypto.randomUUID()}`;
+  await testEnv.SESSION_SYNC_R2.put(orphanKey, new Uint8Array([1]));
+  const failed = await runInDurableObject(stub, async (instance, state) => {
+    const exposed = instance as unknown as {
+      env: Env;
+      deferSummary(at: number): Promise<void>;
+    };
+    const original = exposed.env;
+    exposed.env = {
+      ...original,
+      SESSION_SYNC_R2: {
+        list: async () => {
+          throw new Error('Synthetic R2 list outage');
+        },
+        delete: original.SESSION_SYNC_R2.delete.bind(original.SESSION_SYNC_R2),
+      } as unknown as R2Bucket,
+    };
+    try {
+      const result = await instance.deleteSession({ principal, sessionID });
+      const retryAt = await state.storage.get<number>('purgeRetryAt');
+      if (!result.ok || retryAt === undefined) {
+        throw new Error('Expected a persisted prefix-sweep retry');
+      }
+      // A later retry deadline (a coalesced summary wakeup) moves the alarm
+      // earlier than the failed prefix-sweep retry.
+      const earlier = retryAt - 1000;
+      await exposed.deferSummary(earlier);
+      return { retryAt, earlier, alarm: await state.storage.getAlarm() };
+    } finally {
+      exposed.env = original;
+    }
+  });
+  expect(failed.alarm).toBe(failed.earlier);
+  const rearmed = await runInDurableObject(stub, async (instance, state) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(failed.earlier);
+    try {
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      return {
+        alarm: await state.storage.getAlarm(),
+        purgeRetryAt: await state.storage.get<number>('purgeRetryAt'),
+        summaryDueAt: await state.storage.get<number>('summaryDueAt'),
+      };
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  expect(rearmed.summaryDueAt).toBeUndefined();
+  expect(rearmed.purgeRetryAt).toBe(failed.retryAt);
+  expect(rearmed.alarm).toBe(failed.retryAt);
+  await runInDurableObject(stub, async (instance, state) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(failed.retryAt);
+    try {
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      expect(await state.storage.get('purgeRetryAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  expect(await testEnv.SESSION_SYNC_R2.head(orphanKey)).toBeNull();
+});
+
 it('fails a delayed local storage commit after the upload deadline and deletes it via waitUntil', async () => {
   const principal = personal(`slow-upload-${crypto.randomUUID()}`);
   const sessionID = newSessionID();

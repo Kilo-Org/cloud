@@ -1,10 +1,10 @@
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const db = {
+  const createMockDb = () => ({
     select: jest.fn(),
     transaction: jest.fn(),
     update: jest.fn(),
-  };
-  return { db, readDb: db };
+  });
+  return { db: createMockDb(), readDb: createMockDb() };
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -16,7 +16,7 @@ jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
   OPENAI_RESOURCE: 'https://api.openai.com/v1',
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
@@ -154,22 +154,31 @@ function captureRetryDelays(): { values: number[]; restore: () => void } {
 
 describe('resolveOpenAiChatGptAccessToken', () => {
   const mockDb = db as unknown as MockDb;
+  const mockReadDb = readDb as unknown as MockDb;
   const fetchMock = jest.fn();
   const kms = useFakeByokKms();
 
   let storedRow: StoredRow | null = null;
-  // Set to make the replica read in the fast path differ from the locked read of `storedRow`.
+  // Set to make the replica read in the fast path differ from the primary read of `storedRow`.
   let replicaOverride: StoredRow | null | undefined;
   const txUpdateSetCalls: Array<Record<string, unknown>> = [];
   const markUpdateSetCalls: Array<Record<string, unknown>> = [];
 
-  const selectChain = () => ({
+  const replicaSelectChain = () => ({
     from: jest.fn(() => ({
       where: jest.fn(() => ({
         limit: jest.fn(() => {
           const row = replicaOverride === undefined ? storedRow : replicaOverride;
           return Promise.resolve(row ? [row] : []);
         }),
+      })),
+    })),
+  });
+
+  const primarySelectChain = () => ({
+    from: jest.fn(() => ({
+      where: jest.fn(() => ({
+        limit: jest.fn(() => Promise.resolve(storedRow ? [storedRow] : [])),
       })),
     })),
   });
@@ -197,7 +206,10 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     );
 
     mockDb.select.mockReset();
-    mockDb.select.mockImplementation(selectChain);
+    mockDb.select.mockImplementation(primarySelectChain);
+
+    mockReadDb.select.mockReset();
+    mockReadDb.select.mockImplementation(replicaSelectChain);
 
     mockDb.update.mockReset();
     mockDb.update.mockImplementation(() => ({
@@ -260,15 +272,16 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     storedRow = encryptedRow(buildConnection({ expires_at: nowSeconds() + 3600 }));
 
     const first = await resolveOpenAiChatGptAccessToken(USER_OWNER);
-    expect(mockDb.select).toHaveBeenCalledTimes(1);
+    expect(mockReadDb.select).toHaveBeenCalledTimes(1);
     expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(1);
 
-    mockDb.select.mockClear();
+    mockReadDb.select.mockClear();
     kms.requests.length = 0;
     fetchMock.mockClear();
 
     await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual(first);
     expect(mockDb.select).not.toHaveBeenCalled();
+    expect(mockReadDb.select).not.toHaveBeenCalled();
     expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -387,7 +400,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       accessToken: 'replica-access-token',
       credentialKeyId: storedRow.encrypted_connection_envelope?.key_id,
     });
-    expect(mockDb.select).toHaveBeenCalled();
+    expect(mockReadDb.select).toHaveBeenCalled();
     expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(1);
     expect(mockDb.transaction).not.toHaveBeenCalled();
   });
@@ -413,7 +426,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       accessToken: 'replica-access-token',
       credentialKeyId: storedRow.encrypted_connection_envelope?.key_id,
     });
-    expect(mockDb.select).toHaveBeenCalled();
+    expect(mockReadDb.select).toHaveBeenCalled();
     expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(1);
     expect(mockDb.transaction).not.toHaveBeenCalled();
   });
@@ -482,6 +495,117 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       kind: 'no_connection',
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('performs the token request outside the commit transaction', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const events: string[] = [];
+    mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
+      events.push('transaction:start');
+      try {
+        return await callback({
+          select: jest.fn(txSelectChain),
+          update: jest.fn(() => ({
+            set: jest.fn((values: Record<string, unknown>) => {
+              events.push('transaction:write');
+              txUpdateSetCalls.push(values);
+              return { where: jest.fn(() => Promise.resolve(undefined)) };
+            }),
+          })),
+        });
+      } finally {
+        events.push('transaction:end');
+      }
+    });
+    fetchMock.mockImplementation(async () => {
+      events.push('fetch');
+      return jsonResponse({ access_token: 'new-access-token', expires_in: 3600 });
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'new-access-token',
+      credentialKeyId: expect.any(String),
+    });
+
+    // The external OAuth exchange runs before any transaction starts; the short
+    // commit transaction only locks the row and writes the rotated tokens.
+    expect(events).toEqual(['fetch', 'transaction:start', 'transaction:write', 'transaction:end']);
+  });
+
+  it('does not overwrite a credential replaced while the token request is in flight', async () => {
+    storedRow = encryptedRow(buildConnection());
+    let replacementKeyId: string | undefined;
+    fetchMock.mockImplementation(async () => {
+      // A reconnect or sibling rotation replaces the credential while this
+      // request is in flight.
+      storedRow = encryptedRow(
+        buildConnection({
+          access_token: 'reconnected-access-token',
+          refresh_token: 'reconnected-refresh-token',
+          expires_at: nowSeconds() + 3600,
+        })
+      );
+      replacementKeyId = storedRow.encrypted_connection_envelope?.key_id;
+      return jsonResponse({ access_token: 'stale-rotated-token', expires_in: 3600 });
+    });
+
+    const outcome = await resolveOpenAiChatGptAccessToken(USER_OWNER);
+
+    expect(outcome).toEqual({
+      kind: 'access_token',
+      accessToken: 'reconnected-access-token',
+      credentialKeyId: replacementKeyId,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(txUpdateSetCalls).toHaveLength(0);
+    expect(markUpdateSetCalls).toHaveLength(0);
+  });
+
+  it('does not clear a credential replaced while a terminal refresh failure is in flight', async () => {
+    storedRow = encryptedRow(buildConnection());
+    let replacementKeyId: string | undefined;
+    fetchMock.mockImplementation(async () => {
+      storedRow = encryptedRow(
+        buildConnection({
+          access_token: 'reconnected-access-token',
+          refresh_token: 'reconnected-refresh-token',
+          expires_at: nowSeconds() + 3600,
+        })
+      );
+      replacementKeyId = storedRow.encrypted_connection_envelope?.key_id;
+      return jsonResponse({ error: 'invalid_grant' }, 400);
+    });
+
+    const outcome = await resolveOpenAiChatGptAccessToken(USER_OWNER);
+
+    expect(outcome).toEqual({
+      kind: 'access_token',
+      accessToken: 'reconnected-access-token',
+      credentialKeyId: replacementKeyId,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(txUpdateSetCalls).toHaveLength(0);
+    expect(markUpdateSetCalls).toHaveLength(0);
+  });
+
+  it('does not re-enable a row disabled while the token request is in flight', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const current = storedRow;
+    if (!current) throw new Error('expected a stored row');
+    fetchMock.mockImplementation(async () => {
+      storedRow = { ...current, is_enabled: false };
+      return jsonResponse({ access_token: 'rotated-access-token', expires_in: 3600 });
+    });
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'no_connection',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(txUpdateSetCalls).toHaveLength(0);
   });
 
   it('refreshes an expired token, rotates the pair and persists it', async () => {
@@ -625,24 +749,20 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(markUpdateSetCalls).toHaveLength(0);
   });
 
-  it('releases the row lock between retry attempts', async () => {
+  it('opens no transaction for retryable failures', async () => {
     storedRow = encryptedRow(buildConnection());
     const events: string[] = [];
     mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
-      events.push('lock:acquire');
-      try {
-        return await callback({
-          select: jest.fn(txSelectChain),
-          update: jest.fn(() => ({
-            set: jest.fn((values: Record<string, unknown>) => {
-              txUpdateSetCalls.push(values);
-              return { where: jest.fn(() => Promise.resolve(undefined)) };
-            }),
-          })),
-        });
-      } finally {
-        events.push('lock:release');
-      }
+      events.push('transaction');
+      return await callback({
+        select: jest.fn(txSelectChain),
+        update: jest.fn(() => ({
+          set: jest.fn((values: Record<string, unknown>) => {
+            txUpdateSetCalls.push(values);
+            return { where: jest.fn(() => Promise.resolve(undefined)) };
+          }),
+        })),
+      });
     });
     fetchMock.mockImplementation(async () => {
       events.push('fetch');
@@ -653,26 +773,17 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       kind: 'failed',
     });
 
-    // Every retry, and the backoff between them, happens with the row lock
-    // released: the lock is taken for exactly one refresh request at a time.
-    expect(events).toEqual([
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-    ]);
+    // Every retry, and the backoff between them, happens outside any transaction:
+    // a retryable failure leaves the stored credential untouched.
+    expect(events).toEqual(['fetch', 'fetch', 'fetch']);
+    expect(mockDb.transaction).not.toHaveBeenCalled();
   });
 
   it('adopts a token a concurrent refresh stored instead of retrying', async () => {
     storedRow = encryptedRow(buildConnection());
     fetchMock.mockImplementation(async () => {
       // A sibling instance rotated the pair and stored it while this attempt
-      // was in flight; the next locked read must adopt that credential.
+      // was in flight; the next primary read must adopt that credential.
       storedRow = encryptedRow(
         buildConnection({
           access_token: 'sibling-access-token',
@@ -872,7 +983,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     }
   });
 
-  it('releases the row lock and retries each attempt its budget cuts off', async () => {
+  it('retries each attempt its budget cuts off without opening a transaction', async () => {
     storedRow = encryptedRow(buildConnection());
     const events: string[] = [];
     mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
@@ -922,19 +1033,10 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(signals).toHaveLength(OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS);
     expect(new Set(signals).size).toBe(OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS);
     expect(signals.every(signal => signal?.aborted)).toBe(true);
-    // The row lock and the pool connection go back before the next attempt, so a
-    // stalled endpoint cannot hold either across the retries.
-    expect(events).toEqual([
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-      'lock:acquire',
-      'fetch',
-      'lock:release',
-    ]);
+    // No row lock or pool connection is taken for a stalled attempt, so a stalled
+    // endpoint cannot hold either across the retries.
+    expect(events).toEqual(['fetch', 'fetch', 'fetch']);
+    expect(mockDb.transaction).not.toHaveBeenCalled();
     // The KMS data key cache's Redis client also schedules timers; only the backoff delays are positive.
     expect(delays.values.filter(delay => delay > 0)).toHaveLength(
       OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS - 1
@@ -1180,20 +1282,20 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       expect(logged).toContain('kms_unavailable');
     });
 
-    it('fails without calling OpenAI when the data key is first needed inside the lock and the KMS service refuses it', async () => {
+    it('fails without calling OpenAI when the data key is first needed for the primary row and the KMS service refuses it', async () => {
       storedRow = encryptedRow(buildConnection());
-      // The replica has not shown the row yet, so no data key was created before the lock.
+      // The replica has not shown the row yet, so the primary read needs the data key.
       replicaOverride = null;
       kms.fail('/data-key');
       const logged = await resolveKmsUnavailableAndCaptureLogs();
 
-      expect(mockDb.transaction).toHaveBeenCalledTimes(1);
+      expect(mockDb.transaction).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
       expect(logged).toContain('kms_unavailable');
     });
 
-    it('creates the data key inside the lock when only the primary shows the row', async () => {
+    it('creates the data key before the token request when only the primary shows the row', async () => {
       storedRow = encryptedRow(buildConnection());
       replicaOverride = null;
       fetchMock.mockResolvedValue(
@@ -1221,7 +1323,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       expect(logged).not.toContain('stored-refresh-token');
     });
 
-    it('fails without calling OpenAI when only the locked read needs the KMS service to decrypt and it refuses', async () => {
+    it('fails without calling OpenAI when only the primary read needs the KMS service to decrypt and it refuses', async () => {
       storedRow = encryptedRow(buildConnection());
       replicaOverride = null;
       kms.fail('/decrypt');

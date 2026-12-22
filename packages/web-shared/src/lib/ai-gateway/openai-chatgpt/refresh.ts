@@ -15,7 +15,6 @@ import {
   openAiChatGptOwnerKey,
   readOpenAiChatGptConnectionRow,
   writeOpenAiChatGptConnection,
-  type OpenAiChatGptDatabase,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
 } from './store';
@@ -36,10 +35,14 @@ import {
  * connection. An unexpired stored access token is served while it has more than
  * `OPENAI_CHATGPT_REFRESH_WINDOW_SECONDS` left, and also while OpenAI's
  * `earliest_refresh_at` says the refresh window has not opened; an expired
- * token is never served. Otherwise the refresh request runs under a row lock
- * that is held for that one request, so one refresh happens per connection even
- * across concurrent instances, and neither a retry, its backoff sleep, nor a
- * stalled token endpoint keeps the lock or a pool connection open.
+ * token is never served. Otherwise each refresh attempt reads the row on the
+ * primary outside any transaction and sends the token request outside a
+ * transaction too, then opens a short `SELECT ... FOR UPDATE` transaction only
+ * to commit the rotated pair or a terminal failure. That commit compares the
+ * credential key id read before the request, so a concurrent reconnect,
+ * sibling rotation, disable, or delete is never overwritten; neither a retry,
+ * its backoff sleep, a stalled token endpoint, nor a KMS round trip keeps the
+ * lock or a pool connection open.
  *
  * Nothing here ever logs, returns or embeds a token, a refresh token or the
  * client secret in an exception message. A failed refresh logs only the failure
@@ -66,11 +69,11 @@ export const OPENAI_CHATGPT_REFRESH_INITIAL_BACKOFF_MS = 250;
 export const OPENAI_CHATGPT_REFRESH_MAX_BACKOFF_MS = 10_000;
 
 /**
- * Bound on one token request. The request runs inside the transaction that holds
- * the connection row lock, so a stalled token endpoint must give the row, the
- * pool connection and any sibling instance waiting on it back promptly. A normal
- * exchange answers in well under a second; three attempts with their backoff
- * stay inside the gateway request budget.
+ * Bound on one token request. The request runs outside any transaction, so a
+ * stalled token endpoint never pins a row lock or pool connection; the budget
+ * still bounds the whole exchange, response body included, so the attempt fails
+ * promptly. A normal exchange answers in well under a second; three attempts
+ * with their backoff stay inside the gateway request budget.
  */
 export const OPENAI_CHATGPT_REFRESH_REQUEST_TIMEOUT_MS = 5_000;
 
@@ -105,10 +108,10 @@ const KMS_UNAVAILABLE_ERROR_CODE = 'kms_unavailable';
 /**
  * The outcome of resolving a usable delegated access token. `terminal` is
  * distinct from `failed`: a terminal outcome means OpenAI has already rejected
- * the stored credential for good (the connection is disabled and cleared), so
- * the caller must not keep serving the request through another billing path.
- * `failed` is a transient refresh failure that leaves the stored credential in
- * place.
+ * the stored credential for good (the connection is cleared and marked
+ * errored), so the caller must not keep serving the request through another
+ * billing path. `failed` is a transient refresh failure that leaves the stored
+ * credential in place.
  */
 export type OpenAiChatGptAccessTokenOutcome =
   | {
@@ -132,8 +135,8 @@ export type OpenAiChatGptAccessTokenOutcome =
   | { kind: 'kms_unavailable' };
 
 /**
- * One locked refresh attempt. `retry` is a retryable failure that the caller
- * backs off from after the lock is released. `retryAfterMs` carries the
+ * One refresh attempt. `retry` is a retryable failure that the caller backs off
+ * from before another attempt takes a fresh read. `retryAfterMs` carries the
  * server's own `Retry-After` delay when the response provided one.
  */
 type InternalAccessTokenOutcome = {
@@ -187,9 +190,8 @@ function refreshRequestHeaders(clientSecret: string): string {
  * original authorization request; omitting it returns a token scoped to
  * nothing, which would silently break every OpenAI call.
  *
- * `signal` bounds the whole exchange, response body included: the request runs
- * while the transaction holds the connection row lock, so it may not outlive its
- * budget.
+ * `signal` bounds the whole exchange, response body included, so a stalled
+ * token endpoint may not outlive its budget.
  */
 async function postRefreshRequest(
   refreshToken: string,
@@ -343,96 +345,137 @@ function isRetryableRefreshFailure(response: Response, errorCode: string | undef
   return response.status === 409 || response.status === 429 || response.status >= 500;
 }
 
+/** The connection read on the primary, with the credential key id read beside it. */
+type RefreshCandidate = {
+  connection: OpenAiChatGptConnection;
+  credentialKeyId: string;
+  createdBy: string;
+};
+
+type PrimaryConnectionRead =
+  | { kind: 'candidate'; candidate: RefreshCandidate }
+  | { kind: 'access_token'; outcome: InternalAccessTokenOutcome }
+  | { kind: 'no_connection' }
+  | { kind: 'kms_unavailable' };
+
 /**
- * Runs one refresh request inside the transaction that holds the row lock and
- * persists the rotated pair on success, before the lock is released. A retryable
- * failure returns `retry`: the caller then releases the lock, backs off outside
- * it, and re-reads the row on the next attempt. Holding the lock for exactly one
- * bounded request keeps a backed-off refresh, or a stalled token endpoint, from
- * blocking a sibling instance or a connection-pool slot.
+ * Reads the current connection row on the primary outside any transaction.
+ * Returns a usable token without refreshing, a candidate that needs a refresh,
+ * or why no refresh can proceed.
  */
-async function attemptRefresh(
-  tx: OpenAiChatGptDatabase,
+async function readPrimaryConnection(
+  owner: OpenAiChatGptOwner,
+  generation: number
+): Promise<PrimaryConnectionRead> {
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  if (!row || !row.is_enabled) return { kind: 'no_connection' };
+
+  const read = await readOpenAiChatGptConnection(row);
+  if (read.kind === 'unreadable') {
+    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+    return { kind: 'kms_unavailable' };
+  }
+  const { connection } = read;
+  if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
+  // A sibling recorded a terminal failure after routing read the row. Like a row that vanished,
+  // it lets a later candidate be tried; the next request reports the reconnect from its first read.
+  if (connection.status === 'error') return { kind: 'no_connection' };
+
+  const credentialKeyId = row.encrypted_connection_envelope.key_id;
+  if (isUsableWithoutRefresh(connection, nowSeconds())) {
+    return {
+      kind: 'access_token',
+      outcome: {
+        kind: 'access_token',
+        accessToken: connection.access_token,
+        credentialKeyId,
+        usableUntilSeconds: usableUntilSeconds(connection),
+        createdBy: row.created_by,
+        cacheGeneration: generation,
+      },
+    };
+  }
+
+  return {
+    kind: 'candidate',
+    candidate: { connection, credentialKeyId, createdBy: row.created_by },
+  };
+}
+
+type RotatedCommitResult = { kind: 'committed'; cacheGeneration: number } | { kind: 'stale' };
+
+/**
+ * Persists a rotated token pair in a short transaction. The row lock makes the
+ * credential key id check and the write atomic: any reconnect, sibling rotation,
+ * disable, or delete since the read before the request makes the commit stale
+ * instead of overwriting the newer row.
+ */
+async function commitRotatedConnection(
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey,
-  clientSecret: string,
-  createdBy: string
-): Promise<RefreshAttempt> {
-  const refreshToken = connection.refresh_token;
-  if (!refreshToken) {
-    // Without a refresh token there is nothing to rotate; the connection can
-    // only be recovered by signing in again.
-    return { kind: 'terminal' };
-  }
-
-  const signal = AbortSignal.timeout(OPENAI_CHATGPT_REFRESH_REQUEST_TIMEOUT_MS);
-  let response: Response;
-  let body: unknown;
-  try {
-    response = await postRefreshRequest(refreshToken, clientSecret, signal);
-    body = await readResponseBody(response);
-  } catch (error) {
-    // The budget running out is transient, exactly like a 429 or a 5xx: report a
-    // retry so this transaction ends now and the caller's backoff, outside the
-    // lock, decides whether another attempt is worth it. Any other thrown error
-    // keeps its existing one-shot failure path.
-    if (!signal.aborted) throw error;
-    logRefreshFailure(owner, REFRESH_REQUEST_TIMEOUT_ERROR_CODE);
-    return { kind: 'retry' };
-  }
-
-  if (response.ok) {
-    const accessToken = readStringField(body, 'access_token');
-    const expiresIn = readExpiresIn(body);
-    if (accessToken && expiresIn) {
-      const updated = healthyOpenAiChatGptConnection({
-        ...connection,
-        access_token: accessToken,
-        refresh_token: readStringField(body, 'refresh_token') ?? refreshToken,
-        expires_at: nowSeconds() + expiresIn,
-        // Always overwrite: a response that omits the field lifts the previous
-        // token's restriction instead of carrying it onto the rotated token.
-        earliest_refresh_at: readEarliestRefreshAt(body),
-        scope: readStringField(body, 'scope') ?? connection.scope,
-        token_type: readStringField(body, 'token_type') ?? connection.token_type,
-      });
-
-      await writeOpenAiChatGptConnection(tx, owner, updated, sealingKey);
-
-      return {
-        kind: 'access_token',
-        accessToken,
-        credentialKeyId: sealingKey.keyId,
-        usableUntilSeconds: usableUntilSeconds(updated),
-        createdBy,
-        // The connection write above invalidated the owner's cache; guard the
-        // cache write with the generation that invalidation produced.
-        cacheGeneration: openAiChatGptAccessTokenCacheGeneration(),
-      };
+  sourceCredentialKeyId: string,
+  sealingKey: OpenAiChatGptSealingKey
+): Promise<RotatedCommitResult> {
+  return await db.transaction(async (tx): Promise<RotatedCommitResult> => {
+    const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
+    if (
+      !row ||
+      !row.is_enabled ||
+      row.encrypted_connection_envelope?.key_id !== sourceCredentialKeyId
+    ) {
+      return { kind: 'stale' };
     }
-  }
+    await writeOpenAiChatGptConnection(tx, owner, connection, sealingKey);
+    return {
+      kind: 'committed',
+      // The connection write above invalidated the owner's cache; guard the
+      // cache write with the generation that invalidation produced.
+      cacheGeneration: openAiChatGptAccessTokenCacheGeneration(),
+    };
+  });
+}
 
-  // The budget can also run out while the body is still arriving; the read then
-  // yields nothing, which must be a stall rather than an OAuth answer to act on.
-  if (signal.aborted) {
-    logRefreshFailure(owner, REFRESH_REQUEST_TIMEOUT_ERROR_CODE);
-    return { kind: 'retry' };
-  }
+/**
+ * Records a terminal failure in a short transaction only while the locked row
+ * still holds the rejected credential key id. A reconnect that saved a new row
+ * while the request was in flight is never erased by the stale failure.
+ */
+async function commitTerminalFailure(
+  owner: OpenAiChatGptOwner,
+  connection: OpenAiChatGptConnection,
+  sourceCredentialKeyId: string,
+  sealingKey: OpenAiChatGptSealingKey
+): Promise<{ kind: 'committed' } | { kind: 'stale' }> {
+  return await db.transaction(async (tx): Promise<{ kind: 'committed' } | { kind: 'stale' }> => {
+    const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
+    if (
+      !row ||
+      !row.is_enabled ||
+      row.encrypted_connection_envelope?.key_id !== sourceCredentialKeyId
+    ) {
+      return { kind: 'stale' };
+    }
+    await markOpenAiChatGptConnectionErrored(
+      tx,
+      owner,
+      connection,
+      OPENAI_CHATGPT_RECONNECT_MESSAGE,
+      sealingKey
+    );
+    return { kind: 'committed' };
+  });
+}
 
-  const errorCode = readOAuthErrorCode(body) ?? `http_${response.status}`;
-  logRefreshFailure(owner, errorCode);
-
-  if (TERMINAL_REFRESH_ERROR_CODES[errorCode] === true) {
-    return { kind: 'terminal' };
-  }
-
-  if (!isRetryableRefreshFailure(response, errorCode)) {
-    return { kind: 'failed' };
-  }
-
-  const retryAfterMs = readRetryAfterMs(response);
-  return retryAfterMs === undefined ? { kind: 'retry' } : { kind: 'retry', retryAfterMs };
+/**
+ * Resolves the current row after a commit found it changed concurrently. A
+ * newly stored usable token is adopted; a missing, disabled, errored, or
+ * unreadable row returns its matching outcome; an expired replacement retries.
+ */
+async function resolveAfterConcurrentChange(owner: OpenAiChatGptOwner): Promise<RefreshAttempt> {
+  const generation = openAiChatGptAccessTokenCacheGeneration();
+  const state = await readPrimaryConnection(owner, generation);
+  if (state.kind === 'candidate') return { kind: 'retry' };
+  return state.kind === 'access_token' ? state.outcome : state;
 }
 
 /**
@@ -458,71 +501,107 @@ function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
 }
 
 /**
- * Re-reads the connection under the row lock so a sibling instance that already
- * refreshed is not refreshed again, then returns the fresh token, decides to
- * refresh, or reports why it cannot. A disabled row is no connection: the row
- * can be disabled by the connection card's switch while the payload still says
- * `connected`.
- *
- * A terminal failure is written back inside this same transaction, while the
- * row lock is still held. A reconnect that saves a new row between the rejected
- * token exchange and the write therefore cannot be erased by a stale failure.
+ * Runs one refresh attempt without holding a transaction: re-reads the primary
+ * row, obtains the memoized KMS sealing key, performs the OAuth exchange, and
+ * only then commits a rotated pair or terminal failure in a short locked
+ * transaction when the credential is still the one read before the request. A
+ * retryable failure returns `retry` so the caller backs off and tries again;
+ * neither a retry, a backoff sleep, nor a stalled token endpoint holds a lock.
  */
-async function resolveInsideLock(
-  tx: OpenAiChatGptDatabase,
+async function attemptRefresh(
   owner: OpenAiChatGptOwner,
   sealingKeySource: SealingKeySource,
   clientSecret: string,
   generation: number
 ): Promise<RefreshAttempt> {
-  const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
-  if (!row || !row.is_enabled) return { kind: 'no_connection' };
-
-  const read = await readOpenAiChatGptConnection(row);
-  if (read.kind === 'unreadable') {
-    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'kms_unavailable' };
+  const state = await readPrimaryConnection(owner, generation);
+  if (state.kind !== 'candidate') {
+    return state.kind === 'access_token' ? state.outcome : state;
   }
-  const { connection } = read;
-  if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
-  // A sibling recorded a terminal failure after routing read the row. Like a row that vanished,
-  // it lets a later candidate be tried; the next request reports the reconnect from its first read.
-  if (connection.status === 'error') return { kind: 'no_connection' };
+  const { connection, credentialKeyId, createdBy } = state.candidate;
 
-  if (isUsableWithoutRefresh(connection, nowSeconds())) {
-    return {
-      kind: 'access_token',
-      accessToken: connection.access_token,
-      credentialKeyId: row.encrypted_connection_envelope.key_id,
-      usableUntilSeconds: usableUntilSeconds(connection),
-      createdBy: row.created_by,
-      cacheGeneration: generation,
-    };
-  }
-
-  // Usually already created before the lock was taken; a row the replica had not shown
-  // yet creates it here, still before anything is sent to OpenAI.
+  // Created before the request is sent, outside any transaction: a rotated
+  // pair that cannot be stored would leave only the spent refresh token behind.
   const sealingKey = await sealingKeySource();
   if (!sealingKey) return { kind: 'kms_unavailable' };
 
-  const attempt = await attemptRefresh(
-    tx,
-    owner,
-    connection,
-    sealingKey,
-    clientSecret,
-    row.created_by
-  );
-  if (attempt.kind === 'terminal') {
-    await markOpenAiChatGptConnectionErrored(
-      tx,
-      owner,
-      connection,
-      OPENAI_CHATGPT_RECONNECT_MESSAGE,
-      sealingKey
-    );
+  const refreshToken = connection.refresh_token;
+  if (!refreshToken) {
+    // Without a refresh token there is nothing to rotate; the connection can
+    // only be recovered by signing in again.
+    const committed = await commitTerminalFailure(owner, connection, credentialKeyId, sealingKey);
+    if (committed.kind === 'committed') return { kind: 'terminal' };
+    return await resolveAfterConcurrentChange(owner);
   }
-  return attempt;
+
+  const signal = AbortSignal.timeout(OPENAI_CHATGPT_REFRESH_REQUEST_TIMEOUT_MS);
+  let response: Response;
+  let body: unknown;
+  try {
+    response = await postRefreshRequest(refreshToken, clientSecret, signal);
+    body = await readResponseBody(response);
+  } catch (error) {
+    // The budget running out is transient, exactly like a 429 or a 5xx: report a
+    // retry so the caller's backoff decides whether another attempt is worth it.
+    // Any other thrown error keeps its existing one-shot failure path.
+    if (!signal.aborted) throw error;
+    logRefreshFailure(owner, REFRESH_REQUEST_TIMEOUT_ERROR_CODE);
+    return { kind: 'retry' };
+  }
+
+  if (response.ok) {
+    const accessToken = readStringField(body, 'access_token');
+    const expiresIn = readExpiresIn(body);
+    if (accessToken && expiresIn) {
+      const updated = healthyOpenAiChatGptConnection({
+        ...connection,
+        access_token: accessToken,
+        refresh_token: readStringField(body, 'refresh_token') ?? refreshToken,
+        expires_at: nowSeconds() + expiresIn,
+        // Always overwrite: a response that omits the field lifts the previous
+        // token's restriction instead of carrying it onto the rotated token.
+        earliest_refresh_at: readEarliestRefreshAt(body),
+        scope: readStringField(body, 'scope') ?? connection.scope,
+        token_type: readStringField(body, 'token_type') ?? connection.token_type,
+      });
+
+      const committed = await commitRotatedConnection(owner, updated, credentialKeyId, sealingKey);
+      if (committed.kind === 'committed') {
+        return {
+          kind: 'access_token',
+          accessToken,
+          credentialKeyId: sealingKey.keyId,
+          usableUntilSeconds: usableUntilSeconds(updated),
+          createdBy,
+          cacheGeneration: committed.cacheGeneration,
+        };
+      }
+      return await resolveAfterConcurrentChange(owner);
+    }
+  }
+
+  // The budget can also run out while the body is still arriving; the read then
+  // yields nothing, which must be a stall rather than an OAuth answer to act on.
+  if (signal.aborted) {
+    logRefreshFailure(owner, REFRESH_REQUEST_TIMEOUT_ERROR_CODE);
+    return { kind: 'retry' };
+  }
+
+  const errorCode = readOAuthErrorCode(body) ?? `http_${response.status}`;
+  logRefreshFailure(owner, errorCode);
+
+  if (TERMINAL_REFRESH_ERROR_CODES[errorCode] === true) {
+    const committed = await commitTerminalFailure(owner, connection, credentialKeyId, sealingKey);
+    if (committed.kind === 'committed') return { kind: 'terminal' };
+    return await resolveAfterConcurrentChange(owner);
+  }
+
+  if (!isRetryableRefreshFailure(response, errorCode)) {
+    return { kind: 'failed' };
+  }
+
+  const retryAfterMs = readRetryAfterMs(response);
+  return retryAfterMs === undefined ? { kind: 'retry' } : { kind: 'retry', retryAfterMs };
 }
 
 async function resolveOpenAiChatGptAccessTokenUncached(
@@ -556,7 +635,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // Fast path: no lock, no network call while the stored token can still
     // serve a request. A disabled row is skipped so it can never serve one.
     // The replica is enough here: a lagging row still holds an unexpired token,
-    // and the refresh below re-reads the row on the primary under the lock.
+    // and the refresh below re-reads the row on the primary before refreshing.
     // Routing already read and decrypted this row, so reuse it when it carries
     // the data-key id instead of issuing the same query and KMS decrypt again.
     // A connection mutated after routing's prefetch must not be served from the
@@ -590,7 +669,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       currentCreatedBy = row?.created_by;
     }
     // A terminal failure clears the tokens and leaves the row enabled: nothing can refresh it, and
-    // rewriting it would only spend another KMS round trip. See `resolveInsideLock`.
+    // rewriting it would only spend another KMS round trip. See `readPrimaryConnection`.
     if (current?.status === 'error') return { kind: 'no_connection' };
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       writeOpenAiChatGptAccessTokenCache(
@@ -610,15 +689,14 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       };
     }
 
-    // A live row needs a refresh, so its data key is created now, before the row lock,
-    // keeping the KMS round trip out of the time the lock is held.
+    // A live row needs a refresh, so its data key is created now, before anything is
+    // sent to OpenAI and outside any transaction, keeping the KMS round trip out of the
+    // time a lock is held.
     const sealingKeySource = memoizedSealingKey(owner);
     if (current && !(await sealingKeySource())) return { kind: 'kms_unavailable' };
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
-      const decision = await db.transaction(tx =>
-        resolveInsideLock(tx, owner, sealingKeySource, clientSecret, generation)
-      );
+      const decision = await attemptRefresh(owner, sealingKeySource, clientSecret, generation);
 
       if (decision.kind === 'access_token') {
         writeOpenAiChatGptAccessTokenCache(
@@ -633,7 +711,8 @@ async function resolveOpenAiChatGptAccessTokenUncached(
         );
         return toPublicAccessTokenOutcome(decision);
       }
-      // A terminal decision has already disabled the row inside that transaction.
+      // A terminal decision has already committed the cleared credential inside its
+      // short transaction; retryable failures opened no transaction at all.
       if (decision.kind !== 'retry') return decision;
 
       if (attempt < OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS) {
@@ -657,7 +736,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
  * Resolves the delegated credential for the owner's ChatGPT connection.
  * Concurrent calls within one process share one refresh. `terminal` means the
  * stored credential can never work again: the connection has been cleared and
- * disabled, and the caller must not fall back to another billing path.
+ * marked errored, and the caller must not fall back to another billing path.
  */
 export function resolveOpenAiChatGptAccessToken(
   owner: OpenAiChatGptOwner,

@@ -583,6 +583,43 @@ describe('submitReview with an inline comment batch', () => {
     ).toBe(false);
   });
 
+  it('prefers an ambiguous failure over a deterministic sibling refusal', async () => {
+    let discussions = 0;
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/discussions')) {
+        discussions += 1;
+        const body = JSON.parse(String(init?.body)).body as string;
+        if (body === 'refused') {
+          return jsonResponse({ message: '400 line is not in diff' }, 400);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return jsonResponse({ message: '503 unavailable' }, 503);
+      }
+      return jsonResponse({ state: 'opened' });
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [
+          { path: 'a.ts', side: 'RIGHT', line: 999_999, body: 'refused' },
+          { path: 'b.ts', side: 'RIGHT', line: 4, body: 'ambiguous' },
+        ],
+      })
+    );
+
+    expect(discussions).toBe(2);
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(
+      fetchMock.mock.calls.some(entry => new URL(String(entry[0])).pathname.endsWith('/approve'))
+    ).toBe(false);
+    expect(mockCreateMRNote).not.toHaveBeenCalled();
+  });
+
   it('stops dispatching queued inline discussions after a failure', async () => {
     let posted = 0;
     fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {

@@ -39,7 +39,6 @@ import {
 } from '@/lib/provider-review/github-thread-resolution';
 import {
   readGitLabChangedPaths,
-  readGitLabThreadResolutionMrState,
   recheckGitLabCandidate,
   resolveGitLabThread,
 } from '@/lib/provider-review/gitlab-thread-resolution';
@@ -430,21 +429,6 @@ async function resolveGitLabBatch(params: {
     return changedPathsByHead.get(baseSha) ?? null;
   };
 
-  // The open-MR/head fence is invariant across the batch: read it once and
-  // share the promise with every candidate recheck and ambiguous-write reread.
-  let mrStatePromise: ReturnType<typeof readGitLabThreadResolutionMrState> | undefined;
-  const mrStateFor = () => {
-    if (!mrStatePromise) {
-      mrStatePromise = readGitLabThreadResolutionMrState({
-        accessToken,
-        instanceUrl,
-        projectPath: review.repo_full_name,
-        mrIid: review.pr_number,
-      });
-    }
-    return mrStatePromise;
-  };
-
   const byRootCommentId = new Map(
     binding.candidates.map(candidate => [candidate.rootCommentId, candidate])
   );
@@ -503,7 +487,6 @@ async function resolveGitLabBatch(params: {
         pinnedHeadSha: binding.pinnedHeadSha,
         tokenUserId,
         candidate,
-        mrState: mrStateFor(),
       });
     } catch (error) {
       rejected += 1;
@@ -557,7 +540,6 @@ async function resolveGitLabBatch(params: {
           pinnedHeadSha: binding.pinnedHeadSha,
           tokenUserId,
           candidate,
-          mrState: mrStateFor(),
         });
         applied = !after.ok && after.reason === 'thread_resolved';
       } catch {

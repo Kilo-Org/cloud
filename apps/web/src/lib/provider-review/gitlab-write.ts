@@ -222,8 +222,8 @@ async function createInlineDiscussions(
   const refs = await fetchMrDiffRefs(access, mrIid);
   let nextIndex = 0;
   let committed = false;
-  let firstError: unknown;
   let failed = false;
+  const errors: unknown[] = [];
   const worker = async () => {
     while (!failed) {
       const index = nextIndex++;
@@ -236,10 +236,8 @@ async function createInlineDiscussions(
         });
         committed = true;
       } catch (error) {
-        if (!failed) {
-          failed = true;
-          firstError = error;
-        }
+        failed = true;
+        errors.push(error);
         return;
       }
     }
@@ -249,11 +247,16 @@ async function createInlineDiscussions(
       worker()
     )
   );
-  if (failed) {
-    throw committed
-      ? new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON)
-      : firstError;
+  if (!failed) return;
+  if (committed) {
+    throw new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON);
   }
+  // A sibling's deterministic refusal must not mask an ambiguous failure from
+  // another in-flight POST: the ambiguous one may have committed, so a fresh
+  // key retry could duplicate it. Prefer the retryable outcome whenever any
+  // request failed ambiguously.
+  const classified = errors.map(error => classifyGitLabError(error));
+  throw classified.find(error => error.retryable) ?? classified[0];
 }
 
 /**

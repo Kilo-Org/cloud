@@ -11,7 +11,6 @@ const mockRecheckGitHub = jest.fn();
 const mockResolveGitHub = jest.fn();
 const mockCreateGitHubThreadResolutionClient = jest.fn();
 const mockReadGitLabChangedPaths = jest.fn();
-const mockReadGitLabMrState = jest.fn();
 const mockRecheckGitLab = jest.fn();
 const mockResolveGitLab = jest.fn();
 const mockLog = jest.fn();
@@ -73,7 +72,6 @@ jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
 
 jest.mock('@/lib/provider-review/gitlab-thread-resolution', () => ({
   readGitLabChangedPaths: (...args: unknown[]) => mockReadGitLabChangedPaths(...args),
-  readGitLabThreadResolutionMrState: (...args: unknown[]) => mockReadGitLabMrState(...args),
   recheckGitLabCandidate: (...args: unknown[]) => mockRecheckGitLab(...args),
   resolveGitLabThread: (...args: unknown[]) => mockResolveGitLab(...args),
 }));
@@ -199,7 +197,6 @@ beforeEach(() => {
   mockGetProjectToken.mockResolvedValue('prat');
   mockFetchGitLabUser.mockResolvedValue({ id: 5, username: 'kilo-bot' });
   mockReadGitLabChangedPaths.mockResolvedValue(new Set(['src/a.ts']));
-  mockReadGitLabMrState.mockResolvedValue({ state: 'opened', sha: PINNED });
   mockRecheckGitLab.mockResolvedValue({
     ok: true,
     threadId: 'THREAD_1',
@@ -549,9 +546,8 @@ describe('resolveConfirmedReviewThreads', () => {
     );
   });
 
-  it('reads the GitLab merge request state once across a batch', async () => {
-    mockResolveIntegration.mockResolvedValue(integration({ platform: 'gitlab' }));
-    const twoCandidates = binding({
+  function twoGitLabCandidates() {
+    return binding({
       platform: 'gitlab',
       providerRepositoryId: '1:o/r',
       candidates: [
@@ -567,43 +563,59 @@ describe('resolveConfirmedReviewThreads', () => {
         },
       ],
     });
+  }
+
+  function gitLabReview() {
+    return review({
+      platform: 'gitlab',
+      provider_repository_id: '1:o/r',
+      platform_project_id: 77,
+      gitlab_instance_url: 'https://gitlab.example.com',
+    });
+  }
+
+  function gitLabBatchParams() {
+    return params({
+      review: gitLabReview(),
+      threadResolution: twoGitLabCandidates(),
+      lastAssistantMessageText: marker([evidence(900), evidence(901)]),
+    });
+  }
+
+  it('rechecks each GitLab candidate independently before resolving it', async () => {
+    mockResolveIntegration.mockResolvedValue(integration({ platform: 'gitlab' }));
     mockRecheckGitLab
       .mockResolvedValueOnce({ ok: true, threadId: 'THREAD_1', rootCommentId: '900' })
       .mockResolvedValueOnce({ ok: true, threadId: 'THREAD_2', rootCommentId: '901' });
 
-    await resolveConfirmedReviewThreads(
-      params({
-        review: review({
-          platform: 'gitlab',
-          provider_repository_id: '1:o/r',
-          platform_project_id: 77,
-          gitlab_instance_url: 'https://gitlab.example.com',
-        }),
-        threadResolution: twoCandidates,
-        lastAssistantMessageText: marker([evidence(900), evidence(901)]),
-      })
-    );
+    await resolveConfirmedReviewThreads(gitLabBatchParams());
 
-    expect(mockReadGitLabMrState).toHaveBeenCalledTimes(1);
     expect(mockRecheckGitLab).toHaveBeenCalledTimes(2);
-    const firstState = mockRecheckGitLab.mock.calls[0]?.[0]?.mrState;
-    expect(firstState).toBeDefined();
-    expect(mockRecheckGitLab.mock.calls[1]?.[0]?.mrState).toBe(firstState);
     expect(mockResolveGitLab).toHaveBeenCalledTimes(2);
   });
 
-  it('reuses the one GitLab merge request read for an ambiguous-write reread', async () => {
+  it('does not let a failed GitLab recheck poison the remaining candidates', async () => {
+    mockResolveIntegration.mockResolvedValue(integration({ platform: 'gitlab' }));
+    mockRecheckGitLab
+      .mockRejectedValueOnce(new Error('transient merge request read failed'))
+      .mockResolvedValueOnce({ ok: true, threadId: 'THREAD_2', rootCommentId: '901' });
+
+    await resolveConfirmedReviewThreads(gitLabBatchParams());
+
+    expect(mockRecheckGitLab).toHaveBeenCalledTimes(2);
+    expect(mockResolveGitLab).toHaveBeenCalledTimes(1);
+    expect(mockResolveGitLab).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'THREAD_2' })
+    );
+  });
+
+  it('rechecks the live GitLab merge request for an ambiguous-write reread', async () => {
     mockResolveIntegration.mockResolvedValue(integration({ platform: 'gitlab' }));
     mockResolveGitLab.mockRejectedValueOnce(new Error('socket hang up'));
 
     await resolveConfirmedReviewThreads(
       params({
-        review: review({
-          platform: 'gitlab',
-          provider_repository_id: '1:o/r',
-          platform_project_id: 77,
-          gitlab_instance_url: 'https://gitlab.example.com',
-        }),
+        review: gitLabReview(),
         threadResolution: binding({
           platform: 'gitlab',
           providerRepositoryId: '1:o/r',
@@ -611,10 +623,6 @@ describe('resolveConfirmedReviewThreads', () => {
       })
     );
 
-    expect(mockReadGitLabMrState).toHaveBeenCalledTimes(1);
     expect(mockRecheckGitLab).toHaveBeenCalledTimes(2);
-    expect(mockRecheckGitLab.mock.calls[1]?.[0]?.mrState).toBe(
-      mockRecheckGitLab.mock.calls[0]?.[0]?.mrState
-    );
   });
 });

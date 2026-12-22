@@ -14,7 +14,6 @@ import {
   fetchGitLabMergeBaseSha,
   fetchGitLabMergeRequest,
   fetchGitLabUser,
-  type GitLabMergeRequestDetail,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { requestGitLabJson } from './gitlab-http';
 import type { CodeReviewThreadResolutionCandidate } from '@kilocode/db/schema-types';
@@ -232,21 +231,6 @@ export type GitLabThreadRecheck =
   | { ok: true; threadId: string; rootCommentId: string }
   | { ok: false; reason: string };
 
-/** Read the merge request state a candidate recheck fences against. */
-export function readGitLabThreadResolutionMrState(params: {
-  accessToken: string;
-  instanceUrl: string;
-  projectPath: string;
-  mrIid: number;
-}): Promise<GitLabMergeRequestDetail> {
-  return fetchGitLabMergeRequest({
-    accessToken: params.accessToken,
-    projectId: params.projectPath,
-    mrIid: params.mrIid,
-    instanceUrl: params.instanceUrl,
-  });
-}
-
 /**
  * Recheck one candidate immediately before its write: open merge request at the
  * pinned head, unresolved un-replied discussion, unchanged root owned by the
@@ -260,21 +244,18 @@ export async function recheckGitLabCandidate(params: {
   pinnedHeadSha: string;
   tokenUserId: number;
   candidate: CodeReviewThreadResolutionCandidate;
-  /** Shared MR read for a batch; a value or an in-flight promise. */
-  mrState?: GitLabMergeRequestDetail | Promise<GitLabMergeRequestDetail>;
 }): Promise<GitLabThreadRecheck> {
   const access = {
     accessToken: params.accessToken,
     instanceUrl: params.instanceUrl,
   };
   const [mrResult, discussionResult] = await Promise.allSettled([
-    params.mrState ??
-      fetchGitLabMergeRequest({
-        accessToken: params.accessToken,
-        projectId: params.projectPath,
-        mrIid: params.mrIid,
-        instanceUrl: params.instanceUrl,
-      }),
+    fetchGitLabMergeRequest({
+      accessToken: params.accessToken,
+      projectId: params.projectPath,
+      mrIid: params.mrIid,
+      instanceUrl: params.instanceUrl,
+    }),
     requestGitLabJson<unknown>(
       access,
       `/api/v4/projects/${projectSegment(params.projectPath)}/merge_requests/${params.mrIid}/discussions/${encodeURIComponent(params.candidate.threadId)}`

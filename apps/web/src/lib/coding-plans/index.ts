@@ -31,6 +31,7 @@ import {
   validateCodingPlanCredential,
 } from '@/lib/coding-plans/inventory-validation';
 import {
+  CODING_PLAN_IDS,
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
   type CodingPlanId,
@@ -981,11 +982,29 @@ export async function uploadKeysToInventory(
 }
 
 export async function getAvailableCodingPlanIds(): Promise<string[]> {
-  const rows = await db
-    .selectDistinct({ planId: coding_plan_key_inventory.plan_id })
-    .from(coding_plan_key_inventory)
-    .where(claimableInventory);
-  return rows.map(row => row.planId);
+  const catalogPlanIds: readonly string[] = CODING_PLAN_IDS;
+  if (catalogPlanIds.length === 0) return [];
+  const { rows } = await db.execute<{ plan_id: string }>(sql`
+    SELECT candidate.plan_id
+    FROM (VALUES ${sql.join(
+      catalogPlanIds.map(planId => sql`(${planId})`),
+      sql`, `
+    )}) AS candidate(plan_id)
+    CROSS JOIN LATERAL (
+      SELECT 1
+      FROM coding_plan_key_inventory AS inv
+      WHERE inv.plan_id = candidate.plan_id
+        AND inv.status = 'available'
+        AND inv.encrypted_api_key_envelope IS NOT NULL
+      LIMIT 1
+    ) AS stock
+  `);
+  const catalogOrder = new Map<string, number>(
+    catalogPlanIds.map((planId, index) => [planId, index])
+  );
+  return rows
+    .map(row => row.plan_id)
+    .sort((left, right) => (catalogOrder.get(left) ?? 0) - (catalogOrder.get(right) ?? 0));
 }
 
 export async function getCodingPlanAvailabilityIntentPlanIds(userId: string): Promise<string[]> {

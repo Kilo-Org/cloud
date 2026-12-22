@@ -254,13 +254,14 @@ test('the proxy role reads launch documents, secrets, release param, and claims 
   });
 });
 
-test('the artifacts bucket expires host objects but keeps launch delivery records', () => {
+test('the artifacts bucket expires host objects and retains launch delivery records past the launch document lifetime', () => {
   const rules = resources.Artifacts.Properties.LifecycleConfiguration.Rules;
   assert.deepEqual(
     rules.map(rule => [rule.Prefix, rule.ExpirationInDays]),
     [
       ['kilo/launch/', 1],
       ['kilo/stopped/arn:', 1],
+      ['kilo/stopped/launch-consumed/', 7],
     ]
   );
 });

@@ -659,6 +659,58 @@ describe('stack proxy VM endpoints', () => {
     }
   });
 
+  it('delivers a launch when local marker persistence fails after durable consumption', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'vm-endpoints-'));
+    const directory = join(root, 'launch-consumed');
+    await mkdir(directory);
+    const used = new Set<string>();
+    const consumeLaunch = vi.fn(async (g: AwsStackProxyGrant) => {
+      if (used.has(g.allocationId)) return false;
+      used.add(g.allocationId);
+      await rm(directory, { recursive: true, force: true });
+      await writeFile(directory, 'not a directory');
+      return true;
+    });
+    const f = await serve(true, { consumedLaunchDir: directory, consumeLaunch });
+    try {
+      const first = await f.call('/launch');
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ argv: ['wrapper'] });
+      expect((await f.call('/launch')).status).toBe(410);
+      expect(f.launch).toHaveBeenCalledTimes(2);
+    } finally {
+      await new Promise(resolve => f.server.close(resolve));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers a launch when consumed launch capacity is exhausted after durable consumption', async () => {
+    const active = new Set<string>([grant.allocationId]);
+    const used = new Set<string>();
+    const consumeLaunch = vi.fn(async (g: AwsStackProxyGrant) => {
+      if (used.has(g.allocationId)) return false;
+      used.add(g.allocationId);
+      return true;
+    });
+    const f = await serve(true, {
+      maxConsumedLaunches: 1,
+      isAllocationActive: (_instanceId, allocationId) => active.has(allocationId),
+      consumeLaunch,
+    });
+    const second = freshGrant();
+    try {
+      expect((await f.call('/launch')).status).toBe(200);
+      f.setGrant(second);
+      const delivered = await f.call('/launch');
+      expect(delivered.status).toBe(200);
+      expect(await delivered.json()).toEqual({ argv: ['wrapper'] });
+      expect((await f.call('/launch')).status).toBe(410);
+      expect(f.launch).toHaveBeenCalledTimes(3);
+    } finally {
+      f.server.close();
+    }
+  });
+
   it('does not deliver a launch when the request aborts during durable persistence', async () => {
     let abortRequest = () => {};
     let used = false;

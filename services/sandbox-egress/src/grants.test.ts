@@ -161,4 +161,21 @@ describe('stack proxy grants by source address', () => {
     expect(grants.hasAllocation(next.instanceId, next.allocationId)).toBe(false);
     grants.close();
   });
+
+  it('clears a lapsed allocation on revoke or address reuse', async () => {
+    vi.useFakeTimers();
+    const { grants } = registry();
+    const current = grant();
+    grants.replace([current], 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(true);
+    grants.revoke(current.address, current.allocationId);
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(false);
+    grants.replace([current], 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    grants.put(grant(next));
+    expect(grants.hasAllocation(current.instanceId, current.allocationId)).toBe(false);
+    expect(grants.hasAllocation(next.instanceId, next.allocationId)).toBe(true);
+    grants.close();
+  });
 });

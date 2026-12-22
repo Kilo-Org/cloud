@@ -434,6 +434,11 @@
               "Prefix": "kilo/stopped/arn:",
               "Status": "Enabled",
               "ExpirationInDays": 1
+            },
+            {
+              "Prefix": "kilo/stopped/launch-consumed/",
+              "Status": "Enabled",
+              "ExpirationInDays": 7
             }
           ]
         }

@@ -461,8 +461,13 @@ export function createVmEndpointServer(input: {
               signal
             );
           } catch (error) {
-            await response.body?.cancel().catch(() => {});
-            throw error;
+            if (!durable) {
+              await response.body?.cancel().catch(() => {});
+              throw error;
+            }
+            // Durable consumption already recorded this launch, so a local marker failure
+            // must not block delivery.
+            remembered = true;
           }
           if (!remembered) {
             await response.body?.cancel().catch(() => {});

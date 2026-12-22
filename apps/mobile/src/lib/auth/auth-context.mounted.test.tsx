@@ -9,16 +9,24 @@ import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
-const hoisted = vi.hoisted(() => ({
-  metadata: new Map<string, string>(),
-  setAccountMetadata: vi.fn(),
-  deleteAccountMetadata: vi.fn(),
-  restoreMobileGrant: vi.fn(),
-  persistMobileGrant: vi.fn(),
-  publishMobileGrant: vi.fn(),
-  retireMobileGrant: vi.fn(),
-  setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
-}));
+const hoisted = vi.hoisted(() => {
+  class ProtectedDataUnavailableError extends Error {}
+  return {
+    metadata: new Map<string, string>(),
+    setAccountMetadata: vi.fn(),
+    deleteAccountMetadata: vi.fn(),
+    restoreMobileGrant: vi.fn(),
+    persistMobileGrant: vi.fn(),
+    publishMobileGrant: vi.fn(),
+    retireMobileGrant: vi.fn(),
+    setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
+    protectedData: {
+      available: true,
+      whenAvailable: vi.fn(() => Promise.resolve(undefined)),
+      ProtectedDataUnavailableError,
+    },
+  };
+});
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(() => Promise.resolve(null)),
@@ -80,9 +88,14 @@ vi.mock('@/lib/auth/secure-store-value', () => ({
 }));
 vi.mock('@/lib/auth/sign-out-telemetry', () => ({ reportAuthBranch: vi.fn() }));
 vi.mock('@/lib/protected-data', () => ({
-  assertProtectedDataAvailable: () => undefined,
-  isProtectedDataAvailable: () => true,
-  whenProtectedDataAvailable: vi.fn(() => Promise.resolve(undefined)),
+  assertProtectedDataAvailable: () => {
+    if (!hoisted.protectedData.available) {
+      throw new hoisted.protectedData.ProtectedDataUnavailableError();
+    }
+  },
+  isProtectedDataAvailable: () => hoisted.protectedData.available,
+  ProtectedDataUnavailableError: hoisted.protectedData.ProtectedDataUnavailableError,
+  whenProtectedDataAvailable: hoisted.protectedData.whenAvailable,
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
   clearAgentModelPreference: vi.fn(),
@@ -182,6 +195,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
   hoisted.metadata.clear();
+  hoisted.protectedData.available = true;
+  hoisted.protectedData.whenAvailable.mockReset().mockResolvedValue(undefined);
   hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
     hoisted.metadata.set(key, value);
     return Promise.resolve();
@@ -205,6 +220,46 @@ afterEach(() => {
     ui.unmount();
   }
   setSignOutActive(false);
+});
+
+describe('AuthProvider protected-data restore', () => {
+  it('retries a restore interrupted by a lock and publishes the restored session', async () => {
+    hoisted.restoreMobileGrant
+      .mockRejectedValueOnce(new hoisted.protectedData.ProtectedDataUnavailableError())
+      .mockResolvedValueOnce(session);
+
+    const auth = await mount();
+
+    expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(2);
+    expect(auth.hasSession).toBe(true);
+    expect(auth.utsUserId).toBe(session.subject.userId);
+    expect(auth.restoreFailed).toBe(false);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+  });
+
+  it('waits for protected data to unlock before restoring', async () => {
+    hoisted.protectedData.available = false;
+    const unlock = Promise.withResolvers<undefined>();
+    hoisted.protectedData.whenAvailable.mockReturnValueOnce(unlock.promise);
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hoisted.protectedData.whenAvailable).toHaveBeenCalledTimes(1);
+    expect(hoisted.restoreMobileGrant).not.toHaveBeenCalled();
+    expect(captured?.isLoading).toBe(true);
+
+    hoisted.protectedData.available = true;
+    await act(() => {
+      unlock.resolve(undefined);
+    });
+    await waitFor(() => captured?.hasSession === true);
+    expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
+    expect(captured?.isLoading).toBe(false);
+  });
 });
 
 describe('AuthProvider organization-selection cleanup', () => {

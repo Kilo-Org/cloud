@@ -41,8 +41,8 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
  * Android, so neither platform lacks the capability and no per-platform storage
  * branch is kept: every read goes through `readStoredValue`, the app's one
  * cross-platform entry point, the same one `lib/glanceable/scope` reads.
- * `trpcClient` reads the stored token headlessly through
- * `getAuthTokenForRequest`, so a task with no Activity can authenticate.
+ * `trpcClient` reads the grant's token headlessly through the UTS grant
+ * store, so a task with no Activity can authenticate.
  */
 
 /**

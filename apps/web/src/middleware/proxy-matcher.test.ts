@@ -34,6 +34,7 @@ const HOT_NON_BROWSER_API_PATHS = [
   '/api/upload-cli-session-blob-v2',
   '/api/models/stats',
   '/api/trpc/kiloPass.getState',
+  '/api/trpc/activeSessions.list',
 ] as const;
 
 const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -190,6 +191,13 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/trpc/kiloPass%2EgetState', true],
   ['/api/trpc/kiloPass.getStateX', true],
   ['/api/trpc/kiloPass.getState/extra', true],
+  // Exact activeSessions.list tRPC exclusion: same invariants as above.
+  ['/api/trpc/activeSessions.list,admin.users.list', true],
+  ['/api/trpc/admin.users.list,activeSessions.list', true],
+  ['/api/trpc/activeSessions%2Elist', true],
+  ['/api/trpc/activeSessions.listInstances', true],
+  ['/api/trpc/activeSessions.listX', true],
+  ['/api/trpc/activeSessions.list/extra', true],
 ];
 
 describe('proxy matcher', () => {
@@ -256,6 +264,7 @@ describe('proxy matcher', () => {
       'upload-cli-session-blob-v2/?$',
       'models/stats/?$',
       'trpc/kiloPass\\.getState/?$',
+      'trpc/activeSessions\\.list/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -266,7 +275,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|trpc/kiloPass\\.getState)/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|trpc/kiloPass\\.getState|trpc/activeSessions\\.list)/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

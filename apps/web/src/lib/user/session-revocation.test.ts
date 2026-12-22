@@ -46,7 +46,7 @@ describe('revokeUserSessions', () => {
     expect(executions).toBe(0);
   });
 
-  test('deletes legacy push and activity tokens but keeps UTS-managed rows', async () => {
+  test('deletes legacy push and activity tokens but keeps UTS-managed and retired rows', async () => {
     const user = await insertTestUser();
     const bystander = await insertTestUser();
     const legacyPush = `legacy-push-${randomUUID()}`;
@@ -55,6 +55,7 @@ describe('revokeUserSessions', () => {
     const legacyActivity = `legacy-activity-${randomUUID()}`;
     const utsActivity = `uts-activity-${randomUUID()}`;
     const grantWidget = `grant-widget-${randomUUID()}`;
+    const retiredWidget = `retired-widget-${randomUUID()}`;
     const bystanderActivity = `bystander-activity-${randomUUID()}`;
 
     await db.insert(user_push_tokens).values([
@@ -78,6 +79,14 @@ describe('revokeUserSessions', () => {
         platform: 'ios',
         grant_id: 'grant',
       },
+      {
+        user_id: user.id,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 4,
+      },
       { user_id: bystander.id, token: bystanderActivity, kind: 'ios_activity', platform: 'ios' },
     ]);
 
@@ -99,9 +108,9 @@ describe('revokeUserSessions', () => {
       .from(user_activity_tokens)
       .where(inArray(user_activity_tokens.user_id, [user.id, bystander.id]));
     expect(activityRows.map(row => row.token)).toEqual(
-      expect.arrayContaining([utsActivity, grantWidget, bystanderActivity])
+      expect.arrayContaining([utsActivity, grantWidget, retiredWidget, bystanderActivity])
     );
-    expect(activityRows).toHaveLength(3);
+    expect(activityRows).toHaveLength(4);
   });
 
   test('revokes live session rows and derived credentials in one SQL statement', async () => {

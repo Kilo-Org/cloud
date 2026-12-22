@@ -6,6 +6,8 @@ import {
   device_session_realtime_closes,
   device_sessions,
   kilocode_users,
+  user_activity_tokens,
+  user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
@@ -235,6 +237,47 @@ describe('revokeAllLiveDeviceSessions', () => {
     for (const [arg] of mockCloseRealtime.mock.calls) {
       expect(expectedUserBySession.get(arg.deviceSessionId as string)).toBe(arg.kiloUserId);
     }
+  });
+
+  test('clears legacy delivery rows on revocation', async () => {
+    const [userA] = userIds;
+    const legacyPush = `rotation-legacy-push-${randomUUID()}`;
+    const legacyActivity = `rotation-legacy-activity-${randomUUID()}`;
+    const retiredWidget = `rotation-retired-widget-${randomUUID()}`;
+    const utsPush = `rotation-uts-push-${randomUUID()}`;
+    await db.insert(user_push_tokens).values([
+      { user_id: userA as string, token: legacyPush, platform: 'ios' },
+      { user_id: userA as string, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      {
+        user_id: userA as string,
+        token: legacyActivity,
+        kind: 'ios_activity',
+        platform: 'ios',
+      },
+      {
+        user_id: userA as string,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 5,
+      },
+    ]);
+
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff, batchSize: 2 });
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(eq(user_push_tokens.user_id, userA as string));
+    expect(pushes.map(row => row.token)).toEqual([utsPush]);
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, userA as string));
+    expect(activities.map(row => row.token)).toEqual([retiredWidget]);
   });
 
   test('counts unconfirmed realtime closes per receiver across revocation batches', async () => {

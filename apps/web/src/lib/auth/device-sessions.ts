@@ -3,7 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, device_refresh_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, and, isNull, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
+import { eq, and, isNull, gte, lt, ne, sql, getTableColumns } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -194,29 +194,26 @@ async function enforceLiveAppSessionLimit(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<string[]> {
-  const evicted = await executor
-    .update(device_sessions)
-    .set({ revoked_at: new Date().toISOString(), revoked_reason: 'session_limit' })
-    .where(
-      inArray(
-        device_sessions.id,
-        executor
-          .select({ id: device_sessions.id })
-          .from(device_sessions)
-          .where(
-            and(
-              eq(device_sessions.kilo_user_id, userId),
-              isNull(device_sessions.revoked_at),
-              isNull(device_sessions.device_auth_request_id)
-            )
-          )
-          .orderBy(desc(device_sessions.last_seen_at), desc(device_sessions.created_at))
-          .offset(MAX_LIVE_APP_SESSIONS)
-      )
-    )
-    .returning({ id: device_sessions.id });
+  const result = await executor.execute(sql`
+    WITH
+      evicted_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = now(), revoked_reason = 'session_limit'
+        WHERE id IN (
+          SELECT id FROM device_sessions
+          WHERE kilo_user_id = ${userId}
+            AND revoked_at IS NULL
+            AND device_auth_request_id IS NULL
+          ORDER BY last_seen_at DESC, created_at DESC
+          OFFSET ${MAX_LIVE_APP_SESSIONS}
+        )
+        RETURNING id, kilo_user_id
+      ),
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM evicted_sessions`)}
+    SELECT id FROM evicted_sessions
+  `);
 
-  return evicted.map(row => row.id);
+  return (result.rows as Array<{ id: string }>).map(row => row.id);
 }
 
 type DeviceSessionOwnerPeppers = {
@@ -929,6 +926,14 @@ export async function revokeDeviceSession(
   reason: string,
   revokedAt?: string
 ): Promise<boolean> {
+  // An abandoned sign-in never delivered its credentials, so discarding that
+  // new session must not clear the legacy delivery rows of the account's
+  // other live sessions.
+  const deliveryCleanup =
+    reason === 'sign_in_not_completed'
+      ? sql``
+      : sql`,
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}`;
   // Only the live-to-revoked transition writes: a repeated revocation never
   // rewrites an already-revoked row's timestamp or reason, and dispatches
   // close work only for the row that changed.
@@ -940,8 +945,7 @@ export async function revokeDeviceSession(
             revoked_reason = ${reason}
         WHERE id = ${sessionId} AND revoked_at IS NULL
         RETURNING kilo_user_id
-      ),
-      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}
+      )${deliveryCleanup}
     SELECT kilo_user_id FROM revoked_sessions
   `);
   const revoked = (result.rows as Array<{ kilo_user_id: string }>)[0];

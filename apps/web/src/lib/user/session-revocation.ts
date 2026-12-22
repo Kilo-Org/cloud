@@ -8,7 +8,9 @@ type PasskeyProofScope = 'unconsumed' | 'all';
  * given user ids. Legacy rows deliver without a UTS grant-liveness check, so every
  * path that revokes delivery authority must remove them. UTS-stamped rows
  * (`uts_sid IS NOT NULL`) and UTS-grant-bound widget rows (`grant_id IS NOT NULL`)
- * are owned by UTS and are left untouched.
+ * are owned by UTS and are left untouched. Retired widget rows
+ * (`retired_at IS NOT NULL`) are also kept: they carry the per-installation
+ * operation sequence that orders delayed registration operations.
  */
 export function legacyDeliveryTokenCleanupCtes(userIds: SQL): SQL {
   return sql`
@@ -19,7 +21,10 @@ export function legacyDeliveryTokenCleanupCtes(userIds: SQL): SQL {
     ),
     deleted_legacy_activity_tokens AS (
       DELETE FROM user_activity_tokens
-      WHERE user_id IN (${userIds}) AND uts_sid IS NULL AND grant_id IS NULL
+      WHERE user_id IN (${userIds})
+        AND uts_sid IS NULL
+        AND grant_id IS NULL
+        AND retired_at IS NULL
       RETURNING id
     )
   `;

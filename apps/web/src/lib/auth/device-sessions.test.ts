@@ -182,6 +182,42 @@ describe('device-sessions', () => {
       expect(live.map(row => row.id)).toContain(sessionIds[sessionIds.length - 1]);
     });
 
+    test('clears legacy delivery rows when the cap retires a session', async () => {
+      for (let index = 0; index < MAX_LIVE_APP_SESSIONS; index += 1) {
+        await createDeviceSession({ userId: testUserId });
+      }
+      const legacyPush = `cap-legacy-push-${randomUUID()}`;
+      const legacyActivity = `cap-legacy-activity-${randomUUID()}`;
+      const retiredWidget = `cap-retired-widget-${randomUUID()}`;
+      await db
+        .insert(user_push_tokens)
+        .values({ user_id: testUserId, token: legacyPush, platform: 'ios' });
+      await db.insert(user_activity_tokens).values([
+        { user_id: testUserId, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+        {
+          user_id: testUserId,
+          token: retiredWidget,
+          kind: 'ios_widget',
+          platform: 'ios',
+          retired_at: new Date().toISOString(),
+          operation_sequence: 2,
+        },
+      ]);
+
+      await createDeviceSession({ userId: testUserId });
+
+      const pushes = await db
+        .select({ token: user_push_tokens.token })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, testUserId));
+      expect(pushes).toEqual([]);
+      const activities = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, testUserId));
+      expect(activities.map(row => row.token)).toEqual([retiredWidget]);
+    });
+
     test('does not count or retire device-auth sessions', async () => {
       for (let index = 0; index < MAX_LIVE_APP_SESSIONS; index += 1) {
         await createDeviceSession({ userId: testUserId });
@@ -1371,6 +1407,7 @@ describe('device-sessions', () => {
       const utsPush = `ds-uts-push-${randomUUID()}`;
       const legacyActivity = `ds-legacy-activity-${randomUUID()}`;
       const utsActivity = `ds-uts-activity-${randomUUID()}`;
+      const retiredWidget = `ds-retired-widget-${randomUUID()}`;
 
       await db.insert(user_push_tokens).values([
         { user_id: testUserId, token: legacyPush, platform: 'ios' },
@@ -1385,6 +1422,14 @@ describe('device-sessions', () => {
           platform: 'ios',
           uts_sid: 'uts-session',
         },
+        {
+          user_id: testUserId,
+          token: retiredWidget,
+          kind: 'ios_widget',
+          platform: 'ios',
+          retired_at: new Date().toISOString(),
+          operation_sequence: 3,
+        },
       ]);
 
       await expect(revokeDeviceSession(sessionId, 'test-revocation')).resolves.toBe(true);
@@ -1398,7 +1443,10 @@ describe('device-sessions', () => {
         .select({ token: user_activity_tokens.token })
         .from(user_activity_tokens)
         .where(eq(user_activity_tokens.user_id, testUserId));
-      expect(activities.map(row => row.token)).toEqual([utsActivity]);
+      expect(activities.map(row => row.token)).toEqual(
+        expect.arrayContaining([utsActivity, retiredWidget])
+      );
+      expect(activities).toHaveLength(2);
 
       const lateLegacyPush = `ds-late-legacy-push-${randomUUID()}`;
       await db
@@ -1410,6 +1458,60 @@ describe('device-sessions', () => {
         .from(user_push_tokens)
         .where(eq(user_push_tokens.token, lateLegacyPush));
       expect(remaining).toEqual([{ token: lateLegacyPush }]);
+    });
+
+    test('keeps legacy tokens when an undelivered sign-in session is revoked', async () => {
+      const existingSessionId = await createDeviceSession({
+        userId: testUserId,
+        userAgent: 'existing-agent',
+      });
+      const abandonedSessionId = await createDeviceSession({
+        userId: testUserId,
+        userAgent: 'abandoned-agent',
+      });
+      const legacyPush = `ds-abandoned-push-${randomUUID()}`;
+      const legacyActivity = `ds-abandoned-activity-${randomUUID()}`;
+      await db
+        .insert(user_push_tokens)
+        .values({ user_id: testUserId, token: legacyPush, platform: 'ios' });
+      await db.insert(user_activity_tokens).values({
+        user_id: testUserId,
+        token: legacyActivity,
+        kind: 'ios_activity',
+        platform: 'ios',
+      });
+
+      await expect(revokeDeviceSession(abandonedSessionId, 'sign_in_not_completed')).resolves.toBe(
+        true
+      );
+
+      const pushes = await db
+        .select({ token: user_push_tokens.token })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, testUserId));
+      expect(pushes.map(row => row.token)).toEqual([legacyPush]);
+      const activities = await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, testUserId));
+      expect(activities.map(row => row.token)).toEqual([legacyActivity]);
+
+      const [existing] = await db
+        .select({ revoked_at: device_sessions.revoked_at })
+        .from(device_sessions)
+        .where(eq(device_sessions.id, existingSessionId));
+      expect(existing?.revoked_at).toBeNull();
+      const [abandoned] = await db
+        .select({
+          revoked_at: device_sessions.revoked_at,
+          revoked_reason: device_sessions.revoked_reason,
+        })
+        .from(device_sessions)
+        .where(eq(device_sessions.id, abandonedSessionId));
+      expect(abandoned).toEqual({
+        revoked_at: expect.any(String),
+        revoked_reason: 'sign_in_not_completed',
+      });
     });
   });
 

@@ -10,7 +10,7 @@ import {
   loadLocalAgentControllers,
   localAgentControllersSchema,
 } from './registry';
-import { loadPairingNotice } from './pairing-notice';
+import { loadPairingNotice, savePairingNotice } from './pairing-notice';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './settings';
 import type {
   LocalAgentStorageArea,
@@ -2738,14 +2738,14 @@ describe('fresh-tab pairing admission', () => {
     });
     await host.ready;
 
+    await savePairingNotice(harness.storage, 'expired');
     harness.listeners.tabCreated?.({ id: 148, url: 'about:blank', windowId: 22 });
     available = true;
     harness.listeners.permissionsAdded?.({ permissions: ['webNavigation'] });
     harness.listeners.tabUpdated?.(148, { url: PAIRING_URL }, { url: PAIRING_URL, windowId: 22 });
 
-    await vi.waitFor(async () => {
-      await expect(loadPairingNotice(harness.storage)).resolves.toBe('permission_required');
-    });
+    await flushTasks();
+    await expect(loadPairingNotice(harness.storage)).resolves.toBe('expired');
     expect(harness.removeTab).not.toHaveBeenCalled();
     expect(harness.sockets).toHaveLength(0);
     expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();

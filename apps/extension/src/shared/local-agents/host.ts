@@ -1035,12 +1035,12 @@ export const startLocalAgentsHost = (
     })();
   };
 
-  const notePairingLinkPermission = (tabWasObserved: boolean): void => {
+  const notePairingLinkPermission = (): void => {
     void (async (): Promise<void> => {
       await ready.promise;
 
-      // A tab created before observation began stays refused even if tracking is active now.
-      if (!enabled || stopped || (tabWasObserved && tracksPageOpenedTabs)) {
+      // Once tracking is active the permission prompt is hidden, so only report while it is missing.
+      if (!enabled || stopped || tracksPageOpenedTabs) {
         return;
       }
 
@@ -1262,10 +1262,10 @@ export const startLocalAgentsHost = (
     const endpoint = parsePairingUrl(url);
 
     // Without navigation-target observation active for the whole tab lifetime, a fresh tab
-    // Cannot be attributed to the CLI; tell the user to allow pairing links instead.
+    // Cannot be attributed to the CLI; ask for permission only while it is still missing.
     if (!freshTab.observed || !tracksPageOpenedTabs) {
       if (endpoint !== null || isBrokenPairingUrl(url)) {
-        notePairingLinkPermission(freshTab.observed);
+        notePairingLinkPermission();
       }
 
       return;

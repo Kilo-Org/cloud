@@ -1,5 +1,71 @@
-export const SECURITY_FINDING_STATUSES = ['open', 'fixed', 'ignored', 'closed'] as const;
-export const SECURITY_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
+export const SecuritySeverity = {
+  CRITICAL: 'critical',
+  HIGH: 'high',
+  MEDIUM: 'medium',
+  LOW: 'low',
+} as const;
+
+export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
+
+export const SECURITY_SEVERITIES = [
+  SecuritySeverity.CRITICAL,
+  SecuritySeverity.HIGH,
+  SecuritySeverity.MEDIUM,
+  SecuritySeverity.LOW,
+] as const;
+
+export const DependabotAlertState = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  DISMISSED: 'dismissed',
+  AUTO_DISMISSED: 'auto_dismissed',
+} as const;
+
+export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
+
+export const DEPENDABOT_ALERT_STATES = [
+  DependabotAlertState.OPEN,
+  DependabotAlertState.FIXED,
+  DependabotAlertState.DISMISSED,
+  DependabotAlertState.AUTO_DISMISSED,
+] as const;
+
+export const SecurityFindingStatus = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  IGNORED: 'ignored',
+} as const;
+
+export type SecurityFindingStatus =
+  (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
+
+export const SECURITY_FINDING_STATUSES = [
+  SecurityFindingStatus.OPEN,
+  SecurityFindingStatus.FIXED,
+  SecurityFindingStatus.IGNORED,
+  'closed',
+] as const;
+
+export const SECURITY_FINDING_DB_STATUSES = [
+  SecurityFindingStatus.OPEN,
+  SecurityFindingStatus.FIXED,
+  SecurityFindingStatus.IGNORED,
+] as const;
+
+export function mapDependabotAlertStateToFindingStatus(
+  state: DependabotAlertState
+): SecurityFindingStatus {
+  switch (state) {
+    case DependabotAlertState.OPEN:
+      return SecurityFindingStatus.OPEN;
+    case DependabotAlertState.FIXED:
+      return SecurityFindingStatus.FIXED;
+    case DependabotAlertState.DISMISSED:
+    case DependabotAlertState.AUTO_DISMISSED:
+      return SecurityFindingStatus.IGNORED;
+  }
+}
+
 export const STATUS_FILTERS = ['all', ...SECURITY_FINDING_STATUSES] as const;
 export const SEVERITY_FILTERS = ['all', ...SECURITY_SEVERITIES] as const;
 export const OUTCOME_FILTERS = [

@@ -8,6 +8,8 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_SEVERITIES,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   securityFindingAuditOwnerKeyPart,
@@ -20,8 +22,8 @@ export type SecurityFindingSupersessionOwner =
   | { organizationId: string; userId?: never }
   | { userId: string; organizationId?: never };
 
-const securityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored']);
-export const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
+const securityFindingStatusSchema = z.enum(SECURITY_FINDING_DB_STATUSES);
+export const securitySeveritySchema = z.enum(SECURITY_SEVERITIES);
 
 export const dbTimestampSchema = z
   .union([z.string(), z.date()])

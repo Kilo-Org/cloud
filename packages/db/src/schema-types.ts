@@ -13,6 +13,7 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
+import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import {
   AUDIT_REGION_TAGS,
   ENKRYPT_PII_GROUPS,
@@ -2975,23 +2976,7 @@ export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema
 
 // --- Security types ---
 
-export const DependabotAlertState = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  DISMISSED: 'dismissed',
-  AUTO_DISMISSED: 'auto_dismissed',
-} as const;
-
-export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
-
-export const SecuritySeverity = {
-  CRITICAL: 'critical',
-  HIGH: 'high',
-  MEDIUM: 'medium',
-  LOW: 'low',
-} as const;
-
-export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
+export { DependabotAlertState, SecuritySeverity };
 
 export const SecurityFindingNotificationKind = {
   NewFinding: 'new_finding',

@@ -20,6 +20,8 @@ export type {
   SecurityFindingAnalysis,
 } from '@kilocode/db/schema-types';
 import type { DependabotAlertRaw, SecuritySeverity } from '@kilocode/db/schema-types';
+import { SecurityFindingStatus } from '@kilocode/app-shared/security-agent';
+export { SecurityFindingStatus };
 
 export const SecurityFindingSource = {
   DEPENDABOT: 'dependabot',
@@ -29,15 +31,6 @@ export const SecurityFindingSource = {
 
 export type SecurityFindingSource =
   (typeof SecurityFindingSource)[keyof typeof SecurityFindingSource];
-
-export const SecurityFindingStatus = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  IGNORED: 'ignored',
-} as const;
-
-export type SecurityFindingStatus =
-  (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
 
 export const SecurityFindingAnalysisStatus = {
   PENDING: 'pending',

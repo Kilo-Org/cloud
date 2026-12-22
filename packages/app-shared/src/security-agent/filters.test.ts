@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
+  DEPENDABOT_ALERT_STATES,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_STATUSES,
+  SECURITY_SEVERITIES,
   getNextSecurityFindingsOffset,
   hasActiveSecurityFindingFilters,
+  mapDependabotAlertStateToFindingStatus,
   parseSecurityFindingFilters,
   selectSecurityFindingOutcome,
   selectSecurityFindingStatus,
@@ -234,6 +239,24 @@ describe('SECURITY_DISMISSAL_REASONS', () => {
       'inaccurate',
       'not_used',
     ]);
+  });
+});
+
+describe('canonical security finding contracts', () => {
+  it('preserves public status, severity, and alert state values', () => {
+    expect(SECURITY_FINDING_STATUSES).toEqual(['open', 'fixed', 'ignored', 'closed']);
+    expect(SECURITY_FINDING_DB_STATUSES).toEqual(['open', 'fixed', 'ignored']);
+    expect(SECURITY_SEVERITIES).toEqual(['critical', 'high', 'medium', 'low']);
+    expect(DEPENDABOT_ALERT_STATES).toEqual(['open', 'fixed', 'dismissed', 'auto_dismissed']);
+  });
+
+  it.each([
+    ['open', 'open'],
+    ['fixed', 'fixed'],
+    ['dismissed', 'ignored'],
+    ['auto_dismissed', 'ignored'],
+  ] as const)('maps Dependabot alert state %s to finding status %s', (state, status) => {
+    expect(mapDependabotAlertStateToFindingStatus(state)).toBe(status);
   });
 });
 

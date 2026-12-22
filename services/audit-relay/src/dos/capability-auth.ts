@@ -16,9 +16,9 @@ import { z } from 'zod';
  * for one object or method never verifies for another, and it lives at most three 30-second
  * buckets (`[bucket - 1, bucket, bucket + 1]`).
  *
- * - Only `AUDIT_ENVIRONMENT === 'development'` (local dev and tests) can run without a key.
- *   A deployed Worker without `AUDIT_RELAY_DO_CAPABILITY_SECRET`, or with a malformed current
- *   or previous secret, refuses every call (fail-closed).
+ * - During the zero-downtime expand rollout, an unset `AUDIT_RELAY_DO_CAPABILITY_SECRET`
+ *   permits calls in legacy mode (logging a one-time warning outside `development`).
+ *   A malformed current or previous secret always refuses every call (fail-closed).
  * - With a configured secret, absent and invalid tokens are refused.
  * - `AUDIT_RELAY_DO_CAPABILITY_SECRET_PREVIOUS` is verify-only: new tokens are only ever
  *   minted under `AUDIT_RELAY_DO_CAPABILITY_SECRET`, enabling zero-downtime key rotation.
@@ -48,6 +48,7 @@ const TEXT_ENCODER = new TextEncoder();
 /** Imported HMAC keys by secret text; rotation keeps at most the current and previous. */
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
+let warnedUnconfiguredKey = false;
 
 /** Per-bucket capability MACs; a bucket stays usable for three bucket widths. */
 const CAPABILITY_CACHE_MAX_ENTRIES = 256;
@@ -218,6 +219,17 @@ export async function verifyDoCapability(
     return { mode: 'refused' };
   }
   if (config.kind === 'unconfigured') {
+    if (env.AUDIT_ENVIRONMENT !== 'development' && !warnedUnconfiguredKey) {
+      warnedUnconfiguredKey = true;
+      console.warn(
+        'audit-relay: DO capability secret is not yet configured; running in legacy mode',
+        {
+          event: 'audit_relay.do_rpc.capability_secret_unconfigured',
+          doClass,
+          method,
+        }
+      );
+    }
     if (presented !== undefined) {
       console.warn('audit-relay: do rpc carried a capability token but no secret is configured', {
         event: 'audit_relay.do_rpc.capability_unconfigured_with_token',

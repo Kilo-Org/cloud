@@ -15,6 +15,7 @@ export async function isUtsBrowserStartRateLimited(request: Request): Promise<bo
     source: 'uts_browser_start',
     request,
     rateLimitKey: `${UTS_BROWSER_START_RATE_LIMIT_ID}:${address}`,
+    unavailableOnThrow: true,
   });
   return limit === 'limited';
 }

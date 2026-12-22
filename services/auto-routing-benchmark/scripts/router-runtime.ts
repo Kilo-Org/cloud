@@ -60,6 +60,121 @@ const repositoryRoot = path.resolve(scriptsDir, '../../..');
 const COMPATIBILITY_DATE = '2026-05-15';
 const COMPATIBILITY_FLAGS = ['nodejs_compat', 'webcrypto_modern_algorithms'];
 
+const DurableObjectBindingSchema = z.looseObject({
+  name: z.string().min(1),
+  class_name: z.string().min(1),
+});
+const MigrationSchema = z.looseObject({
+  tag: z.string().min(1),
+  new_sqlite_classes: z.array(z.string().min(1)).optional(),
+});
+const AnalyticsEngineDatasetSchema = z.looseObject({
+  binding: z.string().min(1),
+  dataset: z.string().min(1),
+});
+const ProductionWorkerConfigSchema = z.looseObject({
+  compatibility_date: z.literal(COMPATIBILITY_DATE),
+  compatibility_flags: z.array(z.string()),
+  durable_objects: z.looseObject({
+    bindings: z.array(DurableObjectBindingSchema),
+  }),
+  migrations: z.array(MigrationSchema),
+  analytics_engine_datasets: z.array(AnalyticsEngineDatasetSchema),
+});
+export type ProductionWorkerConfig = z.infer<typeof ProductionWorkerConfigSchema>;
+
+function sqliteDurableObjectClasses(
+  config: Pick<ProductionWorkerConfig, 'migrations'>
+): Set<string> {
+  return new Set(config.migrations.flatMap(migration => migration.new_sqlite_classes ?? []));
+}
+
+export function parseProductionWorkerConfig(raw: string): ProductionWorkerConfig {
+  const result = ProductionWorkerConfigSchema.safeParse(parseJsonc(raw));
+  if (!result.success) {
+    fail(`Production Worker config is invalid: ${result.error.message}`);
+  }
+  const config = result.data;
+  if (!isDeepStrictEqual(config.compatibility_flags, COMPATIBILITY_FLAGS)) {
+    fail('Production compatibility settings differ from the proof runtime');
+  }
+  const bindingNames = new Set<string>();
+  for (const binding of config.durable_objects.bindings) {
+    if (bindingNames.has(binding.name)) {
+      fail(`Duplicate Durable Object binding name: ${binding.name}`);
+    }
+    bindingNames.add(binding.name);
+  }
+  const sqliteClasses = sqliteDurableObjectClasses(config);
+  for (const binding of config.durable_objects.bindings) {
+    if (!sqliteClasses.has(binding.class_name)) {
+      fail(`Durable Object class is not a SQLite migration class: ${binding.class_name}`);
+    }
+  }
+  const analyticsBindings = new Set<string>();
+  for (const dataset of config.analytics_engine_datasets) {
+    if (bindingNames.has(dataset.binding) || analyticsBindings.has(dataset.binding)) {
+      fail(`Duplicate Worker binding name: ${dataset.binding}`);
+    }
+    analyticsBindings.add(dataset.binding);
+  }
+  return config;
+}
+
+export function buildBundleWorkerConfig(production: ProductionWorkerConfig, main: string) {
+  return {
+    name: 'auto-routing-benchmark-isolated',
+    main,
+    tsconfig: './tsconfig.json',
+    compatibility_date: COMPATIBILITY_DATE,
+    compatibility_flags: COMPATIBILITY_FLAGS,
+    durable_objects: production.durable_objects,
+    migrations: production.migrations,
+    analytics_engine_datasets: production.analytics_engine_datasets,
+  };
+}
+
+type RuntimeBinding =
+  | { type: 'kv' }
+  | { type: 'durable-object'; worker: string; exportName: string }
+  | { type: 'analytics-engine-dataset'; name: string }
+  | { type: 'text'; value: string };
+
+export function buildWorkerRuntimeBindings(
+  config: Pick<
+    ProductionWorkerConfig,
+    'durable_objects' | 'migrations' | 'analytics_engine_datasets'
+  >,
+  syntheticEnv: Record<string, string>
+) {
+  const sqliteClasses = sqliteDurableObjectClasses(config);
+  const exports: Record<string, { type: 'durable-object'; storage: 'sqlite' }> = {};
+  const env: Record<string, RuntimeBinding> = {
+    AUTO_ROUTING_CONFIG: { type: 'kv' },
+  };
+  for (const binding of config.durable_objects.bindings) {
+    if (!sqliteClasses.has(binding.class_name)) {
+      fail(`Durable Object class is not a SQLite migration class: ${binding.class_name}`);
+    }
+    exports[binding.class_name] = { type: 'durable-object', storage: 'sqlite' };
+    env[binding.name] = {
+      type: 'durable-object',
+      worker: 'router',
+      exportName: binding.class_name,
+    };
+  }
+  for (const dataset of config.analytics_engine_datasets) {
+    env[dataset.binding] = {
+      type: 'analytics-engine-dataset',
+      name: dataset.dataset,
+    };
+  }
+  for (const [key, value] of Object.entries(syntheticEnv)) {
+    env[key] = { type: 'text', value };
+  }
+  return { exports, env };
+}
+
 const CLASSIFIER_URL = 'https://openrouter.ai/api/v1/systemone';
 const CLASSIFIER_PATH = '/api/v1/systemone';
 const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
@@ -204,6 +319,7 @@ type WorkerBundle = {
   workerRoot: string;
   workerBundleSha256: string;
   manifest: NonNullable<WorkerOptions['config']['manifest']>;
+  workerConfig: ProductionWorkerConfig;
 };
 
 const VersionIdentitySchema = z.looseObject({
@@ -342,18 +458,9 @@ async function buildWorkerBundle(workDir: string, workerRoot: string): Promise<v
   await mkdir(workDir, { recursive: true });
   await mkdir(path.join(workDir, 'home'), { recursive: true });
   const outDir = path.join(workDir, 'bundle');
-  const productionConfig: unknown = parseJsonc(
+  const productionConfig = parseProductionWorkerConfig(
     await readFile(path.join(workerRoot, 'services/auto-routing/wrangler.jsonc'), 'utf8')
   );
-  const compatibility = z
-    .object({
-      compatibility_date: z.literal(COMPATIBILITY_DATE),
-      compatibility_flags: z.array(z.string()),
-    })
-    .parse(productionConfig);
-  if (!isDeepStrictEqual(compatibility.compatibility_flags, COMPATIBILITY_FLAGS)) {
-    fail(`${workerRoot}: production compatibility settings differ from the proof runtime`);
-  }
   const tsconfigSource = path.join(workerRoot, 'services/auto-routing-benchmark/tsconfig.json');
   const compilerConfig: unknown = parseJsonc(await readFile(tsconfigSource, 'utf8'));
   z.object({ extends: z.never().optional() }).parse(compilerConfig);
@@ -363,28 +470,12 @@ async function buildWorkerBundle(workDir: string, workerRoot: string): Promise<v
   await copyFile(tsconfigSource, path.join(workDir, 'tsconfig.json'));
   await writeFile(
     configPath,
-    JSON.stringify({
-      name: 'auto-routing-benchmark-isolated',
-      main: path.join(
-        workerRoot,
-        'services/auto-routing-benchmark/scripts/router-isolated-worker.ts'
-      ),
-      tsconfig: './tsconfig.json',
-      compatibility_date: COMPATIBILITY_DATE,
-      compatibility_flags: COMPATIBILITY_FLAGS,
-      durable_objects: {
-        bindings: [
-          { name: 'AUTO_ROUTING_DECISION_CACHE', class_name: 'AutoRoutingDecisionCacheDO' },
-          { name: 'AUTO_ROUTING_MODE_CONFIG', class_name: 'AutoRoutingModeConfigDO' },
-        ],
-      },
-      migrations: [
-        {
-          tag: 'v1',
-          new_sqlite_classes: ['AutoRoutingDecisionCacheDO', 'AutoRoutingModeConfigDO'],
-        },
-      ],
-    })
+    JSON.stringify(
+      buildBundleWorkerConfig(
+        productionConfig,
+        path.join(workerRoot, 'services/auto-routing-benchmark/scripts/router-isolated-worker.ts')
+      )
+    )
   );
   try {
     await execFileAsync(
@@ -456,12 +547,16 @@ async function loadBundle(
   if (workerBundleSha256 !== versionIdentity.workerBundleSha256) {
     fail(`${version}: compiled Worker bytes changed while loading`);
   }
+  const workerConfig = parseProductionWorkerConfig(
+    await readFile(path.join(preparedDirectory, version, 'wrangler.jsonc'), 'utf8')
+  );
   return {
     dir,
     entry,
     workerRoot: versionIdentity.workerRoot,
     workerBundleSha256,
     manifest: { mainModule: path.relative(dir, entry), modulesRoot: dir, modules },
+    workerConfig,
   };
 }
 
@@ -659,6 +754,14 @@ async function createRuntime(options: {
       return new Response('Outbound request denied', { status: 403 });
     }
 
+    const bindings = buildWorkerRuntimeBindings(bundle.workerConfig, {
+      BENCHMARK_INTERNAL_TOKEN: token,
+      STS_ENVIRONMENT: FIXTURE_STS_ENVIRONMENT,
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      O11Y_CF_ACCOUNT_ID: 'benchmark-local',
+      KILO_WEB_API_BASE_URL: new URL(USAGE_URL).origin,
+      KILO_AI_GATEWAY_BASE_URL: 'http://benchmark-gateway.invalid',
+    });
     const miniflareOptions: MiniflareOptions = {
       host: '127.0.0.1',
       port: 0,
@@ -671,33 +774,8 @@ async function createRuntime(options: {
             manifest: bundle.manifest,
             compatibilityDate: COMPATIBILITY_DATE,
             compatibilityFlags: COMPATIBILITY_FLAGS,
-            exports: {
-              AutoRoutingDecisionCacheDO: { type: 'durable-object', storage: 'sqlite' },
-              AutoRoutingModeConfigDO: { type: 'durable-object', storage: 'sqlite' },
-            },
-            env: {
-              AUTO_ROUTING_CONFIG: { type: 'kv' },
-              AUTO_ROUTING_DECISION_CACHE: {
-                type: 'durable-object',
-                worker: 'router',
-                exportName: 'AutoRoutingDecisionCacheDO',
-              },
-              AUTO_ROUTING_MODE_CONFIG: {
-                type: 'durable-object',
-                worker: 'router',
-                exportName: 'AutoRoutingModeConfigDO',
-              },
-              AUTO_ROUTING_CLASSIFIER_METRICS_V2: {
-                type: 'analytics-engine-dataset',
-                name: 'benchmark_local_metrics',
-              },
-              BENCHMARK_INTERNAL_TOKEN: { type: 'text', value: token },
-              STS_ENVIRONMENT: { type: 'text', value: FIXTURE_STS_ENVIRONMENT },
-              STS_ISSUER: { type: 'text', value: LOCAL_STS_ISSUER },
-              O11Y_CF_ACCOUNT_ID: { type: 'text', value: 'benchmark-local' },
-              KILO_WEB_API_BASE_URL: { type: 'text', value: new URL(USAGE_URL).origin },
-              KILO_AI_GATEWAY_BASE_URL: { type: 'text', value: 'http://benchmark-gateway.invalid' },
-            },
+            exports: bindings.exports,
+            env: bindings.env,
           },
           dev: { outboundService: { type: 'worker', worker: 'egress' } },
         },

@@ -1,3 +1,4 @@
+import { REVIEW_SIDES, type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 
 type RawComposerParams = {
@@ -17,7 +18,7 @@ type ParsedComposerParams = {
   repo: string;
   number: number;
   path: string;
-  side: 'LEFT' | 'RIGHT';
+  side: ReviewSide;
   line: number;
   startLine?: number;
   /** Present only when the route was opened to edit a queued comment. */
@@ -38,7 +39,7 @@ export function parseComposerParams(raw: RawComposerParams): ParsedComposerParam
   const repo = parseParam(raw.repo);
   const number = parsePositiveIntParam(raw.number);
   const path = parseParam(raw.path);
-  const side = parseParam(raw.side, ['LEFT', 'RIGHT'] as const);
+  const side = parseParam(raw.side, REVIEW_SIDES);
   const line = parsePositiveIntParam(raw.line);
   const startLine = parsePositiveIntParam(raw.startLine);
   const hasStartLine = parseParam(raw.startLine) !== null;

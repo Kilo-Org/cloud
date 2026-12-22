@@ -252,6 +252,53 @@ const routingTableShape = {
   routes: routingTableRoutesSchema,
 };
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stripUnknownTaxonomyRoutes(record: unknown): unknown {
+  if (!isPlainRecord(record)) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => TaxonomyRouteKeySchema.safeParse(key).success)
+  );
+}
+
+function stripUnknownEffortByComplexity(record: unknown): unknown {
+  if (!isPlainRecord(record)) return record;
+  const result: Record<string, unknown> = {};
+  for (const [routeKey, routeValue] of Object.entries(record)) {
+    if (!TaxonomyRouteKeySchema.safeParse(routeKey).success) continue;
+    if (!isPlainRecord(routeValue)) {
+      result[routeKey] = routeValue;
+      continue;
+    }
+    const models: Record<string, unknown> = {};
+    for (const [model, complexityMap] of Object.entries(routeValue)) {
+      if (!isPlainRecord(complexityMap)) {
+        models[model] = complexityMap;
+        continue;
+      }
+      models[model] = Object.fromEntries(
+        Object.entries(complexityMap).filter(
+          ([label]) => ReasoningComplexitySchema.safeParse(label).success
+        )
+      );
+    }
+    result[routeKey] = models;
+  }
+  return result;
+}
+
+function stripUnknownRoutingTableEntries(value: unknown): unknown {
+  if (!isPlainRecord(value)) return value;
+  const result: Record<string, unknown> = { ...value };
+  if ('routes' in value) result.routes = stripUnknownTaxonomyRoutes(value.routes);
+  if ('effortByComplexity' in value) {
+    result.effortByComplexity = stripUnknownEffortByComplexity(value.effortByComplexity);
+  }
+  return result;
+}
+
 /**
  * Platform default routing table. Its producer builds an entry for every
  * taxonomy route and refuses to publish one whose candidate list is empty, so a
@@ -275,6 +322,27 @@ export type RoutingTable = z.infer<typeof RoutingTableSchema>;
  */
 export const CustomRoutingTableSchema = RoutingTableSchema;
 export type CustomRoutingTable = z.infer<typeof CustomRoutingTableSchema>;
+
+/**
+ * Consumer readers tolerate taxonomy skew across rolling deploys: route keys and
+ * complexity labels this build does not recognize are dropped, while every
+ * recognized entry is validated by the strict schema. Strict publisher schemas
+ * above remain closed so producers never emit an invalid table.
+ */
+export const ConsumerEffortByComplexitySchema = z.preprocess(
+  stripUnknownEffortByComplexity,
+  EffortByComplexitySchema
+);
+export type ConsumerEffortByComplexity = z.infer<typeof ConsumerEffortByComplexitySchema>;
+
+export const ConsumerRoutingTableSchema = z.preprocess(
+  stripUnknownRoutingTableEntries,
+  RoutingTableSchema
+);
+export type ConsumerRoutingTable = z.infer<typeof ConsumerRoutingTableSchema>;
+
+export const ConsumerCustomRoutingTableSchema = ConsumerRoutingTableSchema;
+export type ConsumerCustomRoutingTable = z.infer<typeof ConsumerCustomRoutingTableSchema>;
 
 export const ROUTING_TABLE_KV_KEY = 'routing_table_v1';
 export const FRONTIER_ROUTING_TABLE_KV_KEY = 'routing_table_frontier_v1';

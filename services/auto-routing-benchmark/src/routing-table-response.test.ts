@@ -437,6 +437,33 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     expect(await servedVersion()).toBe('v2');
   });
 
+  it('reads a skewed D1 publication with unknown taxonomy and complexity keys', async () => {
+    const skewed = {
+      ...table('v-skewed'),
+      routes: {
+        ...table('v-skewed').routes,
+        'retired_taxonomy/removed_route': [
+          { model: 'retired/model', accuracy: 0.99, avgCostUsd: 0.01, meetsThreshold: true },
+        ],
+      },
+      effortByComplexity: {
+        'implementation/code_generation': {
+          'vendor/model': { low: null, high: 'high', extreme: 'max' },
+        },
+        'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+      },
+    };
+    await saveRoutingTable(db, skewed, '2026-11-19T23:00:00.000Z');
+    const latest = await getLatestRoutingTable(db, 'efficient');
+    expect(latest?.table.version).toBe('v-skewed');
+    expect(Object.keys(latest?.table.routes ?? {})).toEqual(['implementation/code_generation']);
+    expect(latest?.table.effortByComplexity).toEqual({
+      'implementation/code_generation': {
+        'vendor/model': { low: null, high: 'high' },
+      },
+    });
+  });
+
   it('serves from D1 when KV is unavailable', async () => {
     await publish('v1', '2026-11-19T23:00:00.000Z');
     kvFailure = new Error('KV unavailable');

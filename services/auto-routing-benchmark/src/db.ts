@@ -16,7 +16,7 @@ import type {
 import {
   benchmarkPairKey,
   resolveVariantIdentity,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { POLICY_SETTINGS } from '@kilocode/auto-routing-contracts';
@@ -4796,7 +4796,7 @@ function parseRoutingTable(
   candidateRows: RoutingTableCandidateRow[]
 ): RoutingTable | null {
   const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const parsed = RoutingTableSchema.safeParse(assembled);
+  const parsed = ConsumerRoutingTableSchema.safeParse(assembled);
   if (!parsed.success) {
     console.warn(
       JSON.stringify({

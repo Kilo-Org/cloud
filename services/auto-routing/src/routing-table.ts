@@ -2,7 +2,7 @@ import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
   DEFAULT_AUTO_ROUTER,
   routingTableKvKey,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
   type RoutingTable,
   type AutoRouter,
 } from '@kilocode/auto-routing-contracts';
@@ -27,7 +27,7 @@ function createRoutingTableCache(router: AutoRouter) {
       waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
       parse: raw => {
         try {
-          const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
+          const parsed = ConsumerRoutingTableSchema.safeParse(JSON.parse(raw));
           if (!parsed.success) {
             console.warn(
               JSON.stringify({

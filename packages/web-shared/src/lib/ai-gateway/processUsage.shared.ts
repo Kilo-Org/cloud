@@ -17,6 +17,26 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 
+/** Caps the in-memory buffers used while reading upstream usage responses. */
+export const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
+export const MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
+export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
+const SSE_PARSE_CHUNK_BYTES = 64 * 1024;
+
+export class UpstreamResponseTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UpstreamResponseTooLargeError';
+  }
+}
+
+/** Appends streamed response text without retaining more than the abuse-investigation cap. */
+export function appendResponseContent(current: string, addition: string): string {
+  if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
+  return current + (addition.length > remaining ? addition.slice(0, remaining) : addition);
+}
+
 export const vercelProviderMetadataSchema = z.looseObject({
   gateway: z
     .looseObject({
@@ -641,8 +661,18 @@ export async function drainSseStream(
   let finalEventAt: number | null = null;
   let malformedEventCount = 0;
   let firstMalformedEventError: unknown;
+  let bufferedEventBytes = 0;
+  const checkEventBytes = (additionalBytes: number) => {
+    bufferedEventBytes += additionalBytes;
+    if (bufferedEventBytes > MAX_SSE_EVENT_BYTES) {
+      throw new UpstreamResponseTooLargeError(
+        `The upstream SSE event exceeded the maximum allowed size of ${MAX_SSE_EVENT_BYTES} bytes.`
+      );
+    }
+  };
   const sseStreamParser = createParser({
     onEvent(event) {
+      bufferedEventBytes = 0;
       const now = performance.now();
       finalEventAt = now;
       let generatedOutput = false;
@@ -673,7 +703,14 @@ export async function drainSseStream(
         reachedEof = true;
         break;
       }
-      sseStreamParser.feed(decoder.decode(value, { stream: true }));
+      for (let offset = 0; offset < value.byteLength; offset += SSE_PARSE_CHUNK_BYTES) {
+        const slice = value.subarray(
+          offset,
+          Math.min(offset + SSE_PARSE_CHUNK_BYTES, value.byteLength)
+        );
+        checkEventBytes(slice.byteLength);
+        sseStreamParser.feed(decoder.decode(slice, { stream: true }));
+      }
     }
   } catch (error) {
     errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
@@ -825,10 +862,34 @@ export async function readResponseText(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
+  let totalBytes = 0;
+  let tooLarge: UpstreamResponseTooLargeError | undefined;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
+        tooLarge = new UpstreamResponseTooLargeError(
+          `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`
+        );
+        // Start cancellation without waiting for it: cancelling a teed body can
+        // remain pending until the other branch finishes.
+        try {
+          void reader.cancel(tooLarge).catch(cancelError => {
+            errorExceptInTest(
+              '[processUsage] failed to cancel oversized upstream response',
+              cancelError
+            );
+          });
+        } catch (cancelError) {
+          errorExceptInTest(
+            '[processUsage] failed to cancel oversized upstream response',
+            cancelError
+          );
+        }
+        break;
+      }
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();
@@ -836,9 +897,10 @@ export async function readResponseText(
       }
       text += chunk;
     }
-    text += decoder.decode();
+    if (!tooLarge) text += decoder.decode();
   } finally {
     reader.releaseLock();
   }
+  if (tooLarge) throw tooLarge;
   return { text, timing: responseTiming(firstChunkAt, finalChunkAt, requestStartedAt) };
 }

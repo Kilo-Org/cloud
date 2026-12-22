@@ -116,6 +116,7 @@ import {
   parseUsageWithRecovery,
   reportUpstreamStreamError,
   readResponseText,
+  appendResponseContent,
   REPORTED_MODEL_MAX_LENGTH,
   usageContextReportFields,
   openRouterUsageSchema,
@@ -1789,7 +1790,10 @@ export async function parseMicrodollarUsageFromStream(
       json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
     finish_reason = choice?.finish_reason ?? finish_reason;
 
-    responseContent += chatContentText(choice?.delta?.content);
+    responseContent = appendResponseContent(
+      responseContent,
+      chatContentText(choice?.delta?.content)
+    );
 
     return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
   };

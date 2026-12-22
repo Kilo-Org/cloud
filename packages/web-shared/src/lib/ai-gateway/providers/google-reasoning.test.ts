@@ -91,7 +91,7 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     });
   });
 
-  it('prefers reasoning.effort over reasoning_effort', () => {
+  it('keeps the configured flat effort when translating the upstream request', () => {
     const body = request({ reasoning: { effort: 'low' }, reasoning_effort: 'high' });
 
     applyGeminiReasoningRequestTransform(body);
@@ -99,7 +99,7 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     expect(body).not.toHaveProperty('reasoning_effort');
     expect(body).not.toHaveProperty('reasoning');
     expect(body).toMatchObject({
-      google: { thinking_config: { thinking_level: 'low', include_thoughts: true } },
+      google: { thinking_config: { thinking_level: 'high', include_thoughts: true } },
     });
   });
 

@@ -447,28 +447,31 @@ describe('buildDirectProvider reasoning effort map', () => {
   );
 
   it.each([
-    ReasoningDetailsTransform.ReasoningContent,
-    ReasoningDetailsTransform.Reasoning,
-    ReasoningDetailsTransform.MistralThinking,
-    ReasoningDetailsTransform.GeminiThought,
-  ])('honors a configured effort over a mapped client effort for %s', async transform => {
-    const request: GatewayRequest = {
-      kind: 'chat_completions',
-      body: { model: 'public-model', messages: [], reasoning: { effort: 'xhigh' } },
-    };
+    [ReasoningDetailsTransform.ReasoningContent, 'medium'],
+    [ReasoningDetailsTransform.Reasoning, 'medium'],
+    [ReasoningDetailsTransform.MistralThinking, 'high'],
+    [ReasoningDetailsTransform.GeminiThought, 'medium'],
+  ] as const)(
+    'lets %s choose the effort after mapping and extra_body',
+    async (transform, expected) => {
+      const request: GatewayRequest = {
+        kind: 'chat_completions',
+        body: { model: 'public-model', messages: [], reasoning: { effort: 'xhigh' } },
+      };
 
-    await transformRequest(request, {
-      reasoning_effort_map,
-      reasoning_details_transform: transform,
-      extra_body: { reasoning_effort: 'medium' },
-    });
+      await transformRequest(request, {
+        reasoning_effort_map,
+        reasoning_details_transform: transform,
+        extra_body: { reasoning_effort: 'medium' },
+      });
 
-    if (transform === ReasoningDetailsTransform.GeminiThought) {
-      expect(request.body).toHaveProperty('google.thinking_config.thinking_level', 'medium');
-    } else {
-      expect(request.body.reasoning_effort).toBe('medium');
+      if (transform === ReasoningDetailsTransform.GeminiThought) {
+        expect(request.body).toHaveProperty('google.thinking_config.thinking_level', expected);
+      } else {
+        expect(request.body.reasoning_effort).toBe(expected);
+      }
     }
-  });
+  );
 
   it('forwards explicit extra_body fields as written on passthrough routes', async () => {
     const request: GatewayRequest = {

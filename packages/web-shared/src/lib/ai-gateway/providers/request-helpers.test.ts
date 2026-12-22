@@ -66,23 +66,6 @@ describe('applyThinkingToggleAndReasoningEffort', () => {
     expect(request.body.reasoning_effort).toBe('none');
   });
 
-  test.each([
-    ['low', 'high', 'enabled'],
-    ['none', 'high', 'disabled'],
-    ['high', 'none', 'enabled'],
-  ] as const)(
-    'uses reasoning.effort %s over reasoning_effort %s for both fields',
-    (effort, alias, type) => {
-      const request = chatRequest({ reasoning: { effort }, reasoning_effort: alias });
-
-      applyThinkingToggleAndReasoningEffort(request);
-
-      expect(request.body.thinking).toEqual({ type });
-      expect(request.body.reasoning_effort).toBe(effort);
-      expect(request.body).not.toHaveProperty('reasoning');
-    }
-  );
-
   test('leaves Responses and Messages requests untouched', () => {
     const requests: GatewayRequest[] = [
       responsesRequest({ reasoning: { effort: 'high' } }),

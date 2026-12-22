@@ -308,8 +308,8 @@ export async function applyProviderSpecificLogic({
     repairGeminiToolSchemas(requestToMutate);
   }
 
-  // Passthrough upstreams may read either spelling. Align an existing alias before
-  // model-specific processing can remove the preferred field (e.g. mandatory reasoning).
+  // Resolve client aliases once. Provider configuration and its reasoning transform
+  // determine the upstream format, so don't normalize again after they run.
   if (
     requestToMutate.kind === 'chat_completions' &&
     requestToMutate.body.reasoning_effort != null

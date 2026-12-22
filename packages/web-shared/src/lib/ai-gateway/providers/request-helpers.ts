@@ -41,19 +41,6 @@ export function removeChatCompletionsMessageNames(request: OpenRouterChatComplet
   }
 }
 
-/**
- * A reasoning transform will collapse both spellings into one upstream setting. Drop the
- * client's nested effort before merging an explicit flat override, leaving extra_body as-is.
- */
-export function removeOverriddenClientEffort(
-  request: GatewayRequest,
-  extraBody: Record<string, unknown> | undefined
-) {
-  if (request.kind === 'chat_completions' && typeof extraBody?.reasoning_effort === 'string') {
-    delete request.body.reasoning?.effort;
-  }
-}
-
 export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.kind === 'messages') {
     return request.body.thinking?.type === 'disabled';
@@ -91,11 +78,13 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (request.kind !== 'chat_completions') {
     return;
   }
+  // Client conflicts have already been resolved. Keep the upstream's configured flat field.
+  const reasoning = request.body.reasoning;
   const reasoningEffort =
-    getChatReasoningEffort(request.body) ??
-    (disableWithNoneEffort && request.body.reasoning?.enabled === false ? 'none' : undefined);
+    reasoning?.effort ??
+    (disableWithNoneEffort && reasoning?.enabled === false ? 'none' : undefined);
   if (reasoningEffort) {
-    request.body.reasoning_effort = reasoningEffort;
+    request.body.reasoning_effort ??= reasoningEffort;
   }
   removeUnsupportedFields(request.body, ['reasoning'], 'replaceReasoningObjectWithReasoningEffort');
 }

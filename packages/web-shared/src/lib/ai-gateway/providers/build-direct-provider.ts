@@ -10,7 +10,6 @@ import {
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
-import { removeOverriddenClientEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
@@ -68,9 +67,6 @@ export function buildDirectProvider(
       applyReasoningEffortMap(context.request, upstream.reasoning_effort_map);
       const body = context.request.body as Record<string, unknown>;
       removeConfiguredRequestFields(body, upstream.remove_from_body);
-      if (upstream.reasoning_details_transform) {
-        removeOverriddenClientEffort(context.request, upstream.extra_body);
-      }
       Object.assign(body, upstream.extra_body ?? {});
       if (upstream.extra_headers) {
         Object.assign(context.extraHeaders, upstream.extra_headers);

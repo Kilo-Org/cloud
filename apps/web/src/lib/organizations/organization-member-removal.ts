@@ -43,6 +43,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 export type RemovedMemberInstance = { instanceId: string; sandboxId: string };
+export type DestroyedOrganizationInstance = {
+  memberId: string;
+  instanceId: string;
+  sandboxId: string;
+};
 type MembershipRemovalResult = {
   rowCount: number;
   effects: readonly UserAuthorityEvent[];
@@ -405,6 +410,69 @@ export async function removeUserFromOrganization(
   }
 
   return result;
+}
+
+/**
+ * Soft-deletes active KiloClaw instances owned by the given organizations in
+ * the caller's transaction, so a committed organization deletion cannot leave
+ * active instances behind it.
+ */
+export async function softDeleteOrganizationKiloClawInstances(
+  tx: DrizzleTransaction,
+  organizationIds: readonly Organization['id'][]
+): Promise<DestroyedOrganizationInstance[]> {
+  if (organizationIds.length === 0) return [];
+  return tx
+    .update(kiloclaw_instances)
+    .set({ destroyed_at: new Date().toISOString() })
+    .where(
+      and(
+        inArray(kiloclaw_instances.organization_id, [...organizationIds]),
+        isNull(kiloclaw_instances.destroyed_at)
+      )
+    )
+    .returning({
+      memberId: kiloclaw_instances.user_id,
+      instanceId: kiloclaw_instances.id,
+      sandboxId: kiloclaw_instances.sandbox_id,
+    });
+}
+
+/**
+ * Best-effort worker teardown for organization instances already soft-deleted
+ * in the organization deletion transaction.
+ */
+export async function cleanupDestroyedOrganizationInstances(
+  organizationIds: readonly Organization['id'][],
+  destroyedInstances: readonly DestroyedOrganizationInstance[]
+): Promise<void> {
+  if (destroyedInstances.length === 0) return;
+
+  const organizationLabel = organizationIds.join(', ');
+  try {
+    const client = new KiloClawInternalClient();
+    const results = await Promise.allSettled(
+      destroyedInstances.map(({ memberId, instanceId }) =>
+        client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
+      )
+    );
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        console.error(
+          `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for organization ${organizationLabel}:`,
+          result.reason
+        );
+      }
+    }
+    console.log(
+      `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for organization(s) ${organizationLabel}`
+    );
+  } catch (err) {
+    console.error(
+      `[kiloclaw-org] Failed to clean up KiloClaw instances for organization(s) ${organizationLabel}:`,
+      err
+    );
+  }
 }
 
 /**

@@ -40,12 +40,22 @@ import {
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { createOrUpdateUser } from '@/lib/user';
+import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
+import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
 import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
 
 const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
   KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
+
+jest.mock('@/lib/session-ingest-client', () => ({
+  invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
+  closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
@@ -194,6 +204,8 @@ beforeEach(() => {
   jest.mocked(createAnthropicUserProfile).mockReset();
   mockDestroy.mockReset();
   mockDestroy.mockResolvedValue({ ok: true });
+  jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+  jest.mocked(closeCloudAgentOrgStreams).mockClear();
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
@@ -3656,6 +3668,76 @@ describe('deleteDirectorySubOrganization', () => {
     expect(replay.deleted).toBe(false);
   });
 
+  test('revokes sessions and tears down KiloClaw instances for the deleted group only', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const [manualChildId] = await seedManualChildren(parentId, 1, 'manual-sibling');
+    const { id: userId } = await insertTestUser({
+      google_user_email: `delete-sub-${suffix}@example.test`,
+    });
+    createdUserIds.push(userId);
+    await addUserToOrganization(parentId, userId, 'member');
+    await addUserToOrganization(childId, userId, 'member');
+    await addUserToOrganization(manualChildId, userId, 'member');
+
+    const [childInstance, parentInstance, manualInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${randomUUID()}`, organization_id: parentId },
+        {
+          user_id: userId,
+          sandbox_id: `manual-${randomUUID()}`,
+          organization_id: manualChildId,
+        },
+        { user_id: userId, sandbox_id: `personal-${randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: childId,
+      deleted: true,
+    });
+
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          childInstance.id,
+          parentInstance.id,
+          manualInstance.id,
+          personalInstance.id,
+        ])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).toBeNull();
+    expect(destroyedAt.get(manualInstance.id)).toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(1);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, childId, {
+      allSessions: true,
+    });
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledTimes(1);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(userId, childId);
+
+    jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+    jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    mockDestroy.mockClear();
+
+    const replay = await deleteDirectorySubOrganization(directoryGroupId);
+    expect(replay.deleted).toBe(false);
+    expect(mockDestroy).not.toHaveBeenCalled();
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
+  });
+
   test('releases a manually bound child instead of deleting it', async () => {
     const parentId = await seedOrganization();
     const child = await createChildOrganization(`Bound Child ${suffix}`, parentId);
@@ -3922,10 +4004,52 @@ describe('deleteDirectoryOrganization', () => {
     await addUserToOrganization(adoptedRoot.id, member.id, 'member');
     await addUserToOrganization(manualChild.id, member.id, 'member');
 
+    const [adoptedInstance, manualInstance, directoryInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        {
+          user_id: member.id,
+          sandbox_id: `adopted-${randomUUID()}`,
+          organization_id: adoptedRoot.id,
+        },
+        {
+          user_id: member.id,
+          sandbox_id: `manual-${randomUUID()}`,
+          organization_id: manualChild.id,
+        },
+        {
+          user_id: member.id,
+          sandbox_id: `directory-${randomUUID()}`,
+          organization_id: directoryChild.id,
+        },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
     await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
       id: adoptedRoot.id,
       deleted: true,
     });
+
+    const instanceRows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          adoptedInstance.id,
+          manualInstance.id,
+          directoryInstance.id,
+        ])
+      );
+    const instanceDestroyedAt = new Map(instanceRows.map(row => [row.id, row.destroyedAt]));
+    expect(instanceDestroyedAt.get(adoptedInstance.id)).toBeNull();
+    expect(instanceDestroyedAt.get(manualInstance.id)).toBeNull();
+    expect(instanceDestroyedAt.get(directoryInstance.id)).not.toBeNull();
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(member.id, directoryInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
 
     const rows = await db
       .select({
@@ -3990,6 +4114,83 @@ describe('deleteDirectoryOrganization', () => {
       .where(inArray(organizations.id, [parentId, groupId]));
     expect(rows).toHaveLength(2);
     expect(rows.every(row => row.deletedAt !== null)).toBe(true);
+  });
+
+  test('revokes sessions and tears down KiloClaw instances for the deleted hierarchy only', async () => {
+    const parentId = await seedOrganization();
+    const groupId = await seedSubOrganization();
+    const [manualChildId] = await seedManualChildren(parentId, 1, 'manual');
+    const { id: userId } = await insertTestUser({
+      google_user_email: `delete-org-${suffix}@example.test`,
+    });
+    createdUserIds.push(userId);
+    await addUserToOrganization(parentId, userId, 'member');
+    await addUserToOrganization(groupId, userId, 'member');
+    await addUserToOrganization(manualChildId, userId, 'member');
+
+    const [parentInstance, groupInstance, manualInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `parent-${randomUUID()}`, organization_id: parentId },
+        { user_id: userId, sandbox_id: `group-${randomUUID()}`, organization_id: groupId },
+        {
+          user_id: userId,
+          sandbox_id: `manual-${randomUUID()}`,
+          organization_id: manualChildId,
+        },
+        { user_id: userId, sandbox_id: `personal-${randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: parentId,
+      deleted: true,
+    });
+
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          parentInstance.id,
+          groupInstance.id,
+          manualInstance.id,
+          personalInstance.id,
+        ])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(groupInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(manualInstance.id)).toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(2);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, parentInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(mockDestroy).toHaveBeenCalledWith(userId, groupInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, parentId, {
+      allSessions: true,
+    });
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(userId, groupId, {
+      allSessions: true,
+    });
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledTimes(2);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(userId, parentId);
+    expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(userId, groupId);
+
+    jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+    jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    mockDestroy.mockClear();
+
+    const replay = await deleteDirectoryOrganization(directoryId);
+    expect(replay.deleted).toBe(false);
+    expect(mockDestroy).not.toHaveBeenCalled();
+    expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
   });
 });
 

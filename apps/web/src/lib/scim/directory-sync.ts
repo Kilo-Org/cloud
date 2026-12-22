@@ -68,13 +68,17 @@ import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupDestroyedOrganizationInstances,
   cleanupRemovedMemberInstances,
   closeMemberCloudAgentOrgStreams,
   inheritedOrganizationMembershipRemovals,
   invalidateMemberSessionAccess,
+  invalidateOrganizationSessionAccessForUsers,
   organizationMembershipRemoval,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
+  softDeleteOrganizationKiloClawInstances,
+  type DestroyedOrganizationInstance,
   type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
@@ -2325,7 +2329,12 @@ async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
   const retiringOrganizationIds: string[] = [];
+  const retiredOrganizationUserIds: { organizationId: string; userIds: string[] }[] = [];
+  let destroyedInstances: DestroyedOrganizationInstance[] = [];
   const result = await withWebAuthorityWriter(async tx => {
+    retiringOrganizationIds.length = 0;
+    retiredOrganizationUserIds.length = 0;
+    destroyedInstances = [];
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -2426,14 +2435,21 @@ async function retireDirectoryOrganization(
       if (organization.adoptedAt !== null) {
         await releaseBindings(organization.id, false);
       } else {
-        await markOrganizationAsDeleted(organization.id, tx);
+        const userIds = await markOrganizationAsDeleted(organization.id, tx);
+        retiredOrganizationUserIds.push({ organizationId: organization.id, userIds });
       }
     }
     if (root.adoptedAt !== null) {
       await releaseBindings(root.id, true);
     } else {
-      await markOrganizationAsDeleted(root.id, tx);
+      const userIds = await markOrganizationAsDeleted(root.id, tx);
+      retiredOrganizationUserIds.push({ organizationId: root.id, userIds });
     }
+
+    destroyedInstances = await softDeleteOrganizationKiloClawInstances(
+      tx,
+      retiredOrganizationUserIds.map(organization => organization.organizationId)
+    );
 
     if (stranded.length > 0) {
       // Left live on purpose, and invisible otherwise.
@@ -2455,6 +2471,15 @@ async function retireDirectoryOrganization(
         previousRootOrganizationId: result.id,
       });
     }
+    const retiredOrganizationIds = retiredOrganizationUserIds.map(
+      organization => organization.organizationId
+    );
+    await runAfterResponse(async () => {
+      for (const { organizationId, userIds } of retiredOrganizationUserIds) {
+        await invalidateOrganizationSessionAccessForUsers(organizationId, userIds);
+      }
+      await cleanupDestroyedOrganizationInstances(retiredOrganizationIds, destroyedInstances);
+    });
   }
   return result;
 }
@@ -2498,15 +2523,35 @@ export async function deleteDirectorySubOrganization(
     return { id: target.id, deleted: true };
   }
 
-  const [row] = await db
-    .select({ parent_organization_id: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, target.id))
-    .limit(1);
-  await markOrganizationAsDeleted(target.id);
+  let affectedUserIds: string[] = [];
+  let destroyedInstances: DestroyedOrganizationInstance[] = [];
+  let parentOrganizationId: string | null = null;
+  const retired = await withWebAuthorityWriter(async tx => {
+    const [locked] = await tx
+      .select({
+        id: organizations.id,
+        parentId: organizations.parent_organization_id,
+      })
+      .from(organizations)
+      .where(and(eq(organizations.id, target.id), liveOrganization))
+      .limit(1)
+      .for('update');
+    if (!locked) return false;
+    parentOrganizationId = locked.parentId;
+    affectedUserIds = await markOrganizationAsDeleted(target.id, tx);
+    destroyedInstances = await softDeleteOrganizationKiloClawInstances(tx, [target.id]);
+    return true;
+  });
+  if (!retired) {
+    return { id: '', deleted: false };
+  }
   await disconnectLeavingFamilyReviewLinks({
     organizationId: target.id,
-    previousRootOrganizationId: row?.parent_organization_id ?? target.id,
+    previousRootOrganizationId: parentOrganizationId ?? target.id,
+  });
+  await runAfterResponse(async () => {
+    await invalidateOrganizationSessionAccessForUsers(target.id, affectedUserIds);
+    await cleanupDestroyedOrganizationInstances([target.id], destroyedInstances);
   });
   return { id: target.id, deleted: true };
 }

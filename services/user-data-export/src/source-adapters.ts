@@ -22,6 +22,8 @@ export type ExportRecord = {
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
+ * no organization column.
  *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
@@ -225,10 +227,10 @@ LIMIT 1`;
  * scopes still read it, and the column the scope does not pin becomes a cursor column and
  * an exported field.
  *
- * `enrichment_data`, `audiences`, `orb_customer` and `impact_advocate_participants` are
- * absent from that table because they have neither reading: none carries an organization
- * column, so all are user-only and an organization export never asks for them. See
- * `USER_ONLY_SOURCES`.
+ * `enrichment_data`, `audiences`, `orb_customer`, `impact_advocate_participants` and
+ * `user_feedback` are absent from that table because they have neither reading: none
+ * carries an organization column, so all are user-only and an organization export never
+ * asks for them. See `USER_ONLY_SOURCES`.
  *
  * `code_indexing_search` and `source_embeddings` are the entries whose 0 is a schema
  * guarantee rather than a count: both owner columns are `notNull()` on each table, so no
@@ -1268,6 +1270,13 @@ const DEPLOYMENT_EVENT_PAGE_SIZE = 2_000;
 const SECURITY_FINDING_PAGE_SIZE = 250;
 
 /**
+ * `feedback_text` and `context_json` come from authenticated submissions with no maximum
+ * length, so a single row can carry an arbitrary amount of data. Sized conservatively
+ * rather than measured: the worst row is unbounded, not merely wide.
+ */
+const USER_FEEDBACK_PAGE_SIZE = 250;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -1757,6 +1766,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: 'user_feedback',
       warehouseTable: 'user_feedback',
+      pageSize: USER_FEEDBACK_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. user_feedback has no organization column.

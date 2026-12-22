@@ -1260,6 +1260,14 @@ describe('source adapters', () => {
     expect(search).toBeLessThan(messages ?? 0);
   });
 
+  // Feedback text and context are unbounded per submission, so a page of rows is not
+  // bounded by any observed width. Sized down rather than left to the 4,000-row default.
+  it('bounds the user feedback page for arbitrary-length rows', () => {
+    const { adapters } = harness();
+
+    expect(requireAdapter(adapters, 'user_feedback').pageSize).toBe(250);
+  });
+
   it('reads a non-string search value as absent rather than failing the export', async () => {
     const { adapters } = harness([{ ...SEARCH_ROW, query: 42 }]);
 

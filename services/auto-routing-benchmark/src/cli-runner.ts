@@ -301,6 +301,9 @@ export function isExactModelUnavailableResult(
   ) {
     return true;
   }
+  // A run that reached inference can only retire a model through a trusted structured
+  // lookup identity; untrusted stderr text must not classify it as unavailable.
+  if (result.inferenceAttempted === true) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
   const model = /(?:^|\n)\s*(?:Error:\s*)?Model not found:\s*(\S+?)(?:\.(?=\s|$)|(?=\s|$))/i.exec(
     diagnostic

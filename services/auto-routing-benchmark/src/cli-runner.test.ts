@@ -367,6 +367,35 @@ describe('CLI catalog load failures', () => {
     expect(result.inferenceAttempted).toBe(true);
     expect(isCatalogLoadFailureResult(result)).toBe(false);
     expect(catalogLoadFailureDetail(result)).toBeNull();
+    expect(result.unavailableModelId).toBeUndefined();
+    expect(isExactModelUnavailableResult(result, 'candidate/model')).toBe(false);
+  });
+
+  it('keeps a structured lookup identity even after inference was attempted', () => {
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 1,
+        durationMs: 12,
+        stdoutLines: [
+          JSON.stringify({
+            type: 'error',
+            error: {
+              name: 'ProviderModelNotFoundError',
+              data: { providerID: 'kilo', modelID: 'candidate/model' },
+            },
+          }),
+        ],
+        stderrTail: 'Model not found: kilo/candidate/model',
+        inferenceAttempted: true,
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result.unavailableModelId).toBe('kilo/candidate/model');
+    expect(isExactModelUnavailableResult(result, 'candidate/model')).toBe(true);
+    expect(
+      isExactModelUnavailableResult({ ...result, unavailableModelId: undefined }, 'candidate/model')
+    ).toBe(false);
   });
 
   it('treats an empty catalog as a transient catalog failure', () => {

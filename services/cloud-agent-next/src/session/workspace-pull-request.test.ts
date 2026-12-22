@@ -249,6 +249,12 @@ describe('summarizeWorkspacePullRequest', () => {
     expect(summary?.lastSyncedAt).toBe('2026-04-29T01:16:12.945Z');
   });
 
+  it('normalizes an unparseable sync timestamp to a valid ISO fallback', () => {
+    const summary = summarizeWorkspacePullRequest(row({ pr_last_synced_at: 'not-a-timestamp' }));
+
+    expect(summary?.lastSyncedAt).toBe('1970-01-01T00:00:00.000Z');
+  });
+
   it('returns no summary for the branch sentinel or an invalid head', () => {
     expect(summarizeWorkspacePullRequest(row({ pr_url: null }))).toBeNull();
     expect(summarizeWorkspacePullRequest(row({ pr_number: null }))).toBeNull();
@@ -330,9 +336,11 @@ describe('readWorkspacePullRequestSummaries', () => {
     expect(rendered).toContain('JOIN cloud_agent_worktrees AS w');
     expect(rendered).toContain('w.organization_id IS NOT DISTINCT FROM requested.organization_id');
     expect(rendered).toContain(
-      'g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id'
+      'g.owned_by_organization_id = eligible.organization_id AND g.owned_by_user_id IS NULL'
     );
-    expect(rendered).toContain('g.owned_by_user_id IS NOT DISTINCT FROM (');
+    expect(rendered).toContain(
+      'eligible.organization_id IS NULL AND g.owned_by_organization_id IS NULL AND g.owned_by_user_id = eligible.kilo_user_id'
+    );
     // Duplicate targets collapse before binding, and a personal tenant binds as null.
     expect(params[0]).toEqual(['worktree_a', 'worktree_b']);
     expect(params[1]).toEqual([null, 'org-1']);

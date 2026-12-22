@@ -61,7 +61,7 @@ describe('workspace pull request selection SQL', () => {
       })
     );
     expect(query.sql).toBe(
-      'g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id AND g.owned_by_user_id IS NOT DISTINCT FROM (CASE WHEN eligible.organization_id IS NULL THEN eligible.kilo_user_id ELSE NULL END)'
+      '((g.owned_by_organization_id = eligible.organization_id AND g.owned_by_user_id IS NULL) OR (eligible.organization_id IS NULL AND g.owned_by_organization_id IS NULL AND g.owned_by_user_id = eligible.kilo_user_id))'
     );
   });
 });

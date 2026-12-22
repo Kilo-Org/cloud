@@ -136,12 +136,24 @@ export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string
   }
 
   // Strip trailing slashes first, so `owner/repo.git/` loses its `.git` too.
-  const cleaned = path.replace(/\/+$/, '').replace(/\.git$/i, '');
-  const segments = cleaned.split('/').filter(Boolean);
+  // The raw path must be exactly two non-empty, non-dot segments; only the
+  // final segment may lose its `.git` suffix.
+  const segments = path.replace(/\/+$/, '').split('/');
   if (segments.length !== 2) {
     return null;
   }
-  const [owner, repo] = segments;
+  const [rawOwner, rawRepo] = segments;
+  if (!rawOwner || !rawRepo) {
+    return null;
+  }
+  if (rawOwner === '.' || rawOwner === '..' || rawRepo === '.' || rawRepo === '..') {
+    return null;
+  }
+  const owner = rawOwner;
+  const repo = rawRepo.replace(/\.git$/i, '');
+  if (repo === '' || repo === '.' || repo === '..') {
+    return null;
+  }
   if (!isGitHubOwnerName(owner) || !isGitHubRepositoryName(repo)) {
     return null;
   }

@@ -43,6 +43,8 @@ export function displayablePullRequestCacheRowSql(columns?: {
 /**
  * A tenant's ownership of a PR cache row. Organization and user ownership are
  * mutually exclusive: the other column must be null, matching the table check.
+ * Plain equality in each branch lets PostgreSQL use the tenant-leading partial
+ * indexes and prove their `owned_by_* IS NOT NULL` predicates.
  */
 export function workspacePullRequestTenantSql(columns: {
   ownedByOrganizationId: SQLWrapper;
@@ -50,7 +52,7 @@ export function workspacePullRequestTenantSql(columns: {
   organizationId: SQLWrapper;
   userId: SQLWrapper;
 }): SQL {
-  return sql`${columns.ownedByOrganizationId} IS NOT DISTINCT FROM ${columns.organizationId} AND ${columns.ownedByUserId} IS NOT DISTINCT FROM (CASE WHEN ${columns.organizationId} IS NULL THEN ${columns.userId} ELSE NULL END)`;
+  return sql`((${columns.ownedByOrganizationId} = ${columns.organizationId} AND ${columns.ownedByUserId} IS NULL) OR (${columns.organizationId} IS NULL AND ${columns.ownedByOrganizationId} IS NULL AND ${columns.ownedByUserId} = ${columns.userId}))`;
 }
 
 /** Ownership predicate for a web read scope (personal or organization). */

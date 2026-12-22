@@ -86,13 +86,19 @@ export function normalizePrHeadSha(value: string | null | undefined): string | n
   return typeof value === 'string' && PR_HEAD_SHA_PATTERN.test(value) ? value : null;
 }
 
+/** Parse a stored PR timestamp to UTC ISO, or null when it cannot be parsed. */
+function parsePrCacheTimestamp(value: string): string | null {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 /**
- * Normalize a stored PR timestamp to UTC ISO. Unparseable values are returned
- * unchanged rather than throwing or dropping the only sync marker.
+ * Normalize a stored PR timestamp to UTC ISO. Unparseable values fall back to
+ * the Unix epoch so strict ISO consumers never receive the raw invalid string,
+ * while refresh logic still treats the value as stale.
  */
 export function normalizePrCacheTimestamp(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toISOString();
+  return parsePrCacheTimestamp(value) ?? new Date(0).toISOString();
 }
 
 /** Normalize the stored review decision and its pending flag together. */
@@ -281,6 +287,12 @@ function formatCacheRow(
   ) {
     return null;
   }
+  const lastSyncedAt = normalizeCacheTimestamp
+    ? parsePrCacheTimestamp(cache.pr_last_synced_at)
+    : cache.pr_last_synced_at;
+  if (lastSyncedAt === null) {
+    return null;
+  }
   const review = normalizePrCacheReview(cache);
   return {
     url: cache.pr_url,
@@ -289,9 +301,7 @@ function formatCacheRow(
     title: cache.pr_title,
     headSha: cache.pr_head_sha,
     observations: summarizePrCacheObservations(cache.pr_observations, cache.pr_head_sha),
-    lastSyncedAt: normalizeCacheTimestamp
-      ? normalizePrCacheTimestamp(cache.pr_last_synced_at)
-      : cache.pr_last_synced_at,
+    lastSyncedAt,
     reviewDecision: review.decision,
     reviewDecisionPending: review.pending,
     platform,
@@ -323,9 +333,9 @@ function pendingPartialFromSession(
     title: null,
     headSha: null,
     observations: null,
-    lastSyncedAt: session.updated_at
-      ? normalizePrCacheTimestamp(session.updated_at)
-      : new Date().toISOString(),
+    lastSyncedAt:
+      (session.updated_at ? parsePrCacheTimestamp(session.updated_at) : null) ??
+      new Date().toISOString(),
     reviewDecision: null,
     reviewDecisionPending,
     platform: session.platform ?? 'github',

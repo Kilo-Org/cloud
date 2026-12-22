@@ -22,8 +22,8 @@ import {
 } from './payer-state-cache';
 
 const owner = { kind: 'personal', kiloUserId: 'owner' } as const;
-const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
-const OTHER_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000003';
+const ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174000';
+const OTHER_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000000';
 
 const row: ClaudeBillingConnectionRow = {
   id: 'connection',
@@ -96,6 +96,7 @@ describe('Claude payer state', () => {
   });
 
   it('shares one cache entry for an organization id differing only in case', async () => {
+    expect(ORGANIZATION_ID.toUpperCase()).not.toBe(ORGANIZATION_ID);
     granted.mockResolvedValue(
       grantedTo(
         { kilo_user_id: null, organization_id: ORGANIZATION_ID, created_by: 'owner' },
@@ -217,6 +218,51 @@ describe('Claude payer state', () => {
     invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
     expect(claudeBillingPayerStateCacheGeneration()).toBe(before + 1);
     await getClaudeBillingPayerState(owner);
+    expect(granted).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an unrelated in-flight read cacheable when one owner is invalidated', async () => {
+    const other = { kind: 'personal', kiloUserId: 'other' } as const;
+    const pending = deferred<ClaudeBillingGrantedConnection | null>();
+    granted.mockImplementation(async candidate => {
+      if (candidate.kind === 'personal' && candidate.kiloUserId === 'other') {
+        return pending.promise;
+      }
+      return grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' });
+    });
+    const otherRead = getClaudeBillingPayerState(other);
+    await Promise.resolve();
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+    pending.resolve(
+      grantedTo({ kilo_user_id: 'other', organization_id: null, created_by: 'other' })
+    );
+    await expect(otherRead).resolves.toMatchObject({ kilo_user_id: 'other' });
+    await expect(getClaudeBillingPayerState(other)).resolves.toMatchObject({
+      kilo_user_id: 'other',
+    });
+    expect(granted).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a stale write from a read started before owner invalidation', async () => {
+    const pending = deferred<ClaudeBillingGrantedConnection | null>();
+    granted
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { status: 'removed' }
+        )
+      );
+    const staleRead = getClaudeBillingPayerState(owner);
+    await Promise.resolve();
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+    pending.resolve(
+      grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+    );
+    await expect(staleRead).resolves.toMatchObject({ status: 'connected' });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'removed',
+    });
     expect(granted).toHaveBeenCalledTimes(2);
   });
 

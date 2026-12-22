@@ -14,9 +14,9 @@ export type ClaudeBillingPayerState = Pick<
 
 /**
  * Bounded, short-lived cache of an owner's projected Claude payer state
- * (including `null` for no link). Mutations invalidate affected owners and bump
- * a monotonic generation, so a read that started before the mutation cannot
- * write its stale result back after it.
+ * (including `null` for no link). Mutations invalidate affected owners, and a
+ * read that started before the mutation cannot write its stale result back
+ * after it.
  *
  * The module is a dependency-free leaf (type-only imports) so `payer-state.ts`,
  * `store.ts`, and the web app's deletion code can import it without creating a
@@ -89,17 +89,11 @@ export function readClaudeBillingPayerStateCache(
   return { hit: true, state: entry.state };
 }
 
-/**
- * Stores the owner's payer state unless the generation changed since the read
- * started. Evicts the least-recently-used entry when over the bound.
- */
-export function writeClaudeBillingPayerStateCache(
+function storeClaudeBillingPayerState(
   ownerKey: string,
   state: ClaudeBillingPayerState | null,
-  generation: number,
-  now: number = Date.now()
+  now: number
 ): void {
-  if (generation !== invalidationGeneration) return;
   entries.delete(ownerKey);
   entries.set(ownerKey, {
     state,
@@ -119,6 +113,20 @@ export function writeClaudeBillingPayerStateCache(
     if (oldestKey === undefined) break;
     entries.delete(oldestKey);
   }
+}
+
+/**
+ * Stores the owner's payer state unless the generation changed since the read
+ * started. Evicts the least-recently-used entry when over the bound.
+ */
+export function writeClaudeBillingPayerStateCache(
+  ownerKey: string,
+  state: ClaudeBillingPayerState | null,
+  generation: number,
+  now: number = Date.now()
+): void {
+  if (generation !== invalidationGeneration) return;
+  storeClaudeBillingPayerState(ownerKey, state, now);
 }
 
 /**
@@ -142,14 +150,19 @@ export function getOrLoadClaudeBillingPayerState(
   const pending = inflight.get(ownerKey);
   if (pending) return pending.promise;
 
-  const generation = invalidationGeneration;
   const inflightEntry: InflightEntry = {
     promise: Promise.resolve(null),
   };
   inflightEntry.promise = Promise.resolve()
     .then(load)
     .then(state => {
-      writeClaudeBillingPayerStateCache(ownerKey, state, generation);
+      // A per-owner invalidation removes this entry from `inflight`; an
+      // all-owner invalidation clears the map. Either way, only the read that
+      // is still current may cache its result, so invalidating one owner does
+      // not discard another owner's in-flight write.
+      if (inflight.get(ownerKey) === inflightEntry) {
+        storeClaudeBillingPayerState(ownerKey, state, Date.now());
+      }
       return state;
     })
     .finally(() => {
@@ -160,8 +173,9 @@ export function getOrLoadClaudeBillingPayerState(
 }
 
 /**
- * Drops the owner's cached payer state and bumps the generation so any
- * in-flight read for any owner cannot write a stale result.
+ * Drops the owner's cached payer state and discards an in-flight read for that
+ * owner so it cannot write a stale result. Other owners keep their cached and
+ * in-flight entries.
  */
 export function invalidateClaudeBillingPayerState(ownerKey: string): void {
   invalidationGeneration += 1;
@@ -171,7 +185,7 @@ export function invalidateClaudeBillingPayerState(ownerKey: string): void {
 
 /**
  * Drops every cached payer state and bumps the generation. Used by mutations
- * that change a payer's status or refusal without knowing its owning scopes.
+ * that change a payer's status without knowing its owning scopes.
  */
 export function invalidateAllClaudeBillingPayerState(): void {
   invalidationGeneration += 1;

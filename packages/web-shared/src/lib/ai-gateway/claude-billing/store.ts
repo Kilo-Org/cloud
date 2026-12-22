@@ -45,6 +45,7 @@ import {
   claudeBillingPayerStateOwnerKey,
   invalidateAllClaudeBillingPayerState,
   invalidateClaudeBillingPayerState,
+  readClaudeBillingPayerStateCache,
 } from './payer-state-cache';
 
 export type { ClaudeBillingOwner } from './owner';
@@ -1174,6 +1175,12 @@ type ConnectedClaudeBillingConnectionChange = Partial<
   Pick<ClaudeBillingConnectionRow, 'status' | 'last_refusal_at'>
 > & { last_refusal_code?: string | null | SQL };
 
+/** The updated payer identity, used to invalidate only its scopes. */
+type UpdatedClaudeBillingConnectionOwner = Pick<
+  ClaudeBillingConnectionRow,
+  'id' | 'kilo_user_id' | 'organization_id'
+>;
+
 /**
  * Updates only the connected row that refused the request: the same profile with
  * the same `connected_at`, so a removal or a newer reconnect is never undone.
@@ -1185,8 +1192,8 @@ async function updateConnectedClaudeBillingConnection(
   change: ConnectedClaudeBillingConnectionChange,
   onDb: DrizzleConnection = db,
   extraWhere?: SQL
-): Promise<void> {
-  await onDb
+): Promise<UpdatedClaudeBillingConnectionOwner | null> {
+  const [updated] = await onDb
     .update(claude_billing_connections)
     .set({
       ...change,
@@ -1199,7 +1206,48 @@ async function updateConnectedClaudeBillingConnection(
         eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
         extraWhere
       )
+    )
+    .returning({
+      id: claude_billing_connections.id,
+      kilo_user_id: claude_billing_connections.kilo_user_id,
+      organization_id: claude_billing_connections.organization_id,
+    });
+  return updated ?? null;
+}
+
+/**
+ * Invalidates the cached payer state of every scope that resolves this payer:
+ * its active grantees, plus its own owner columns for a legacy ungranted row.
+ * Scopes whose cached state already carries the new `has_refusal` value keep
+ * their entry, so repeated refusals do not defeat the cache.
+ */
+async function invalidateClaudeBillingPayerStateForPayer(
+  payer: UpdatedClaudeBillingConnectionOwner,
+  hasRefusal: boolean,
+  onDb: DrizzleConnection
+): Promise<void> {
+  const grants = await onDb
+    .select({
+      kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+      organization_id: claude_billing_connection_grants.organization_id,
+    })
+    .from(claude_billing_connection_grants)
+    .where(
+      and(
+        eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+        liveClaudeBillingGrantWhere()
+      )
     );
+  const ownerKeys = new Set<string>();
+  for (const columns of [payer, ...grants]) {
+    const owner = ownerFromColumns(columns);
+    if (owner) ownerKeys.add(claudeBillingPayerStateOwnerKey(owner));
+  }
+  for (const ownerKey of ownerKeys) {
+    const cached = readClaudeBillingPayerStateCache(ownerKey);
+    if (cached.hit && cached.state !== null && cached.state.has_refusal === hasRefusal) continue;
+    invalidateClaudeBillingPayerState(ownerKey);
+  }
 }
 
 /**
@@ -1236,7 +1284,7 @@ export async function recordClaudeBillingRefusal(
   onDb: DrizzleConnection = db
 ): Promise<void> {
   const keptCodes = specificRefusalCodesFor(refusalCode);
-  await updateConnectedClaudeBillingConnection(
+  const updated = await updateConnectedClaudeBillingConnection(
     userProfileId,
     connectedAt,
     {
@@ -1252,7 +1300,8 @@ export async function recordClaudeBillingRefusal(
     },
     onDb
   );
-  invalidateAllClaudeBillingPayerState();
+  if (!updated) return;
+  await invalidateClaudeBillingPayerStateForPayer(updated, true, onDb);
 }
 
 /** A request the customer paid for succeeded, so an earlier refusal no longer applies. */
@@ -1261,7 +1310,7 @@ export async function clearClaudeBillingRefusal(
   connectedAt: string,
   onDb: DrizzleConnection = db
 ): Promise<void> {
-  await updateConnectedClaudeBillingConnection(
+  const updated = await updateConnectedClaudeBillingConnection(
     userProfileId,
     connectedAt,
     {
@@ -1274,5 +1323,6 @@ export async function clearClaudeBillingRefusal(
       isNotNull(claude_billing_connections.last_refusal_at)
     )
   );
-  invalidateAllClaudeBillingPayerState();
+  if (!updated) return;
+  await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
 }

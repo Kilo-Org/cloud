@@ -3865,13 +3865,6 @@
       "when": 1797936407124,
       "tag": "0551_adopt_usage_view_and_lookup_indexes",
       "breakpoints": true
-    },
-    {
-      "idx": 552,
-      "version": "7",
-      "when": 1797944140023,
-      "tag": "0552_backfill_raced_yearly_upgrade_issuance_source",
-      "breakpoints": true
     }
   ]
 }

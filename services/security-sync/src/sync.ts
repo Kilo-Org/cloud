@@ -1349,11 +1349,21 @@ async function reconcileWithdrawnDependabotAlerts(
       AND ${security_findings.source} = ${SecurityFindingSource.DEPENDABOT}
       AND ${security_findings.provider_repository_id} = ${providerRepositoryId}
       AND ${security_findings.status} = ${SecurityFindingStatus.OPEN}
+    ORDER BY ${security_findings.last_synced_at} DESC NULLS LAST, ${security_findings.id} ASC
   `);
 
   const openRows = openRowsResult.rows.map(row => openRowSchema.parse(row));
   const missingRows = openRows.filter(row => !params.fetchedSourceIds.has(row.source_id));
   if (missingRows.length === 0) return 0;
+
+  if (missingRows.length > MAX_WITHDRAWN_ALERT_PROBES_PER_REPO) {
+    console.info('Withdrawn Dependabot alert reconciliation reached per-repo probe cap', {
+      runId: params.runId,
+      repo_ref: redactedRepoRef(params.repoFullName),
+      probeCap: MAX_WITHDRAWN_ALERT_PROBES_PER_REPO,
+      missingCount: missingRows.length,
+    });
+  }
 
   const eligibleInput = eligibleRepositoryInputSql({
     owner: params.owner,

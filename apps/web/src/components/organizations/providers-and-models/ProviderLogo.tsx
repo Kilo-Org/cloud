@@ -16,12 +16,10 @@ export function ProviderLogo({
   const standard = normalizeProviderIconUrl(icon?.url);
   if (!standard) return null;
   const preferred = normalizeProviderIconUrl(icon?.darkUrl) ?? standard;
-  const fallback = isVercelLogoUrl(standard) ? providerInitialsUrl(providerSlug) : standard;
+  const initials = isVercelLogoUrl(standard) ? providerInitialsUrl(providerSlug) : null;
+  const fallback = initials ?? standard;
   const url = preferred === failedUrl ? fallback : preferred;
-  const mono =
-    icon?.treatment === 'mono' ||
-    providerSlug === 'edenai' ||
-    (isVercelLogoUrl(url) && providerSlug === 'quiverai');
+  const mono = icon?.treatment === 'mono' && url !== initials;
   return (
     <img
       src={url}

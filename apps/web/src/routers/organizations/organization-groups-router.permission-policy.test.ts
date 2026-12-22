@@ -359,6 +359,26 @@ describe('organization groups named-permission administration', () => {
     expect(diagnostics.response.policy.agent_permissions?.layers).not.toContainEqual(
       expect.objectContaining({ tools: { websearch: 'deny' } })
     );
+    expect(diagnostics.sources.defaultPolicies).toEqual([
+      { id: agent.result.id, name: 'Agent', kind: 'agent_permissions' },
+    ]);
+    expect(diagnostics.sources.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          groupId: firstGroupId,
+          groupName: 'First',
+          policies: expect.arrayContaining([
+            { id: agent.result.id, name: 'Agent', kind: 'agent_permissions' },
+            { id: config.result.id, name: 'Config', kind: 'client_configuration' },
+          ]),
+        }),
+        expect.objectContaining({
+          groupId: secondGroupId,
+          groupName: 'Second',
+          policies: [{ id: agent.result.id, name: 'Agent', kind: 'agent_permissions' }],
+        }),
+      ])
+    );
 
     const updated = await admin.update({
       organizationId,
@@ -810,7 +830,13 @@ describe('organization groups named-permission administration', () => {
     const bearerAdmin = bearer.organizations.groups.adminPermissionPolicy;
     await expect(bearerAdmin.list({ organizationId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
-      bearer.organizations.groups.adminPermissionPolicy.modelAccess({
+      bearerAdmin.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      bearerAdmin.diagnostics({
         organizationId,
         userId: member.id,
       })
@@ -843,6 +869,12 @@ describe('organization groups named-permission administration', () => {
     ).rejects.toThrow();
     await expect(
       ordinary.organizations.groups.adminPermissionPolicy.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      ordinary.organizations.groups.adminPermissionPolicy.diagnostics({
         organizationId,
         userId: member.id,
       })

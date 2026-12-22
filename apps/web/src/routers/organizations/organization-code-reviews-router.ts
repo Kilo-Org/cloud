@@ -140,6 +140,13 @@ const RepositoryModelOverrideInputSchema = z.object({
 // via first-match, so duplicates would silently pick one. Mirrors the duplicate
 // rejection already applied to Bitbucket selectedRepositoryIds.
 const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
+const MAX_SELECTED_REPOSITORIES = 1000;
+
+function deduplicateSelectedRepositoryIds<T extends number | string>(
+  repositoryIds: readonly T[]
+): T[] {
+  return [...new Set(repositoryIds)];
+}
 
 function rejectDuplicateRepositoryModelOverrides(
   overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
@@ -168,7 +175,10 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   modelSlug: z.string(),
   thinkingEffort: agentVariantSchema.nullable().optional(),
   repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  selectedRepositoryIds: z
+    .array(z.union([z.number(), z.string()]))
+    .max(MAX_SELECTED_REPOSITORIES)
+    .optional(),
   manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
   repositoryModelOverrides: z
     .array(RepositoryModelOverrideInputSchema)
@@ -215,7 +225,10 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   modelSlug: z.string().optional(),
   thinkingEffort: agentVariantSchema.nullable().optional(),
   repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  selectedRepositoryIds: z
+    .array(z.union([z.number(), z.string()]))
+    .max(MAX_SELECTED_REPOSITORIES)
+    .optional(),
   // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
   selectedRepositoryDelta: z
     .object({
@@ -274,7 +287,7 @@ function requireRepositoryIdsForPlatform(
 ): Array<number | string> {
   if (platform === PLATFORM.BITBUCKET) return repositoryIds ?? [];
 
-  const numericRepositoryIds = z.array(z.number()).safeParse(repositoryIds ?? []);
+  const numericRepositoryIds = z.array(z.number().int().positive()).safeParse(repositoryIds ?? []);
   if (!numericRepositoryIds.success) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -700,11 +713,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
 
       const cfg = config.config as CodeReviewAgentConfig;
       const selectedRepositoryIds = isBitbucket
-        ? (cfg.selected_repository_ids ?? []).filter(
-            (repositoryId): repositoryId is string => typeof repositoryId === 'string'
+        ? deduplicateSelectedRepositoryIds(
+            (cfg.selected_repository_ids ?? []).filter(
+              (repositoryId): repositoryId is string => typeof repositoryId === 'string'
+            )
           )
-        : (cfg.selected_repository_ids ?? []).filter(
-            (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+        : deduplicateSelectedRepositoryIds(
+            (cfg.selected_repository_ids ?? []).filter(
+              (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+            )
           );
       return {
         isEnabled: config.is_enabled,
@@ -769,7 +786,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
 
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         const previousConfigValues = previousConfig?.config as CodeReviewAgentConfig | undefined;
-        const previousRepoIds = previousConfigValues?.selected_repository_ids || [];
+        const previousRepoIds = deduplicateSelectedRepositoryIds(
+          previousConfigValues?.selected_repository_ids || []
+        );
         // A full save carries the compute field only when the client changed it;
         // otherwise the stored choice must survive. `null` clears it. A carried
         // value is validated against the same review offers the picker shows.
@@ -807,6 +826,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               },
             });
           }
+        } else {
+          selectedRepositoryIds = deduplicateSelectedRepositoryIds(selectedRepositoryIds);
         }
 
         // Per-repository model overrides are independent of the trigger selection —
@@ -982,7 +1003,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                   organizationId: input.organizationId,
                 });
 
-                const selectedRepositoryIds = (input.selectedRepositoryIds ?? []).filter(
+                const webhookSyncRepositoryIds = selectedRepositoryIds.filter(
                   (repositoryId): repositoryId is number => typeof repositoryId === 'number'
                 );
                 const previousSelectedRepositoryIds = previousRepoIds.filter(
@@ -991,7 +1012,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
                   { secret: webhookSecret, integrationId: integration.id },
-                  selectedRepositoryIds,
+                  webhookSyncRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
                   instanceUrl
@@ -1133,7 +1154,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const prevCfg: Partial<CodeReviewAgentConfig> = previousConfig
           ? (previousConfig.config as CodeReviewAgentConfig)
           : {};
-        const previousRepoIds = prevCfg.selected_repository_ids ?? [];
+        const previousRepoIds = deduplicateSelectedRepositoryIds(
+          prevCfg.selected_repository_ids ?? []
+        );
 
         // Delta repository selection: `selectedRepositoryDelta` computes
         // next = (stored ∪ add) \ remove, with remove winning on overlap.
@@ -1145,6 +1168,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           selectedRepositoryIdsFromDelta = [
             ...new Set([...previousRepoIds, ...input.selectedRepositoryDelta.add]),
           ].filter(repositoryId => !remove.has(repositoryId));
+          if (selectedRepositoryIdsFromDelta.length > MAX_SELECTED_REPOSITORIES) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: `No more than ${MAX_SELECTED_REPOSITORIES} repositories can be selected.`,
+            });
+          }
         }
 
         const stored: CodeReviewStoredConfig = {
@@ -1207,9 +1236,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
         const mergedSelectedRepositoryIds: Array<number | string> =
           selectedRepositoryIdsFromDelta ?? merged.selectedRepositoryIds ?? [];
-        const effectiveSelectedRepositoryIds: Array<number | string> = patchesSelection
+        const validatedSelectedRepositoryIds: Array<number | string> = patchesSelection
           ? requireRepositoryIdsForPlatform(platform, mergedSelectedRepositoryIds)
           : mergedSelectedRepositoryIds;
+        const effectiveSelectedRepositoryIds: Array<number | string> = isBitbucket
+          ? validatedSelectedRepositoryIds
+          : deduplicateSelectedRepositoryIds(validatedSelectedRepositoryIds);
 
         // Council entitlement gate: ONLY when the patch actually carries a
         // `council` key. An omitted council must not re-trigger the gate —

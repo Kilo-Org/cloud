@@ -391,9 +391,10 @@ describe('api metrics sender, sts', () => {
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
-    const startedAt = performance.now();
+    const mintSettled = jest.fn();
+    void mint.promise.then(mintSettled);
     expect(await runDeferred()).toBe(1);
-    expect(performance.now() - startedAt).toBeLessThan(100);
+    expect(mintSettled).not.toHaveBeenCalled();
 
     // Nothing sent and the background mint runs under waitUntil.
     expect(mockFetch).not.toHaveBeenCalled();

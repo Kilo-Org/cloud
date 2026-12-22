@@ -4375,6 +4375,131 @@ describe('review agent config selected repository bounds', () => {
       'https://gitlab.example.com'
     );
   });
+
+  it('deduplicates legacy stored repository ids when reading and reconciling webhooks', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 101, 202, 202],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    await insertPersonalGitLabIntegration();
+    const caller = await createCallerForUser(testUser.id);
+
+    expect(
+      (await caller.personalReviewAgent.getReviewConfig({ platform: 'gitlab' }))
+        .selectedRepositoryIds
+    ).toEqual([101, 202]);
+
+    await caller.personalReviewAgent.reconcileGitLabWebhooks();
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+  });
+
+  it('deduplicates legacy stored repository ids used as the previous selection on save', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 101, 202, 202],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    await insertPersonalGitLabIntegration();
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      platform: 'gitlab',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'test-model',
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [202, 303, 303],
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202, 303] })
+    );
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [202, 303],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+  });
+
+  it('deduplicates legacy stored repository ids used as the previous selection on patch', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 101, 202, 202],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    await insertPersonalGitLabIntegration();
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'gitlab',
+      selectedRepositoryDelta: { add: [303], remove: [101] },
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202, 303] })
+    );
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [202, 303],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+  });
 });
 
 describe('review agent config source branch exclusions', () => {

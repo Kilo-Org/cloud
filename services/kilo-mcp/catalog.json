@@ -38864,6 +38864,7 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": [
@@ -39336,6 +39337,7 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": [

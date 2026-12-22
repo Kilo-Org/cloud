@@ -374,8 +374,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
         repositorySelectionMode: isGitLab
           ? ('selected' as const)
           : cfg.repository_selection_mode || 'all',
-        selectedRepositoryIds: (cfg.selected_repository_ids ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+        selectedRepositoryIds: deduplicateSelectedRepositoryIds(
+          (cfg.selected_repository_ids ?? []).filter(
+            (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+          )
         ),
         manuallyAddedRepositories: cfg.manually_added_repositories || [],
         repositoryModelOverrides: (cfg.repository_model_overrides ?? [])
@@ -427,9 +429,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
         );
 
         const previousConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
-        const previousRepoIds =
+        const previousRepoIds = deduplicateSelectedRepositoryIds(
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
-          [];
+            []
+        );
         const selectedRepositoryIds = deduplicateSelectedRepositoryIds(
           input.selectedRepositoryIds ?? []
         );
@@ -683,7 +686,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const prevCfg: Partial<CodeReviewAgentConfig> = previousConfig
           ? (previousConfig.config as CodeReviewAgentConfig)
           : {};
-        const previousRepoIds = prevCfg.selected_repository_ids ?? [];
+        const previousRepoIds = deduplicateSelectedRepositoryIds(
+          prevCfg.selected_repository_ids ?? []
+        );
 
         // Delta repository selection: `selectedRepositoryDelta` computes
         // next = (stored ∪ add) \ remove, with remove winning on overlap.

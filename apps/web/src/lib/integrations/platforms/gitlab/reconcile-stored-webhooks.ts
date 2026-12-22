@@ -55,9 +55,13 @@ type ReconcileStoredGitLabWebhooksInput = {
 export async function reconcileStoredGitLabWebhooks(
   input: ReconcileStoredGitLabWebhooksInput
 ): Promise<GitLabWebhookSyncSummary | null> {
-  const selectedRepositoryIds = input.storedSelectedRepositoryIds.filter(
-    (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-  );
+  const selectedRepositoryIds = [
+    ...new Set(
+      input.storedSelectedRepositoryIds.filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      )
+    ),
+  ];
 
   const metadata =
     input.integration.metadata !== null && typeof input.integration.metadata === 'object'

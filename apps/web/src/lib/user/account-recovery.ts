@@ -1,12 +1,15 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
   pending_auth_links,
   platform_bot_grants,
+  user_activity_tokens,
   user_auth_provider,
+  user_push_tokens,
 } from '@kilocode/db/schema';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
@@ -21,6 +24,10 @@ import {
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import {
+  deleteWorkerTrigger,
+  isWebhookAgentConfigured,
+} from '@/lib/webhook-agent/webhook-agent-client';
 import {
   credentialResetAuthorityEvent,
   enqueueUserAuthority,
@@ -124,6 +131,19 @@ export async function resetAccountToMagicLink(
     // pre-reset account, and leaving the row lets its completion reattach a
     // provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    // Personal triggers and delivery tokens are attacker-controlled automation
+    // and notification endpoints: a reset must not leave them behind.
+    const removedTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({ trigger_id: cloud_agent_webhook_triggers.trigger_id });
+    await tx.delete(user_push_tokens).where(eq(user_push_tokens.user_id, kiloUserId));
+    await tx.delete(user_activity_tokens).where(eq(user_activity_tokens.user_id, kiloUserId));
     // Delegated credentials prove the removed methods, not the mailbox: the
     // personal ChatGPT connection and live bot grants die with the reset,
     // and the Discord membership state the removed Discord method proved is
@@ -233,6 +253,7 @@ export async function resetAccountToMagicLink(
       removedProviders: removed.map(row => row.provider),
       removedPasskeyCount,
       revokedSessionIds,
+      removedTriggerIds: removedTriggers.map(row => row.trigger_id),
       reset,
     };
   };
@@ -291,6 +312,20 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  if (outcome.removedTriggerIds.length > 0 && isWebhookAgentConfigured()) {
+    for (const triggerId of outcome.removedTriggerIds) {
+      try {
+        await deleteWorkerTrigger(kiloUserId, undefined, triggerId);
+      } catch (error) {
+        console.warn(
+          '[account-recovery] Failed to delete worker trigger after recovery:',
+          triggerId,
+          error
+        );
+      }
+    }
+  }
 
   for (const sessionId of outcome.revokedSessionIds) {
     invalidateDeviceSession(sessionId);

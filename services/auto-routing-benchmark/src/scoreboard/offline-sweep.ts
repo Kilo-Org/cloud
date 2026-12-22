@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import {
+  AutoRouterSchema,
+  BENCHMARK_CONTROL_TOKEN_HEADER,
   BenchmarkPairSchema,
   benchmarkPairKey,
   taxonomyRouteKey,
@@ -23,8 +25,6 @@ import {
   selectSweepCases,
   summarizeSweep,
 } from './sweep';
-
-const CONTAINER_CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 
 const catalogSchema = z.object({
   data: z.array(
@@ -95,7 +95,7 @@ export async function runOfflineSweep(
   }
   const reps = z.coerce.number().int().positive().parse(values.reps);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const agenticConcurrency = z.coerce
     .number()
     .int()
@@ -286,7 +286,7 @@ export async function runOfflineSweep(
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                [CONTAINER_CONTROL_TOKEN_HEADER]: controlToken,
+                [BENCHMARK_CONTROL_TOKEN_HEADER]: controlToken,
               },
               body,
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),

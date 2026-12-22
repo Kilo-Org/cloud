@@ -7,8 +7,11 @@ import {
   buildProfileConfigIndicatorState,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
+  dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
+  ensureSelectedCustomModeOption,
   INTERNAL_CLOUD_AGENT_MODES,
+  isBuiltinAgentMode,
   isRedundantAgentSlug,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
@@ -106,6 +109,43 @@ describe('agent mode contract', () => {
     expect(normalizeLegacyAgentMode('')).toBe('');
     expect(normalizeLegacyAgentMode(null)).toBe('');
     expect(normalizeLegacyAgentMode(undefined)).toBe('');
+  });
+
+  it('recognizes only the canonical built-in modes', () => {
+    for (const mode of BUILTIN_AGENT_MODES) {
+      expect(isBuiltinAgentMode(mode)).toBe(true);
+    }
+    expect(isBuiltinAgentMode('build')).toBe(false);
+    expect(isBuiltinAgentMode('custom')).toBe(false);
+    expect(isBuiltinAgentMode('')).toBe(false);
+  });
+
+  it('dedupes custom options by dropping built-ins, empty slugs, and later duplicates', () => {
+    const options = [
+      { value: '', label: '', description: '' },
+      { value: 'code', label: 'Built-in', description: '' },
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'reviewer', label: 'Reviewer again', description: 'Later' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ];
+    expect(dedupeCustomModeOptions(options)).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+      { value: 'architect', label: 'Legacy', description: '' },
+    ]);
+    expect(dedupeCustomModeOptions(options, [...BUILTIN_AGENT_MODES, 'architect'])).toEqual([
+      { value: 'reviewer', label: 'Reviewer', description: 'First' },
+    ]);
+  });
+
+  it('appends a selected custom slug once and skips built-ins or empty values', () => {
+    const createOption = (value: string) => ({ value, label: value, description: '' });
+    expect(ensureSelectedCustomModeOption([], 'reviewer', createOption)).toEqual([
+      { value: 'reviewer', label: 'reviewer', description: '' },
+    ]);
+    expect(ensureSelectedCustomModeOption([], 'code', createOption)).toEqual([]);
+    expect(ensureSelectedCustomModeOption([], '', createOption)).toEqual([]);
+    const existing = [{ value: 'reviewer', label: 'Reviewer', description: '' }];
+    expect(ensureSelectedCustomModeOption(existing, 'reviewer', createOption)).toBe(existing);
   });
 });
 

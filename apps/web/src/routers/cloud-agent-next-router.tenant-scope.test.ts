@@ -45,7 +45,8 @@ const mockFetchGitLabRepositoriesForUser = jest.fn(async () => ({
   integrationInstalled: false,
   syncedAt: null,
 }));
-const mockOrderRepositoriesByUsage = jest.fn(async ({ repositories }: any) => repositories);
+const mockFetchRepositoryUsageByKey = jest.fn(async () => null);
+const mockSortRepositoriesByUsage = jest.fn(({ repositories }: any) => repositories);
 const mockVerifyUserOwnsSession = jest.fn(async () => ({
   kiloSessionId: 'ses_12345678901234567890123456',
 }));
@@ -111,8 +112,8 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   getGitLabInstanceUrlForUser: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  orderRepositoriesByUsage: (...args: unknown[]) =>
-    mockOrderRepositoriesByUsage(...(args as [any])),
+  fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...(args as [])),
+  sortRepositoriesByUsage: (...args: unknown[]) => mockSortRepositoriesByUsage(...(args as [any])),
 }));
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: (...args: unknown[]) =>
@@ -185,7 +186,7 @@ beforeEach(() => {
     integrationInstalled: false,
     syncedAt: null,
   });
-  mockOrderRepositoriesByUsage.mockImplementation(async ({ repositories }: any) => repositories);
+  mockSortRepositoriesByUsage.mockImplementation(({ repositories }: any) => repositories);
   mockVerifyUserOwnsSession.mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
   });

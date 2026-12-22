@@ -41,7 +41,10 @@
 --      filters on `pg_has_role(c.relowner, 'USAGE')`: after the strip it silently skips every
 --      parent instead of analyzing it. PostgreSQL 15 has no MAINTAIN privilege, so this job needs
 --      owner credentials or a migration-time ANALYZE.
---   5. No other production caller exists. `packages/db/src/migrations/**` is the migration path,
+--   5. apps/web/src/app/api/cron/microdollar-usage-backfill/route.ts
+--        -> apps/web/src/lib/usage-v2-organization-indexes.ts
+--           (CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY until the backfill retires)
+--   6. No other production caller exists. `packages/db/src/migrations/**` is the migration path,
 --      and `apps/web/src/db/empty-database.ts` is the local `db:empty-database` script.
 -- Pass `-v runtime_ddl_relocated=true` only after those paths stop running as the runtime login. The
 -- script fails closed otherwise and never claims a strip it did not make.

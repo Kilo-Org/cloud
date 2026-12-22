@@ -635,7 +635,7 @@ const EXCEPTIONS = {
   },
   'services/uts/src/dos/rpc-auth.ts': {
     reason:
-      "UTS, the issuer (design section 5): the internal HMAC-SHA256 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
+      "UTS, the issuer (design section 5): the internal HMAC-SHA-384 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
     signals: { primitive: 1 },
     pins: ['export async function verifyDoRpcAuth(', 'timingSafeEqual(presentedBytes, expected)'],
   },
@@ -726,7 +726,7 @@ const EXCEPTIONS = {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+    pins: ['keySetFor(jwksUri, spec.idTokenAlgorithms)', 'issuer: [...spec.endpoints.issuers]'],
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:

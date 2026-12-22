@@ -22,11 +22,11 @@ export type ModelUsage = z.infer<typeof modelUsageSchema>[number];
 // with the default locale, without rebuilding the collator per comparison.
 const compareText = new Intl.Collator().compare;
 
-async function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): Promise<ModelUsage[]> {
+function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): ModelUsage[] {
   const usageByKey = new Map<string, ModelUsage>();
 
   for (const row of rows) {
-    const model = await resolveLeaderboardModel(row.model ?? '', row.served_model ?? undefined);
+    const model = resolveLeaderboardModel(row.model, row.served_model);
     const { usage_date: usageDate, mode, sum_tokens: tokens } = row;
 
     if (!model) {
@@ -65,7 +65,7 @@ export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
       if (modelUsageRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      const usage = await aggregateModelUsage(modelUsageRows);
+      const usage = aggregateModelUsage(modelUsageRows);
       if (usage.length === 0) {
         throw new Error('Leaderboard model usage has no reportable models');
       }

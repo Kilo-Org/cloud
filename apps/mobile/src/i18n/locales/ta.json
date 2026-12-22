@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "அனுமதிக்கப்பட்டது",
           "denied": "மறுக்கப்பட்டது",
-          "followSetting": "நீட்டிப்பு அமைப்பைப் பின்பற்றுகிறது"
+          "followSetting": "Kilo-இன் இயல்புநிலை"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "பக்கம் {{page}} · 100 வரிசைகள் வரை",
       "previous": "முந்தையது",
       "next": "அடுத்தது"
+    },
+    "filters": {
+      "title": "பயன்பாட்டை வடிகட்டு",
+      "open": "வடிகட்டியைச் சேர்",
+      "dimensionPicker": "வடிகட்டும் பரிமாணம்",
+      "directionPicker": "வடிகட்டும் திசை",
+      "exclude": "விலக்கு",
+      "searchPlaceholder": "மதிப்புகளைத் தேடு",
+      "emptyTitle": "பொருத்தமான மதிப்புகள் இல்லை",
+      "emptyDescription": "வேறொரு தேடலை அல்லது பரிமாணத்தை முயற்சிக்கவும்.",
+      "activeFilters": "செயலில் உள்ள வடிகட்டிகள்",
+      "removeFilter": "{{filter}} வடிகட்டியை அகற்று",
+      "chipInclude": "உள்ளடக்கு {{dimension}}: {{value}}",
+      "chipExclude": "விலக்கு {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "அம்சம்"
+      }
     }
   },
   "integrations": {

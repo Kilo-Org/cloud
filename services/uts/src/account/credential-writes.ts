@@ -13,17 +13,11 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
 import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import {
-  gatePasses,
-  notices,
-  oidcTrustPolicies,
-  orgBotKeys,
-  personalAccessTokens,
-  revocations,
-} from '../db/schema';
+import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import { credentialCreatedKey } from '../notices/store';
 import {
   createOidcTrustPolicy,
+  oidcTrustPolicyExists,
   prepareOidcTrustPolicyInput,
   revokeOidcTrustPolicy,
   type StoredOidcTrustPolicy,
@@ -714,30 +708,26 @@ export async function revokeOidcPolicy(
   )
     return { outcome: 'org_sso_required', feedEntries: [] };
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
-  const revoked = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
-  if (revoked) {
-    await writeAuditEvent(tx, {
-      environment: input.environment,
-      type: 'ai.kilo.uts.oidc_policy.revoked',
-      classUid: 6003,
-      activityId: 4,
-      outcome: 'success',
-      accountId,
-      attributes: {
-        policyId,
-        org: orgId,
-        grantId: input.grantId,
-        clientId: await auditClientId(held.clientId),
-        reason: 'org_admin_revoke',
-      },
-    });
-    return { outcome: 'revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) };
+  const feedEntries = await revokeOidcTrustPolicy(tx, { orgId, policyId, revokedBy: accountId });
+  if (feedEntries === null) {
+    return (await oidcTrustPolicyExists(tx, { orgId, policyId }))
+      ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
+      : { outcome: 'not_found', feedEntries: [] };
   }
-  const [existing] = await tx
-    .select({ id: oidcTrustPolicies.id })
-    .from(oidcTrustPolicies)
-    .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.orgId, orgId)));
-  return existing
-    ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'grant', policyId) }
-    : { outcome: 'not_found', feedEntries: [] };
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.oidc_policy.revoked',
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId,
+    attributes: {
+      policyId,
+      org: orgId,
+      grantId: input.grantId,
+      clientId: await auditClientId(held.clientId),
+      reason: 'org_admin_revoke',
+    },
+  });
+  return { outcome: 'revoked', feedEntries };
 }

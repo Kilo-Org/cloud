@@ -41,17 +41,7 @@ export {
  * Every service the contracts, ledgers, audit streams, and token format know. Ledger, audit, and
  * revocation paths cover all of them, so disabling a service never strands its live tokens.
  */
-export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
-  'db',
-  'axiom',
-  'sentry',
-  'r2',
-  'analytics-engine',
-  'billing',
-  'posthog',
-  'pylon',
-  'perf-profile',
-] as const;
+export const INTERNAL_READ_PROXY_KNOWN_SERVICES = internalReadProxyCliContract.services;
 export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
 export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
 
@@ -162,7 +152,7 @@ export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS =
 export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
 /** `kilo_irp_<service>_<43 base64url chars from 32 random bytes>`. */
 export const INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp(
-  `^kilo_irp_(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
+  internalReadProxyCliContract.tokenPattern
 );
 
 export const INTERNAL_READ_PROXY_PATHS = internalReadProxyCliContract.paths as Readonly<

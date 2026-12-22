@@ -1,5 +1,4 @@
 import {
-  UTS_GRANT_TYPES,
   UTS_ID_JAG_JWT_TYPE,
   isServiceAccountUserId,
   type UtsEnvironment,
@@ -198,7 +197,7 @@ export async function exchangeIdJagAssertion(
     withStore: access,
     utsIssuer,
     environment,
-    grantType: UTS_GRANT_TYPES.jwtBearer,
+    grantType: 'jwt_bearer',
     token: request.assertion,
     serviceAccountId: request.clientId,
     // A policy pinned to another audience trusts the issuer's tokens for that audience only.

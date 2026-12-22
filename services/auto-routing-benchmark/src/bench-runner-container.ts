@@ -1,20 +1,25 @@
 import { Container } from '@cloudflare/containers';
 import {
+  BENCHMARK_CASE_HEADER,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_PROTOCOL_ENV,
+  BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_CONTROL_TOKEN_HEADER,
+  BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
+  BENCHMARK_PROBE_BODY_MAX_BYTES,
+  BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkInferenceApiSchema,
+  benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
-import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import {
-  BENCHMARK_CASE_STOP_HEADER,
   CONTAINER_NOT_REACHED_PREFIX,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
-  PROBE_BODY_MAX_BYTES,
   PROBE_RUNNER_HEADER,
   PaidCaseGenerationSchema,
   checkPaidCaseAdmission,
@@ -33,7 +38,8 @@ import {
 // late `/run` or `/probe` for that generation is refused even after the object is rebuilt.
 const CANCELLED_GENERATION_TTL_MS = 15 * 60_000;
 const CANCELLED_STORAGE_PREFIX = 'cancelled-generation:';
-const PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+const PROBE_RESPONSE_MAX_BYTES = BENCHMARK_PROBE_RESPONSE_MAX_BYTES;
+const CASE_PROTOCOL_ENV = JSON.stringify(benchmarkCaseProtocolConfig());
 // The caller's own timeout is shorter, so a live caller classifies its timeout itself; this
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
@@ -42,12 +48,10 @@ const INTERNAL_HOST = 'container';
 // post-run grace replaces the full `sleepAfter` fallback for that case.
 const POST_RUN_IDLE_STOP_DELAY_SECONDS = 30;
 const POST_RUN_IDLE_STOP_CALLBACK = 'postRunIdleStop';
-const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
 const RUN_DELIVERY_SETTLED = 'settled';
 // The idle-stop generation lives in durable storage so a Durable Object eviction during the
 // grace window cannot reset it to a colliding value and silently skip the prompt shutdown.
 const IDLE_STOP_TOKEN_STORAGE_KEY = 'post-run-idle-stop-token';
-const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 const CONTROL_TOKEN_STORAGE_KEY = 'container-control-token';
 const CONTAINER_SCOPE_STORAGE_KEY = 'container-isolation-scope';
 const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
@@ -80,7 +84,7 @@ const ProbeRequestSchema = z.object({
   execution: PaidCaseGenerationSchema,
   endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
-  body: z.string().max(PROBE_BODY_MAX_BYTES),
+  body: z.string().max(BENCHMARK_PROBE_BODY_MAX_BYTES),
   timeoutMs: z
     .number()
     .int()
@@ -156,6 +160,7 @@ export class BenchRunnerContainer extends Container<Env> {
   envVars: Record<string, string> = {
     KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
     KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
   };
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
@@ -527,6 +532,7 @@ export class BenchRunnerContainer extends Container<Env> {
     this.envVars = {
       KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
       KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+      [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
     };
     await Promise.all([
       this.serializeWorkDeadlineTransaction(async () => {
@@ -543,7 +549,7 @@ export class BenchRunnerContainer extends Container<Env> {
   private async fetchContainer(request: Request): Promise<Response> {
     const token = await this.ensureControlToken();
     const headers = new Headers(request.headers);
-    headers.set(CONTROL_TOKEN_HEADER, token);
+    headers.set(BENCHMARK_CONTROL_TOKEN_HEADER, token);
     return super.fetch(withCallerCancellation(request, headers));
   }
 
@@ -582,7 +588,7 @@ export class BenchRunnerContainer extends Container<Env> {
   }
 
   private deliveryWorkPending(response: Response): boolean {
-    const deliveryState = response.headers.get(RUN_DELIVERY_STATE_HEADER);
+    const deliveryState = response.headers.get(BENCHMARK_DELIVERY_STATE_HEADER);
     if (deliveryState === RUN_DELIVERY_SETTLED) return false;
     return deliveryState === 'retrying' || response.ok || response.status === 409;
   }
@@ -632,7 +638,7 @@ export class BenchRunnerContainer extends Container<Env> {
       if (response.status !== 200 && response.status !== 409) return;
       // Responses without the settled marker come from an older container image during a
       // rolling deploy; keep the full `sleepAfter` fallback for them.
-      if (response.headers.get(RUN_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
+      if (response.headers.get(BENCHMARK_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
       await this.serializeIdleStopTransaction(async () => {
         if (callerGone() || this.activeContainerRequests !== 0) {
           return;

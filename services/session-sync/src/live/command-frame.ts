@@ -1,3 +1,5 @@
+import { encodeLiveEnvelopeWithBody } from '@kilocode/session-ingest-contracts';
+
 export type CommandFrameRow = {
   commandID: string;
   from: string;
@@ -14,16 +16,8 @@ export type CommandFrameRow = {
  * encoding match the historical object form exactly, which `command-frame.test.ts` pins.
  */
 export function commandFrame(row: CommandFrameRow, seq: number): string {
-  return (
-    '{"v":1,"channel":"commands","seq":' +
-    seq +
-    ',"from":' +
-    JSON.stringify(row.from) +
-    ',"at":' +
-    row.createdAt +
-    ',"type":' +
-    JSON.stringify(row.type) +
-    ',"body":{"commandID":' +
+  const body =
+    '{"commandID":' +
     JSON.stringify(row.commandID) +
     ',"payload":' +
     row.payload +
@@ -31,6 +25,15 @@ export function commandFrame(row: CommandFrameRow, seq: number): string {
     JSON.stringify(new Date(row.expiresAt).toISOString()) +
     ',"liveOnly":' +
     (row.liveOnly ? 'true' : 'false') +
-    '}}'
+    '}';
+  return encodeLiveEnvelopeWithBody(
+    {
+      channel: 'commands',
+      seq,
+      from: row.from,
+      at: row.createdAt,
+      type: row.type,
+    },
+    body
   );
 }

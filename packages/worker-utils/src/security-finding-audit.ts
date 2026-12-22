@@ -4,8 +4,13 @@ import {
   SECURITY_FINDING_DB_STATUSES,
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   SecurityFindingStatus,
+  buildSecurityFindingSupersededReason,
+  hasSupersededFindingIgnoredReason,
   mapDependabotAlertStateToFindingStatus,
+  parseSupersededFindingId,
 } from '@kilocode/app-shared/security-agent';
 import { security_audit_log } from '@kilocode/db/schema';
 import type { SecurityAuditLogEntry } from '@kilocode/db/schema';
@@ -22,8 +27,13 @@ export {
   SECURITY_FINDING_DB_STATUSES,
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   SecurityFindingStatus,
+  buildSecurityFindingSupersededReason,
+  hasSupersededFindingIgnoredReason,
   mapDependabotAlertStateToFindingStatus,
+  parseSupersededFindingId,
 };
 
 export const SECURITY_FINDING_AUDIT_SCHEMA_VERSION = 1;

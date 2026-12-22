@@ -125,6 +125,8 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   operation: InternalReadProxyOperation<S>;
   bodySchema: z.ZodType<Body>;
   invalidBodyMessage: string;
+  /** Optional specific reason for a refused body, for the 400 message only; never echoes input. */
+  describeInvalidBody?: (value: unknown) => string | undefined;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
    * Resolves the backend closure (binding or isolate-cached STS secret) before atomic ledger
@@ -155,6 +157,7 @@ export type ProxyRoute = {
   service: InternalReadProxyKnownService;
   operation: string;
   invalidBodyMessage: string;
+  describeInvalidBody?: (value: unknown) => string | undefined;
   /** `null` when the body fails the route's schema. */
   parse(value: unknown): RouteRequest | null;
 };
@@ -166,6 +169,9 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
     service: route.service,
     operation: route.operation,
     invalidBodyMessage: route.invalidBodyMessage,
+    ...(route.describeInvalidBody === undefined
+      ? {}
+      : { describeInvalidBody: route.describeInvalidBody }),
     parse(value) {
       const parsed = route.bodySchema.safeParse(value);
       if (!parsed.success) return null;

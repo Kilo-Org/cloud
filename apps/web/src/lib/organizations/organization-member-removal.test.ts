@@ -39,6 +39,8 @@ import {
   ingestOrganizationTokenUsage,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
+  cleanupDestroyedOrganizationInstances,
+  invalidateOrganizationSessionAccessForUsers,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
 } from './organization-member-removal';
@@ -314,9 +316,70 @@ describe('removeUserFromOrganization', () => {
     expect(destroyedAt.get(otherOrgInstance.id)).toBeNull();
 
     expect(mockDestroy).toHaveBeenCalledTimes(1);
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, orgInstance.id, {
-      reason: 'org_member_cleanup',
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      orgInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
+  });
+
+  test('bounds session invalidation by the caller budget', async () => {
+    let now = 0;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    jest.mocked(invalidateOrganizationSessionAccess).mockImplementation(async () => {
+      now += 6;
     });
+    try {
+      await invalidateOrganizationSessionAccessForUsers(
+        'org-budget',
+        Array.from({ length: 25 }, (_, index) => `user-${index}`),
+        { budgetMs: 10 }
+      );
+    } finally {
+      nowSpy.mockRestore();
+      jest.mocked(invalidateOrganizationSessionAccess).mockImplementation(async () => undefined);
+    }
+
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(10);
+  });
+
+  test('destroys organization instances in bounded waves with a request signal', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const instances = Array.from({ length: 20 }, (_, index) => ({
+      memberId: `member-${index}`,
+      instanceId: `instance-${index}`,
+      sandboxId: `sandbox-${index}`,
+    }));
+    mockDestroy.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      active -= 1;
+      return { ok: true };
+    });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await cleanupDestroyedOrganizationInstances(['org-cleanup'], instances);
+    } finally {
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+
+    expect(mockDestroy).toHaveBeenCalledTimes(20);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    for (const [, , options] of mockDestroy.mock.calls) {
+      expect(options).toEqual(
+        expect.objectContaining({
+          reason: 'org_member_cleanup',
+          signal: expect.any(AbortSignal),
+        })
+      );
+    }
   });
 
   test('keeps KiloClaw instances soft-deleted when worker teardown fails', async () => {
@@ -402,9 +465,14 @@ describe('removeUserFromOrganization', () => {
       .from(kiloclaw_instances)
       .where(eq(kiloclaw_instances.id, instance.id));
     expect(afterRetry?.destroyedAt).not.toBeNull();
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, instance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      instance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 
   test('revokes inherited child organization instances, shares, and streams when removing a parent admin', async () => {
@@ -540,9 +608,14 @@ describe('removeUserFromOrganization', () => {
     expect(destroyedAt.get(personalInstance.id)).toBeNull();
     expect(mockDestroy).toHaveBeenCalledTimes(3);
     for (const instanceId of [parentInstance.id, childAInstance.id, childBInstance.id]) {
-      expect(mockDestroy).toHaveBeenCalledWith(member.id, instanceId, {
-        reason: 'org_member_cleanup',
-      });
+      expect(mockDestroy).toHaveBeenCalledWith(
+        member.id,
+        instanceId,
+        expect.objectContaining({
+          reason: 'org_member_cleanup',
+          signal: expect.any(AbortSignal),
+        })
+      );
     }
 
     const sessions = await db
@@ -782,9 +855,14 @@ describe('removeUserFromOrganization', () => {
 
     await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
 
-    expect(mockDestroy).toHaveBeenCalledWith(member.id, childInstance.id, {
-      reason: 'org_member_cleanup',
-    });
+    expect(mockDestroy).toHaveBeenCalledWith(
+      member.id,
+      childInstance.id,
+      expect.objectContaining({
+        reason: 'org_member_cleanup',
+        signal: expect.any(AbortSignal),
+      })
+    );
     await expect(membershipOf(retainedChild.id, member.id)).resolves.toEqual([{ role: 'member' }]);
     await expect(authorityRows(member.id)).resolves.toEqual([]);
     const [version] = await db

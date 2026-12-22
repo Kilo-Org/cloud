@@ -19,9 +19,9 @@ import { logger } from '../logger.js';
 import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
-  utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
 
@@ -326,6 +326,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
     const ptyId = parseInternalPtyId(request, '/terminal/browser');
     if (!ptyId) return new Response('Invalid PTY ID', { status: 400 });
+    const utsHeaders = utsSocketHeaderState(request.headers);
+    if (utsHeaders.kind === 'invalid') return new Response('Unauthorized', { status: 401 });
+    const utsSocket = utsHeaders.kind === 'valid' ? utsHeaders.record : null;
 
     const [metadata, record] = await Promise.all([getMetadata(), getTerminal(ptyId)]);
     if (!metadata) return new Response('PTY not found', { status: 404 });
@@ -362,7 +365,6 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
 
     const bridgeGeneration = crypto.randomUUID();
-    const utsSocket = utsSocketRecordFromHeaders(request.headers);
     const attachment: TerminalSocketAttachment = {
       role: 'browser',
       ptyId,

@@ -1,5 +1,4 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
@@ -18,17 +17,9 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-  resolveOpenRouterModelAlias: jest.fn(),
-}));
-
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockReset()
-      .mockImplementation(async model => model);
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
@@ -190,10 +181,10 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('only attributes OpenRouter router ids to the served model for OpenRouter provider rows', async () => {
+  test('uses the served router model across gateways but hides direct BYOK names', async () => {
     await insertLeaderboardUsage([
       {
-        provider: 'openrouter',
+        provider: 'vercel',
         requested_model: 'openrouter/auto',
         model: 'anthropic/claude-sonnet-4.5',
         input_tokens: 2_000_000,
@@ -222,6 +213,21 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ).toEqual(['openrouter/auto', 'claude-sonnet-4.5']);
   });
 
+  test('merges a free snapshot across OpenRouter, latest alias and direct requests', async () => {
+    const model = 'recursive/flint-v1.1-20261202:free';
+    await insertLeaderboardUsage([
+      { requested_model: 'openrouter/free', model },
+      { requested_model: '~recursive/flint-latest:free', model },
+      { requested_model: 'recursive/flint-v1.1:free', model },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ model: 'flint-v1.1:free', sumTokens: 36_000_000 }),
+    ]);
+  });
+
   test('skips rows whose resolved model normalizes to an empty string', async () => {
     await insertLeaderboardUsage([
       { requested_model: ':nitro', input_tokens: 4_000_000, output_tokens: 1_000_000 },
@@ -244,35 +250,41 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     expect(response.status).toBe(502);
   });
 
-  test('resolves latest aliases to their current gateway target', async () => {
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockImplementation(async model =>
-        model === '~deepseek/deepseek-pro-latest' ? 'deepseek/deepseek-v4-pro-0813' : model
-      );
+  test('keeps inference providers on the release they served across an alias change', async () => {
+    const alias = '~deepseek/deepseek-flash-latest';
+    const current = 'deepseek/deepseek-v4.1-flash-1214';
     await insertLeaderboardUsage([
       {
-        requested_model: '~deepseek/deepseek-pro-latest',
-        model: 'deepseek-v4-pro',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
-        output_tokens: 1_000_000,
+        usage_date: utcDaysAgo(25),
+        provider: 'partner',
+        requested_model: alias,
+        model: 'deepseek-v4-1-flash-1017',
+        inference_provider: 'mistral',
       },
       {
-        requested_model: 'deepseek/deepseek-v4-pro-0813',
-        inference_provider: 'deepseek',
-        input_tokens: 5_000_000,
-        output_tokens: 1_000_000,
+        usage_date: utcDaysAgo(10),
+        provider: 'vercel',
+        requested_model: `${alias}:tee`,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        inference_provider: 'mistral',
       },
+      { provider: 'vercel', requested_model: alias, model: current, inference_provider: 'baseten' },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
       expect.objectContaining({
-        model: 'deepseek-v4-pro-0813',
-        provider: 'DeepSeek',
+        model: 'deepseek-v4.1-flash-1017',
+        provider: 'Mistral',
+        sumTokens: 24_000_000,
+        percentageOfModel: 100,
+      }),
+      expect.objectContaining({
+        model: 'deepseek-v4.1-flash-1214',
+        provider: 'Baseten',
         sumTokens: 12_000_000,
+        percentageOfModel: 100,
       }),
     ]);
   });

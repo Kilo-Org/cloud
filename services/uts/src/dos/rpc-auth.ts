@@ -9,7 +9,7 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * `UtsManagerAuthDO`): Workers RPC between bindings carries no caller proof, so every method
  * takes a trailing optional `auth` token. A caller that can read the bundle key
  * `UTS_DO_RPC_HMAC_KEY` sends
- * `base64url(HMAC-SHA256(key, "v1\n<Class>\n<method>\n<objectIdentity>\n<floor(nowMs/30000)>"))`;
+ * `v2.base64url(HMAC-SHA384(key, "v2\n<Class>\n<method>\n<objectIdentity>\n<floor(nowMs/30000)>"))`;
  * verification accepts the current, previous and next 30-second bucket (±30s skew tolerance) and
  * tries the primary key, then the rotation key `UTS_DO_RPC_HMAC_KEY_PREVIOUS`.
  *
@@ -71,12 +71,9 @@ export function doRpcAuthParam(mint: DoRpcMintResult): string {
 const BUCKET_MS = 30_000;
 const BUCKET_OFFSETS = [0, -1, 1] as const;
 
-type Version = 'v1' | 'v2';
+type HmacHash = 'SHA-256' | 'SHA-384';
 
-// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
-const AuthTokenSchema = z
-  .string()
-  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
+const AuthTokenSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
 
 /** The key as the bundle holds it: 32 to 512 characters after trimming; its UTF-8 bytes are the HMAC key. */
 const HmacKeySchema = z.string().min(32).max(512);
@@ -256,19 +253,13 @@ export function invalidateDoRpcAuthCache(): void {
   importedKeys.invalidate();
 }
 
-async function hmacKey(secret: string, version: Version): Promise<CryptoKey> {
+async function hmacKey(secret: string, hash: HmacHash): Promise<CryptoKey> {
   const bytes = encoder.encode(secret);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const cacheKey = `${version}:${base64UrlEncode(digest)}`;
+  const cacheKey = `${hash}:${base64UrlEncode(digest)}`;
   const cached = importedKeys.get(cacheKey);
   if (cached !== undefined) return await cached;
-  const raw = crypto.subtle.importKey(
-    'raw',
-    bytes,
-    { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const raw = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash }, false, ['sign']);
   const held: Promise<CryptoKey> = raw.catch((error: unknown) => {
     importedKeys.deleteIf(cacheKey, held);
     throw error;
@@ -277,20 +268,13 @@ async function hmacKey(secret: string, version: Version): Promise<CryptoKey> {
   return await held;
 }
 
-function message(version: Version, target: DoRpcTarget, bucket: number): Uint8Array {
-  return encoder.encode(
-    `${version}\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
-  );
+function message(target: DoRpcTarget, bucket: number): Uint8Array {
+  return encoder.encode(`v2\n${target.class}\n${target.method}\n${target.object}\n${bucket}`);
 }
 
-async function sign(
-  version: Version,
-  secret: string,
-  target: DoRpcTarget,
-  bucket: number
-): Promise<Uint8Array> {
-  const key = await hmacKey(secret, version);
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, message(version, target, bucket)));
+async function sign(secret: string, target: DoRpcTarget, bucket: number): Promise<Uint8Array> {
+  const key = await hmacKey(secret, 'SHA-384');
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, message(target, bucket)));
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -318,7 +302,7 @@ export async function directDoRpcSigningKey(
   env: Pick<SecretsEnv, 'UTS_DO_RPC_HMAC_KEY'>
 ): Promise<CryptoKey | null> {
   const direct = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
-  return direct.state === 'valid' ? await hmacKey(direct.value, 'v1') : null;
+  return direct.state === 'valid' ? await hmacKey(direct.value, 'SHA-256') : null;
 }
 
 /**
@@ -339,12 +323,7 @@ function logAuth(
 }
 
 /** Mints a required token within the caller's bundle-read budget, or fails closed. */
-// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
-export const mintDoRpcAuth = mint.bind(null, 'v2');
-export const mintDoRpcAuthV2 = mint.bind(null, 'v2');
-
-async function mint(
-  version: Version,
+export async function mintDoRpcAuth(
   env: SecretsEnv,
   config: DoRpcAuthConfig,
   ctx: SecretsExecutionContext | undefined,
@@ -365,14 +344,11 @@ async function mint(
   }
   if (keys.primary === undefined) return { status: 'unavailable' };
   const nowMs = options.nowMs ?? Date.now();
-  const tag = base64UrlEncode(
-    await sign(version, keys.primary, target, Math.floor(nowMs / BUCKET_MS))
-  );
-  return { status: 'token', token: version === 'v2' ? `v2.${tag}` : tag };
+  const tag = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
+  return { status: 'token', token: `v2.${tag}` };
 }
 
 async function matchesAny(
-  version: Version,
   candidates: readonly string[],
   target: DoRpcTarget,
   presentedBytes: Uint8Array,
@@ -380,7 +356,7 @@ async function matchesAny(
 ): Promise<boolean> {
   for (const secret of candidates) {
     for (const offset of BUCKET_OFFSETS) {
-      const expected = await sign(version, secret, target, bucket + offset);
+      const expected = await sign(secret, target, bucket + offset);
       if (timingSafeEqual(presentedBytes, expected)) return true;
     }
   }
@@ -429,13 +405,10 @@ export async function verifyDoRpcAuth(
     }
   }
   const presented = AuthTokenSchema.safeParse(auth);
-  const version = presented.data?.startsWith('v2.') ? 'v2' : 'v1';
-  const presentedBytes = presented.success
-    ? base64UrlDecode(version === 'v2' ? presented.data.slice(3) : presented.data)
-    : null;
-  if (presentedBytes !== null && presentedBytes.length === (version === 'v2' ? 48 : 32)) {
+  const presentedBytes = presented.success ? base64UrlDecode(presented.data.slice(3)) : null;
+  if (presentedBytes !== null && presentedBytes.length === 48) {
     const bucket = Math.floor(nowMs / BUCKET_MS);
-    if (await matchesAny(version, candidates, target, presentedBytes, bucket)) {
+    if (await matchesAny(candidates, target, presentedBytes, bucket)) {
       return { mode: 'verified' };
     }
     // One fresh re-read before refusing: during a key rotation this isolate may still hold the
@@ -448,7 +421,7 @@ export async function verifyDoRpcAuth(
       );
       if (
         freshCandidates.length > 0 &&
-        (await matchesAny(version, freshCandidates, target, presentedBytes, bucket))
+        (await matchesAny(freshCandidates, target, presentedBytes, bucket))
       ) {
         return { mode: 'verified' };
       }

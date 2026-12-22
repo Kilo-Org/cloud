@@ -120,10 +120,12 @@ import {
 import {
   type IdTokenSignerAccess,
   type LogoutTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   idTokenSignerAccess,
   logoutTokenSignerAccess,
   signerAccess,
+  signerWithIdTokenAccess,
 } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -191,6 +193,8 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access tokens and OIDC ID token of an authorization_code exchange in one RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
   /** Signs OIDC Back-Channel Logout Tokens (`logout+jwt`) on session end. */
   signLogoutToken?: LogoutTokenSignerAccess;
   /** Durable outbox access for immediate post-logout delivery kicks. */
@@ -453,6 +457,9 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      ...(options.signer === null
+        ? { signWithIdToken: signerWithIdTokenAccess(env, config, ctx) }
+        : {}),
       signLogoutToken: logoutTokenSignerAccess(env, config, ctx),
       backchannelOutbox: backchannelLogoutOutboxAccess(binding.connectionString, ctx),
       waitUntil: promise => ctx.waitUntil(promise),
@@ -773,12 +780,21 @@ async function handleOtherOAuthRequest(
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
-    case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, {
-        ...deps,
-        ...secret,
-        ...(sealKey === undefined ? {} : { sealKey }),
-      });
+    case UTS_AUTHORIZE_PATH: {
+      const authorize = () =>
+        handleAuthorize(request, {
+          ...deps,
+          ...secret,
+          ...(sealKey === undefined ? {} : { sealKey }),
+        });
+      // Only a GET may reuse the request's connection across the hand-off and issueCode phases:
+      // a POST consent form makes outbound STS/Web calls (organization membership,
+      // service-account creation, SSO starts) with no release hook, so it keeps dedicated
+      // per-operation connections.
+      return await (request.method === 'GET' && deps.withStoreScope !== undefined
+        ? deps.withStoreScope(authorize)
+        : authorize());
+    }
     case UTS_PAR_PATH:
       return await handlePushedAuthorization(request, {
         ...deps,

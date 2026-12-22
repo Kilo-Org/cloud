@@ -395,7 +395,7 @@ function createRateLimited(description: string): Response {
 const UNPUBLISHED_RETRY_SECONDS = 2;
 
 /**
- * The answer to a PAT or bot key revoke. A revoke publishes the feed entry its statement wrote, as
+ * The answer to a credential revoke. A revoke publishes the feed entry its statement wrote, as
  * `/revoke` does (design 5.6): it answers 204 once one feed object confirms, and 503 when neither
  * does; the revocation stands, the backfill adds the entry, and the retry finds it revoked.
  */
@@ -565,6 +565,11 @@ async function botKeyRoute(
         }
         if (result.outcome === 'org_sso_required') return orgSsoRequired();
         if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        if (result.outcome === 'rate_limited') {
+          return createRateLimited(
+            `the organization got ${UTS_CREDENTIAL_CREATES_PER_HOUR} OIDC trust policies in the last hour`
+          );
+        }
         return notOrgAdmin();
       }
       notify(deps, {
@@ -593,16 +598,14 @@ async function botKeyRoute(
     }
     case 'oidc_policy': {
       if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-      return revokeResponse(
-        await deps.account(store =>
-          store.revokeOidcPolicy({
-            ...session,
-            environment: deps.config.environment,
-            policyId: route.policyId,
-          })
-        ),
-        deps
+      const result = await deps.account(store =>
+        store.revokeOidcPolicy({
+          ...session,
+          environment: deps.config.environment,
+          policyId: route.policyId,
+        })
       );
+      return await revokeResponse(result, deps);
     }
   }
 }

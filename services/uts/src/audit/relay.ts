@@ -1,5 +1,6 @@
 import { AUDIT_BATCH_MAX_EVENTS, AuditBatchTooLargeError } from '@kilocode/sts-contracts';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+
+export { AUDIT_SHARD_COUNT, auditStreamName } from '@kilocode/sts-contracts';
 
 /**
  * The UTS audit outbox relay (design 8.1). Each of the 8 shards (audit row id modulo 8) is one
@@ -21,8 +22,6 @@ export const RELAY_READ_LIMIT = AUDIT_BATCH_MAX_EVENTS;
 
 /** Reads per run; a larger backlog continues in the next run, which starts at once. */
 export const RELAY_MAX_READS_PER_RUN = 10;
-
-export const AUDIT_SHARD_COUNT = 8;
 
 export type ShardWatermark = { txid: bigint; id: bigint; seq: bigint };
 
@@ -98,10 +97,6 @@ export type RelayRunResult = {
   status: 'idle' | 'waiting_horizon' | 'drained' | 'more';
   sent: number;
 };
-
-export function auditStreamName(environment: UtsEnvironment, shard: number): string {
-  return `uts:${environment}:${shard}`;
-}
 
 /** Sequence numbers in a batch are JSON numbers; a stream never nears 2^53 rows. */
 function toSeqNumber(seq: bigint): number {

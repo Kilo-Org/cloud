@@ -1,7 +1,6 @@
 import {
   UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
-  UTS_GRANT_TYPES,
   UTS_ID_JAG_JWT_TYPE,
   isServiceAccountUserId,
   type UtsEnvironment,
@@ -22,6 +21,7 @@ import {
   storeAccessOf,
   type WorkloadStoreAccessSource,
 } from './endpoint';
+import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
   OIDC_JWT_CLOCK_SKEW_SECONDS,
@@ -40,7 +40,10 @@ const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = OIDC_JWT_CLOCK_SKEW_SECONDS + 5;
 
 /**
  * OAuth 2.0 Client Credentials grant authenticated with a `private_key_jwt` assertion (RFC 6749
- * §4.4, RFC 7523, RFC 10070, MCP `io.modelcontextprotocol/oauth-client-credentials` / SEP-1046).
+ * §4.4, RFC 7523, RFC 10070), in an IdP-federated profile: the assertion's `iss` is the HTTPS OIDC
+ * issuer of a trust policy, not the client. A generic RFC 7523 or MCP SEP-1046 client signs
+ * `iss = sub = client_id` with its own key, which UTS cannot verify, so discovery does not list
+ * the grant.
  *
  * Managed service accounts (`bot-sa-*`) authenticate without shared client secrets by presenting a
  * signed JWT assertion verified against their organization's active OIDC trust policies:
@@ -146,10 +149,20 @@ export async function exchangeClientCredentialsAssertion(
     );
   }
 
+  const unverifiedPayload = decodeUnverifiedJwtPayload(request.clientAssertion);
+  if (
+    typeof unverifiedPayload?.iss === 'string' &&
+    unverifiedPayload.iss !== '' &&
+    !isAllowedOidcHttpsUrl(unverifiedPayload.iss)
+  ) {
+    return refusal(
+      401,
+      'invalid_client',
+      'client_credentials requires client_assertion iss to be the HTTPS OIDC issuer URL of an OIDC trust policy; self-issued client assertions are not supported'
+    );
+  }
   const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.clientAssertion);
-  const unverified = UnverifiedClientAssertionSchema.safeParse(
-    decodeUnverifiedJwtPayload(request.clientAssertion)
-  );
+  const unverified = UnverifiedClientAssertionSchema.safeParse(unverifiedPayload);
   if (!unverifiedIssuer || !unverified.success) {
     return refusal(401, 'invalid_client', 'Malformed client_assertion or missing required claims');
   }
@@ -198,7 +211,7 @@ export async function exchangeClientCredentialsAssertion(
     withStore: access,
     utsIssuer,
     environment,
-    grantType: UTS_GRANT_TYPES.clientCredentials,
+    grantType: 'client_credentials',
     token: request.clientAssertion,
     serviceAccountId,
     policies: policies.filter(

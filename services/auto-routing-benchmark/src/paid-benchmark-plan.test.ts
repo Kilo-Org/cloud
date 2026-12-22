@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  AutoRouterSchema,
   benchmarkProjectId,
   type BenchmarkConfig,
   type CustomRouterBenchmarkContext,
@@ -11,6 +12,7 @@ import { exactPairKey } from './db';
 import { PARKED_REQUESTED_AT } from './db-schema';
 import type { MeasuredCase } from './measurement-revision';
 import {
+  PaidBenchmarkPlanSchema,
   buildPaidBenchmarkPlan,
   paidPendingOutputsSql,
   paidReuseDrawsSql,
@@ -299,6 +301,42 @@ function storePending(
 }
 
 describe('paid benchmark plan', () => {
+  it('accepts every canonical auto router in a stored plan schema', () => {
+    for (const router of AutoRouterSchema.options) {
+      const plan = {
+        version: 1,
+        router,
+        engineIdentity: 'engine',
+        revision: 1,
+        repetitions: 1,
+        caseIds: ['case-a'],
+        pairs: [],
+        counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
+        estimateMicrodollars: 0,
+        maximumMicrodollars: 0,
+        aliases: [],
+        projectId: 'project',
+      };
+      expect(PaidBenchmarkPlanSchema.parse(plan)).toEqual(plan);
+    }
+    expect(
+      PaidBenchmarkPlanSchema.safeParse({
+        version: 1,
+        router: 'unknown',
+        engineIdentity: 'engine',
+        revision: 1,
+        repetitions: 1,
+        caseIds: ['case-a'],
+        pairs: [],
+        counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
+        estimateMicrodollars: 0,
+        maximumMicrodollars: 0,
+        aliases: [],
+        projectId: 'project',
+      }).success
+    ).toBe(false);
+  });
+
   it('prices every missing repetition from the catalog and approves exactly the maximum', async () => {
     const outcome = await plan();
     expect(outcome.status).toBe('ready');

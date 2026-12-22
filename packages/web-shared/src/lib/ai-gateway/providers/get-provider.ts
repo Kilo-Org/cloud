@@ -17,6 +17,7 @@ import {
   type ByokSourceDb,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { logByokCredentialFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   createRoutingDecisionRecorder,
   type ByokCandidateSkipReason,
@@ -244,9 +245,14 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
     note(reason: ByokUnservableReason) {
       reasons.push(reason);
     },
+    /** Logs that a configured credential failed when the owner refuses Kilo credits. */
+    logCredentialFailure() {
+      logByokCredentialFailure(reasons);
+    },
     /** Records that the setting refused the fallback, and returns the result that explains it. */
     refuse<T extends GetProviderResult>(result: T): T {
       record('refused');
+      this.logCredentialFailure();
       return result;
     },
     /**
@@ -1072,7 +1078,10 @@ async function selectProvider(
     }
     if (fallback.enabled) return null;
     const [firstFailure] = failures;
-    if (firstFailure.kind === 'error') throw firstFailure.error;
+    if (firstFailure.kind === 'error') {
+      fallback.logCredentialFailure();
+      throw firstFailure.error;
+    }
     decision.step({ step: 'byok-key', outcome: 'rejected', reason: 'unreadable-credential' });
     return fallback.refuse({ kind: 'byok-key-unreadable' });
   };

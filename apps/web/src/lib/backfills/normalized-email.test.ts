@@ -7,6 +7,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
 import { backfillNormalizedEmailBatch, countMissingNormalizedEmails } from './normalized-email';
 
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+
 afterEach(async () => {
   jest.restoreAllMocks();
   await db.delete(kilocode_users);

@@ -309,3 +309,165 @@ describe('inbound request sanitization', () => {
     expect(forwarded[0]!.headers.get('authorization')).toBeNull();
   });
 });
+
+describe('cross-origin request protection', () => {
+  function setupAppEnv() {
+    const forwarded: Request[] = [];
+    const env = {
+      GRAFANA_CONTAINER: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (request: Request) => {
+            forwarded.push(request);
+            return new Response('ok');
+          },
+        }),
+      },
+    };
+    return { forwarded, env };
+  }
+
+  it.each(['POST', 'PUT', 'DELETE'] as const)(
+    'rejects cross-site %s requests before forwarding to Grafana',
+    async method => {
+      const { forwarded, env } = setupAppEnv();
+
+      const response = await app.fetch(
+        new Request('https://example.test/api/admin', {
+          method,
+          headers: {
+            origin: 'https://attacker.test',
+            'sec-fetch-site': 'cross-site',
+          },
+        }),
+        env as never
+      );
+
+      expect(response.status).toBe(403);
+      expect(forwarded).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    { label: 'missing Origin', headers: { 'sec-fetch-site': 'same-origin' } },
+    { label: 'null Origin', headers: { origin: 'null' } },
+    {
+      label: 'non-same-origin Sec-Fetch-Site',
+      headers: { origin: 'https://example.test', 'sec-fetch-site': 'cross-site' },
+    },
+  ])('rejects POST with $label', async ({ headers }) => {
+    const { forwarded, env } = setupAppEnv();
+
+    const response = await app.fetch(
+      new Request('https://example.test/api/admin', {
+        method: 'POST',
+        headers: headers as Record<string, string>,
+      }),
+      env as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(forwarded).toHaveLength(0);
+  });
+
+  it('forwards same-origin POST requests', async () => {
+    const { forwarded, env } = setupAppEnv();
+
+    const response = await app.fetch(
+      new Request('https://example.test/api/admin', {
+        method: 'POST',
+        headers: {
+          origin: 'https://example.test',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+      env as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it('rejects cross-origin WebSocket upgrades and forwards same-origin upgrades', async () => {
+    const { forwarded, env } = setupAppEnv();
+    const upgradeHeaders = { upgrade: 'websocket', connection: 'upgrade' };
+
+    const rejected = await app.fetch(
+      new Request('https://example.test/api/live/ws', {
+        headers: { ...upgradeHeaders, origin: 'https://attacker.test' },
+      }),
+      env as never
+    );
+    expect(rejected.status).toBe(403);
+    expect(forwarded).toHaveLength(0);
+
+    const allowed = await app.fetch(
+      new Request('https://example.test/api/live/ws', {
+        headers: {
+          ...upgradeHeaders,
+          origin: 'https://example.test',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+      env as never
+    );
+    expect(allowed.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it('rejects cross-origin GET subresource requests', async () => {
+    const { forwarded, env } = setupAppEnv();
+
+    const cases: Record<string, string>[] = [
+      { origin: 'https://attacker.test' },
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+    ];
+    for (const headers of cases) {
+      const response = await app.fetch(
+        new Request('https://example.test/api/search', { headers }),
+        env as never
+      );
+      expect(response.status).toBe(403);
+    }
+    expect(forwarded).toHaveLength(0);
+  });
+
+  it('allows top-level GET document navigations without an Origin header', async () => {
+    const { forwarded, env } = setupAppEnv();
+
+    for (const site of ['same-site', 'cross-site'] as const) {
+      const response = await app.fetch(
+        new Request('https://example.test/d/dashboard', {
+          headers: {
+            'sec-fetch-site': site,
+            'sec-fetch-mode': 'navigate',
+            'sec-fetch-dest': 'document',
+          },
+        }),
+        env as never
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(forwarded).toHaveLength(2);
+  });
+
+  it('rejects navigations that carry a foreign Origin header', async () => {
+    const { forwarded, env } = setupAppEnv();
+
+    const response = await app.fetch(
+      new Request('https://example.test/d/dashboard', {
+        headers: {
+          origin: 'https://attacker.test',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'document',
+        },
+      }),
+      env as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(forwarded).toHaveLength(0);
+  });
+});

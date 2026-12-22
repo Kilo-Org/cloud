@@ -73,6 +73,10 @@ import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
+  deleteBotIdentityLinkPurge,
+  enqueueBotIdentityLinkPurge,
+} from '@kilocode/db/external-side-effect-outbox';
+import {
   insertWorkGrantRetirements,
   retireWorkGrant,
   workGrantRuntimeKeys,
@@ -2665,6 +2669,7 @@ export async function anonymizeCloudUserData(
   // rows are deleted below so the subquery can still resolve them.
   await tx.delete(external_side_effect_outbox).where(
     and(
+      eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
       inArray(external_side_effect_outbox.status, ['pending', 'sending']),
       inArray(
         external_side_effect_outbox.invitation_id,
@@ -3511,6 +3516,25 @@ async function releaseErasedDeviceSessions(userId: string, sessionIds: string[])
   await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId }, { persist: false });
 }
 
+async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
+  // Loaded lazily so the broad user module graph does not eagerly require the
+  // ESM-only chat state adapters outside deletion paths.
+  try {
+    const [{ purgeKiloUserLinks }, { getBotState }] = await Promise.all([
+      import('@/lib/bot-identity'),
+      import('@/lib/bot/state'),
+    ]);
+    await purgeKiloUserLinks(getBotState(), userId, {
+      deadlineMs: Date.now() + 30_000,
+    });
+    await deleteBotIdentityLinkPurge(db, userId);
+  } catch {
+    // Record a durable retry even when the deletion path did not commit a
+    // marker (for example a held mutation whose plan returned null).
+    await enqueueBotIdentityLinkPurge(db, userId);
+  }
+}
+
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
@@ -3549,6 +3573,7 @@ export async function softDeleteUser(userId: string) {
       async apply(tx) {
         // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted, the held effect
         const erased = await anonymizeCloudUserData(tx, userId, false, hashOpenAiIdentity);
+        await enqueueBotIdentityLinkPurge(tx, userId);
         erasedDeviceSessionIds = erased.deletedDeviceSessionIds;
         return { value: undefined, effects };
       },
@@ -3556,6 +3581,7 @@ export async function softDeleteUser(userId: string) {
     invalidateOpenAiChatGptConnectorCache(userId);
     evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
+    await purgeDeletedUserBotLinks(userId);
     return;
   }
 
@@ -3563,11 +3589,13 @@ export async function softDeleteUser(userId: string) {
   erasedDeviceSessionIds =
     (await withWebAuthorityWriter(async tx => {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
+      await enqueueBotIdentityLinkPurge(tx, userId);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
   invalidateOpenAiChatGptConnectorCache(userId);
   evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
+  await purgeDeletedUserBotLinks(userId);
 }
 
 // We always stytch approve users who accept organization invites

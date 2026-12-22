@@ -199,6 +199,39 @@ describe('tab leases', () => {
     expect(leases.holder(7)?.caller).toStrictEqual(panel('conversation-1'));
   });
 
+  it('drops a stored session tab lease and clears the stored copy before the first acquire', async () => {
+    const persistence = createPersistence([
+      { caller: agent('session-1'), tabId: 7, title: 'Price check' },
+      { caller: panel('conversation-1'), tabId: 8, title: 'Panel' },
+    ]);
+    const leases = createTabLeaseRegistry({ persistence });
+
+    leases.releaseSessionTab('session-1', 7);
+
+    await expect(leases.acquire(9, panel('conversation-2'))).resolves.toStrictEqual({
+      kind: 'granted',
+    });
+    expect(leases.holder(7)).toBeUndefined();
+    expect(leases.holder(8)?.caller).toStrictEqual(panel('conversation-1'));
+    expect(persistence.stored().leases).toStrictEqual([
+      { caller: panel('conversation-1'), tabId: 8, title: 'Panel' },
+      { caller: panel('conversation-2'), tabId: 9 },
+    ]);
+  });
+
+  it('cancels a queued call for a session whose tab is released', async () => {
+    const leases = createTabLeaseRegistry({});
+    const owner = panel('conversation-1');
+
+    await leases.acquire(7, owner);
+    const waiting = leases.acquire(7, agent('session-1'));
+
+    leases.releaseSessionTab('session-1', 7);
+
+    await expect(waiting).resolves.toStrictEqual({ kind: 'busy' });
+    expect(leases.holder(7)?.caller).toStrictEqual(owner);
+  });
+
   it('detaches a queued wait abort listener once the waiter is granted', async () => {
     const leases = createTabLeaseRegistry({});
     const owner = panel('conversation-1');

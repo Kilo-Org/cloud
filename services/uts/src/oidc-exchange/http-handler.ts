@@ -103,8 +103,8 @@ export async function handleWorkloadOidcGrant(
 
   const result = await exchangeWorkloadOidcToken({
     withStore,
-    environment: deps.config.environment,
     utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
     request: {
       subjectToken: subjectToken.value,
       subjectTokenType: subjectTokenType.value,
@@ -195,7 +195,7 @@ export async function handleIdJagGrant(
 
 /**
  * OAuth 2.0 Client Credentials grant (`grant_type=client_credentials`) authenticated with a
- * `private_key_jwt` assertion (RFC 7523, RFC 10070, MCP `oauth-client-credentials` / SEP-1046).
+ * `private_key_jwt` assertion (RFC 7523, RFC 10070) that a trust policy's OIDC issuer signed.
  * Shared secrets (`client_secret` / `Authorization: Basic`) are refused.
  */
 export async function handleClientCredentialsGrant(
@@ -297,10 +297,9 @@ function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
         amr: ['oidc'],
       },
     ]);
-    if (signed.status !== 'signed' || !signed.tokens[0]) {
-      throw new Error('Failed to sign workload OIDC inference token');
-    }
-    return signed.tokens[0];
+    if (signed.status !== 'signed') return signed;
+    const token = signed.tokens[0];
+    return token ? { status: 'signed', token } : { status: 'misconfigured', reason: 'no_token' };
   };
 }
 

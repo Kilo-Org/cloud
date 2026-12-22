@@ -107,7 +107,7 @@ const openAuthenticatedSidePanel = async (
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await seedExtensionAuth(sidePanel);
   await sidePanel.reload();
-  await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
+  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled({ timeout: 15_000 });
   return sidePanel;
 };
 
@@ -130,6 +130,30 @@ const enableWorkflowsInSafeMode = async (sidePanel: Page): Promise<void> => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
   }
   await closeSettings(sidePanel);
+};
+
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  if (typeof owner !== 'object' || owner === null || !('subject' in owner)) {
+    return undefined;
+  }
+  return typeof owner.subject === 'string' ? owner.subject : undefined;
+};
+
+const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new Error('Signed-in account subject is unavailable.');
+  }
+  return `${baseKey}:${subject}`;
 };
 
 /**
@@ -161,7 +185,8 @@ const seedApprovedWorkflow = async (
     ...(overrides.pathPrefix === undefined ? {} : { pathPrefix: overrides.pathPrefix }),
     ...(overrides.startUrl === undefined ? {} : { startUrl: overrides.startUrl }),
   };
-  await setExtensionStorage(sidePanel, { [AGENT_WORKFLOWS_KEY]: [workflow] });
+  const workflowsKey = await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY);
+  await setExtensionStorage(sidePanel, { [workflowsKey]: [workflow] });
   return workflow.id;
 };
 
@@ -178,29 +203,14 @@ const seedWorkflowSettings = async (
     autoApproveWorkflowRuns?: boolean;
   } = {}
 ): Promise<void> => {
+  const settingsKey = await readScopedStorageKey(sidePanel, WORKFLOW_SETTINGS_KEY);
   await setExtensionStorage(sidePanel, {
-    [WORKFLOW_SETTINGS_KEY]: {
+    [settingsKey]: {
       allowWorkflowsInSafeMode: overrides.allowWorkflowsInSafeMode ?? false,
       autoApproveWorkflowChanges: overrides.autoApproveWorkflowChanges ?? false,
       autoApproveWorkflowRuns: overrides.autoApproveWorkflowRuns ?? false,
     },
   });
-};
-
-const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
-  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
-  let owner: unknown = ownerRaw;
-  if (typeof ownerRaw === 'string') {
-    try {
-      owner = JSON.parse(ownerRaw);
-    } catch {
-      owner = undefined;
-    }
-  }
-  if (typeof owner !== 'object' || owner === null || !('subject' in owner)) {
-    return undefined;
-  }
-  return typeof owner.subject === 'string' ? owner.subject : undefined;
 };
 
 /**
@@ -367,7 +377,10 @@ test('create workflow, approve card, and dry-run', async () => {
         .poll(
           async () => {
             const workflows = normalizeAgentWorkflows(
-              await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+              await readExtensionLocalStorage(
+                sidePanel,
+                await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+              )
             );
             return workflows[0]?.id;
           },
@@ -376,7 +389,10 @@ test('create workflow, approve card, and dry-run', async () => {
         .toBeTruthy();
 
       const workflows = normalizeAgentWorkflows(
-        await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+        await readExtensionLocalStorage(
+          sidePanel,
+          await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+        )
       );
       const createdId = workflows[0]!.id;
 
@@ -932,7 +948,9 @@ document.getElementById('search').addEventListener('click', function () {
       script,
       updatedAt: Date.now() - 60_000,
     };
-    await setExtensionStorage(sidePanel, { [AGENT_WORKFLOWS_KEY]: [workflow] });
+    await setExtensionStorage(sidePanel, {
+      [await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)]: [workflow],
+    });
 
     await enableWorkflowsInSafeMode(sidePanel);
 
@@ -1008,7 +1026,10 @@ test('workflow settings toggles start off and persist clicks', async () => {
     await expect
       .poll(async () => {
         const settings = parseWorkflowSettings(
-          await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+          await readExtensionLocalStorage(
+            sidePanel,
+            await readScopedStorageKey(sidePanel, WORKFLOW_SETTINGS_KEY)
+          )
         );
         return settings?.autoApproveWorkflowChanges === true;
       })
@@ -1021,14 +1042,20 @@ test('workflow settings toggles start off and persist clicks', async () => {
     await expect
       .poll(async () => {
         const settings = parseWorkflowSettings(
-          await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+          await readExtensionLocalStorage(
+            sidePanel,
+            await readScopedStorageKey(sidePanel, WORKFLOW_SETTINGS_KEY)
+          )
         );
         return settings?.autoApproveWorkflowRuns === true;
       })
       .toBe(true);
 
     const persisted = parseWorkflowSettings(
-      await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+      await readExtensionLocalStorage(
+        sidePanel,
+        await readScopedStorageKey(sidePanel, WORKFLOW_SETTINGS_KEY)
+      )
     );
     expect(persisted).toMatchObject({
       allowWorkflowsInSafeMode: false,
@@ -1096,7 +1123,10 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
       .poll(
         async () => {
           const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+            await readExtensionLocalStorage(
+              sidePanel,
+              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+            )
           );
           const hash = workflows[0]?.approvedScriptHash;
           return typeof hash === 'string' && hash.length > 0;
@@ -1110,7 +1140,10 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect(sidePanel.getByText('Workflow saved.')).toBeVisible({ timeout: 15_000 });
 
     const workflows = normalizeAgentWorkflows(
-      await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+      await readExtensionLocalStorage(
+        sidePanel,
+        await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+      )
     );
     const savedId = workflows[0]!.id;
 
@@ -1231,7 +1264,10 @@ test('workflow delete with changes toggle on removes the row on first click', as
       .poll(
         async () => {
           const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+            await readExtensionLocalStorage(
+              sidePanel,
+              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+            )
           );
           return workflows.length === 0;
         },

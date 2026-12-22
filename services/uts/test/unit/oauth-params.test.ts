@@ -19,6 +19,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   clientServedIn,
@@ -299,7 +300,7 @@ describe('request parameters', () => {
     const mockedOrigin = 'https://events.rehearsal.kiloapps.io';
     vi.resetModules();
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {
-      const actual = await importOriginal<typeof import('@kilocode/sts-contracts')>();
+      const actual = await importOriginal<typeof StsContracts>();
       return { ...actual, EVENT_SERVICE_PRODUCTION_ORIGIN: mockedOrigin };
     });
     try {

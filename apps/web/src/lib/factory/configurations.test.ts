@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { FactoryBlobStore } from './blob-store';
@@ -10,6 +10,7 @@ import {
   MAX_FACTORY_CONFIGURATION_SKILLS,
   MAX_FACTORY_CONFIGURATION_SKILL_TEXT_CHARS,
   createFactoryConfiguration,
+  createFactoryConfigurationInputSchema,
   getFactoryConfiguration,
   listFactoryConfigurations,
   readFactoryConfigurationRevision,
@@ -39,6 +40,12 @@ import {
   contentVersions,
   factoryJournal,
 } from './schema';
+import { DEFAULT_FACTORY_WORKFLOW_DEFINITION, type FactoryWorkflowDefinition } from './workflows';
+import {
+  maximumSafeParallelWorkflow,
+  prdDrivenWorkflow,
+  quickFixWorkflow,
+} from './workflows.fixture';
 
 function memoryStore(options?: {
   failPutText?: string;
@@ -72,9 +79,14 @@ async function appliedCreate(
   db: FactoryDatabase,
   store: FactoryBlobStore,
   ownerId: string,
-  idempotencyKey = `create-${randomUUID()}`
+  idempotencyKey = `create-${randomUUID()}`,
+  workflow?: FactoryWorkflowDefinition
 ) {
-  const result = await createFactoryConfiguration(db, store, { ownerId, idempotencyKey });
+  const result = await createFactoryConfiguration(db, store, {
+    ownerId,
+    idempotencyKey,
+    ...(workflow !== undefined ? { workflow } : {}),
+  });
   if (result.status !== 'applied') throw new Error(`Expected applied create, got ${result.status}`);
   return result.response;
 }
@@ -387,6 +399,370 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       .from(configurationRevisionSkills)
       .where(eq(configurationRevisionSkills.revisionId, secondRevisionId));
     expect(skills.map(skill => skill.name).sort()).toEqual(['alpha-skill', 'beta-skill']);
+  });
+
+  it('versions workflow defaults while preserving legacy revisions and prompt-only edits', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const legacyContentId = await stageFactoryContent(db, store, ownerId, 'Legacy prompt');
+    const configurationId = randomUUID();
+    const legacyRevisionId = randomUUID();
+    await db.transaction(async tx => {
+      await publishFactoryContent(tx, ownerId, legacyContentId);
+      await tx.insert(configurations).values({
+        id: configurationId,
+        ownerId,
+        version: 1,
+        currentRevisionId: legacyRevisionId,
+      });
+      await tx.insert(configurationRevisions).values({
+        id: legacyRevisionId,
+        configurationId,
+        version: 1,
+        promptContentId: legacyContentId,
+      });
+    });
+
+    const [storedLegacy] = await db
+      .select({ workflow: configurationRevisions.workflow })
+      .from(configurationRevisions)
+      .where(eq(configurationRevisions.id, legacyRevisionId));
+    expect(storedLegacy?.workflow).toBeNull();
+    const legacyBefore = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      legacyRevisionId
+    );
+    expect(legacyBefore).toMatchObject({
+      version: 1,
+      prompt: 'Legacy prompt',
+      skills: [],
+      workflow: DEFAULT_FACTORY_WORKFLOW_DEFINITION,
+    });
+    expect(
+      await readFactoryConfigurationRevision(
+        db,
+        store,
+        otherOwnerId,
+        configurationId,
+        legacyRevisionId
+      )
+    ).toBeNull();
+
+    const withWorkflow = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 1,
+      prompt: 'PRD prompt',
+      workflow: prdDrivenWorkflow,
+    });
+    if (withWorkflow.status !== 'applied') {
+      throw new Error(`Expected applied edit, got ${withWorkflow.status}`);
+    }
+    const prdRevisionId = withWorkflow.response.currentRevisionId;
+    expect(
+      (await readRevisionOrThrow(db, store, ownerId, configurationId, legacyRevisionId)).workflow
+    ).toEqual(DEFAULT_FACTORY_WORKFLOW_DEFINITION);
+    const prdRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      prdRevisionId
+    );
+    expect(prdRevision).toMatchObject({
+      version: 2,
+      prompt: 'PRD prompt',
+      skills: [],
+      workflow: prdDrivenWorkflow,
+    });
+    expect(
+      await readFactoryConfigurationRevision(
+        db,
+        store,
+        otherOwnerId,
+        configurationId,
+        prdRevisionId
+      )
+    ).toBeNull();
+
+    const promptOnly = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 2,
+      prompt: 'Prompt-only edit',
+    });
+    if (promptOnly.status !== 'applied') {
+      throw new Error(`Expected applied edit, got ${promptOnly.status}`);
+    }
+    const promptOnlyRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      promptOnly.response.currentRevisionId
+    );
+    expect(promptOnlyRevision).toMatchObject({
+      version: 3,
+      prompt: 'Prompt-only edit',
+      workflow: prdDrivenWorkflow,
+    });
+
+    const workflowOnly = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 3,
+      workflow: quickFixWorkflow,
+    });
+    if (workflowOnly.status !== 'applied') {
+      throw new Error(`Expected applied edit, got ${workflowOnly.status}`);
+    }
+    const workflowOnlyRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      workflowOnly.response.currentRevisionId
+    );
+    expect(workflowOnlyRevision).toMatchObject({
+      version: 4,
+      prompt: 'Prompt-only edit',
+      workflow: quickFixWorkflow,
+    });
+
+    const cleared = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 4,
+      workflow: null,
+    });
+    if (cleared.status !== 'applied') {
+      throw new Error(`Expected applied edit, got ${cleared.status}`);
+    }
+    const clearedRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      cleared.response.currentRevisionId
+    );
+    expect(clearedRevision).toMatchObject({
+      version: 5,
+      prompt: 'Prompt-only edit',
+      workflow: DEFAULT_FACTORY_WORKFLOW_DEFINITION,
+    });
+
+    const afterClear = await reviseFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 5,
+      prompt: 'After clear prompt',
+    });
+    if (afterClear.status !== 'applied') {
+      throw new Error(`Expected applied edit, got ${afterClear.status}`);
+    }
+    const afterClearRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      configurationId,
+      afterClear.response.currentRevisionId
+    );
+    expect(afterClearRevision).toMatchObject({
+      version: 6,
+      prompt: 'After clear prompt',
+      workflow: DEFAULT_FACTORY_WORKFLOW_DEFINITION,
+    });
+
+    const storedRows = await db
+      .select({
+        version: configurationRevisions.version,
+        workflow: configurationRevisions.workflow,
+      })
+      .from(configurationRevisions)
+      .where(eq(configurationRevisions.configurationId, configurationId))
+      .orderBy(asc(configurationRevisions.version));
+    expect(storedRows.map(row => row.workflow === null)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(storedRows[1]?.workflow).toEqual(prdDrivenWorkflow);
+    expect(storedRows[2]?.workflow).toEqual(prdDrivenWorkflow);
+    expect(storedRows[3]?.workflow).toEqual(quickFixWorkflow);
+  });
+
+  it('fingerprints workflow definitions for create and edit replays and stale races', async () => {
+    const { store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const createKey = `create-${randomUUID()}`;
+    const created = await createFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: createKey,
+      workflow: maximumSafeParallelWorkflow,
+    });
+    if (created.status !== 'applied') throw new Error('Expected applied create');
+    expect(puts()).toBe(1);
+    const initialRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      created.response.id,
+      created.response.currentRevisionId
+    );
+    expect(initialRevision.workflow).toEqual(maximumSafeParallelWorkflow);
+
+    const replayedCreate = await createFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: createKey,
+      workflow: maximumSafeParallelWorkflow,
+    });
+    expect(replayedCreate).toEqual({ status: 'replayed', response: created.response });
+    expect(puts()).toBe(1);
+    const conflictedCreate = await createFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: createKey,
+      workflow: quickFixWorkflow,
+    });
+    expect(conflictedCreate).toEqual({ status: 'conflict' });
+    expect(puts()).toBe(1);
+
+    const editKey = `revise-${randomUUID()}`;
+    const editPayload = {
+      ownerId,
+      configurationId: created.response.id,
+      idempotencyKey: editKey,
+      expectedVersion: 1,
+      prompt: 'Workflow edit prompt',
+      workflow: prdDrivenWorkflow,
+    };
+    const edited = await reviseFactoryConfiguration(db, store, editPayload);
+    if (edited.status !== 'applied') throw new Error('Expected applied revise');
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          edited.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(prdDrivenWorkflow);
+    const replayedEdit = await reviseFactoryConfiguration(db, store, editPayload);
+    expect(replayedEdit).toEqual({ status: 'replayed', response: edited.response });
+    const conflictedEdit = await reviseFactoryConfiguration(db, store, {
+      ...editPayload,
+      workflow: quickFixWorkflow,
+    });
+    expect(conflictedEdit).toEqual({ status: 'conflict' });
+
+    const [left, right] = await Promise.all([
+      reviseFactoryConfiguration(db, store, {
+        ownerId,
+        configurationId: created.response.id,
+        idempotencyKey: `race-left-${randomUUID()}`,
+        expectedVersion: 2,
+        workflow: quickFixWorkflow,
+      }),
+      reviseFactoryConfiguration(db, store, {
+        ownerId,
+        configurationId: created.response.id,
+        idempotencyKey: `race-right-${randomUUID()}`,
+        expectedVersion: 2,
+        workflow: maximumSafeParallelWorkflow,
+      }),
+    ]);
+    expect([left.status, right.status].sort()).toEqual(['applied', 'stale_version']);
+    const applied = left.status === 'applied' ? left : right;
+    if (applied.status !== 'applied') throw new Error('Expected one applied race winner');
+    const winnerRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      created.response.id,
+      applied.response.currentRevisionId
+    );
+    expect(winnerRevision).toMatchObject({
+      version: 3,
+      prompt: 'Workflow edit prompt',
+      workflow: applied === left ? quickFixWorkflow : maximumSafeParallelWorkflow,
+    });
+    expect(
+      (
+        await readRevisionOrThrow(
+          db,
+          store,
+          ownerId,
+          created.response.id,
+          edited.response.currentRevisionId
+        )
+      ).workflow
+    ).toEqual(prdDrivenWorkflow);
+    const revisionCount = await db
+      .select({ value: count() })
+      .from(configurationRevisions)
+      .where(eq(configurationRevisions.configurationId, created.response.id));
+    expect(revisionCount).toEqual([{ value: 3 }]);
+  });
+
+  it('keeps the prior workflow readable after a failed upload and discards staged workflow edits', async () => {
+    const failedText = 'workflow failure skill';
+    const { store, objects } = memoryStore({ failPutText: failedText });
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await appliedCreate(
+      db,
+      store,
+      ownerId,
+      `create-${randomUUID()}`,
+      maximumSafeParallelWorkflow
+    );
+    await expect(
+      reviseFactoryConfiguration(db, store, {
+        ownerId,
+        configurationId: created.id,
+        idempotencyKey: `failed-${randomUUID()}`,
+        expectedVersion: 1,
+        prompt: 'Staged before failed workflow edit',
+        skills: [{ name: 'broken-skill', text: failedText }],
+        workflow: quickFixWorkflow,
+      })
+    ).rejects.toThrow('confirmation failed');
+
+    expect(await getFactoryConfiguration(db, ownerId, created.id)).toMatchObject({
+      version: 1,
+      currentRevisionId: created.currentRevisionId,
+    });
+    const oldRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      created.id,
+      created.currentRevisionId
+    );
+    expect(oldRevision).toMatchObject({
+      prompt: FACTORY_STARTER_PROMPT,
+      skills: [],
+      workflow: maximumSafeParallelWorkflow,
+    });
+    expect(objects.size).toBe(1);
+    expect(
+      await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')))
+    ).toEqual([{ value: 0 }]);
   });
 
   it('replays matching idempotent writes and rejects mismatched retries without duplicate effects', async () => {
@@ -1283,5 +1659,38 @@ describe('Factory personal configurations with real PostgreSQL', () => {
       }).success
     ).toBe(false);
     expect(MAX_FACTORY_CONFIGURATION_REQUEST_TEXT_CHARS).toBe(500_000);
+    expect(createFactoryConfigurationInputSchema.safeParse({}).success).toBe(true);
+    expect(
+      createFactoryConfigurationInputSchema.safeParse({ workflow: quickFixWorkflow }).success
+    ).toBe(true);
+    expect(
+      createFactoryConfigurationInputSchema.safeParse({
+        workflow: { ...quickFixWorkflow, permissions: { admin: true } },
+      }).success
+    ).toBe(false);
+    expect(
+      updateFactoryConfigurationInputSchema.safeParse({
+        expectedVersion: 1,
+        workflow: quickFixWorkflow,
+      }).success
+    ).toBe(true);
+    expect(
+      updateFactoryConfigurationInputSchema.safeParse({
+        expectedVersion: 1,
+        workflow: null,
+      }).success
+    ).toBe(true);
+    expect(
+      updateFactoryConfigurationInputSchema.safeParse({
+        expectedVersion: 1,
+        workflow: { ...quickFixWorkflow, schemaVersion: 2 },
+      }).success
+    ).toBe(false);
+    expect(
+      updateFactoryConfigurationInputSchema.safeParse({
+        expectedVersion: 1,
+        workflow: { ...quickFixWorkflow, safetyOverrides: { requireApproval: false } },
+      }).success
+    ).toBe(false);
   });
 });

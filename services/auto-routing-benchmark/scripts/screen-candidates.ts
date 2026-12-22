@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import {
+  AutoRouterSchema,
   BenchmarkCatalogVariantsSchema,
   estimateRequestCostUsd,
   getReasoningVariantKeys,
@@ -28,7 +29,11 @@ import { materializeLongContext } from '../src/datasets/long-context';
 import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL as JUDGE_ID } from '../src/decider-judge';
 import { gradeDeciderOutput } from '../src/grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../src/openrouter';
-import { BenchmarkModelCatalogSchema, catalogCandidatePrices } from '../src/platform-models';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogCandidatePrices,
+  catalogModelIsBenchmarkEligible,
+} from '../src/platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from '../src/scoreboard/schema';
 import {
   createScreenBudget,
@@ -44,8 +49,6 @@ import {
 } from '../src/scoreboard/sweep';
 
 const ScreeningModelSchema = BenchmarkModelCatalogSchema.shape.data.element.extend({
-  architecture: z.object({ output_modalities: z.array(z.string()) }).optional(),
-  supported_parameters: z.array(z.string()).optional(),
   autoRouting: z.unknown().optional(),
   opencode: z
     .object({
@@ -64,7 +67,7 @@ export type ScreenMeasurement = BenchmarkPair & { results: Result[] };
 
 export const ScreenResumeSchema = z.object({
   startedAt: z.iso.datetime({ offset: true }),
-  suite: z.enum(['efficient', 'frontier']),
+  suite: AutoRouterSchema,
   tableVersion: z.string().min(1),
   productionTokenProfile: ProductionTokenProfileSchema.nullable(),
   casesPerRoute: z.number().int().positive(),
@@ -245,8 +248,7 @@ export function selectScreenCandidates(
       model =>
         !currentModels.has(model.id) &&
         model.autoRouting === undefined &&
-        model.architecture?.output_modalities.includes('text') &&
-        model.supported_parameters?.includes('tools') &&
+        catalogModelIsBenchmarkEligible(model) &&
         model.pricing?.prompt != null &&
         model.pricing.completion != null &&
         model.pricing.prompt * 1_000_000 < maxPromptUsdPerMtok
@@ -451,7 +453,7 @@ async function main() {
     );
   }
   const out = values.out;
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const casesPerRoute = z.coerce.number().int().positive().parse(values['cases-per-route']);
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);

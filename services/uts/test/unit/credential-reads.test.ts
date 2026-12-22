@@ -351,8 +351,11 @@ describe('OIDC policy session validation', () => {
       update() {
         return queryBuilder('update');
       },
-      execute() {
+      execute(query: unknown) {
         calls.executes++;
+        if (/insert into "uts"\."revocations"/i.test(compiled(query).sql.replace(/\s+/g, ' '))) {
+          return Promise.resolve({ rows: feedRows });
+        }
         return Promise.resolve({
           rows: [{ connection: null, organization: null, keys: [], locked: true, fenced: false }],
         });
@@ -706,6 +709,8 @@ describe('OIDC policy membership authority fencing', () => {
   function fenceHarness(options: {
     authorityVersion: number;
     mode: 'current' | 'newer_operation' | 'prepared_hold';
+    /** The rows of each successive select of policy ids: the active cap, then the hourly cap. */
+    policyIdRows?: Row[][];
   }) {
     const calls = { transactions: 0, commits: 0, rollbacks: 0, updates: 0 };
     const executed: { sql: string; params: unknown[] }[] = [];
@@ -716,6 +721,7 @@ describe('OIDC policy membership authority fencing', () => {
       const rows = (): Row[] => {
         if (keys.includes('amr')) return [HOLDER];
         if (keys.includes('recent')) return [{ recent: true, step: false }];
+        if (keys.length === 1 && keys[0] === 'id') return options.policyIdRows?.shift() ?? [];
         return [];
       };
       const builder = {
@@ -934,6 +940,19 @@ describe('OIDC policy membership authority fencing', () => {
     expect(fake.writes).toEqual(
       expect.arrayContaining(['gate_pass', 'policy_insert', 'audit', 'notice'])
     );
+  });
+
+  it('createOidcPolicy rolls back and answers rate_limited past the hourly organization cap', async () => {
+    const fake = fenceHarness({
+      authorityVersion: 7,
+      mode: 'current',
+      policyIdRows: [[], Array.from({ length: 20 }, (_, index) => ({ id: `policy_${index}` }))],
+    });
+
+    expect(await fake.account.createOidcPolicy(CREATE_INPUT)).toEqual({ outcome: 'rate_limited' });
+
+    expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+    expect(fake.writes).not.toContain('policy_insert');
   });
 
   it('revokeOidcPolicy proceeds when the forwarded authority version is current and unheld', async () => {

@@ -77,6 +77,8 @@ export interface TabLeaseRegistry {
   readonly release: (tabId: number, caller: BrowserCaller) => void;
   /** Releases every tab the caller holds and drops its queued waits; returns how many leases it freed. */
   readonly releaseCaller: (caller: BrowserCaller) => number;
+  /** Drops one session's hold and queued waits on one tab, including a stored lease not loaded yet. */
+  readonly releaseSessionTab: (sessionHandle: string, tabId: number) => void;
   /** Tab closed: the lease and its whole queue go away. */
   readonly releaseTab: (tabId: number) => void;
 }
@@ -139,6 +141,11 @@ export const createTabLeaseRegistry = ({
     sessions: new Set<string>(),
     tabs: new Set<number>(),
   };
+  /*
+   * Session tabs released before the stored leases were read: `noteReleased` only filters by caller key and tab,
+   * while a session release names no controller id, so the pair is remembered until the read finishes.
+   */
+  const releasedSessionTabsWhileLoading = new Map<string, Set<number>>();
   let leasesLoaded = false;
   // The newest snapshot not yet written; a burst of lease changes writes only the last one.
   let pendingSnapshot: PersistedTabLeases | undefined = undefined;
@@ -224,14 +231,23 @@ export const createTabLeaseRegistry = ({
       return;
     }
 
+    let droppedStored = false;
+
     for (const lease of stored.leases) {
+      const releasedSessionTab =
+        lease.caller.kind === 'agent' &&
+        releasedSessionTabsWhileLoading.get(lease.caller.sessionHandle)?.has(lease.tabId) === true;
       const releasedWhileReading =
         releasedWhileLoading.tabs.has(lease.tabId) ||
         releasedWhileLoading.callers.has(browserCallerKey(lease.caller));
 
+      if (releasedSessionTab) {
+        droppedStored = true;
+      }
+
       // A live waiter already claimed the tab in this service worker; the persisted copy is stale.
       // So is a lease a close or a dispose released while this read was in flight.
-      if (!holders.has(lease.tabId) && !releasedWhileReading) {
+      if (!holders.has(lease.tabId) && !releasedWhileReading && !releasedSessionTab) {
         holders.set(lease.tabId, {
           caller: lease.caller,
           key: browserCallerKey(lease.caller),
@@ -241,12 +257,25 @@ export const createTabLeaseRegistry = ({
     }
 
     for (const { sessionHandle, tabId } of stored.owedTaken) {
+      const releasedSessionTab =
+        releasedSessionTabsWhileLoading.get(sessionHandle)?.has(tabId) === true;
+
+      if (releasedSessionTab) {
+        droppedStored = true;
+      }
+
       if (
         !releasedWhileLoading.tabs.has(tabId) &&
-        !releasedWhileLoading.sessions.has(sessionHandle)
+        !releasedWhileLoading.sessions.has(sessionHandle) &&
+        !releasedSessionTab
       ) {
         takenBetweenCalls.set(tabId, sessionHandle);
       }
+    }
+
+    if (droppedStored) {
+      persist();
+      await writeChain;
     }
   };
 
@@ -264,6 +293,7 @@ export const createTabLeaseRegistry = ({
         releasedWhileLoading.callers.clear();
         releasedWhileLoading.sessions.clear();
         releasedWhileLoading.tabs.clear();
+        releasedSessionTabsWhileLoading.clear();
       }
     })();
 
@@ -511,6 +541,39 @@ export const createTabLeaseRegistry = ({
     return promise;
   };
 
+  const releaseSessionTab = (sessionHandle: string, tabId: number): void => {
+    if (!leasesLoaded && persistence !== undefined) {
+      const tabs = releasedSessionTabsWhileLoading.get(sessionHandle) ?? new Set<number>();
+
+      tabs.add(tabId);
+      releasedSessionTabsWhileLoading.set(sessionHandle, tabs);
+      void ready();
+    }
+
+    removeQueued(
+      tabId,
+      waiter => waiter.caller.kind === 'agent' && waiter.caller.sessionHandle === sessionHandle
+    );
+
+    let changed = false;
+
+    if (takenBetweenCalls.get(tabId) === sessionHandle) {
+      takenBetweenCalls.delete(tabId);
+      changed = true;
+    }
+
+    const holder = holders.get(tabId);
+
+    if (holder?.caller.kind === 'agent' && holder.caller.sessionHandle === sessionHandle) {
+      release(tabId, holder.caller);
+      return;
+    }
+
+    if (changed) {
+      persist();
+    }
+  };
+
   const releaseCaller = (caller: BrowserCaller): number => {
     const key = browserCallerKey(caller);
     let released = 0;
@@ -570,10 +633,14 @@ export const createTabLeaseRegistry = ({
 
   return {
     acquire,
-    flush: () => writeChain,
+    flush: async () => {
+      await loadPromise;
+      await writeChain;
+    },
     holder: tabId => holders.get(tabId),
     release,
     releaseCaller,
+    releaseSessionTab,
     releaseTab,
   };
 };

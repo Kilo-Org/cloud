@@ -186,6 +186,21 @@ describe('noise filters (negative controls)', () => {
   it('keeps a real 500 from a human actor', () => {
     expect(filterSignalRows([row()])).toHaveLength(1);
   });
+
+  it.each(['', '   ', '0', ' 0 ', 'false', ' False '])(
+    'treats falsey synthetic header value %j as non-synthetic',
+    value => {
+      const input = row({ headers: { 'x-kilo-synthetic': value } });
+      expect(classifyNoise(input)).toEqual({ noise: false });
+      expect(filterSignalRows([input])).toEqual([input]);
+    }
+  );
+
+  it('matches the synthetic header name case-insensitively for falsey values', () => {
+    const input = row({ headers: { 'X-KILO-SYNTHETIC': ' False ' } });
+    expect(classifyNoise(input)).toEqual({ noise: false });
+    expect(filterSignalRows([input])).toEqual([input]);
+  });
 });
 
 describe('detectZeroSuccess', () => {

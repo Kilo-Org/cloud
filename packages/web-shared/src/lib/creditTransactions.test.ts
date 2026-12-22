@@ -241,6 +241,15 @@ describe('Credit Transactions', () => {
         original_baseline_microdollars_used: user.microdollars_used,
       });
 
+      await db.insert(credit_transactions).values({
+        kilo_user_id: user.id,
+        is_free: false,
+        amount_microdollars: 30000000,
+        stripe_payment_id: `kilo-pass-base-upgrade-topup:in_${crypto.randomUUID()}:2026-12-01`,
+        description: 'Kilo Pass base credit top-up (tier49, yearly, 2026-12-01)',
+        original_baseline_microdollars_used: user.microdollars_used,
+      });
+
       const summary = await summarizeUserPayments(user.id);
 
       expect(summary.payments_count).toBe(1);

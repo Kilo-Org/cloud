@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUTO_MODEL_ALLOWLIST,
   estimateShadowMetrics,
+  productionAggregateQuery,
   ShadowDecisionGroupSchema,
   shadowOutcomesQuery,
 } from './production';
@@ -59,7 +61,12 @@ describe('shadowOutcomesQuery', () => {
     const sql = shadowOutcomesQuery(window, [group, group]);
     expect(sql).toContain('BEGIN READ ONLY;');
     expect(sql).toContain('SELECT DISTINCT "sessionId", "decidedModel"');
+    expect(sql).toContain(
+      `FROM jsonb_to_recordset('[{"sessionId":"fixture-session","decidedModel":"fixture/model"},{"sessionId":"fixture-session","decidedModel":"fixture/model"}]'::jsonb) AS d("sessionId" text, "decidedModel" text)`
+    );
+    expect(sql).not.toContain("jsonb_to_recordset(''");
     expect(sql).toContain('meta.session_id = d."sessionId"');
+    expect(sql).toContain('JOIN auto_model am ON am.auto_model_id = meta.auto_model_id');
     expect(sql).toContain('usage.id = meta.id AND usage.model = d."decidedModel"');
     expect(sql).toContain("am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')");
     for (const table of ['meta', 'usage']) {
@@ -112,6 +119,46 @@ describe('shadowOutcomesQuery', () => {
         'fixture/model': { ...outcomes['fixture/model'], errorRate: 2 },
       }).success
     ).toBe(false);
+  });
+});
+
+describe('productionAggregateQuery', () => {
+  it('shares the auto-model allowlist joins and window predicates with shadow outcomes', () => {
+    expect(AUTO_MODEL_ALLOWLIST).toEqual(['kilo-auto/efficient', 'kilo-auto/balanced']);
+    const shadowSql = shadowOutcomesQuery(window, [group]);
+    const aggregateSql = productionAggregateQuery(window);
+    const sharedPredicates = [
+      'JOIN auto_model am ON am.auto_model_id = meta.auto_model_id',
+      'JOIN microdollar_usage usage ON usage.id = meta.id',
+      "am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')",
+    ];
+    for (const predicate of sharedPredicates) {
+      expect(shadowSql).toContain(predicate);
+      expect(aggregateSql).toContain(predicate);
+    }
+    for (const table of ['meta', 'usage']) {
+      const lowerBound = `${table}.created_at >= '${window.start}'::timestamptz`;
+      const upperBound = `${table}.created_at < '${window.end}'::timestamptz`;
+      expect(shadowSql).toContain(lowerBound);
+      expect(aggregateSql).toContain(lowerBound);
+      expect(shadowSql).toContain(upperBound);
+      expect(aggregateSql).toContain(upperBound);
+    }
+    expect(aggregateSql).toContain('BEGIN READ ONLY;');
+    expect(aggregateSql).toContain('avg(usage.cost)::double precision / 1000000 AS mean_usd');
+    expect(aggregateSql).toContain(
+      'sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share'
+    );
+    expect(aggregateSql.trim()).toMatch(/ROLLBACK;$/);
+  });
+
+  it('keeps SQL string quoting and escaping for window bounds unchanged', () => {
+    const quoted = productionAggregateQuery({
+      start: "2026-01-01T00:00:00.000'Z",
+      end: "2026-01-02T00:00:00.000'Z",
+    });
+    expect(quoted).toContain("meta.created_at >= '2026-01-01T00:00:00.000''Z'::timestamptz");
+    expect(quoted).toContain("meta.created_at < '2026-01-02T00:00:00.000''Z'::timestamptz");
   });
 });
 

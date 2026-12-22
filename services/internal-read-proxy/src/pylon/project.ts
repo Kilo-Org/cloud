@@ -131,20 +131,144 @@ function decodeEntities(text: string): string {
   });
 }
 
+function isAsciiWhitespace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\n' || char === '\f' || char === '\r';
+}
+
+function isAsciiLetter(char: string | undefined): boolean {
+  if (char === undefined) return false;
+  const code = char.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+const TAG_NAME = 0;
+const BEFORE_ATTR_NAME = 1;
+const ATTR_NAME = 2;
+const AFTER_ATTR_NAME = 3;
+const BEFORE_ATTR_VALUE = 4;
+const DOUBLE_QUOTED_VALUE = 5;
+const SINGLE_QUOTED_VALUE = 6;
+const AFTER_QUOTED_VALUE = 7;
+const UNQUOTED_VALUE = 8;
+const SELF_CLOSING = 9;
+
 /**
- * The index just past the `>` closing the tag opened at `open`, skipping `>` inside quoted
- * attribute values (`title="a > b"`); `-1` when no unquoted `>` follows. One forward scan.
+ * The index just past the `>` closing the tag opened at `open`, following HTML5 tag attribute
+ * tokenization so `>` inside a quoted attribute value (`title="a > b"`) is skipped while bare
+ * quotes in names and unquoted values (`<img alt=Jane's>`) stay literal; `-1` when no closing
+ * `>` exists. Declarations, processing instructions, and bogus end tags close at the first `>`.
+ * One forward scan.
  */
 function tagEnd(source: string, open: number): number {
-  let quote = '';
-  for (let i = open + 1; i < source.length; i += 1) {
+  const first = source[open + 1];
+  const isEndTag = first === '/';
+  if (first === '!' || first === '?' || (isEndTag && !isAsciiLetter(source[open + 2]))) {
+    const close = source.indexOf('>', open + 2);
+    return close === -1 ? -1 : close + 1;
+  }
+  let state = TAG_NAME;
+  let i = isEndTag ? open + 2 : open + 1;
+  while (i < source.length) {
     const char = source[i];
-    if (quote !== '') {
-      if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '>') {
-      return i + 1;
+    switch (state) {
+      case TAG_NAME:
+        if (char === '>') return i + 1;
+        if (char === '/') {
+          state = SELF_CLOSING;
+          i += 1;
+        } else if (isAsciiWhitespace(char)) {
+          state = BEFORE_ATTR_NAME;
+          i += 1;
+        } else {
+          i += 1;
+        }
+        break;
+      case BEFORE_ATTR_NAME:
+        if (char === '>') return i + 1;
+        if (char === '/') {
+          state = SELF_CLOSING;
+          i += 1;
+        } else if (isAsciiWhitespace(char)) {
+          i += 1;
+        } else {
+          state = ATTR_NAME;
+          i += 1;
+        }
+        break;
+      case ATTR_NAME:
+        if (char === '>') return i + 1;
+        if (char === '/') {
+          state = SELF_CLOSING;
+          i += 1;
+        } else if (char === '=') {
+          state = BEFORE_ATTR_VALUE;
+          i += 1;
+        } else if (isAsciiWhitespace(char)) {
+          state = AFTER_ATTR_NAME;
+          i += 1;
+        } else {
+          i += 1;
+        }
+        break;
+      case AFTER_ATTR_NAME:
+        if (char === '>') return i + 1;
+        if (char === '/') {
+          state = SELF_CLOSING;
+          i += 1;
+        } else if (char === '=') {
+          state = BEFORE_ATTR_VALUE;
+          i += 1;
+        } else if (isAsciiWhitespace(char)) {
+          i += 1;
+        } else {
+          state = BEFORE_ATTR_NAME;
+        }
+        break;
+      case BEFORE_ATTR_VALUE:
+        if (char === '"') {
+          state = DOUBLE_QUOTED_VALUE;
+          i += 1;
+        } else if (char === "'") {
+          state = SINGLE_QUOTED_VALUE;
+          i += 1;
+        } else if (char === '>') {
+          return i + 1;
+        } else if (isAsciiWhitespace(char)) {
+          i += 1;
+        } else {
+          state = UNQUOTED_VALUE;
+          i += 1;
+        }
+        break;
+      case DOUBLE_QUOTED_VALUE:
+        if (char === '"') state = AFTER_QUOTED_VALUE;
+        i += 1;
+        break;
+      case SINGLE_QUOTED_VALUE:
+        if (char === "'") state = AFTER_QUOTED_VALUE;
+        i += 1;
+        break;
+      case AFTER_QUOTED_VALUE:
+        if (char === '>') return i + 1;
+        if (char === '/') {
+          state = SELF_CLOSING;
+          i += 1;
+        } else if (isAsciiWhitespace(char)) {
+          state = BEFORE_ATTR_NAME;
+          i += 1;
+        } else {
+          state = BEFORE_ATTR_NAME;
+        }
+        break;
+      case UNQUOTED_VALUE:
+        if (char === '>') return i + 1;
+        if (isAsciiWhitespace(char)) state = BEFORE_ATTR_NAME;
+        i += 1;
+        break;
+      case SELF_CLOSING:
+        if (char === '>') return i + 1;
+        state = BEFORE_ATTR_NAME;
+        break;
     }
   }
   return -1;
@@ -182,8 +306,8 @@ export function htmlToText(html: string): string {
     }
     const close = tagEnd(source, open);
     if (close === -1) {
-      // No unquoted `>` anywhere after this point: the rest is text (`<` stays a literal).
-      out += source.slice(open);
+      // An unclosed tag (including an unclosed quoted attribute) is discarded with the rest of
+      // the input, matching HTML5 EOF tag handling so raw markup and attributes cannot leak.
       break;
     }
     const closing = source[open + 1] === '/';

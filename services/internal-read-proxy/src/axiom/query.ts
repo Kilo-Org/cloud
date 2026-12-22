@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
   INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS,
+  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   InternalReadProxyAxiomAplRequestSchema,
@@ -274,11 +275,41 @@ async function executeAxiomAplWithSignal(
     : result;
 }
 
+/**
+ * Returns the refusal message that already exists for this body — the schema's window message,
+ * the guard's own message, or the future-endTime fence — instead of the generic route text.
+ * Message-only: `parse` stays the sole accept/refuse decision, and no request text is echoed.
+ */
+function describeInvalidAxiomBody(value: unknown): string | undefined {
+  const base = InternalReadProxyAxiomAplRequestSchema.safeParse(value);
+  if (!base.success) {
+    if (typeof value === 'object' && value !== null) {
+      const { startTime, endTime } = value as { startTime?: unknown; endTime?: unknown };
+      if (typeof startTime === 'string' && typeof endTime === 'string') {
+        const spanMs = Date.parse(endTime) - Date.parse(startTime);
+        if (spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS || spanMs <= 0) {
+          return base.error.issues.find(issue => issue.path[0] === 'endTime')?.message;
+        }
+      }
+    }
+    return undefined;
+  }
+  const query = guardApl(base.data.apl, base.data.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+  if (query.status !== 'ok') {
+    return query.status === 'invalid_request' ? query.message : undefined;
+  }
+  if (Date.parse(base.data.endTime) > Date.now() + MAX_FUTURE_MS) {
+    return 'Axiom endTime cannot be over 5 minutes ahead';
+  }
+  return undefined;
+}
+
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
   service: 'axiom',
   operation: 'apl',
   bodySchema: PreparedRequestSchema,
   invalidBodyMessage: 'invalid or unsupported Axiom APL query body or time range (maximum 7 days)',
+  describeInvalidBody: describeInvalidAxiomBody,
   async buildAuditMetadata({ apl, startTime, endTime, query }) {
     const timeRange = `${startTime}..${endTime} `;
     return {

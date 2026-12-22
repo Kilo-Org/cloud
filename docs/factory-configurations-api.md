@@ -17,9 +17,11 @@ or no `Origin` with `Sec-Fetch-Site: same-origin`; a matching `Origin` with a co
 from that browser-only check.
 
 A configuration is a personal planning setup: one current immutable revision references an
-editable orchestrator prompt and named skills. Prompt and skill text is stored only in private Blob
-objects; Factory PostgreSQL stores owners, version numbers and content references. Saving a
-configuration never creates, connects or publishes a Cloud Agent profile and never launches work.
+editable orchestrator prompt, named skills and optional declarative workflow defaults. Prompt and
+skill text is stored only in private Blob objects; Factory PostgreSQL stores owners, version
+numbers, content references and the validated workflow definition as structured JSON metadata.
+Saving a configuration never creates, connects or publishes a Cloud Agent profile and never
+launches work.
 
 ## Data shapes
 
@@ -35,7 +37,8 @@ Configuration summary (returned by writes, list and item reads; no prompt or ski
 }
 ```
 
-Immutable revision read (contains text read from private Blob; skills are sorted by name):
+Immutable revision read (contains text read from private Blob; skills are sorted by name, and
+`workflow` is the stored definition or the fixed legacy default):
 
 ```json
 {
@@ -44,21 +47,33 @@ Immutable revision read (contains text read from private Blob; skills are sorted
   "version": 2,
   "createdAt": "2026-12-22T00:01:00.000Z",
   "prompt": "You are the orchestrator ...",
-  "skills": [{ "name": "milestone-planning", "text": "# Milestone planning ..." }]
+  "skills": [{ "name": "milestone-planning", "text": "# Milestone planning ..." }],
+  "workflow": {
+    "schemaVersion": 1,
+    "decompositionStrategy": "single_unit",
+    "consumerChangePolicy": "notify",
+    "documentRoles": [],
+    "contextSelectors": [],
+    "taskMachine": { "...": "..." },
+    "unitMachine": { "...": "..." }
+  }
 }
 ```
 
 `version` is the configuration version and the revision's monotonic revision number. A new
 configuration starts at version `1` with an immutable revision containing the editable starter
-orchestrator prompt and an empty skill list. Edits create version `N + 1` and a new immutable
-revision ID; earlier revisions and their text remain readable unchanged.
+orchestrator prompt, an empty skill list and either the supplied workflow definition or no stored
+definition (resolved to the legacy default). Edits create version `N + 1` and a new immutable
+revision ID; earlier revisions, their text and their workflow behavior remain readable unchanged.
 
 ## Routes
 
 ### `POST /api/factory/configurations`
 
 Creates a configuration with the starter prompt. Required header: `Idempotency-Key`. The body is
-optional or `{}` (unknown fields are rejected).
+optional, `{}`, or `{ "workflow": WorkflowDefinition }` (unknown fields are rejected; see
+[Workflow defaults](#workflow-defaults)). Omitting `workflow` stores no definition, so the revision
+resolves to the legacy default.
 
 - `201`: configuration summary for the created version `1` revision.
 - `200`: replay of the same idempotent create, returning the stored summary.
@@ -96,11 +111,16 @@ Version-guarded edit. Required header: `Idempotency-Key`. Body:
 ```
 
 - `expectedVersion` is required and must equal the current configuration version.
-- At least one of `prompt` or `skills` is required.
+- At least one of `prompt`, `skills` or `workflow` is required.
 - `prompt` replaces the orchestrator prompt when present; omit it to keep the current prompt.
 - `skills` replaces the entire named-skill set when present: include kept/updated skills, add new
   names, and omit removed names. Omit `skills` to keep the current skill set. Skill names are
   stable; each revision exposes a full snapshot.
+- `workflow` replaces the revision's declarative workflow defaults when present. Send a complete
+  validated definition (see [Workflow defaults](#workflow-defaults) for the schema and examples);
+  send `null` to clear the stored definition back to the fixed legacy default. Omit `workflow` to
+  keep the previous revision's definition, including a legacy revision that had none. A
+  prompt-only or skill-only edit therefore never changes workflow behavior.
 - `200`: configuration summary for the new revision, or the stored summary on an identical replay.
 - `400 invalid_request` (missing fields, duplicate skill names, schema/limit violation) /
   `invalid_idempotency_key`.
@@ -152,14 +172,337 @@ Response:
 
 Entries record who changed which configuration/revision at which version, action
 (`create_configuration` or `revise_configuration`), target and outcome. They never contain prompt,
-skill or other user text.
+skill, workflow or other user text.
+
+## Workflow defaults
+
+A configuration revision optionally pins declarative workflow defaults. The definition is
+structured JSON metadata stored atomically with the immutable revision; it contains no executable
+code, no prompt/skill text and no permissions. Every object is strict: unknown keys are rejected at
+every nesting level, including attempted permission grants, code or command fields, model or runner
+settings, capacity overrides and safety overrides. A profile cannot grant privileges or relax
+limits.
+
+Revision reads return the stored definition, or the fixed legacy default for revisions without one
+(including every revision created before workflow defaults existed). Legacy definitions are never
+rewritten. Definitions are bounded to 64 KiB; set-like bindings (document roles, context selectors,
+condition semantic bindings, transitions per source priority) must be unique and unambiguous.
+
+### Definition shape
+
+The canonical TypeScript/Zod schema is exported as `factoryWorkflowDefinitionSchema` from
+`apps/web/src/lib/factory/workflows.ts`; the review schema below is its version `1` contract.
+Stored definitions normalize object key order and preserve submitted array order.
+
+- `schemaVersion`: exactly `1`.
+- `decompositionStrategy`: one of `single_unit`, `milestone_groups`, `parallel_branches`.
+- `consumerChangePolicy`: one of `notify`, `acknowledge`, `revalidate`, `block` for consumers
+  pinned to a changed publication or accepted revision.
+- `documentRoles`: 0 to 32 unique role names available to documents and selectors.
+- `contextSelectors`: 0 to 32 unique declarative essential-context selectors: `document_role`
+  (`{ "selector": "document_role", "role": "..." }`), `handoff_kind`
+  (`{ "selector": "handoff_kind", "kind": "intermediate" | "attempt" | "final" }`),
+  `prerequisite_handoff_summary`, `previous_attempt_summary` or `unread_messages`.
+- `taskMachine` and `unitMachine`: machine templates with the same shape:
+  - `name`: unique name (distinct between task and unit); `version`: integer `1..1,000,000`.
+  - `states`: 1 to 64 unique state names; `initial`: a declared state.
+  - `terminal`: 1 to 64 unique declared states. Every non-terminal state must have a path to a
+    terminal state.
+  - `conditions`: 0 to 64 condition definitions. Condition IDs and non-manual condition semantic
+    bindings must be unique within the machine.
+  - `transitions`: 0 to 128 transitions `{ id, from, to, conditions, priority }`. Transition IDs
+    are unique; `from` and `to` are declared states; `conditions` lists declared condition IDs of
+    the same machine without duplicates; `priority` is an integer `1..1000` unique per source
+    state; duplicate transition bindings are rejected.
+  - Transition conditions are conjunctive. An empty condition list marks a user-command transition.
+    Express OR with separate transitions to the same target; `priority` orders eligible
+    transitions deterministically.
+
+Names (machine, state, transition, condition and document role names) are 1 to 64 characters
+matching `^[a-z0-9][a-z0-9-]*$`.
+
+Condition implementations and typed bindings:
+
+| Implementation | Bindings | Meaning |
+|---|---|---|
+| `manual:assertion` | `{}` | Revocable manual assertion keyed by the condition ID |
+| `builtin:document_role` | `{ "role": RoleName }` | A document with the declared role exists; requires a `documentRoles` entry |
+| `builtin:handoff_present` | `{ "kind": "intermediate" \| "attempt" \| "final" }` | A handoff of the given kind exists |
+| `builtin:artifact_accepted` | `{ "role": RoleName }` | An accepted artifact/publication exists for the declared role; requires a `documentRoles` entry |
+| `builtin:work_item_state` | `{ "state": StateName }` | The referenced producer/work item state is reached; `state` must name a `unitMachine` state |
+
+Required document roles and handoff kinds per edge are declared by adding `builtin:document_role`
+and `builtin:handoff_present` conditions to that transition's condition list.
+
+### Legacy default
+
+Revisions without stored workflow metadata resolve to this fixed definition (a linear manual flow
+with no required documents, no extra context selectors and notify-only consumer policy):
+
+```json
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "single_unit",
+  "consumerChangePolicy": "notify",
+  "documentRoles": [],
+  "contextSelectors": [],
+  "taskMachine": {
+    "name": "default-task",
+    "version": 1,
+    "states": ["open", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "complete", "from": "open", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  },
+  "unitMachine": {
+    "name": "default-unit",
+    "version": 1,
+    "states": ["pending", "in-progress", "done"],
+    "initial": "pending",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "start", "from": "pending", "to": "in-progress", "conditions": [], "priority": 1 },
+      { "id": "complete", "from": "in-progress", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  }
+}
+```
+
+### Quick-fix example
+
+```json
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "single_unit",
+  "consumerChangePolicy": "notify",
+  "documentRoles": [],
+  "contextSelectors": [],
+  "taskMachine": {
+    "name": "quick-task",
+    "version": 1,
+    "states": ["open", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "complete", "from": "open", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  },
+  "unitMachine": {
+    "name": "quick-unit",
+    "version": 1,
+    "states": ["todo", "done"],
+    "initial": "todo",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "complete", "from": "todo", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  }
+}
+```
+
+### PRD-driven example
+
+```json
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "milestone_groups",
+  "consumerChangePolicy": "revalidate",
+  "documentRoles": ["prd", "contract", "validation-note"],
+  "contextSelectors": [
+    { "selector": "document_role", "role": "prd" },
+    { "selector": "document_role", "role": "contract" },
+    { "selector": "prerequisite_handoff_summary" }
+  ],
+  "taskMachine": {
+    "name": "prd-task",
+    "version": 1,
+    "states": ["open", "planned", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "prd-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "prd" }
+      },
+      {
+        "id": "units-done",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      }
+    ],
+    "transitions": [
+      { "id": "plan", "from": "open", "to": "planned", "conditions": ["prd-present"], "priority": 1 },
+      { "id": "complete", "from": "planned", "to": "done", "conditions": ["units-done"], "priority": 1 }
+    ]
+  },
+  "unitMachine": {
+    "name": "prd-unit",
+    "version": 1,
+    "states": ["draft", "implementing", "validating", "done"],
+    "initial": "draft",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "prd-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "prd" }
+      },
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "handoff-ready",
+        "implementation": "builtin:handoff_present",
+        "bindings": { "kind": "intermediate" }
+      },
+      {
+        "id": "validation-note-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "validation-note" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "submit-plan",
+        "from": "draft",
+        "to": "implementing",
+        "conditions": ["prd-present"],
+        "priority": 1
+      },
+      {
+        "id": "validate",
+        "from": "implementing",
+        "to": "validating",
+        "conditions": ["contract-accepted", "handoff-ready"],
+        "priority": 1
+      },
+      {
+        "id": "finish",
+        "from": "validating",
+        "to": "done",
+        "conditions": ["validation-note-present"],
+        "priority": 1
+      }
+    ]
+  }
+}
+```
+
+### Maximum-safe-parallel example
+
+```json
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "parallel_branches",
+  "consumerChangePolicy": "revalidate",
+  "documentRoles": ["contract", "validation-note"],
+  "contextSelectors": [
+    { "selector": "document_role", "role": "contract" },
+    { "selector": "handoff_kind", "kind": "final" },
+    { "selector": "prerequisite_handoff_summary" },
+    { "selector": "unread_messages" }
+  ],
+  "taskMachine": {
+    "name": "parallel-task",
+    "version": 1,
+    "states": ["open", "active", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "units-done",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "activate",
+        "from": "open",
+        "to": "active",
+        "conditions": ["contract-accepted"],
+        "priority": 1
+      },
+      { "id": "complete", "from": "active", "to": "done", "conditions": ["units-done"], "priority": 1 }
+    ]
+  },
+  "unitMachine": {
+    "name": "parallel-unit",
+    "version": 1,
+    "states": ["planned", "implementing", "validating", "done"],
+    "initial": "planned",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "producer-complete",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      },
+      {
+        "id": "deployment-asserted",
+        "implementation": "manual:assertion",
+        "bindings": {}
+      },
+      {
+        "id": "validation-note-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "validation-note" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "start-consumer",
+        "from": "planned",
+        "to": "implementing",
+        "conditions": ["contract-accepted"],
+        "priority": 1
+      },
+      {
+        "id": "start-validation",
+        "from": "implementing",
+        "to": "validating",
+        "conditions": ["deployment-asserted", "producer-complete"],
+        "priority": 1
+      },
+      {
+        "id": "complete",
+        "from": "validating",
+        "to": "done",
+        "conditions": ["validation-note-present"],
+        "priority": 1
+      }
+    ]
+  }
+}
+```
 
 ## Idempotency and concurrency
 
 - Writes require an `Idempotency-Key` header: 1 to 200 printable ASCII characters without spaces
   (`\x21-\x7E`). Keys are scoped to the authenticated owner and write operation.
 - The request fingerprint covers the normalized payload: for edits,
-  `{ configurationId, expectedVersion, prompt?, skills? }` with skills sorted by name. Reusing a key
+  `{ configurationId, expectedVersion, prompt?, skills?, workflow? }` with skills sorted by name and
+  workflow normalized to its stored key order. A create fingerprint is `{}` when workflow is
+  omitted, or `{ workflow }` when supplied. Reusing a key
   with the same payload replays the stored response once without creating another revision or
   journal entry; any content staged by a racing duplicate, conflict, stale edit or failed write is
   discarded. Reusing a key with a different payload returns `409 idempotency_conflict`.
@@ -182,6 +525,11 @@ skill or other user text.
 | Provided `prompt` + skill text per request | at most `500,000` characters |
 | Maximum skill text in one revision | at most `500,000` characters (skills are replaced in full) |
 | Maximum text in one revision | at most `600,000` characters (`100,000` prompt plus up to `500,000` skill text) |
+| Workflow definition | at most `64 KiB` serialized JSON |
+| Workflow name (machine/state/transition/condition/role) | 1 to `64` characters matching `^[a-z0-9][a-z0-9-]*$` |
+| Workflow document roles / context selectors | 0 to `32` unique each |
+| Workflow machine states / conditions / transitions | `1..64` states, `0..64` conditions, `0..128` transitions |
+| Workflow machine version / transition priority | `1..1,000,000` / `1..1000` |
 | Journal page | `limit` 1 to 100, default 20 |
 
 Text limits count JavaScript string characters (UTF-16 code units). A request that changes skills
@@ -194,15 +542,20 @@ reads. There is no delete or rename configuration route in this contract.
 
 - A task pins the chosen `configurationRevisionId` (and its `configurationId`) and reads that
   immutable revision for its work. Never resolve a historical task pin by following the mutable
-  configuration's `currentRevisionId`; repinning must be an explicit owner action.
+  configuration's `currentRevisionId`; repinning must be an explicit owner action. Task and
+  profile consumers use the revision's resolved `workflow` definition; revisions created before
+  workflow defaults existed keep returning the fixed legacy default even after later edits.
 - Profile publishing reads the selected immutable revision by ID, checks personal ownership and
   Cloud permissions separately, and copies the revision's prompt and named skills to the dedicated
   personal profile only on an explicit publish request. Saving a configuration never mutates
   Cloud profile tables, and isolated Cloud permission or profile conflicts do not alter
-  configuration versions.
+  configuration versions. Publish consumers that need workflow behavior read it from the
+  immutable revision rather than re-deriving it from profile settings.
 - Revisions reference only privately staged `content_versions` rows owned by the configuration
   owner. Consumers must not accept caller-supplied content IDs, object keys or provider URLs.
-- Journal reads are audit metadata only; consumers must not expect prompt or skill text there.
+- Journal reads are audit metadata only; consumers must not expect prompt, skill or workflow
+  content there. Workflow conditions never grant permissions, run code or override safety limits;
+  consumers must enforce their own authorization and limits.
 
 ## Errors
 

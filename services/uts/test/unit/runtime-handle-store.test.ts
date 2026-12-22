@@ -65,6 +65,33 @@ describe('issueRuntimeHandle sandbox session key validation', () => {
       expect(queries).toHaveLength(0);
     }
   });
+
+  it('refuses unsafe generations, newline-bearing keys, and overlength keys before querying', async () => {
+    const newlineSessionId = `${binding.sessionId}\n`;
+    const overlengthSessionId = 's'.repeat(255);
+    const cases = [
+      { sandboxSessionKey: `${binding.sessionId}:9007199254740992` },
+      { sandboxSessionKey: `${binding.sessionId}:999999999999999999999999` },
+      { sessionId: newlineSessionId, sandboxSessionKey: `${newlineSessionId}:0` },
+      { sandboxSessionKey: `${binding.sessionId}\n:0` },
+      { sandboxSessionKey: `${binding.sessionId}:\n0` },
+      { sessionId: overlengthSessionId, sandboxSessionKey: `${overlengthSessionId}:0` },
+    ];
+    expect(cases.some(({ sandboxSessionKey }) => sandboxSessionKey.length > 256)).toBe(true);
+    for (const override of cases) {
+      const { db, queries } = database(() => undefined);
+      const result = await issueRuntimeHandle(
+        db,
+        'development',
+        HASH,
+        null,
+        { ...binding, ...override },
+        null
+      );
+      expect(result).toBeNull();
+      expect(queries).toHaveLength(0);
+    }
+  });
 });
 
 describe('verifyRuntimeHandle organization authority handling', () => {

@@ -24,6 +24,7 @@ import { API_KIND_LABELS, isApiKind, type ApiKind } from '@/lib/api-kind-labels'
 import { byokKeyLabel } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
+import { byokCardContentClass } from './ByokConnections';
 
 type ByokRoutingPreview = inferRouterOutputs<RootRouter>['byok']['previewRouting'];
 type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number];
@@ -302,14 +303,14 @@ export function BYOKRoutingPreview({
 
   return (
     <Card>
-      <CardHeader className="pb-4">
+      <CardHeader className="p-4 pb-3 sm:px-5">
         <CardTitle>Routing preview</CardTitle>
         <CardDescription>
           Pick a model to see which {organizationId ? 'organization ' : ''}keys serve it, in the
           order requests try them.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className={cn(byokCardContentClass, 'space-y-4')}>
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
           <ModelCombobox
             id="byok-routing-preview-model"

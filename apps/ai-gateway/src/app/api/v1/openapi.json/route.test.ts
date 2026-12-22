@@ -1,3 +1,11 @@
+import {
+  CLASSIFIER_SUBTASK_TYPES,
+  CLASSIFIER_TASK_TYPES,
+  CONTEXT_COMPLEXITY_VALUES,
+  EXECUTION_MODE_VALUES,
+  REASONING_COMPLEXITY_VALUES,
+  RISK_LEVEL_VALUES,
+} from '@kilocode/auto-routing-contracts';
 import { describe, expect, test } from '@jest/globals';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -345,6 +353,20 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(autoRoutingProperties).not.toHaveProperty('selection');
     expect(autoRoutingProperties).not.toHaveProperty('benchmark');
     expect(Array.isArray(schemas().AutoRoutingComparisons.oneOf)).toBe(true);
+    expect((autoRoutingProperties.taskType as JsonObject).enum).toEqual(CLASSIFIER_TASK_TYPES);
+    expect((autoRoutingProperties.subtaskType as JsonObject).enum).toEqual(
+      CLASSIFIER_SUBTASK_TYPES
+    );
+    const classifierAttributes = (autoRoutingProperties.classifierAttributes as JsonObject)
+      .properties as JsonObject;
+    expect((classifierAttributes.contextComplexity as JsonObject).enum).toEqual(
+      CONTEXT_COMPLEXITY_VALUES
+    );
+    expect((classifierAttributes.reasoningComplexity as JsonObject).enum).toEqual(
+      REASONING_COMPLEXITY_VALUES
+    );
+    expect((classifierAttributes.riskLevel as JsonObject).enum).toEqual(RISK_LEVEL_VALUES);
+    expect((classifierAttributes.executionMode as JsonObject).enum).toEqual(EXECUTION_MODE_VALUES);
 
     const embeddingModels = schemas().EmbeddingModelsResponse;
     expect(embeddingModels.required).toEqual(

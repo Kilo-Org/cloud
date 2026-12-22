@@ -13,6 +13,7 @@ import {
   BenchmarkModelCatalogSchema,
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogModelInputRoom,
+  catalogModelIsBenchmarkEligible,
   catalogModelSupportsTools,
   type CatalogModel,
 } from './platform-models';
@@ -75,25 +76,9 @@ export type ParsedAaRow = {
   contextWindowTokens: number | null;
 };
 
-export type PoolAuditCatalogModel = CatalogModel & {
-  architecture?: {
-    input_modalities?: string[];
-    output_modalities?: string[];
-  };
-};
+export type PoolAuditCatalogModel = CatalogModel;
 
-export const PoolAuditCatalogSchema = z.object({
-  data: z.array(
-    BenchmarkModelCatalogSchema.shape.data.element.extend({
-      architecture: z
-        .object({
-          input_modalities: z.array(z.string()).optional(),
-          output_modalities: z.array(z.string()).optional(),
-        })
-        .optional(),
-    })
-  ),
-});
+export const PoolAuditCatalogSchema = BenchmarkModelCatalogSchema;
 
 export type PoolCandidateReport = {
   kiloId: string;
@@ -619,8 +604,11 @@ export function auditPlatformPools(params: {
       recordExclusion(kiloId, 'missing_from_catalog');
       return null;
     }
-    if (!catalogModelSupportsTools(resolved)) {
-      recordExclusion(kiloId, 'no_tool_support');
+    if (!catalogModelIsBenchmarkEligible(resolved)) {
+      recordExclusion(
+        kiloId,
+        catalogModelSupportsTools(resolved) ? 'no_text_output' : 'no_tool_support'
+      );
       return null;
     }
     const room = catalogModelInputRoom(resolved);

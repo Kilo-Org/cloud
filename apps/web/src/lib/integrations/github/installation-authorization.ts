@@ -37,6 +37,16 @@ type GitHubInstallationAuthorizationClient = {
           organization: { id: number; login: string };
         }>;
       }>;
+      getMembershipForAuthenticatedUser: (input: {
+        org: string;
+        request: { signal: AbortSignal };
+      }) => Promise<{
+        data: {
+          state: string;
+          role: string;
+          organization: { id: number; login: string };
+        };
+      }>;
     };
     apps: {
       listInstallationsForAuthenticatedUser: (input: {
@@ -64,6 +74,53 @@ type GitHubInstallationPageItem = {
 
 function isOrganizationAccountType(value: string | null | undefined): value is 'Organization' {
   return value === 'Organization';
+}
+
+function isGitHubNotFoundError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { status?: unknown; response?: { status?: unknown } };
+  return candidate.status === 404 || candidate.response?.status === 404;
+}
+
+async function findInstallationForVerification(
+  client: GitHubInstallationAuthorizationClient,
+  installationId: string
+): Promise<GitHubInstallationPageItem | null> {
+  const budget = new GitHubListingBudget(GITHUB_INSTALLATION_ADMINISTRATION_LISTING);
+  try {
+    let page = 1;
+    let itemCount = 0;
+    while (true) {
+      const current = await withListingDeadline(budget, async () => {
+        const { data } = await client.rest.apps.listInstallationsForAuthenticatedUser({
+          page,
+          per_page: 100,
+          request: { signal: budget.signal },
+        });
+        return data.installations.map(installation => ({
+          id: installation.id,
+          appId: installation.app_id ?? null,
+          account: installation.account
+            ? {
+                id: installation.account.id ?? null,
+                login: installation.account.login ?? null,
+                type: installation.account.type ?? null,
+              }
+            : null,
+        }));
+      });
+      budget.retain(Buffer.byteLength(JSON.stringify(current)));
+      if (current.length === 0) return null;
+      itemCount += current.length;
+      checkGitHubPaginationBounds(page, itemCount, GITHUB_INSTALLATION_ADMINISTRATION_LISTING);
+      const target = current.find(value => value.id.toString() === installationId);
+      if (target) return target;
+      if (current.length < 100) return null;
+      page += 1;
+    }
+  } finally {
+    budget.dispose();
+  }
 }
 
 async function allPages<T>(
@@ -192,7 +249,7 @@ export async function discoverAuthorizedGitHubInstallations(params: {
               account_id: target.account?.id ?? null,
               account_type: target.account?.type ?? null,
               account_login_present: Boolean(target.account?.login),
-              active_membership_visible: Boolean(membership),
+              active_membership_visible: membership?.state === 'active',
               membership_role: membership?.role ?? null,
               personal_account_matches_user: target.account?.id === user.id,
               authorized_candidate: candidates.some(
@@ -215,14 +272,106 @@ export async function verifyGitHubInstallationAuthorization(params: {
   accountId?: string;
   accountType?: 'Organization' | 'User';
 }): Promise<{ identity: GitHubOAuthIdentity; candidate: GitHubInstallationCandidate } | null> {
-  const discovered = await discoverAuthorizedGitHubInstallations(params);
-  const candidate = discovered.candidates.find(
+  const client: GitHubInstallationAuthorizationClient = new Octokit({ auth: params.accessToken });
+  const expectedAppId = Number(params.expectedAppId);
+  if (!Number.isSafeInteger(expectedAppId) || expectedAppId <= 0) {
+    throw new Error(`GitHub ${params.githubAppType} App credentials not configured`);
+  }
+
+  const [{ data: user }, target] = await Promise.all([
+    client.rest.users.getAuthenticated(),
+    findInstallationForVerification(client, params.installationId),
+  ]);
+
+  const account = target?.account;
+  const appIdMatches = target?.appId === expectedAppId;
+  const accountIdNumber = account?.id ?? null;
+  const accountLogin = account?.login ?? null;
+  let membership: {
+    state: string;
+    role: string;
+    organization: { id: number; login: string };
+  } | null = null;
+  if (
+    target &&
+    appIdMatches &&
+    accountIdNumber &&
+    accountLogin &&
+    isOrganizationAccountType(account?.type)
+  ) {
+    const budget = new GitHubListingBudget('GitHub organization membership lookup');
+    try {
+      membership = await withListingDeadline(budget, async () => {
+        const { data } = await client.rest.orgs.getMembershipForAuthenticatedUser({
+          org: accountLogin,
+          request: { signal: budget.signal },
+        });
+        return data;
+      });
+    } catch (error) {
+      if (!isGitHubNotFoundError(error)) throw error;
+    } finally {
+      budget.dispose();
+    }
+  }
+
+  const candidates: GitHubInstallationCandidate[] = [];
+  if (target && appIdMatches && accountIdNumber && accountLogin) {
+    const accountId = accountIdNumber.toString();
+    if (
+      isOrganizationAccountType(account?.type) &&
+      membership?.state === 'active' &&
+      membership.role === 'admin' &&
+      membership.organization.id === accountIdNumber
+    ) {
+      candidates.push({
+        installationId: target.id.toString(),
+        accountId,
+        accountLogin,
+        accountType: 'Organization',
+      });
+    } else if (account?.type === 'User' && accountIdNumber === user.id) {
+      candidates.push({
+        installationId: target.id.toString(),
+        accountId,
+        accountLogin,
+        accountType: 'User',
+      });
+    }
+  }
+
+  console.log(
+    '[github_admin_proof:discovery]',
+    JSON.stringify({
+      github_app_type: params.githubAppType,
+      expected_app_id: expectedAppId,
+      github_user_id: user.id.toString(),
+      installation_id: params.installationId,
+      target: target
+        ? {
+            app_id: target.appId,
+            app_id_matches: appIdMatches,
+            account_id: account?.id ?? null,
+            account_type: account?.type ?? null,
+            account_login_present: Boolean(account?.login),
+            active_membership_visible: membership?.state === 'active',
+            membership_role: membership?.role ?? null,
+            personal_account_matches_user: account?.id === user.id,
+            authorized_candidate: candidates.some(
+              value => value.installationId === params.installationId
+            ),
+          }
+        : null,
+    })
+  );
+
+  const candidate = candidates.find(
     value =>
       value.installationId === params.installationId &&
       (!params.accountId || value.accountId === params.accountId) &&
       (!params.accountType || value.accountType === params.accountType)
   );
-  const installationCandidate = discovered.candidates.find(
+  const installationCandidate = candidates.find(
     value => value.installationId === params.installationId
   );
   console.log(
@@ -241,5 +390,5 @@ export async function verifyGitHubInstallationAuthorization(params: {
             : 'account_type_mismatch',
     })
   );
-  return candidate ? { identity: discovered.identity, candidate } : null;
+  return candidate ? { identity: { id: user.id.toString(), login: user.login }, candidate } : null;
 }

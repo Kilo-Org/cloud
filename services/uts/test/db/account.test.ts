@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tokenKid, type UtsOrgsListRequest } from '@kilocode/uts-contracts';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -9,6 +10,11 @@ import { createBotKey, createPat } from '../../src/account/credential-writes';
 import { type AccountStore, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
+import {
+  type SignWorkloadInferenceToken,
+  exchangeWorkloadOidcToken,
+} from '../../src/oidc-exchange/endpoint';
+import { clearOidcJwksCache } from '../../src/oidc-exchange/ssrf-jwks';
 import { clearOidcPolicyTouchCache, touchOidcPolicyLastUsed } from '../../src/oidc-exchange/store';
 import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET } from '../../src/pat/http';
 import { createSecret, lastFour } from '../../src/pat/format';
@@ -903,24 +909,29 @@ describe('org bot keys', () => {
       },
     ]);
 
-    const firstRevoke = await account.revokeOidcPolicy({
-      environment,
-      ...admin,
-      orgId,
-      policyId: result.policy.id,
-    });
-    expect(firstRevoke).toEqual({
+    const revoke = { environment, ...admin, orgId, policyId: result.policy.id } as const;
+    const first = await account.revokeOidcPolicy(revoke);
+    expect(first).toMatchObject({
       outcome: 'revoked',
-      feedEntries: [expect.objectContaining({ kind: 'grant', id: result.policy.id })],
+      feedEntries: [{ kind: 'grant', id: result.policy.id, revokedBefore: null }],
     });
-    expect(
-      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: result.policy.id })
-    ).toEqual({
+    // A retry after an unconfirmed publish gets the committed entry again.
+    expect(await account.revokeOidcPolicy(revoke)).toEqual({
       outcome: 'already_revoked',
-      feedEntries: firstRevoke.feedEntries,
+      feedEntries: first.feedEntries,
     });
+    expect(await account.revokeOidcPolicy({ ...revoke, policyId: randomUUID() })).toEqual({
+      outcome: 'not_found',
+      feedEntries: [],
+    });
+    const otherOrg = await organization();
     expect(
-      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: randomUUID() })
+      await account.revokeOidcPolicy({
+        environment,
+        ...otherOrg.admin,
+        orgId: otherOrg.orgId,
+        policyId: result.policy.id,
+      })
     ).toEqual({ outcome: 'not_found', feedEntries: [] });
     const revoked = await owner.query(
       `SELECT status, revoked_by, revoked_at IS NOT NULL AS has_revoked_at
@@ -1001,6 +1012,229 @@ describe('org bot keys', () => {
       message: 'Maximum of 10 active OIDC trust policies per service account reached',
     });
     expect(await snapshot()).toEqual(before);
+  });
+
+  it('caps OIDC policy creates per organization and hour, counting revoked ones', async () => {
+    const { orgId, admin } = await organization();
+    const bots = [`bot-sa-${randomUUID()}`, `bot-sa-${randomUUID()}`];
+    for (const bot of bots) authorityFixture.member(bot, orgId, 'member');
+    for (let index = 0; index < 20; index += 1) {
+      const created = await account.createOidcPolicy(
+        oidcPolicyInput(admin, orgId, bots[index % 2]!)
+      );
+      if (created.outcome !== 'created')
+        throw new Error(`expected created, got ${created.outcome}`);
+      const revoked = await account.revokeOidcPolicy({
+        environment,
+        ...admin,
+        orgId,
+        policyId: created.policy.id,
+      });
+      expect(revoked.outcome).toBe('revoked');
+    }
+    const passes = async () =>
+      (
+        await owner.query(
+          "SELECT 1 FROM uts.gate_passes WHERE account_id = $1 AND action = 'oidc_policy_create'",
+          [admin.accountId]
+        )
+      ).rowCount;
+    expect(await passes()).toBe(20);
+    expect(await account.createOidcPolicy(oidcPolicyInput(admin, orgId, bots[0]!))).toEqual({
+      outcome: 'rate_limited',
+    });
+    expect(await passes()).toBe(20);
+
+    // Another organization keeps its own count, and rows older than an hour leave it.
+    const other = await organization();
+    authorityFixture.member(bots[0]!, other.orgId, 'member');
+    expect(
+      (await account.createOidcPolicy(oidcPolicyInput(other.admin, other.orgId, bots[0]!))).outcome
+    ).toBe('created');
+    await owner.query(
+      `UPDATE uts.oidc_trust_policies SET created_at = created_at - interval '61 minutes'
+       WHERE org_id = $1`,
+      [orgId]
+    );
+    expect((await account.createOidcPolicy(oidcPolicyInput(admin, orgId, bots[0]!))).outcome).toBe(
+      'created'
+    );
+  });
+
+  /** `count` active policies of `orgId` created just now, for `botUserId` or a bot each. */
+  async function insertOidcPolicies(
+    holder: Caller,
+    orgId: string,
+    count: number,
+    botUserId: string | null = null
+  ) {
+    await owner.query(
+      `INSERT INTO uts.oidc_trust_policies
+         (org_id, bot_user_id, name, issuer, subject_pattern, created_by)
+       SELECT $1, coalesce($2::text, 'bot-sa-' || gen_random_uuid()::text), 'bulk',
+         'https://idp.example.com', 'repo:acme/app', $3
+       FROM generate_series(1, $4::integer)`,
+      [orgId, botUserId, holder.accountId, count]
+    );
+  }
+
+  /**
+   * Runs two creates on their own connections while the test holds the policy lock of `lockKey`,
+   * releases it once both wait there, and answers their sorted outcomes.
+   */
+  async function createTogether(
+    lockKey: string,
+    inputs: readonly [
+      Parameters<AccountStore['createOidcPolicy']>[0],
+      Parameters<AccountStore['createOidcPolicy']>[0],
+    ]
+  ) {
+    const connections = [await secondConnection(), await secondConnection()] as const;
+    const holder = await db.connect('uts_app_a');
+    try {
+      await holder.query('BEGIN');
+      await holder.query("SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || $1::text))", [
+        lockKey,
+      ]);
+      const creates = Promise.all([
+        connections[0].account.createOidcPolicy(inputs[0]),
+        connections[1].account.createOidcPolicy(inputs[1]),
+      ]);
+      // A failed wait below must not leave this rejection unhandled.
+      creates.catch(() => undefined);
+      await waitUntilBlocked(connections[0].pid);
+      await waitUntilBlocked(connections[1].pid);
+      await holder.query('COMMIT');
+      return (await creates).map(result => result.outcome).sort();
+    } finally {
+      await Promise.all([holder.end(), ...connections.map(({ client }) => client.end())]);
+    }
+  }
+
+  it('holds the hourly organization cap under concurrent creates for two service accounts', async () => {
+    const { orgId, admin } = await organization();
+    // Two admins, so no lock on a shared session orders the creates.
+    const other = await webSession();
+    await membership(orgId, other.accountId, 'admin');
+    const bots = [`bot-sa-${randomUUID()}`, `bot-sa-${randomUUID()}`] as const;
+    for (const bot of bots) authorityFixture.member(bot, orgId, 'member');
+    await insertOidcPolicies(admin, orgId, 19);
+
+    expect(
+      await createTogether(orgId, [
+        oidcPolicyInput(admin, orgId, bots[0]),
+        oidcPolicyInput(other, orgId, bots[1]),
+      ])
+    ).toEqual(['created', 'rate_limited']);
+  });
+
+  it('holds the active-policy cap of one service account under concurrent creates in two organizations', async () => {
+    const first = await organization();
+    const second = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    for (const { orgId } of [first, second]) authorityFixture.member(botUserId, orgId, 'member');
+    await insertOidcPolicies(first.admin, first.orgId, 9, botUserId);
+
+    expect(
+      await createTogether(botUserId, [
+        oidcPolicyInput(first.admin, first.orgId, botUserId),
+        oidcPolicyInput(second.admin, second.orgId, botUserId),
+      ])
+    ).toEqual(['created', 'invalid_request']);
+    const { rows } = await owner.query<{ count: number }>(
+      `SELECT count(*)::integer AS count FROM uts.oidc_trust_policies
+       WHERE bot_user_id = $1 AND status = 'active'`,
+      [botUserId]
+    );
+    expect(rows).toEqual([{ count: 10 }]);
+  });
+
+  it('audits a workload mint only once it is signed, and the refusal of a verified token', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+    const created = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+    if (created.outcome !== 'created') throw new Error(`expected created, got ${created.outcome}`);
+
+    const issuer = 'https://idp.example.com';
+    const utsIssuer = 'https://uts.example.com';
+    const { privateKey, publicKey } = await generateKeyPair('ES384', { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', use: 'sig', alg: 'ES384' };
+    const fetchImpl: typeof fetch = async input =>
+      (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).includes(
+        '/.well-known/'
+      )
+        ? Response.json({ issuer, jwks_uri: `${issuer}/jwks` })
+        : Response.json({ keys: [jwk] });
+    const exchange = async (subject: string, signInferenceToken: SignWorkloadInferenceToken) =>
+      await exchangeWorkloadOidcToken({
+        store: new IdentityStore(app),
+        utsIssuer,
+        environment,
+        request: {
+          subjectToken: await new SignJWT({})
+            .setProtectedHeader({ alg: 'ES384', kid: 'k1' })
+            .setIssuer(issuer)
+            .setSubject(subject)
+            .setAudience(utsIssuer)
+            .setJti(randomUUID())
+            .setIssuedAt()
+            .setExpirationTime('5m')
+            .sign(privateKey),
+          subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
+          serviceAccountId: botUserId,
+        },
+        signInferenceToken,
+        isServiceAccountActive: async () => 'active',
+        fetchImpl,
+      });
+
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    expect(await exchange('repo:acme/app', async () => ({ status: 'unavailable' }))).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
+    expect(await auditRows(botUserId)).toEqual([]);
+
+    let tokenId = '';
+    expect(
+      await exchange('repo:acme/app', async claims => {
+        tokenId = claims.jti;
+        return { status: 'signed', token: 'signed-token' };
+      })
+    ).toMatchObject({ ok: true, accessToken: 'signed-token' });
+    expect(
+      await exchange('repo:evil/app', async () => ({ status: 'signed', token: 'never' }))
+    ).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    clearOidcJwksCache();
+
+    const rows = await auditRows(botUserId);
+    expect(rows.map(row => row.type)).toEqual([
+      'ai.kilo.uts.token.issued',
+      'ai.kilo.uts.token.denied',
+    ]);
+    const shared = {
+      grantType: 'token_exchange',
+      policyId: created.policy.id,
+      org: orgId,
+      botUserId,
+      issuer,
+      scopes: ['kilo-gateway:inference'],
+    };
+    const subjectRef = (subject: string) => `sha256:${sha256(subject).toString('base64url')}`;
+    expect(rows[0]?.event.data.attributes).toMatchObject({
+      ...shared,
+      tokenRefs: [tokenId],
+      externalSubjectRef: subjectRef('repo:acme/app'),
+      externalTokenRef: expect.stringMatching(/^sha256:/),
+    });
+    expect(rows[1]?.event.data.attributes).toMatchObject({
+      ...shared,
+      reason: 'subject_mismatch',
+      externalSubjectRef: subjectRef('repo:evil/app'),
+    });
   });
 
   it('enforces the fresh gate and lifecycle evidence at the database layer', async () => {
@@ -1248,8 +1482,8 @@ describe('org bot keys', () => {
         );
       }
       expect(
-        (await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId })).outcome
-      ).toBe('revoked');
+        await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId })
+      ).toMatchObject({ outcome: 'revoked' });
       return policyId;
     };
 

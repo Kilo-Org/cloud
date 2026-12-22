@@ -1,6 +1,22 @@
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
 import type { IdentityStore } from './db/client';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from './subjects/predicates';
+
+const dialect = new PgDialect();
+const widgetGrantLiveSql = dialect.sqlToQuery(
+  refreshGrantLivenessSql({
+    status: sql`g.status`,
+    deviceStatus: sql`d.status`,
+    expiresAt: sql`g.expires_at`,
+    idleExpiresAt: sql`g.idle_expires_at`,
+  })
+).sql;
+const widgetAccountHeldSql = dialect.sqlToQuery(
+  preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`)
+).sql;
 
 const RowSchema = z.object({ id: z.string(), state: z.enum(['live', 'held', 'revoked']) });
 
@@ -25,17 +41,14 @@ export async function widgetGrantStates(
       text: `SELECT DISTINCT s.id::text AS id,
                CASE
                  WHEN a.status = 'active' THEN 'live'
-                 WHEN a.status = 'blocked' AND EXISTS (
-                   SELECT 1 FROM uts.authority_holds AS h
-                   WHERE h.subject = a.id AND h.state = 'prepared' AND h.saved_status = 'active'
-                 ) THEN 'held'
+                 WHEN ${widgetAccountHeldSql} THEN 'held'
                  ELSE 'revoked'
                END AS state
              FROM unnest($1::uuid[]) AS s(id)
              LEFT JOIN uts.refresh_grants AS g ON g.id = s.id
-               AND g.parent_grant_id IS NOT NULL AND g.status = 'active'
-               AND g.expires_at > now() AND g.idle_expires_at > now()
-             LEFT JOIN uts.device_sessions AS d ON d.id = g.device_session_id AND d.status = 'active'
+               AND g.parent_grant_id IS NOT NULL
+             LEFT JOIN uts.device_sessions AS d ON d.id = g.device_session_id
+               AND ${widgetGrantLiveSql}
              LEFT JOIN uts.accounts AS a ON a.id = g.account_id AND d.id IS NOT NULL`,
       values: [sids],
     },

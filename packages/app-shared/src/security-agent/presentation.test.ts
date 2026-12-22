@@ -34,6 +34,12 @@ import {
   isAutomaticRemediationDedupeStatus,
   isRetryableRemediationTerminalStatus,
 } from './remediation-status';
+import {
+  SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
+  buildSecurityFindingSupersededReason,
+  hasSupersededFindingIgnoredReason,
+  parseSupersededFindingId,
+} from './supersession';
 
 type SandboxAnalysis = NonNullable<SecurityFindingAnalysis['sandboxAnalysis']>;
 type Triage = NonNullable<SecurityFindingAnalysis['triage']>;
@@ -491,6 +497,10 @@ describe('getFindingLifecycleStatusPresentation', () => {
       )
     ).toMatchObject({ label: 'Fixed', tone: 'success' });
   });
+
+  it('formats withdrawn as a human-readable dismissal reason', () => {
+    expect(getDismissalReasonLabel('withdrawn')).toBe('the Dependabot advisory was withdrawn');
+  });
 });
 
 describe('getSupersedingFindingId', () => {
@@ -507,6 +517,24 @@ describe('getSupersedingFindingId', () => {
       getSupersedingFindingId(makeFinding({ status: 'ignored', ignored_reason: 'not_exploitable' }))
     ).toBeNull();
     expect(getSupersedingFindingId(makeFinding({ status: 'open' }))).toBeNull();
+  });
+});
+
+describe('supersession marker', () => {
+  it('pins the persisted marker format and matches only the canonical prefix', () => {
+    expect(SECURITY_FINDING_SUPERSEDED_REASON_PREFIX).toBe('superseded:');
+    expect(buildSecurityFindingSupersededReason('finding-2')).toBe('superseded:finding-2');
+    expect(hasSupersededFindingIgnoredReason('superseded:finding-2')).toBe(true);
+    expect(parseSupersededFindingId('superseded:finding-2')).toBe('finding-2');
+    expect(parseSupersededFindingId('superseded:')).toBeNull();
+  });
+
+  it('treats null, undefined, and unrelated reasons as not superseded', () => {
+    expect(hasSupersededFindingIgnoredReason(null)).toBe(false);
+    expect(hasSupersededFindingIgnoredReason(undefined)).toBe(false);
+    expect(hasSupersededFindingIgnoredReason('not_exploitable')).toBe(false);
+    expect(parseSupersededFindingId(null)).toBeNull();
+    expect(parseSupersededFindingId(undefined)).toBeNull();
   });
 });
 

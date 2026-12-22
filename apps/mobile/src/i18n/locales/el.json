@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Επιτρέπεται",
           "denied": "Δεν επιτρέπεται",
-          "followSetting": "Ακολουθεί τη ρύθμιση της επέκτασης"
+          "followSetting": "Προεπιλογή Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "Σελίδα {{page}} · Έως 100 γραμμές",
       "previous": "Προηγούμενη",
       "next": "Επόμενη"
+    },
+    "filters": {
+      "title": "Φιλτράρισμα χρήσης",
+      "open": "Προσθήκη φίλτρου",
+      "dimensionPicker": "Διάσταση φίλτρου",
+      "directionPicker": "Κατεύθυνση φίλτρου",
+      "exclude": "Εξαίρεση",
+      "searchPlaceholder": "Αναζήτηση τιμών",
+      "emptyTitle": "Δεν υπάρχουν τιμές που ταιριάζουν",
+      "emptyDescription": "Δοκιμάστε διαφορετική αναζήτηση ή διάσταση.",
+      "activeFilters": "Ενεργά φίλτρα",
+      "removeFilter": "Αφαίρεση φίλτρου {{filter}}",
+      "chipInclude": "Συμπερίληψη {{dimension}}: {{value}}",
+      "chipExclude": "Εξαίρεση {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Λειτουργία"
+      }
     }
   },
   "integrations": {

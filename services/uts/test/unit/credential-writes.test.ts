@@ -241,8 +241,9 @@ function execute(query: unknown) {
   if (sql.includes('revocations')) {
     state.calls.push('insert-revocation');
     const row: Row = {
-      kind: params[0],
-      id: params[1],
+      // The OIDC policy revoke spells its `grant` kind in the statement.
+      kind: params.length === 1 ? 'grant' : params[0],
+      id: params.at(-1),
       revoked_before: null,
       revoked_at: 1_700_000_000_000,
       expires_at: 1_700_000_001_000,
@@ -706,6 +707,8 @@ describe('createOidcPolicy', () => {
       'execute-other',
       'insert-pass',
       'execute-other',
+      'execute-other',
+      'select-other',
       'select-other',
       'insert-oidc-policy',
       'insert-notice',
@@ -818,7 +821,10 @@ describe('revokeOidcPolicy', () => {
       orgAuthority()
     );
 
-    expect(result).toEqual({ outcome: 'revoked', feedEntries: [] });
+    expect(result).toMatchObject({
+      outcome: 'revoked',
+      feedEntries: [{ kind: 'grant', id: CREATED_ID, revokedAt: 1_700_000_000_000 }],
+    });
     expect(state.calls).toEqual([
       'lock-org',
       'lock-account:key share',
@@ -826,9 +832,24 @@ describe('revokeOidcPolicy', () => {
       'session',
       'update-oidc-policy-revoke',
       'insert-revocation',
-      'feed',
     ]);
     expect(audit.events.map(event => event.type)).toEqual(['ai.kilo.uts.oidc_policy.revoked']);
+  });
+
+  it('answers not_found without auditing when the organization holds no such policy', async () => {
+    state.holderRows = [ssoHolder()];
+    state.revokeRows = [];
+
+    const result = await revokeOidcPolicy(
+      db,
+      revokeOidcPolicyInput,
+      orgAuthority(),
+      orgAuthority()
+    );
+
+    expect(result).toEqual({ outcome: 'not_found', feedEntries: [] });
+    expect(state.calls).not.toContain('insert-revocation');
+    expect(audit.events).toEqual([]);
   });
 
   it('refuses a non-BFF caller before the original connection, SSO, and revocation', async () => {

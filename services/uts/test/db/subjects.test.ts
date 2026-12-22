@@ -2383,6 +2383,133 @@ describe('membership removal authority', () => {
     });
   });
 
+  async function oidcPolicy(createdBy: string, orgId: string, name: string) {
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.oidc_trust_policies
+         (org_id, bot_user_id, name, issuer, subject_pattern, created_by)
+       VALUES ($1, $2, $3, 'https://idp.example.com', 'repo:acme/app', $4) RETURNING id`,
+      [orgId, botUserId, name, createdBy]
+    );
+    return { id: rows[0].id, botUserId };
+  }
+
+  async function offboardedPolicies(accountId: string) {
+    const { rows } = await owner.query<{ attributes: Record<string, unknown> }>(
+      `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.oidc_policy.creator_offboarded'`,
+      [accountId]
+    );
+    return rows.map(row => row.attributes);
+  }
+
+  async function policyStatus(policyId: string) {
+    const { rows } = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.oidc_trust_policies WHERE id = $1',
+      [policyId]
+    );
+    return rows[0]?.status;
+  }
+
+  it.each([
+    ['removed', 'member_removed'],
+    ['demoted', 'member_demoted'],
+  ] as const)(
+    'shows the remaining admins the OIDC trust policies of a %s admin and keeps them active',
+    async (change, reason) => {
+      const member = await insertAccount(owner);
+      const admin = await insertAccount(owner);
+      const orgX = randomUUID();
+      const policy = await oidcPolicy(member, orgX, 'deploy');
+      // Neither another organization's policy nor another admin's is the member's to review here.
+      await oidcPolicy(member, randomUUID(), 'other org');
+      await oidcPolicy(admin, orgX, 'other creator');
+
+      await membership(member, orgX, change, [admin, member]);
+
+      expect(await offboardedPolicies(member)).toEqual([
+        {
+          policyId: policy.id,
+          org: orgX,
+          name: 'deploy',
+          issuer: 'https://idp.example.com',
+          botUserId: policy.botUserId,
+          createdBy: member,
+          reason,
+        },
+      ]);
+      expect(await flagNotices(admin)).toEqual([
+        { org: orgX, oidcPolicies: 1, oidcPolicyIds: [policy.id] },
+      ]);
+      expect(await flagNotices(member)).toEqual([]);
+      expect(await policyStatus(policy.id)).toBe('active');
+    }
+  );
+
+  it('audits the OIDC trust policies of a blocked account', async () => {
+    const accountId = await insertAccount(owner);
+    const policy = await oidcPolicy(accountId, randomUUID(), 'deploy');
+    expect((await operation('revoke', accountId, 'access_block', 4)).outcome).toBe('applied');
+    expect(await offboardedPolicies(accountId)).toEqual([
+      expect.objectContaining({ policyId: policy.id, reason: 'access_block' }),
+    ]);
+    expect(await policyStatus(policy.id)).toBe('active');
+  });
+
+  it('audits the OIDC trust policies of a deleted account, and its later removal notifies the admins', async () => {
+    const accountId = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgId = randomUUID();
+    const policy = await oidcPolicy(accountId, orgId, 'deploy');
+    expect((await operation('revoke', accountId, 'account_deleted', 4)).outcome).toBe('applied');
+    expect(await offboardedPolicies(accountId)).toEqual([
+      expect.objectContaining({ policyId: policy.id, reason: 'account_deleted' }),
+    ]);
+
+    expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgId, oidcPolicies: 1, oidcPolicyIds: [policy.id] },
+    ]);
+    expect(await policyStatus(policy.id)).toBe('active');
+  });
+
+  it('counts the bot keys a deletion flagged when the removal arrives after it', async () => {
+    const accountId = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgId = randomUUID();
+    const botKey = async (org: string, flaggedDaysAgo: number | null) => {
+      const { rows } = await owner.query<{ stops_at: string | null }>(
+        `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+           scope, gate_pass_id, created_at, expires_at, status, flagged_at)
+         VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() - interval '20 days',
+           now() + interval '30 days',
+           CASE WHEN $5::integer IS NULL THEN 'active' ELSE 'flagged' END::uts.bot_key_status,
+           now() - make_interval(days => $5::integer))
+         RETURNING to_char((flagged_at + interval '168 hours') AT TIME ZONE 'UTC',
+           'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at`,
+        [
+          org,
+          accountId,
+          randomBytes(32),
+          await insertGatePass(owner, accountId, 'bot_key_create'),
+          flaggedDaysAgo,
+        ]
+      );
+      return rows[0].stops_at;
+    };
+    // The deletion flags the active key. Another was flagged before, and a third already stopped.
+    await botKey(orgId, null);
+    const firstStop = await botKey(orgId, 2);
+    await botKey(orgId, 8);
+    // A key of another organization stays out of this organization's notice.
+    await botKey(randomUUID(), null);
+    expect((await operation('revoke', accountId, 'account_deleted', 4)).outcome).toBe('applied');
+
+    expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
+
+    expect(await flagNotices(admin)).toEqual([{ org: orgId, flaggedKeys: 2, stopsAt: firstStop }]);
+  });
+
   it('flags only the bot keys of a demoted member', async () => {
     const member = await insertAccount(owner);
     const admin = await insertAccount(owner);

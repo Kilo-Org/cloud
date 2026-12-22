@@ -25,7 +25,7 @@ install -d -m 0755 /opt/kilo/proxy /opt/kilo/aws /etc/kilo /etc/systemd/timesync
   /etc/sysctl.d /var/lib/kilo-proxy /var/lib/kilo-proxy/releases
 install -m 0644 stack-proxy.mjs proxy-claim.mjs proxy-updater.mjs release-keys.json /opt/kilo/proxy/
 install -m 0755 pin-resolver run-proxy /opt/kilo/proxy/
-install -m 0644 launch-document.mjs sandbox-launch.mjs /opt/kilo/aws/
+install -m 0644 aws-stack-proxy-constants.mjs launch-document.mjs sandbox-launch.mjs /opt/kilo/aws/
 install -m 0755 kilo-role /opt/kilo/aws/
 install -m 0644 timesyncd.conf /etc/systemd/timesyncd.conf.d/kilo.conf
 install -m 0644 sysctl-kilo-proxy.conf /etc/sysctl.d/90-kilo-proxy.conf

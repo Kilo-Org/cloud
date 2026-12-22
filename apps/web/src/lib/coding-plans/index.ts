@@ -150,13 +150,15 @@ const PREPARED_INVENTORY_BUDGET_MS = 2_000;
  */
 async function prepareAvailableInventoryCredential(
   planId: string,
-  providerId: string
+  providerId: string,
+  signal?: AbortSignal
 ): Promise<PreparedInventoryClaim> {
   const unreadableIds: string[] = [];
   const startedAt = Date.now();
   for (
     let attempt = 0;
     attempt < MAX_PREPARED_INVENTORY_CANDIDATES &&
+    !signal?.aborted &&
     Date.now() - startedAt < PREPARED_INVENTORY_BUDGET_MS;
     attempt++
   ) {
@@ -177,9 +179,10 @@ async function prepareAvailableInventoryCredential(
         )
       )
       .limit(1);
-    if (!row) break;
+    if (!row || signal?.aborted) break;
     try {
       const plaintext = await openCodingPlanInventoryCredential(row);
+      if (signal?.aborted) break;
       if (plaintext !== null) return { candidate: { row, plaintext }, unreadableIds };
       logWarning('Coding plan inventory credential skipped: it does not decrypt', {
         inventoryKeyId: row.id,
@@ -391,16 +394,33 @@ export async function subscribeToCodingPlan(
   // keep the network call from holding the user's kilocode_users row lock. A purchase that
   // later fails or replays an idempotent request leaves this data key unused.
   const installedByokKeyId = crypto.randomUUID();
-  const byokDataKey = await createByokDataKey({
-    context: {
-      key_id: installedByokKeyId,
-      owner_type: 'user',
-      owner_id: userId,
-      provider_id: plan.providerId,
-    },
-    actorUserId: userId,
-  });
-  const prepared = await prepareAvailableInventoryCredential(plan.planId, plan.providerId);
+  const preparationController = new AbortController();
+  const preparedPromise = prepareAvailableInventoryCredential(
+    plan.planId,
+    plan.providerId,
+    preparationController.signal
+  );
+  // Preparation runs alongside the data-key request; attach a rejection handler so a
+  // failure before the data key settles is never reported as unhandled.
+  void preparedPromise.catch(() => {});
+  let byokDataKey: ByokDataKey;
+  try {
+    byokDataKey = await createByokDataKey({
+      context: {
+        key_id: installedByokKeyId,
+        owner_type: 'user',
+        owner_id: userId,
+        provider_id: plan.providerId,
+      },
+      actorUserId: userId,
+    });
+  } catch (error) {
+    // Abort stops further candidate rows; an in-flight decrypt settles in the background
+    // without delaying the error, and its rejection is already handled above.
+    preparationController.abort();
+    throw error;
+  }
+  const prepared = await preparedPromise;
   const outcome = await db.transaction(async tx => {
     await reconcileCreditExpirationsInTransaction({ type: 'user', id: userId }, tx, new Date(), {
       onlyIfDue: true,
@@ -692,9 +712,15 @@ export async function reassignSubscriptionCredential(
     .from(coding_plan_subscriptions)
     .where(eq(coding_plan_subscriptions.id, subscriptionId))
     .limit(1);
-  const prepared: PreparedInventoryClaim = preview
-    ? await prepareAvailableInventoryCredential(preview.planId, preview.providerId)
-    : { candidate: null, unreadableIds: [] };
+  const preparationController = new AbortController();
+  const preparedPromise: Promise<PreparedInventoryClaim> = preview
+    ? prepareAvailableInventoryCredential(
+        preview.planId,
+        preview.providerId,
+        preparationController.signal
+      )
+    : Promise.resolve({ candidate: null, unreadableIds: [] });
+  void preparedPromise.catch(() => {});
   let byokDataKey: ByokDataKey | null = null;
   if (preview?.installedByokKeyId) {
     try {
@@ -708,6 +734,9 @@ export async function reassignSubscriptionCredential(
         actorUserId: adminUserId,
       });
     } catch (error) {
+      // Abort stops further candidate rows; an in-flight decrypt settles in the background
+      // without delaying the error, and its rejection is already handled above.
+      preparationController.abort();
       logError('Coding plan credential reassignment could not create a data key', {
         subscriptionId,
         message: error instanceof Error ? error.message : undefined,
@@ -717,6 +746,7 @@ export async function reassignSubscriptionCredential(
       );
     }
   }
+  const prepared = await preparedPromise;
 
   try {
     const { newInventoryId, previousInventoryId } = await db.transaction(async tx => {
@@ -1295,9 +1325,9 @@ export async function replaceInventoryCredential(
   const dataKeys = new Map<string, ByokDataKey>();
   let inventoryDataKey: ByokDataKey;
   try {
-    inventoryDataKey = await createCodingPlanInventoryDataKey(inventoryKeyId, adminUserId);
-    await Promise.all(
-      previewKeys.map(async installedKey => {
+    [inventoryDataKey] = await Promise.all([
+      createCodingPlanInventoryDataKey(inventoryKeyId, adminUserId),
+      ...previewKeys.map(async installedKey => {
         dataKeys.set(
           installedKey.id,
           await createByokDataKey({
@@ -1305,8 +1335,8 @@ export async function replaceInventoryCredential(
             actorUserId: adminUserId,
           })
         );
-      })
-    );
+      }),
+    ]);
   } catch (error) {
     logError('Coding plan credential replacement could not create data keys', {
       inventoryKeyId,

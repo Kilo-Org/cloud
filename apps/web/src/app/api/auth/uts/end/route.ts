@@ -37,6 +37,7 @@ import {
   hasScopedBrowserAuthority,
   markBrowserEndRotation,
   ownsBrowserReservation,
+  pendingBrowserEnd,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -61,6 +62,12 @@ const requestSchema = z.discriminatedUnion('action', [
     revokeAllBrowsers: z.boolean(),
     /** The account the page rendered, when it knows it: a newer sign-in is refused, not ended. */
     expectedUserId: z.string().min(1).max(255).optional(),
+    /**
+     * Finish only the sign-out this browser's authority still owes (`pendingBrowserEnd`). A page
+     * left open after another tab finished it and signed in again must not end the newer session,
+     * so a browser that owes none answers `nothing_pending` and nothing is stored or ended.
+     */
+    pendingEndOnly: z.literal(true).optional(),
   }),
   z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
 ]);
@@ -152,6 +159,13 @@ export async function POST(request: Request): Promise<Response> {
   // retired, and no cookie is touched: the newer sign-in stays intact for its own action.
   const sessionChanged = () =>
     browserSessionResponse({ status: 409, json: { error: 'session_changed' } });
+  const nothingPending = () =>
+    browserSessionResponse({
+      status: 409,
+      json: { status: 'nothing_pending' },
+      setCookies: expiryCookies,
+    });
+  const pendingEndOnly = body.data.action === 'prepare' && body.data.pendingEndOnly === true;
 
   const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
   let originalBinding: string | undefined;
@@ -180,6 +194,7 @@ export async function POST(request: Request): Promise<Response> {
     if (expired) return refused();
     if (selected.kind === 'unavailable') return retry();
     if (selected.kind === 'unbound' || selected.kind === 'initial' || selected.kind === 'stale') {
+      if (pendingEndOnly) return nothingPending();
       if (body.data.action !== 'prepare' || tagged) return refused();
       const rollback = scoped && browserSessionSetup() === null;
       if (rollback && selected.kind !== 'initial') return refused();
@@ -345,11 +360,26 @@ export async function POST(request: Request): Promise<Response> {
     const production = setup.environment === 'production';
     const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
     const pendingAll = production && rotatedAll;
+    // Production ends a rotated sign-out everywhere by subject, never through this browser's
+    // handle, so a browser that lost its credential cookie can still finish one. Every other end
+    // of a live UTS session needs that handle.
+    const endsWithoutCredential =
+      selected.kind === 'recoverable' || (selected.kind === 'missing_credential' && pendingAll);
     if (body.data.action === 'prepare') {
+      // Checked on the same read the receipt is bound to: a newer generation never inherits it.
+      if (pendingEndOnly && pendingBrowserEnd(authority) === null) {
+        // A sign-out still in flight (another tab's, or this page's before a reload) is not
+        // finished yet: the page waits for it instead of leaving for a sign-in it would block.
+        if (
+          (reservation.kind === 'end' || reservation.kind === 'end_all') &&
+          reservation.expiresAt > Date.now()
+        )
+          return retry(Math.max(1, Math.ceil((reservation.expiresAt - Date.now()) / 1000)));
+        return nothingPending();
+      }
       const revokeAll = pendingAll || body.data.revokeAllBrowsers;
       if (
-        (selected.kind !== 'current' &&
-          (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
+        (selected.kind !== 'current' && (!endsWithoutCredential || (revokeAll && !pendingAll))) ||
         authority.user_id === null ||
         browserReservationIsLive(authority) ||
         (revokeAll && reservation.kind === 'end')
@@ -381,10 +411,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const { receipt } = body.data;
     if (completedBrowserEnd(authority, receipt)) return ended();
-    if (
-      (selected.kind !== 'current' && selected.kind !== 'recoverable') ||
-      authority.user_id === null
-    )
+    if ((selected.kind !== 'current' && !endsWithoutCredential) || authority.user_id === null)
       return refused();
     const resumed = scopeSchema.safeParse(reservation.kind);
     let action: z.infer<typeof scopeSchema>;

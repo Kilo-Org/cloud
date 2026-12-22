@@ -27,3 +27,13 @@ export type SecureProxyForward = z.infer<typeof SecureProxyForwardSchema>;
 export const SecureProxyRequestBodySchema = z.looseObject({
   [SECURE_PROXY_BODY_KEY]: SecureProxyForwardSchema,
 });
+
+export {
+  parseTraceContext,
+  parseTraceparent,
+  traceHeaders,
+  traceLogFields,
+  validateTracestate,
+  type TraceContext,
+  type TraceContextHeaders,
+} from './trace';

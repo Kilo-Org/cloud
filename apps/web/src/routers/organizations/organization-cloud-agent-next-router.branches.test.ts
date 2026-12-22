@@ -90,7 +90,9 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   getGitLabInstanceUrlForOrganization: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
+  fetchRepositoryUsageByKey: jest.fn(async () => null),
   orderRepositoriesByUsage: jest.fn(async ({ repositories }: any) => repositories),
+  sortRepositoriesByUsage: jest.fn(({ repositories }: any) => repositories),
 }));
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
   verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(),

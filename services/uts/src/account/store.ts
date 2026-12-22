@@ -10,6 +10,7 @@ import type { IdentityStore } from '../db/client';
 import {
   listOidcPoliciesForOrg,
   OidcTrustPolicyInputError,
+  OidcTrustPolicyRateLimitError,
   type StoredOidcTrustPolicy,
 } from '../oidc-exchange/store';
 import type { FeedEntry } from '../revocation/entries';
@@ -168,6 +169,7 @@ export type CreateOidcPolicyResult =
         | 'bot_user_not_found'
         | 'org_sso_required'
         | 'unavailable'
+        | 'rate_limited'
         | 'invalid_request';
       message?: string;
     };
@@ -481,6 +483,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         if (error instanceof OidcTrustPolicyInputError) {
           return { outcome: 'invalid_request', message: error.message };
         }
+        if (error instanceof OidcTrustPolicyRateLimitError) return { outcome: 'rate_limited' };
         throw error;
       }
     },

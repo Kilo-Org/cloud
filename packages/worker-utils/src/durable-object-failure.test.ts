@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  classifyDurableObjectFailure,
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
@@ -188,6 +189,100 @@ describe('isNetworkConnectionLost', () => {
     expect(isNetworkConnectionLost(null)).toBe(false);
     expect(isNetworkConnectionLost(undefined)).toBe(false);
     expect(isNetworkConnectionLost('Network connection lost.')).toBe(false);
+  });
+});
+
+describe('classifyDurableObjectFailure', () => {
+  it('classifies every documented overload family into a bounded kind', () => {
+    for (const [message, kind] of [
+      ['Durable Object is overloaded. Too many requests queued.', 'overloaded_queued_requests'],
+      ['Durable Object is overloaded. Too much data queued.', 'overloaded_queued_bytes'],
+      ['Durable Object is overloaded. Requests queued for too long.', 'overloaded_queue_timeout'],
+      [
+        'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+        'overloaded_object_rate',
+      ],
+      [
+        'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+        'overloaded_account_rate',
+      ],
+    ] as const) {
+      expect(classifyDurableObjectFailure(new Error(message))).toBe(kind);
+    }
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Durable Object is overloaded. Too much data queued.'), {
+          overloaded: true,
+        })
+      )
+    ).toBe('overloaded_queued_bytes');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('busy'), { overloaded: true }))
+    ).toBe('overloaded');
+  });
+
+  it('preserves the event-service reason precedence', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')
+      )
+    ).toBe('deadline_exceeded');
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('internal error; reference = abc123'), { overloaded: true })
+      )
+    ).toBe('internal_error');
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Network connection lost.'), { overloaded: true })
+      )
+    ).toBe('overloaded');
+    expect(classifyDurableObjectFailure(new Error('Network connection lost.'))).toBe(
+      'connection_lost'
+    );
+  });
+
+  it('keeps documented overload message families ahead of the call-scope deadline', () => {
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('Durable Object is overloaded. Too much data queued.', 'TimeoutError')
+      )
+    ).toBe('overloaded_queued_bytes');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException(
+          'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+          'TimeoutError'
+        )
+      )
+    ).toBe('overloaded_account_rate');
+    expect(
+      classifyDurableObjectFailure(
+        new DOMException('internal error; reference = abc123', 'TimeoutError')
+      )
+    ).toBe('internal_error');
+  });
+
+  it('classifies resets including the updated-code text, and falls back to retryable', () => {
+    for (const message of [
+      'Durable Object reset because its code was updated.',
+      "The Durable Object's code has been updated, this version can no longer access storage.",
+      'Internal error in Durable Object storage write caused object to be reset.',
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
+    ]) {
+      expect(classifyDurableObjectFailure(new Error(message))).toBe('reset');
+    }
+    expect(classifyDurableObjectFailure(new Error('Durable Object is broken.'))).toBe('broken');
+    expect(
+      classifyDurableObjectFailure(Object.assign(new Error('anything'), { retryable: true }))
+    ).toBe('retryable');
+  });
+
+  it('returns undefined for unrecognized and non-object values', () => {
+    expect(classifyDurableObjectFailure(new Error('Ticket already consumed'))).toBeUndefined();
+    expect(classifyDurableObjectFailure(new Error('internal error'))).toBeUndefined();
+    expect(classifyDurableObjectFailure(null)).toBeUndefined();
+    expect(classifyDurableObjectFailure('Durable Object is overloaded.')).toBeUndefined();
   });
 });
 

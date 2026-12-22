@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Permitida",
           "denied": "Negada",
-          "followSetting": "Segue a configuração da extensão"
+          "followSetting": "Predefinição do Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -5163,6 +5163,23 @@
       "page": "Página {{page}} · Até 100 linhas",
       "previous": "Anterior",
       "next": "Seguinte"
+    },
+    "filters": {
+      "title": "Filtrar utilização",
+      "open": "Adicionar filtro",
+      "dimensionPicker": "Dimensão do filtro",
+      "directionPicker": "Direção do filtro",
+      "exclude": "Excluir",
+      "searchPlaceholder": "Pesquisar valores",
+      "emptyTitle": "Sem valores correspondentes",
+      "emptyDescription": "Experimente uma pesquisa ou dimensão diferente.",
+      "activeFilters": "Filtros ativos",
+      "removeFilter": "Remover filtro {{filter}}",
+      "chipInclude": "Incluir {{dimension}}: {{value}}",
+      "chipExclude": "Excluir {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funcionalidade"
+      }
     }
   },
   "integrations": {

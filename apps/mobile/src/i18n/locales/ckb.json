@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ڕێگەپێدراو",
           "denied": "ڕێگەپێنەدراو",
-          "followSetting": "شوێن ڕێکخستنی ئێکستێنشنەکە دەکەوێت"
+          "followSetting": "بنەڕەتی Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4975,6 +4975,23 @@
       "page": "پەڕە {{page}} · تا ١٠٠ ڕیز",
       "previous": "پێشوو",
       "next": "دواتر"
+    },
+    "filters": {
+      "title": "فلتەرکردنی بەکارهێنان",
+      "open": "زیادکردنی فلتەر",
+      "dimensionPicker": "ڕەهەندی فلتەر",
+      "directionPicker": "ئاراستەی فلتەر",
+      "exclude": "دەرکردن",
+      "searchPlaceholder": "گەڕان بۆ بەهاکان",
+      "emptyTitle": "هیچ بەهایەکی گونجاو نییە",
+      "emptyDescription": "گەڕان یان ڕەهەندێکی جیاواز تاقیبکەرەوە.",
+      "activeFilters": "فلتەرە چالاکەکان",
+      "removeFilter": "لابردنی فلتەری {{filter}}",
+      "chipInclude": "لەخۆگرتنی {{dimension}}: {{value}}",
+      "chipExclude": "دەرکردنی {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "تایبەتمەندی"
+      }
     }
   },
   "integrations": {

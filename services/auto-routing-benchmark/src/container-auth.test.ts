@@ -4,11 +4,13 @@ import { PassThrough, Readable, Writable } from 'node:stream';
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   DEFAULT_BENCHMARK_ORG_ID,
+  benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deciderCliPrompt } from './cli-runner';
@@ -250,6 +252,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(benchmarkCaseProtocolConfig()));
   vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
   vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
   mocks.handler = undefined;
@@ -1995,8 +1998,9 @@ function caseInvocation(startedAt: number): string {
     .replace(/=+$/, '');
 }
 
-it('honors the configured case TTL by refusing an expired proxy grant', async () => {
+it('honors the configured legacy case TTL by refusing an expired proxy grant', async () => {
   vi.resetModules();
+  delete process.env[BENCHMARK_CASE_PROTOCOL_ENV];
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', '1000');
   const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
@@ -2019,10 +2023,293 @@ it('honors the configured case TTL by refusing an expired proxy grant', async ()
   await running.done;
 });
 
+it('honors the injected protocol case TTL by refusing an expired proxy grant', async () => {
+  const canonical = benchmarkCaseProtocolConfig();
+  vi.stubEnv(
+    BENCHMARK_CASE_PROTOCOL_ENV,
+    JSON.stringify({ ...canonical, caseCapabilityTtlMs: 1_000 })
+  );
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: {
+      ...caseInferenceProxy,
+      invocation: caseInvocation(Date.now() - 1_001),
+    },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('accepts the legacy TTL env without the injected protocol during rollout', async () => {
+  delete process.env[BENCHMARK_CASE_PROTOCOL_ENV];
+  vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn<(url: string | URL, init?: RequestInit) => Promise<Response>>(
+    async () => new Response('{}', { status: 200 })
+  );
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+
+  warn.mockClear();
+  const stoppedReasons = (): string[] =>
+    warn.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('"event":"benchmark_case_stopped"'))
+      .map(line => (JSON.parse(line) as { reason: string }).reason);
+  const expected: string[] = [];
+  for (const reason of BENCHMARK_CASE_STOP_REASONS) {
+    fetch.mockResolvedValueOnce(
+      new Response('{}', {
+        status: 409,
+        headers: {
+          'content-type': 'application/json',
+          [BENCHMARK_ADMISSION_HEADER]: 'refused',
+          [BENCHMARK_CASE_STOP_HEADER]: reason,
+        },
+      })
+    );
+    expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+      status: 409,
+      body: '{}',
+    });
+    expected.push(reason);
+    expect(stoppedReasons()).toEqual(expected);
+  }
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('honors the injected protocol config for path, body cap, headers and stop vocabulary', async () => {
+  const canonical = benchmarkCaseProtocolConfig();
+  const legacyStopReason = canonical.stopReasons[0];
+  if (legacyStopReason === undefined) throw new Error('canonical stop reasons must not be empty');
+  const injectedStopReason = 'custom_stop_reason';
+  vi.stubEnv(
+    BENCHMARK_CASE_PROTOCOL_ENV,
+    JSON.stringify({
+      ...canonical,
+      inferencePath: '/custom-case-inference',
+      bodyMaxBytes: 2,
+      headers: { ...canonical.headers, admission: 'x-custom-admission', stop: 'x-custom-stop' },
+      stopReasons: [injectedStopReason],
+    })
+  );
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const refused = (reason: string) =>
+    new Response('{}', {
+      status: 409,
+      headers: {
+        'content-type': 'application/json',
+        'x-custom-admission': 'refused',
+        'x-custom-stop': reason,
+      },
+    });
+  const stoppedReasons = (): string[] =>
+    warn.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('"event":"benchmark_case_stopped"'))
+      .map(line => (JSON.parse(line) as { reason: string }).reason);
+  const fetch = vi
+    .fn<(url: string | URL, init?: RequestInit) => Promise<Response>>()
+    .mockResolvedValueOnce(refused(legacyStopReason))
+    .mockResolvedValueOnce(refused(injectedStopReason));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  // A legacy reason omitted from the injected vocabulary must not be trusted.
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 409,
+    body: '{}',
+  });
+  expect(String(fetch.mock.calls[0]?.[0])).toBe(
+    'https://worker.test/custom-case-inference/responses'
+  );
+  expect(stoppedReasons()).toEqual([]);
+
+  // A non-legacy reason present only in the injected vocabulary must be trusted.
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 409,
+    body: '{}',
+  });
+  expect(String(fetch.mock.calls[1]?.[0])).toBe(
+    'https://worker.test/custom-case-inference/responses'
+  );
+  expect(stoppedReasons()).toEqual([injectedStopReason]);
+
+  fetch.mockClear();
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{} ')).toEqual({
+    status: 413,
+    body: JSON.stringify({ error: 'request body too large' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+
+  mocks.children[0].emit('close', 0);
+  const result = await running.done;
+  expect(result.body).toMatchObject({ stop: { reason: injectedStopReason, status: 409 } });
+});
+
+it('fails closed when the injected protocol configuration is malformed', async () => {
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, '{not-json');
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+async function expectInjectedProtocolRejected(protocol: unknown) {
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(protocol));
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+}
+
+const unsafeProtocolPaths: Array<[string, string]> = [
+  ['protocol-relative', '//evil.test'],
+  ['backslash', '/\\evil.test'],
+  ['root', '/'],
+  ['trailing slash', '/case-inference/'],
+  ['query', '/case-inference?x=1'],
+  ['fragment', '/case-inference#x'],
+  ['parent segment', '/case-inference/../elsewhere'],
+  ['encoded parent segment', '/case-inference/%2e%2e/elsewhere'],
+];
+
+it.each(unsafeProtocolPaths)(
+  'fails closed on an unsafe injected inferencePath (%s)',
+  async (_label, inferencePath) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({ ...canonical, inferencePath });
+  }
+);
+
+const invalidProtocolHeaders: Array<[string, Record<string, string>]> = [
+  [
+    'duplicate role target',
+    { admission: 'x-shared-benchmark-header', stop: 'x-shared-benchmark-header' },
+  ],
+  ['authorization', { modelRequestId: 'authorization' }],
+  ['host', { usageId: 'host' }],
+  ['content-length', { caseResult: 'content-length' }],
+  ['forwarded prefix', { deliveryState: 'x-forwarded-for' }],
+];
+
+it.each(invalidProtocolHeaders)(
+  'fails closed on an invalid injected protocol header mapping (%s)',
+  async (_label, overrides) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({
+      ...canonical,
+      headers: { ...canonical.headers, ...overrides },
+    });
+  }
+);
+
+it('strips configured protocol headers from CLI requests outside the x-kilo prefix', async () => {
+  const canonical = benchmarkCaseProtocolConfig();
+  const headers = {
+    ...canonical.headers,
+    admission: 'x-custom-admission',
+    usageId: 'x-custom-usage-id',
+    modelRequestId: 'x-custom-model-request-id',
+    case: 'x-custom-case',
+    caseResult: 'x-custom-case-result',
+    controlToken: 'x-custom-control-token',
+    deliveryState: 'x-custom-delivery-state',
+    stop: 'x-custom-stop',
+  };
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify({ ...canonical, headers }));
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy }, undefined, {
+    headers: { [headers.controlToken]: CONTROL_TOKEN },
+  });
+  await flushServer();
+
+  const inbound = Object.fromEntries(Object.values(headers).map(name => [name, 'cli-supplied']));
+  expect(
+    await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+      accept: 'application/json',
+      ...inbound,
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
+
+  const [, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  const sent = init.headers as Record<string, string>;
+  for (const name of Object.values(headers)) {
+    if (name === headers.modelRequestId) continue;
+    expect(sent).not.toHaveProperty(name);
+  }
+  expect(sent).toMatchObject({
+    authorization: caseInferenceProxy.authorization,
+    accept: 'application/json',
+  });
+  expect(sent[headers.modelRequestId]).not.toBe('cli-supplied');
+  expect(sent[headers.modelRequestId]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  );
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
 it.each(['', 'not-a-number', '0', '-1'])(
   'fails closed on an invalid case TTL configuration %j',
   async ttl => {
     vi.resetModules();
+    delete process.env[BENCHMARK_CASE_PROTOCOL_ENV];
     vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', ttl);
     const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetch);

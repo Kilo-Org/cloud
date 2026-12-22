@@ -4,6 +4,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   advanceOrganizationAuthorityVersion,
+  enqueueMembershipRemoved,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
@@ -57,6 +58,11 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import {
@@ -115,7 +121,10 @@ import {
   setOrganizationServiceFeeExemption,
 } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
-import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
+import {
+  invalidateOrganizationSessionAccessForUsers,
+  organizationMembershipRemoval,
+} from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { getWorkOsClient } from '@/lib/workos';
@@ -410,8 +419,9 @@ export const organizationAdminRouter = createTRPCRouter({
       let previous;
       let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
         null;
+      let revokedParentUserIds: string[] = [];
       try {
-        previous = await db.transaction(async tx => {
+        previous = await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(
             tx,
             input.organizationId,
@@ -524,6 +534,95 @@ export const organizationAdminRouter = createTRPCRouter({
             };
           }
 
+          if (currentParentId && currentParentId !== input.parentOrganizationId) {
+            const formerParentMembers = await tx
+              .select({
+                userId: organization_memberships.kilo_user_id,
+                role: organization_memberships.role,
+              })
+              .from(organization_memberships)
+              .where(
+                and(
+                  eq(organization_memberships.organization_id, currentParentId),
+                  inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
+                )
+              )
+              .orderBy(organization_memberships.kilo_user_id);
+            if (formerParentMembers.length > 0) {
+              const memberIds = formerParentMembers.map(member => member.userId);
+              const childRoles = await tx
+                .select({
+                  userId: organization_memberships.kilo_user_id,
+                  role: organization_memberships.role,
+                })
+                .from(organization_memberships)
+                .where(
+                  and(
+                    eq(organization_memberships.organization_id, input.organizationId),
+                    inArray(organization_memberships.kilo_user_id, memberIds)
+                  )
+                );
+              const newParentRoles = input.parentOrganizationId
+                ? await tx
+                    .select({
+                      userId: organization_memberships.kilo_user_id,
+                      role: organization_memberships.role,
+                    })
+                    .from(organization_memberships)
+                    .where(
+                      and(
+                        eq(organization_memberships.organization_id, input.parentOrganizationId),
+                        inArray(organization_memberships.kilo_user_id, memberIds)
+                      )
+                    )
+                : [];
+              const childRoleByUserId = new Map(childRoles.map(row => [row.userId, row.role]));
+              const newParentRoleByUserId = new Map(
+                newParentRoles.map(row => [row.userId, row.role])
+              );
+              const parentAccessRoles = new Set<OrganizationRole>(ORGANIZATION_PARENT_ACCESS_ROLES);
+              const managingRoles = new Set<OrganizationRole>(ORGANIZATION_MANAGE_ROLES);
+              const isParentAccessRole = (role: OrganizationRole | undefined) =>
+                role !== undefined && parentAccessRoles.has(role);
+              const isManagingRole = (role: OrganizationRole | undefined) =>
+                role !== undefined && managingRoles.has(role);
+              const revoked: string[] = [];
+              for (const member of formerParentMembers) {
+                const directChildRole = childRoleByUserId.get(member.userId);
+                const newParentRole = newParentRoleByUserId.get(member.userId);
+                const retainsParentAccess =
+                  directChildRole !== undefined || isParentAccessRole(newParentRole);
+                if (!retainsParentAccess) {
+                  revoked.push(member.userId);
+                  await enqueueMembershipRemoved(
+                    tx,
+                    organizationMembershipRemoval(
+                      input.organizationId,
+                      member.userId,
+                      ctx.user.id,
+                      'removed'
+                    )
+                  );
+                  continue;
+                }
+                const retainsManagingAccess =
+                  isManagingRole(directChildRole) || isManagingRole(newParentRole);
+                if (isManagingRole(member.role) && !retainsManagingAccess) {
+                  await enqueueMembershipRemoved(
+                    tx,
+                    organizationMembershipRemoval(
+                      input.organizationId,
+                      member.userId,
+                      ctx.user.id,
+                      'demoted'
+                    )
+                  );
+                }
+              }
+              revokedParentUserIds = revoked;
+            }
+          }
+
           return before;
         });
       } catch (error) {
@@ -558,6 +657,12 @@ export const organizationAdminRouter = createTRPCRouter({
           previousFreeTrialEndAt: previous?.free_trial_end_at ?? null,
         },
       });
+
+      if (revokedParentUserIds.length > 0) {
+        await runAfterResponse(() =>
+          invalidateOrganizationSessionAccessForUsers(input.organizationId, revokedParentUserIds)
+        );
+      }
 
       return successResult();
     }),

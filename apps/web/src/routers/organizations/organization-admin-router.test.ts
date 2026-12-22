@@ -17,6 +17,7 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
@@ -1889,6 +1890,366 @@ describe('organization admin router', () => {
           .delete(organizations)
           .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
       }
+    });
+
+    describe('setParent inherited access revocation', () => {
+      const authorityRows = (subject: string) =>
+        db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, subject));
+
+      async function cleanupHierarchy(organizationIds: string[], subjects: string[]) {
+        await db
+          .delete(organization_memberships)
+          .where(inArray(organization_memberships.organization_id, organizationIds));
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, subjects));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, subjects));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(inArray(organizations.id, organizationIds));
+        await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+      }
+
+      it('revokes former parent access when detaching a child organization', async () => {
+        const parentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const removedAdmin = await insertTestUser();
+        const removedBilling = await insertTestUser();
+        const demotedAdmin = await insertTestUser();
+        const demotedAdminViaBilling = await insertTestUser();
+        const retainedDirectAdmin = await insertTestUser();
+        const formerMember = await insertTestUser();
+        const parent = await createTestOrganization(
+          `Detach parent ${crypto.randomUUID()}`,
+          parentOwner.id,
+          0
+        );
+        const child = await createTestOrganization(
+          `Detach child ${crypto.randomUUID()}`,
+          childOwner.id,
+          0
+        );
+        const subjects = [
+          parentOwner.id,
+          childOwner.id,
+          removedAdmin.id,
+          removedBilling.id,
+          demotedAdmin.id,
+          demotedAdminViaBilling.id,
+          retainedDirectAdmin.id,
+          formerMember.id,
+        ];
+        const previous = process.env;
+        try {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await db.insert(organization_memberships).values([
+            { organization_id: parent.id, kilo_user_id: removedAdmin.id, role: 'admin' },
+            {
+              organization_id: parent.id,
+              kilo_user_id: removedBilling.id,
+              role: 'billing_manager',
+            },
+            { organization_id: parent.id, kilo_user_id: demotedAdmin.id, role: 'admin' },
+            { organization_id: child.id, kilo_user_id: demotedAdmin.id, role: 'member' },
+            {
+              organization_id: parent.id,
+              kilo_user_id: demotedAdminViaBilling.id,
+              role: 'admin',
+            },
+            {
+              organization_id: child.id,
+              kilo_user_id: demotedAdminViaBilling.id,
+              role: 'billing_manager',
+            },
+            {
+              organization_id: parent.id,
+              kilo_user_id: retainedDirectAdmin.id,
+              role: 'admin',
+            },
+            { organization_id: child.id, kilo_user_id: retainedDirectAdmin.id, role: 'admin' },
+            { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+          ]);
+          process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+          const notify = [childOwner.id, retainedDirectAdmin.id].sort();
+          const removedEvent = {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${adminUser.id}`,
+              org_id: child.id,
+              change: 'removed',
+              notify,
+            },
+          };
+          const demotedEvent = {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${adminUser.id}`,
+              org_id: child.id,
+              change: 'demoted',
+              notify,
+            },
+          };
+
+          const caller = await createSessionCallerForUser(adminUser.id);
+          await caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: null,
+          });
+          await runScheduledAfterResponse();
+
+          await expect(authorityRows(parentOwner.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(removedAdmin.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(removedBilling.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(demotedAdmin.id)).resolves.toEqual([demotedEvent]);
+          await expect(authorityRows(demotedAdminViaBilling.id)).resolves.toEqual([demotedEvent]);
+          await expect(authorityRows(retainedDirectAdmin.id)).resolves.toEqual([]);
+          await expect(authorityRows(formerMember.id)).resolves.toEqual([]);
+
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledTimes(3);
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            parentOwner.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            removedAdmin.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            removedBilling.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledTimes(3);
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            parentOwner.id,
+            child.id
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            removedAdmin.id,
+            child.id
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            removedBilling.id,
+            child.id
+          );
+        } finally {
+          process.env = previous;
+          await cleanupHierarchy([parent.id, child.id], subjects);
+        }
+      });
+
+      it('revokes former parent access when reparenting a child organization', async () => {
+        const parentOwner = await insertTestUser();
+        const newParentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const removedAdmin = await insertTestUser();
+        const removedBilling = await insertTestUser();
+        const demotedAdmin = await insertTestUser();
+        const retainedNewParentAdmin = await insertTestUser();
+        const retainedDirectAdmin = await insertTestUser();
+        const formerMember = await insertTestUser();
+        const parent = await createTestOrganization(
+          `Reparent parent ${crypto.randomUUID()}`,
+          parentOwner.id,
+          0
+        );
+        const newParent = await createTestOrganization(
+          `Reparent new parent ${crypto.randomUUID()}`,
+          newParentOwner.id,
+          0
+        );
+        const child = await createTestOrganization(
+          `Reparent child ${crypto.randomUUID()}`,
+          childOwner.id,
+          0
+        );
+        const subjects = [
+          parentOwner.id,
+          newParentOwner.id,
+          childOwner.id,
+          removedAdmin.id,
+          removedBilling.id,
+          demotedAdmin.id,
+          retainedNewParentAdmin.id,
+          retainedDirectAdmin.id,
+          formerMember.id,
+        ];
+        const previous = process.env;
+        try {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await db.insert(organization_memberships).values([
+            { organization_id: parent.id, kilo_user_id: removedAdmin.id, role: 'admin' },
+            { organization_id: newParent.id, kilo_user_id: removedAdmin.id, role: 'member' },
+            {
+              organization_id: parent.id,
+              kilo_user_id: removedBilling.id,
+              role: 'billing_manager',
+            },
+            { organization_id: parent.id, kilo_user_id: demotedAdmin.id, role: 'admin' },
+            {
+              organization_id: newParent.id,
+              kilo_user_id: demotedAdmin.id,
+              role: 'billing_manager',
+            },
+            {
+              organization_id: parent.id,
+              kilo_user_id: retainedNewParentAdmin.id,
+              role: 'admin',
+            },
+            {
+              organization_id: newParent.id,
+              kilo_user_id: retainedNewParentAdmin.id,
+              role: 'admin',
+            },
+            {
+              organization_id: parent.id,
+              kilo_user_id: retainedDirectAdmin.id,
+              role: 'admin',
+            },
+            { organization_id: child.id, kilo_user_id: retainedDirectAdmin.id, role: 'admin' },
+            { organization_id: newParent.id, kilo_user_id: retainedDirectAdmin.id, role: 'member' },
+            { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+            { organization_id: newParent.id, kilo_user_id: formerMember.id, role: 'admin' },
+          ]);
+          process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+          const notify = [childOwner.id, retainedDirectAdmin.id].sort();
+          const removedEvent = {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${adminUser.id}`,
+              org_id: child.id,
+              change: 'removed',
+              notify,
+            },
+          };
+          const demotedEvent = {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${adminUser.id}`,
+              org_id: child.id,
+              change: 'demoted',
+              notify,
+            },
+          };
+
+          const caller = await createSessionCallerForUser(adminUser.id);
+          await caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: newParent.id,
+          });
+          await runScheduledAfterResponse();
+
+          await expect(authorityRows(parentOwner.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(removedAdmin.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(removedBilling.id)).resolves.toEqual([removedEvent]);
+          await expect(authorityRows(demotedAdmin.id)).resolves.toEqual([demotedEvent]);
+          await expect(authorityRows(retainedNewParentAdmin.id)).resolves.toEqual([]);
+          await expect(authorityRows(retainedDirectAdmin.id)).resolves.toEqual([]);
+          await expect(authorityRows(formerMember.id)).resolves.toEqual([]);
+
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledTimes(3);
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            parentOwner.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            removedAdmin.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).toHaveBeenCalledWith(
+            removedBilling.id,
+            child.id,
+            { allSessions: true }
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledTimes(3);
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            parentOwner.id,
+            child.id
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            removedAdmin.id,
+            child.id
+          );
+          expect(jest.mocked(closeCloudAgentOrgStreams)).toHaveBeenCalledWith(
+            removedBilling.id,
+            child.id
+          );
+        } finally {
+          process.env = previous;
+          await cleanupHierarchy([parent.id, newParent.id, child.id], subjects);
+        }
+      });
+
+      it('enqueues no revocations when attaching a standalone organization or repeating the same parent', async () => {
+        const parentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const parentAdmin = await insertTestUser();
+        const parent = await createTestOrganization(
+          `Attach parent ${crypto.randomUUID()}`,
+          parentOwner.id,
+          0
+        );
+        const child = await createTestOrganization(
+          `Attach child ${crypto.randomUUID()}`,
+          childOwner.id,
+          0
+        );
+        const subjects = [parentOwner.id, childOwner.id, parentAdmin.id];
+        const previous = process.env;
+        try {
+          await db.insert(organization_memberships).values({
+            organization_id: parent.id,
+            kilo_user_id: parentAdmin.id,
+            role: 'admin',
+          });
+          process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+          const caller = await createSessionCallerForUser(adminUser.id);
+
+          await caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: parent.id,
+          });
+          expect(mockAfterResponse).not.toHaveBeenCalled();
+          await runScheduledAfterResponse();
+
+          await expect(authorityRows(parentAdmin.id)).resolves.toEqual([]);
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).not.toHaveBeenCalled();
+          expect(jest.mocked(closeCloudAgentOrgStreams)).not.toHaveBeenCalled();
+
+          await caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: parent.id,
+          });
+          expect(mockAfterResponse).not.toHaveBeenCalled();
+          await runScheduledAfterResponse();
+
+          await expect(authorityRows(parentAdmin.id)).resolves.toEqual([]);
+          expect(jest.mocked(invalidateOrganizationSessionAccess)).not.toHaveBeenCalled();
+          expect(jest.mocked(closeCloudAgentOrgStreams)).not.toHaveBeenCalled();
+        } finally {
+          process.env = previous;
+          await cleanupHierarchy([parent.id, child.id], subjects);
+        }
+      });
     });
 
     it('attaches a child to an enrolled root owning an SSO domain', async () => {

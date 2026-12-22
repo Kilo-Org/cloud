@@ -2131,7 +2131,10 @@ export const kiloPassRouter = createTRPCRouter({
           .update(kilo_pass_subscriptions)
           .set(
             subscription.status === 'paused'
-              ? { cancel_at_period_end: true, status: 'active' }
+              ? {
+                  cancel_at_period_end: true,
+                  status: sql`CASE WHEN ${kilo_pass_subscriptions.status} = 'paused' THEN 'active' ELSE ${kilo_pass_subscriptions.status} END`,
+                }
               : { cancel_at_period_end: true }
           )
           .where(

@@ -1717,6 +1717,36 @@ describe('paid pool pins', () => {
     expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
   });
 
+  it('delivers a pin intent whose alias was superseded by a newer confirmation', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!requestUrl(input).includes('/api/internal/auto-routing/pool-pins'))
+        throw new Error('unexpected url');
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: [],
+        skipped: parsed.aliases.map(alias => ({ model: alias.model, reason: 'superseded' })),
+      });
+    }) as typeof fetch;
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, fetchImpl, now: 0 });
+    expect(summary).toEqual({ delivered: 1, retried: 0, abandoned: 0, pinned: 0 });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+  });
+
   it('abandons a pin intent that the web never answered for one alias', async () => {
     const first = PLAN.pairs[0];
     if (!first) throw new Error('fixture plan lost its pair');

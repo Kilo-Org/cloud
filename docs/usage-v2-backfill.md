@@ -18,16 +18,14 @@ vacuum settings or switch reads as part of this job.
    UTC month from March 2025 exists and provision the numeric indexes as described below.
    Record the baseline below for an hour. Check free disk on primary **and** replicas against
    projected heap, indexes, dictionaries and retained WAL; leave at least 30% headroom.
-2. Record the primary's UTC time **after the reset commits**. Choose an exclusive `end_at`
-   later than that time and the latest pre-reset request timestamp, including clock skew and
-   any future-dated demo data. Include an overlap with verified numeric-only writes; the copy
-   skips rows already present by `(id, created_at)`. Do not use the first surviving v2 row as
-   the boundary. The job requires `end_at` at least 24 hours behind the primary clock. To
-   start sooner use a settled preliminary end, then extend it after the overlap has settled.
-   An authorized operator starts the job once on the primary (replace the placeholder):
+2. The default range is **[2025-03-01 00:00 UTC, 2026-12-23 00:00 UTC)**. It includes the
+   full reset day because demo requests can be dated ahead of the wall clock. The overlap
+   with numeric-only writes is intentional: the copy skips matching `(id, created_at)` rows.
+   The cutoff must be at least 24 hours behind the primary clock before copying begins.
+   An authorized operator activates the job once on the primary:
 
    ```sql
-   INSERT INTO microdollar_usage_v2_backfill (end_at) VALUES ('<exclusive UTC timestamp>');
+   INSERT INTO microdollar_usage_v2_backfill DEFAULT VALUES;
    ```
 
 3. Watch `microdollar_usage_backfill` logs (`status`, `stop`, `slowestBatchMs`, `scanned`,
@@ -43,6 +41,11 @@ vacuum settings or switch reads as part of this job.
    Resume, verify and restore the saved bounds/cursor while paused if continuing a longer pass.
    Counters are cumulative across replays. Existing v2 rows are never overwritten: investigate
    mismatches separately. After verification remove the schedule by PR.
+
+Sales demo resets and page copies take conflicting transaction-scoped advisory locks before
+reading the affected rows. A page yields to a reset; a reset waits for the in-flight page,
+then deletes both copies by the original request keys. Replacements are dual-written even
+behind the cursor. When checking a moving demo window, compare both ledgers in one statement.
 
 ## Organization index rollout
 

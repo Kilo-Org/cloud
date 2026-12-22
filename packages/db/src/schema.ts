@@ -3274,8 +3274,9 @@ export const microdollar_usage_v2 = pgTable(
   ]
 );
 
-// Empty until an operator sets a settled, exclusive upper bound. The cursor is inclusive
-// at the start of an interval, exclusive of the last copied tuple thereafter.
+// Empty until an operator inserts the checkpoint. The exclusive upper bound covers the
+// reset day in full, including demo rows seeded ahead of the wall clock. The cursor is
+// inclusive at the start of an interval, exclusive of the last copied tuple thereafter.
 export const microdollar_usage_v2_backfill = pgTable(
   'microdollar_usage_v2_backfill',
   {
@@ -3284,7 +3285,9 @@ export const microdollar_usage_v2_backfill = pgTable(
       .notNull()
       .default(sql`'2025-03-01 00:00:00+00'::timestamptz`),
     cursor_id: uuid(),
-    end_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    end_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2026-12-23 00:00:00+00'::timestamptz`),
     paused: boolean().notNull().default(false),
     scanned: bigint({ mode: 'number' }).notNull().default(0),
     inserted: bigint({ mode: 'number' }).notNull().default(0),

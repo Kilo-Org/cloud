@@ -21,9 +21,13 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas';
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth } from '@/lib/replication-health';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
+  grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
+}));
 
 const start = '2025-03-01T00:00:00Z';
 const end = '2025-03-02T00:00:00Z';
@@ -49,6 +53,17 @@ describe('backfillUsageBatch', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
     await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
+  });
+
+  test('operator activation covers the entire reset day, excluding the next UTC midnight', async () => {
+    await db
+      .delete(microdollar_usage_v2_backfill)
+      .where(eq(microdollar_usage_v2_backfill.singleton, true));
+    const result = await db.execute(sql`
+      INSERT INTO microdollar_usage_v2_backfill DEFAULT VALUES
+      RETURNING end_at = '2026-12-23T00:00:00Z'::timestamptz AS correct_cutoff
+    `);
+    expect(result.rows).toEqual([{ correct_cutoff: true }]);
   });
 
   test('stays idle before operator activation and after completion, then extends from the exclusive end', async () => {
@@ -340,6 +355,44 @@ describe('backfillUsageBatch', () => {
     });
     await runFinalBatch(1);
     expect((await db.select().from(microdollar_usage_v2))[0].id).not.toBe(removed.id);
+  });
+
+  test('a sales demo can replace already copied history behind the cursor without a rewind', async () => {
+    const owner = await insertTestUser();
+    const [org] = await db.insert(organizations).values({ name: 'Rewritten demo' }).returning();
+    const cursor = '2025-04-06T00:00:00Z';
+    await db.execute(sql`
+      UPDATE microdollar_usage_v2_backfill SET end_at = '2025-04-07T00:00:00Z'
+    `);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (id, created_at, kilo_user_id, organization_id, cost,
+        input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+      SELECT gen_random_uuid(), ${cursor}, ${owner.id}, ${org.id}, 1, 1, 0, 0, 0
+      FROM generate_series(1,500)
+    `);
+    expect(await backfillUsageBatch(db)).toMatchObject({ status: 'copied', inserted: 500 });
+    await db.transaction(async tx => {
+      expect(await deleteUsageRows(tx, eq(microdollar_usage.organization_id, org.id))).toEqual({
+        deleted: 500,
+      });
+      await populateSalesDemoUsage(tx, {
+        organization: org,
+        actorUser: owner,
+        memberIds: [owner.id],
+        now: new Date('2025-04-05T12:00:00Z'),
+      });
+      expect(await backfillUsageBatch(db)).toEqual({ status: 'busy' });
+    });
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(0);
+    const { rows } = await db.execute(sql`
+      SELECT count(*)::int AS total, count(*) FILTER (WHERE u.id IS NULL OR v.id IS NULL
+        OR v.organization_numeric_id IS DISTINCT FROM ${org.organization_numeric_id}
+        OR u.cost IS DISTINCT FROM v.cost OR u.created_at >= ${cursor})::int AS mismatches
+      FROM microdollar_usage u FULL JOIN microdollar_usage_v2 v USING(id, created_at)
+    `);
+    expect(rows[0].total).toBeGreaterThan(0);
+    expect(rows[0].mismatches).toBe(0);
   });
 
   test('honors the shared pace, a concurrent checkpoint lock and the settle delay', async () => {

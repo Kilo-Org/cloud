@@ -1,6 +1,4 @@
 import * as dbSchemaTypes from '@kilocode/db/schema-types';
-import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 
 // SQL projection for the model a leaderboard row is attributed to.
 // OpenRouter router ids (openrouter/auto, ...) are attributed to the model that
@@ -18,7 +16,7 @@ export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
         and coalesce(mu.requested_model, mu.model, '') !~ '^${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_PREFIX}${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}/'`;
 
 // Direct BYOK can serve a public catalog alias from a private endpoint. Its
-// upstream model name isn't a public identifier, so keep the catalog fallback.
+// upstream model name isn't a public identifier, so keep the requested alias.
 export const LEADERBOARD_SERVED_MODEL_SQL = `case
         when mu.requested_model like '~%' and mu.provider != 'direct-byok' then mu.model
       end`;
@@ -38,33 +36,34 @@ export function normalizeLeaderboardModel(model: string): string {
   return withoutProvider.slice(0, colonIndex);
 }
 
-// Providers can spell versions with dashes or add a deployment prefix. Keep
-// release dates intact: they distinguish checkpoints of the same model.
+// Only strip provider snapshot dates on families whose public IDs omit them.
+// In particular, DeepSeek's four-digit suffix distinguishes releases.
+const DATED_SNAPSHOT =
+  /^(jev-|d1\.|guardian-\d+-decider|gemini-decision-|flint-v|glm-|kimi-k|gpt-)/;
+
 function normalizeServedModel(model: string): string {
-  return normalizeLeaderboardModel(model)
+  const name = normalizeLeaderboardModel(model)
+    .toLowerCase()
     .replace(/^(?:global\.)?(?:openai\.(?=gpt-)|xai\.(?=grok-))/, '')
     .replace(/^deepseek-v(\d+)-(\d+)(?=-(?:flash|pro)\b)/, 'deepseek-v$1.$2')
     .replace(/^zai-glm-(\d+)-(\d{1,2})\b/, 'glm-$1.$2')
     .replace(/^(claude-(?:haiku|sonnet|opus|fable)-\d+)-(\d{1,2})\b/, '$1.$2');
+  return DATED_SNAPSHOT.test(name)
+    ? name.replace(/-20\d{2}(?:\d{4}|-\d{2}-\d{2})(?=:free$|$)/, '')
+    : name;
 }
 
-export async function resolveLeaderboardModel(
-  model: string,
-  servedModel: string | undefined
-): Promise<string> {
-  const trimmed = model.trim();
-  if (!isLatestAliasId(trimmed)) return normalizeLeaderboardModel(trimmed);
-
-  // Resolving an alias today would move historical usage every time it changes.
+export function resolveLeaderboardModel(model: string | null, servedModel: string | null): string {
+  const requested = normalizeLeaderboardModel(model ?? '');
   const served = servedModel?.trim();
-  if (served && !isLatestAliasId(served)) {
-    const normalized = normalizeServedModel(served);
-    if (normalized) {
-      // The free variant belongs to the request; upstream can omit the tag.
-      return trimmed.endsWith(':free') && !normalized.endsWith(':free')
-        ? `${normalized}:free`
-        : normalized;
-    }
-  }
-  return normalizeLeaderboardModel(await resolveOpenRouterModelAlias(trimmed));
+  // Keep an unresolved alias under its own name. Today's target says nothing
+  // about which release served a request earlier in the window.
+  if (!model?.trim().startsWith('~') || !served || served.startsWith('~')) return requested;
+  const normalized = normalizeServedModel(served);
+  if (!normalized || normalized === 'unknown') return requested;
+
+  // The free variant belongs to the request; upstream can omit the tag.
+  return requested.endsWith(':free') && !normalized.endsWith(':free')
+    ? `${normalized}:free`
+    : normalized;
 }

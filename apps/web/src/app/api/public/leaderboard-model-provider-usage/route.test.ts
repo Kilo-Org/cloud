@@ -1,5 +1,4 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
@@ -18,17 +17,9 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-  resolveOpenRouterModelAlias: jest.fn(),
-}));
-
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest
-      .mocked(resolveOpenRouterModelAlias)
-      .mockReset()
-      .mockImplementation(async model => model);
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
@@ -247,7 +238,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
   test('keeps inference providers on the release they served across an alias change', async () => {
     const alias = '~deepseek/deepseek-flash-latest';
     const current = 'deepseek/deepseek-v4.1-flash-1214';
-    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValue(current);
     await insertLeaderboardUsage([
       {
         usage_date: utcDaysAgo(25),

@@ -22,6 +22,7 @@ import {
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
+import { activeCanonicalGitHubInstallation } from '@kilocode/db';
 import {
   github_app_installations,
   kilocode_users,
@@ -101,14 +102,7 @@ function currentInstallation(input: Installation) {
               .where(
                 and(
                   eq(github_app_installations.id, platform_integrations.github_installation_id),
-                  eq(
-                    github_app_installations.installation_id,
-                    platform_integrations.platform_installation_id
-                  ),
-                  eq(github_app_installations.lifecycle_state, 'active'),
-                  isNull(github_app_installations.suspended_at),
-                  isNull(github_app_installations.auth_invalid_at),
-                  isNull(github_app_installations.deleted_at)
+                  activeCanonicalGitHubInstallation()
                 )
               )
           )

@@ -97,7 +97,24 @@
     // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
     // same name in the same version.
     "BYOC_AWS_IDS": "org:*",
-    "AWS_EC2_BYOC_CONFIG": {"approvedHostAmiIds":["ami-03db87ae65858bf34","ami-006d0d9635535d4c4","ami-04a806c47f80c5cf4"],"release":{"format":1,"templateVersion":2,"imageId":"ami-04a806c47f80c5cf4","proxyImageId":"ami-04a806c47f80c5cf4","template":{"bucket":"kilo-byoc-release-481448018896","key":"templates/e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6/template.ec2.json","sha256":"e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6"}}},
+    "AWS_EC2_BYOC_CONFIG": {
+      "approvedHostAmiIds": [
+        "ami-03db87ae65858bf34",
+        "ami-006d0d9635535d4c4",
+        "ami-04a806c47f80c5cf4",
+      ],
+      "release": {
+        "format": 1,
+        "templateVersion": 2,
+        "imageId": "ami-04a806c47f80c5cf4",
+        "proxyImageId": "ami-04a806c47f80c5cf4",
+        "template": {
+          "bucket": "kilo-byoc-release-481448018896",
+          "key": "templates/e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6/template.ec2.json",
+          "sha256": "e76f22da0bb29e2e520a9a1978b88cf20701e3a25eeea57adf701082bd72edc6",
+        },
+      },
+    },
     // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
     // routes; flipping either here without those deployed breaks every user runtime prepare.
     "RUNTIME_HANDLE_ISSUER": "legacy",

@@ -1,3 +1,4 @@
+import { utsSource } from '@kilocode/sts-contracts';
 import { SQL, StringChunk, sql, type SQLChunk } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
@@ -69,7 +70,7 @@ export function auditInsertRow(eventId: string, input: AuditWrite, time: string)
   const envelope = {
     specversion: '1.0',
     id: eventId,
-    source: `kilo:uts:${input.environment}`,
+    source: utsSource(input.environment),
     type: input.type,
     time,
     datacontenttype: 'application/json',
@@ -142,7 +143,7 @@ export async function writeAuditEventWithNotice(
   const envelope = {
     specversion: '1.0',
     id: eventId,
-    source: `kilo:uts:${input.environment}`,
+    source: utsSource(input.environment),
     type: input.type,
     datacontenttype: 'application/json',
     data: {

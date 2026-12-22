@@ -27,6 +27,26 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.configure).not.toHaveBeenCalled();
   });
 
+  it('restores the grant before reading its owner again after an unlock', async () => {
+    let restored = false;
+    mocks.ensureRestored.mockImplementationOnce(() => {
+      restored = true;
+      return Promise.resolve(true);
+    });
+    mocks.owner.mockImplementationOnce(() => {
+      if (!restored) {
+        throw new MobileUtsError('superseded');
+      }
+      return 'native:development:widget-reference';
+    });
+
+    await syncHomeWidgetRefresh(CONTEXT);
+
+    expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    expect(mocks.owner).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).toHaveBeenCalledTimes(1);
+  });
+
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
     mocks.issue.mockResolvedValue({
       token: 't',

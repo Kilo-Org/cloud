@@ -5,6 +5,7 @@ import * as SecureStore from '@/lib/auth/secure-store';
 import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { fetchTranscriptionModels } from '@/lib/hooks/use-transcription-models';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
+import { ProtectedDataUnavailableError } from '@/lib/protected-data';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { createGatewayVoiceInputEngine, type GatewayRecorder } from './gateway-voice-input-engine';
@@ -119,7 +120,12 @@ export const gatewayVoiceInputNative = createGatewayVoiceInputEngine({
   readAuthToken: async () => {
     try {
       return await gatewayAccessToken();
-    } catch {
+    } catch (error) {
+      // A locked keychain is not a signed-out account: let the engine report a retryable client
+      // failure instead of prompting the person to sign in.
+      if (error instanceof ProtectedDataUnavailableError) {
+        throw error;
+      }
       return null;
     }
   },

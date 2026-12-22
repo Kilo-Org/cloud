@@ -460,18 +460,20 @@ describe('internalApiMiddleware', () => {
     expect(res.status).toBe(401);
   });
 
-  it.each([{}, { WORKER_ENV: 'development' }, { WORKER_ENV: 'staging' }, { WORKER_ENV: 'production' }])(
-    'refuses x-internal-api-key on unmapped routes in every environment (%o)',
-    async workerEnv => {
-      const res = await app.request(
-        '/internal/status',
-        { headers: { 'x-internal-api-key': 'claw-secret' } },
-        { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
-      );
-      expect(res.status).toBe(401);
-      expect(downstreamExecutions).toBe(0);
-    }
-  );
+  it.each([
+    {},
+    { WORKER_ENV: 'development' },
+    { WORKER_ENV: 'staging' },
+    { WORKER_ENV: 'production' },
+  ])('refuses x-internal-api-key on unmapped routes in every environment (%o)', async workerEnv => {
+    const res = await app.request(
+      '/internal/status',
+      { headers: { 'x-internal-api-key': 'claw-secret' } },
+      { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
+    );
+    expect(res.status).toBe(401);
+    expect(downstreamExecutions).toBe(0);
+  });
 });
 
 describe('authMiddleware device context', () => {

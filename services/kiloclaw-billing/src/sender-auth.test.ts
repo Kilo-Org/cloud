@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  WORKER_ENV_ERROR_MESSAGE,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import {
   SenderCredentialError,
   billingSideEffectsCredential,
@@ -261,10 +266,7 @@ describe('billing senders in local development', () => {
     for (const read of [
       () => kiloclawPlatformCredential(devEnv),
       () =>
-        billingSideEffectsCredential(
-          devEnv,
-          'http://localhost:3000/api/internal/kiloclaw/billing'
-        ),
+        billingSideEffectsCredential(devEnv, 'http://localhost:3000/api/internal/kiloclaw/billing'),
     ]) {
       const failure = await read().catch((error: unknown) => error);
 
@@ -273,4 +275,28 @@ describe('billing senders in local development', () => {
       expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
     }
   });
+});
+
+describe('billing senders fail closed on invalid WORKER_ENV', () => {
+  it.each([undefined, '', 'staging', 'Production'])(
+    'rejects WORKER_ENV %j on both senders without minting or reading secrets',
+    async workerEnv => {
+      const { env: base, getBundle, mintTokens } = productionEnv();
+      const env = {
+        ...base,
+        WORKER_ENV: workerEnv,
+        STS_ISSUER: LOCAL_STS_ISSUER,
+      } as unknown as BillingWorkerEnv;
+
+      await expect(billingSideEffectsCredential(env, WEB_URL)).rejects.toThrow(
+        WORKER_ENV_ERROR_MESSAGE
+      );
+      await expect(
+        billingSideEffectsCredential(env, 'http://localhost:3000/api/internal/kiloclaw/billing')
+      ).rejects.toThrow(WORKER_ENV_ERROR_MESSAGE);
+      await expect(kiloclawPlatformCredential(env)).rejects.toThrow(WORKER_ENV_ERROR_MESSAGE);
+      expect(mintTokens).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
 });

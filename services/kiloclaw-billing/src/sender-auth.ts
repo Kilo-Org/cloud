@@ -2,6 +2,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE,
   STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
+  requireWorkerEnvironment,
 } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import {
@@ -47,10 +48,9 @@ export async function billingSideEffectsCredential(
   url: string,
   ctx?: SecretsExecutionContext
 ): Promise<SenderCredential> {
+  const workerEnv = requireWorkerEnvironment(env.WORKER_ENV);
   const credential = await webStsCredential(
-    env.WORKER_ENV === 'production'
-      ? { STS: env.STS }
-      : { STS: env.STS, STS_ISSUER: env.STS_ISSUER },
+    workerEnv === 'development' ? { STS: env.STS, STS_ISSUER: env.STS_ISSUER } : { STS: env.STS },
     STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
     url,
     { ctx, brokerProof: () => kiloclawBillingBrokerProof(env) }
@@ -69,6 +69,7 @@ export async function kiloclawPlatformCredential(
   env: BillingWorkerEnv,
   ctx?: SecretsExecutionContext
 ): Promise<SenderCredential> {
+  requireWorkerEnvironment(env.WORKER_ENV);
   const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx, {
     brokerProof: kiloclawBillingBrokerProof(env),
   });

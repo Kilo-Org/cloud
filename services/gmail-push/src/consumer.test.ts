@@ -701,7 +701,7 @@ describe('handleQueue', () => {
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
     expect(ctx.waitUntil).toHaveBeenCalled();
-    const scheduled = ctx.waitUntil.mock.calls.map(([p]: [Promise<void>]) => p);
+    const scheduled = (ctx.waitUntil.mock.calls as [Promise<void>][]).map(([p]) => p);
     await historyStarted;
     const historyIdCall = kiloclawFetch.mock.calls.find((call: [Request]) =>
       new URL(call[0].url).pathname.includes('gmail-history-id')
@@ -754,7 +754,7 @@ describe('handleQueue', () => {
     await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
     expect(ctx.waitUntil).toHaveBeenCalled();
-    await Promise.all(ctx.waitUntil.mock.calls.map(([p]: [Promise<void>]) => p));
+    await Promise.all((ctx.waitUntil.mock.calls as [Promise<void>][]).map(([p]) => p));
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();

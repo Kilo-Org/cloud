@@ -105,10 +105,7 @@ export function adminDelete<Path extends string>(
 }
 
 /** The STS contract of one admin request, or null when the route has none. */
-export function adminRouteFor(
-  method: string,
-  pathname: string
-): InternalRouteContract | null {
+export function adminRouteFor(method: string, pathname: string): InternalRouteContract | null {
   return (
     adminRoutes.find(entry => entry.method === method && entry.matcher.test(pathname))?.route ??
     null

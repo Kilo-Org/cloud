@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { WORKER_ENV_ERROR_MESSAGE } from '@kilocode/sts-contracts';
 import { deliverInboundEmail, handleQueue } from './consumer';
 import { PlatformCredentialError } from './platform-auth';
 import type { AppEnv, InboundEmailQueueMessage } from './types';
@@ -41,7 +42,7 @@ function makeEnv(response: Response) {
     INTERNAL_API_SECRET: { get: legacyGet },
     KILOCLAW: { fetch: fetchMock },
   } as unknown as AppEnv;
-  return { env, fetchMock, legacyGet };
+  return { env, fetchMock, legacyGet, mintTokens };
 }
 
 describe('deliverInboundEmail', () => {
@@ -78,6 +79,22 @@ describe('deliverInboundEmail', () => {
       'Inbound email delivery failed with status 503'
     );
   });
+
+  it.each([undefined, '', 'staging', 'Production'])(
+    'fails closed for invalid WORKER_ENV %j without minting or delivering',
+    async workerEnv => {
+      const { env, fetchMock, legacyGet, mintTokens } = makeEnv(
+        new Response('ok', { status: 202 })
+      );
+
+      await expect(
+        deliverInboundEmail(message, { ...env, WORKER_ENV: workerEnv } as unknown as AppEnv)
+      ).rejects.toThrow(WORKER_ENV_ERROR_MESSAGE);
+      expect(mintTokens).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(legacyGet).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('handleQueue in production', () => {

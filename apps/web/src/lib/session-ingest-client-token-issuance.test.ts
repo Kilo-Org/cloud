@@ -25,11 +25,7 @@ jest.mock('@/lib/session-ingest-web-request', () => {
   const signing = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
   return {
     assertSessionIngestWebDestination: () => {},
-    sessionIngestWebRequest: async (
-      path: string,
-      userId: string,
-      request: { scope: string }
-    ) => {
+    sessionIngestWebRequest: async (path: string, userId: string, request: { scope: string }) => {
       const token =
         request.scope === 'session-ingest:session-rename.notify'
           ? await signing.generatePurposeLabelledInternalServiceToken(userId, {

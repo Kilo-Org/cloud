@@ -14,11 +14,7 @@ const DETECTOR_STATEMENT_TIMEOUT_MS = 10_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
 export async function GET(request: Request): Promise<Response> {
-  const auth = await authorizeInternalStsOnlyRequest(
-    request,
-    'dispatch_health',
-    'dispatch_health'
-  );
+  const auth = await authorizeInternalStsOnlyRequest(request, 'dispatch_health', 'dispatch_health');
   if (auth instanceof Response) return auth;
 
   try {

@@ -83,13 +83,12 @@ describe('platform route env validation', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  it('rejects platform routes when INTERNAL_API_SECRET is missing', async () => {
+  it('does not require INTERNAL_API_SECRET for platform routes in development', async () => {
     const response = await app.fetch(
       new Request('https://example.com/api/platform/provision', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'secret-123',
         },
         body: JSON.stringify({ userId: 'user-1' }),
       }),
@@ -105,13 +104,8 @@ describe('platform route env validation', () => {
       { waitUntil: vi.fn() } as never
     );
 
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
-    expect(console.error).toHaveBeenCalledWith(
-      '[CONFIG] Platform route missing bindings:',
-      'INTERNAL_API_SECRET'
-    );
+    expect(response.status).toBe(401);
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it('rejects platform routes when NEXTAUTH_SECRET is missing', async () => {
@@ -120,12 +114,10 @@ describe('platform route env validation', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'secret-123',
         },
         body: JSON.stringify({ userId: 'user-1' }),
       }),
       {
-        INTERNAL_API_SECRET: 'claw-secret',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
         GATEWAY_TOKEN_SECRET: 'gateway-secret',
         KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',

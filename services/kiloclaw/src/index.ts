@@ -328,10 +328,6 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   // Platform routes need infra bindings but not AI provider keys
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
-    // Platform routes admit only STS outside local development, the shared secret's only reader.
-    if (c.env.WORKER_ENV === 'development' && !c.env.INTERNAL_API_SECRET) {
-      missing.push('INTERNAL_API_SECRET');
-    }
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');

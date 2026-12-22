@@ -26,19 +26,17 @@ function createMockStsBinding() {
       secrets: {},
       missing: ['INTERNAL_API_SECRET'],
     })),
-    mintTokens: vi.fn(
-      async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-        status: 'ok' as const,
-        tokens: request.tokens.map(({ audience, scope }) => ({
-          status: 'issued' as const,
-          audience,
-          scope,
-          token: `minted-${scope}`,
-          jti: 'jti-gmail-push',
-          expiresAt: Math.floor(Date.now() / 1000) + 300,
-        })),
-      })
-    ),
+    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: `minted-${scope}`,
+        jti: 'jti-gmail-push',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })),
   };
 }
 

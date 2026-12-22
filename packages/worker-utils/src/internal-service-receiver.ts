@@ -103,10 +103,7 @@ export type InternalServiceReceiverConfig = {
   extraScopes?: readonly string[];
 };
 
-type ReceiverConfigurationFailure =
-  | 'sts_environment'
-  | 'resource_origin'
-  | 'sts_issuer';
+type ReceiverConfigurationFailure = 'sts_environment' | 'resource_origin' | 'sts_issuer';
 
 export type InternalServiceRefusalReason =
   | FailureReason

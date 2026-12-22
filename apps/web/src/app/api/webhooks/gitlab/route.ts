@@ -130,10 +130,10 @@ export async function POST(request: NextRequest) {
 
     // 5. Get event type from header
     const eventType = request.headers.get('x-gitlab-event') || '';
-    const eventSignature = request.headers.get('x-gitlab-event-uuid') || `gitlab-${Date.now()}`;
+    const eventSignature = request.headers.get('x-gitlab-event-uuid') || crypto.randomUUID();
     const deliverySignature = binding
       ? `gitlab:${binding.integration.id}:${binding.projectId}:${eventSignature}`
-      : eventSignature;
+      : `gitlab:${integration.id}:legacy:${eventSignature}`;
     const headers = redactSensitiveHeaders(Object.fromEntries(request.headers));
 
     if (!eventType) {

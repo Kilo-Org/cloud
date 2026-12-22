@@ -5,6 +5,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
   type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
   isServiceAccountUserId,
@@ -88,18 +89,37 @@ const RETRY_ORG_PARAM = 'retry_org';
 const PROMPT_PARAM = 'prompt';
 const SERVICE_ACCOUNT_IDEMPOTENCY_LABEL = 'kilo-uts:organization-service-account-create:v1:';
 
-/** The authorize URL without UTS retry-only parameters, with its query canonicalized. */
+/**
+ * Request parameters that UTS adds for one page or spends on sign-in: a retry link, a chosen
+ * method, or a sign-in hint (`sso`, `domain`, `login_hint`, `connection_id`, `provider`) that
+ * sign-in completion drops from the authorize URL. They are not part of the authorization request.
+ */
+const NON_AUTHORIZATION_PARAMS = [
+  PROMPT_PARAM,
+  RETRY_ORG_PARAM,
+  UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+  'sso',
+  'domain',
+  'login_hint',
+  'connection_id',
+  'provider',
+] as const;
+
+/** The authorize URL without retry-only and spent sign-in parameters, its query canonicalized. */
 function canonicalAuthorizeRequest(request: Request): string {
   const url = new URL(request.url);
-  for (const param of [PROMPT_PARAM, RETRY_ORG_PARAM, UTS_SIGNIN_CHOICE_PARAM]) {
+  for (const param of NON_AUTHORIZATION_PARAMS) {
     url.searchParams.delete(param);
   }
+  const entries: [string, string][] = [];
+  url.searchParams.forEach((value, key) => entries.push([key, value]));
   const compare = (left: string, right: string): number => {
     if (left < right) return -1;
     if (left > right) return 1;
     return 0;
   };
-  const entries = [...url.searchParams.entries()].sort(
+  entries.sort(
     ([leftKey, leftValue], [rightKey, rightValue]) =>
       compare(leftKey, rightKey) || compare(leftValue, rightValue)
   );
@@ -111,21 +131,20 @@ function canonicalAuthorizeRequest(request: Request): string {
 
 /**
  * One deterministic idempotency key for an inline Service Account creation attempt: the
- * authorization request minus UTS's retry-only query parameters, the signed-in browser session,
- * the account, and the selected organization. Retries that re-render the same consent (direct
- * resubmits, concurrent double-submits, and `prompt=consent` retry links) reuse it; distinct
- * requests derive distinct keys.
+ * authorization request minus UTS's retry-only and spent sign-in parameters, the account, and the
+ * selected organization. Retries that re-render the same consent (direct resubmits, concurrent
+ * double-submits, and `prompt=consent` retry links) reuse it, including a retry that required a new
+ * browser session sign-in; distinct requests derive distinct keys.
  */
 async function serviceAccountCreateIdempotencyKey(
   request: Request,
   pending: PendingAuthorization,
-  session: BrowserSession,
+  accountId: string,
   orgId: string
 ): Promise<string> {
   const digest = await sha256(
     `${SERVICE_ACCOUNT_IDEMPOTENCY_LABEL}${JSON.stringify({
-      sessionId: session.sessionId,
-      accountId: session.accountId,
+      accountId,
       clientId: pending.client.clientId,
       redirectUri: pending.redirectUri,
       scopes: pending.scopes,
@@ -677,7 +696,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           const idempotencyKey = await serviceAccountCreateIdempotencyKey(
             request,
             pending,
-            session,
+            session.accountId,
             orgId
           );
           const created = await deps.createServiceAccount({

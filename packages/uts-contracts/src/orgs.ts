@@ -51,12 +51,15 @@ function sha1Bytes(bytes: Uint8Array): Uint8Array {
   view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
   view.setUint32(paddedLength - 4, bitLength >>> 0, false);
   const words = new Uint32Array(80);
+  // Typed-array reads may be checked under noUncheckedIndexedAccess in consuming apps;
+  // every index here is in bounds, so default a missing slot to zero instead of asserting.
+  const wordAt = (index: number): number => words[index] ?? 0;
   for (let offset = 0; offset < paddedLength; offset += 64) {
     for (let i = 0; i < 16; i++) {
       words[i] = view.getUint32(offset + i * 4, false);
     }
     for (let i = 16; i < 80; i++) {
-      const value = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
+      const value = wordAt(i - 3) ^ wordAt(i - 8) ^ wordAt(i - 14) ^ wordAt(i - 16);
       words[i] = (value << 1) | (value >>> 31);
     }
     let a = h0;
@@ -80,7 +83,7 @@ function sha1Bytes(bytes: Uint8Array): Uint8Array {
         f = b ^ c ^ d;
         k = 0xca62c1d6;
       }
-      const temp = (((a << 5) | (a >>> 27)) + f + e + k + words[i]) >>> 0;
+      const temp = (((a << 5) | (a >>> 27)) + f + e + k + wordAt(i)) >>> 0;
       e = d;
       d = c;
       c = ((b << 30) | (b >>> 2)) >>> 0;
@@ -114,8 +117,8 @@ function uuidV5(namespace: Uint8Array, name: string): string {
   input.set(namespace);
   input.set(nameBytes, namespace.length);
   const digest = sha1Bytes(input);
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
+  digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x50;
+  digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   return [
     hex.slice(0, 8),

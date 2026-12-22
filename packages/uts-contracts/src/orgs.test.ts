@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
@@ -192,18 +191,27 @@ describe('the organization role contract', () => {
 const SERVICE_ACCOUNT_ORG = 'seed-organization-a';
 const SERVICE_ACCOUNT_KEY = 'seed-service-account-1';
 
-function expectedUuidV5(organizationId: string, idempotencyKey: string): string {
-  const namespace = createHash('sha1')
-    .update('kilo:organization-service-account:namespace:v1')
-    .digest()
-    .subarray(0, 16);
-  const name = Buffer.from(
+async function sha1(bytes: Uint8Array): Promise<Uint8Array> {
+  const view = new Uint8Array(bytes.byteLength);
+  view.set(bytes);
+  return new Uint8Array(await crypto.subtle.digest('SHA-1', view.buffer));
+}
+
+async function expectedUuidV5(organizationId: string, idempotencyKey: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const namespace = (
+    await sha1(encoder.encode('kilo:organization-service-account:namespace:v1'))
+  ).slice(0, 16);
+  const name = encoder.encode(
     `kilo:organization-service-account:v1:${organizationId.toLowerCase()}:${idempotencyKey}`
   );
-  const digest = createHash('sha1').update(namespace).update(name).digest();
+  const input = new Uint8Array(namespace.length + name.length);
+  input.set(namespace);
+  input.set(name, namespace.length);
+  const digest = await sha1(input);
   digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x50;
   digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
-  const hex = digest.toString('hex');
+  const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   return [
     hex.slice(0, 8),
     hex.slice(8, 12),
@@ -223,9 +231,9 @@ describe('organization service account idempotency contract', () => {
     }
   });
 
-  it('derives the standard RFC 4122 v5 UUID for the canonical organization and key', () => {
+  it('derives the standard RFC 4122 v5 UUID for the canonical organization and key', async () => {
     const derived = deriveOrganizationServiceAccountId(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY);
-    expect(derived).toBe(expectedUuidV5(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY));
+    expect(derived).toBe(await expectedUuidV5(SERVICE_ACCOUNT_ORG, SERVICE_ACCOUNT_KEY));
     expect(derived).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
     );

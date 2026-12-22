@@ -60,9 +60,7 @@ const binding = {
 } as unknown as Parameters<typeof stsServiceAccountCreator>[0];
 
 function creatorCall(
-  input: { idempotencyKey: string; name?: string; organizationId?: string } = {
-    idempotencyKey: KEY,
-  }
+  input: Partial<{ idempotencyKey: string; name: string; organizationId: string }> = {}
 ): Promise<UtsOrgServiceAccountCreateResponse> {
   return stsServiceAccountCreator(binding, config, { waitUntil: () => undefined }, BROKER_PROOF, {
     timeoutMs: 80,
@@ -70,7 +68,7 @@ function creatorCall(
     appUserId: USER,
     organizationId: input.organizationId ?? ORG,
     name: input.name ?? NAME,
-    idempotencyKey: input.idempotencyKey,
+    idempotencyKey: input.idempotencyKey ?? KEY,
   });
 }
 
@@ -293,6 +291,8 @@ describe('service account creation idempotency fault injection', () => {
     await expect(creatorCall({ name: 'Different Bot' })).resolves.toEqual({
       outcome: 'forbidden',
     });
+    expect(stub.state.requestCount).toBe(2);
+    expect(stub.state.keys).toEqual([KEY, KEY]);
     expect(stub.state.accounts).toHaveLength(1);
   });
 
@@ -369,9 +369,10 @@ describe('consent service account idempotency key derivation', () => {
 
   async function consentRequest(
     url: string,
-    fields: { organization?: string; name?: string } = {}
+    fields: { organization?: string; name?: string } = {},
+    forSession: BrowserSession = session
   ): Promise<Request> {
-    const confirmation = await authorizationFormBinding(session.sessionId, new Request(url));
+    const confirmation = await authorizationFormBinding(forSession.sessionId, new Request(url));
     const body = new URLSearchParams({
       confirmation,
       decision: 'allow',
@@ -458,7 +459,7 @@ describe('consent service account idempotency key derivation', () => {
 
     const reordered = new URL(authorizeUrl);
     const extra = new URLSearchParams();
-    for (const [key, value] of [...reordered.searchParams.entries()].reverse()) {
+    for (const [key, value] of [...reordered.searchParams].reverse()) {
       extra.append(key, value);
     }
     extra.set('prompt', 'consent');
@@ -475,6 +476,37 @@ describe('consent service account idempotency key derivation', () => {
     expect(concurrent.map(result => result.status)).toEqual(['approved', 'approved']);
 
     expect(createKeys).toHaveLength(6);
+    for (const key of createKeys) {
+      expect(UtsIdempotencyKeySchema.safeParse(key).success).toBe(true);
+    }
+    expect(new Set(createKeys).size).toBe(1);
+  });
+
+  it('reuses the key after re-authentication changes session and spent hints', async () => {
+    const createKeys: (string | undefined)[] = [];
+    const grantConsent = async (): Promise<GrantConsentResult> => ({
+      outcome: 'granted',
+      consentId: CONSENT_ID,
+    });
+    const step = consentStep(depsFor(grantConsent, createKeys), {} as SignInMethods);
+    const hintedUrl =
+      `${authorizeUrl}&sso=true&domain=example.test` +
+      `&login_hint=${encodeURIComponent('seed@example.test')}` +
+      '&connection_id=seed-connection&choose_method=1&mode=signup';
+
+    const first = await step(await consentRequest(hintedUrl), pending, session);
+    expect(first.status).toBe('approved');
+
+    const reauthenticated: BrowserSession = { ...session, sessionId: 'seed-session-2' };
+    const strippedUrl = `${authorizeUrl}&prompt=consent&retry_org=${ORG}`;
+    const retried = await step(
+      await consentRequest(strippedUrl, {}, reauthenticated),
+      pending,
+      reauthenticated
+    );
+    expect(retried.status).toBe('approved');
+
+    expect(createKeys).toHaveLength(2);
     for (const key of createKeys) {
       expect(UtsIdempotencyKeySchema.safeParse(key).success).toBe(true);
     }

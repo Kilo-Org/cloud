@@ -411,7 +411,9 @@ jobs:
           set -euo pipefail
           BRANCH="extension-version-bump-$NEW"
           MAIN_SHA=$(git rev-parse HEAD)
-          EXISTING_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha' 2>/dev/null || true)
+          if ! EXISTING_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha' 2>/dev/null); then
+            EXISTING_SHA=""
+          fi
           if [ -n "$EXISTING_SHA" ] && [ "$EXISTING_SHA" != "$MAIN_SHA" ]; then
             echo "Bump branch $BRANCH already has commit $EXISTING_SHA; reusing it."
             exit 0

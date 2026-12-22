@@ -1,11 +1,14 @@
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { resolveAccessibleKiloSession } from './session-access';
+import { evaluateLegacyInteractiveSessionSso } from './session-sso';
 
 export type SessionExportResult =
   | { status: 'ok'; stream: ReadableStream<Uint8Array> }
   | { status: 'session_not_found' }
-  | { status: 'clone_cut_not_found' };
+  | { status: 'clone_cut_not_found' }
+  | { status: 'sso_required' }
+  | { status: 'unavailable' };
 
 /**
  * Fetch the session export as a streaming ReadableStream.
@@ -24,7 +27,13 @@ export async function getSessionExport(
     upToMessageId,
     personalOnly = false,
     expectedOrganizationId,
-  }: { upToMessageId?: string; personalOnly?: boolean; expectedOrganizationId?: string | null } = {}
+    legacyInteractiveSso = false,
+  }: {
+    upToMessageId?: string;
+    personalOnly?: boolean;
+    expectedOrganizationId?: string | null;
+    legacyInteractiveSso?: boolean;
+  } = {}
 ): Promise<SessionExportResult> {
   const accessibleSession = await resolveAccessibleKiloSession(env, {
     kiloUserId,
@@ -35,6 +44,13 @@ export async function getSessionExport(
   if (!accessibleSession) {
     return { status: 'session_not_found' };
   }
+
+  const sso = await evaluateLegacyInteractiveSessionSso(
+    env,
+    legacyInteractiveSso,
+    accessibleSession.organizationId
+  );
+  if (sso !== 'admitted') return { status: sso };
 
   const stub = getSessionIngestDO(env, { kiloUserId, sessionId });
   const stream = await stub.getAllStream(upToMessageId);

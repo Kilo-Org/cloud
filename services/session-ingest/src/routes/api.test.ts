@@ -14,6 +14,7 @@ import {
   getSessionShareExpiresAt,
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 import {
@@ -56,6 +57,12 @@ vi.mock('../ingest/metadata', () => ({
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: vi.fn(),
   provePersonalDiffUpload: vi.fn(async () => undefined),
+}));
+
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
 }));
 
 const tombstoneSessionSyncMock = vi.hoisted(() => vi.fn());
@@ -149,6 +156,8 @@ function makeApiApp(options?: {
   userBearer?: 'uts';
   deviceSessionId?: string;
   reportUnhandledFailures?: boolean;
+  legacyOrganizationId?: string | null;
+  legacyInteractiveSso?: boolean;
 }) {
   const app = new Hono<{
     Bindings: TestBindings;
@@ -158,6 +167,8 @@ function makeApiApp(options?: {
       internalAssertion?: boolean;
       userBearer?: 'uts';
       device_session_id?: string;
+      legacyOrganizationId?: string | null;
+      legacyInteractiveSso?: boolean;
     };
   }>();
   app.use('*', async (c, next) => {
@@ -166,6 +177,10 @@ function makeApiApp(options?: {
     c.set('deletionAudience', options?.deletionAudience === true);
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
+    if (options?.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options?.legacyInteractiveSso === true) c.set('legacyInteractiveSso', true);
     await next();
   });
   app.route('/', api);
@@ -404,6 +419,7 @@ function makeDbFakes() {
     fns: {
       insert: insertFn,
       insertResult,
+      insertValues: insert.values,
       select: selectFn,
       selectWhere: select.where,
       selectFor: select.for,
@@ -427,6 +443,7 @@ function makeDbFakes() {
 describe('api routes', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
     vi.mocked(getSessionIngestDO).mockImplementation(env => r2StagingStub(env) as never);
     vi.mocked(getUserConnectionDO).mockReturnValue({
       clearSession: vi.fn(async () => undefined),
@@ -7515,6 +7532,563 @@ describe('api routes', () => {
         expect(compiled.sql).toContain('"organizations"');
         expect(compiled.sql).toMatch(/"organization_id"\s+is\s+null/i);
       }
+    });
+  });
+
+  describe('legacy organization SSO and tenant scoping', () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    const orgSession = {
+      kiloSessionId: sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    };
+
+    function sqlOf(value: unknown) {
+      if (!(value instanceof SQL)) throw new Error('Expected SQL condition');
+      return new PgDialect().sqlToQuery(value);
+    }
+
+    function titleRow(overrides: Record<string, unknown> = {}) {
+      return {
+        session_id: sessionId,
+        kilo_user_id: 'usr_test',
+        created_at: '2026-07-30T12:00:00.000Z',
+        updated_at: '2026-07-30T12:00:00.000Z',
+        title: null as string | null,
+        created_on_platform: null,
+        organization_id: organizationId,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+        ...overrides,
+      };
+    }
+
+    type SsoRouteCase = {
+      name: string;
+      method: string;
+      path: string;
+      body?: string;
+      setup: () => {
+        appOptions?: Parameters<typeof makeApiApp>[0];
+        env?: ReturnType<typeof makeTestEnv>;
+        assertRefused: () => void;
+      };
+    };
+
+    const ssoRoutes: SsoRouteCase[] = [
+      {
+        name: 'POST /session',
+        method: 'POST',
+        path: '/session',
+        body: JSON.stringify({ sessionId }),
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          fns.selectResult
+            .mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }])
+            .mockResolvedValueOnce([{ organizationId }]);
+          fns.insertResult.mockResolvedValueOnce([]);
+          vi.mocked(getSessionIngestDO).mockReturnValue({
+            isDeleted: vi.fn(async () => false),
+            isRetired: vi.fn(async () => false),
+          } as never);
+          const putValidated = vi.fn(async () => undefined);
+          vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(putValidated).not.toHaveBeenCalled();
+              expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'DELETE /session/:sessionId',
+        method: 'DELETE',
+        path: `/session/${sessionId}`,
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(fns.delete).not.toHaveBeenCalled();
+              expect(fns.transaction).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/ingest',
+        method: 'POST',
+        path: `/session/${sessionId}/ingest`,
+        body: JSON.stringify({ data: [] }),
+        setup: () => {
+          const { db } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          const env = makeTestEnv();
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            env,
+            assertRefused: () => {
+              expect(env.SESSION_INGEST_R2.put).not.toHaveBeenCalled();
+              expect(env.INGEST_QUEUE.send).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'GET /session/:sessionId/export',
+        method: 'GET',
+        path: `/session/${sessionId}/export`,
+        setup: () => {
+          vi.mocked(getWorkerDb).mockReturnValue({} as never);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(getSessionIngestDO).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'GET /session/:sessionId/diff',
+        method: 'GET',
+        path: `/session/${sessionId}/diff`,
+        setup: () => {
+          vi.mocked(getWorkerDb).mockReturnValue({} as never);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(getSessionIngestDO).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'GET /session/:sessionId/messages',
+        method: 'GET',
+        path: `/session/${sessionId}/messages?limit=50`,
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          fns.selectResult.mockResolvedValueOnce([{ session_id: sessionId, organizationId }]);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(getSessionIngestDO).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/share',
+        method: 'POST',
+        path: `/session/${sessionId}/share`,
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(fns.transaction).not.toHaveBeenCalled();
+              expect(getSessionIngestDO).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/unshare',
+        method: 'POST',
+        path: `/session/${sessionId}/unshare`,
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(fns.transaction).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/rename-notify',
+        method: 'POST',
+        path: `/session/${sessionId}/rename-notify`,
+        body: JSON.stringify({ title: 'Renamed' }),
+        setup: () => {
+          vi.mocked(getWorkerDb).mockReturnValue({} as never);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+          const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+          vi.mocked(getUserConnectionDO).mockReturnValue({
+            notifyPersonalSessionRenamed,
+            notifyOrganizationSessionRenamed,
+          } as never);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+              expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/title',
+        method: 'POST',
+        path: `/session/${sessionId}/title`,
+        body: JSON.stringify({ title: 'Renamed', generated: false }),
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+          return {
+            appOptions: { legacyInteractiveSso: true },
+            assertRefused: () => {
+              expect(fns.select).not.toHaveBeenCalled();
+              expect(fns.update).not.toHaveBeenCalled();
+            },
+          };
+        },
+      },
+    ];
+
+    it.each(ssoRoutes)(
+      'refuses legacy interactive $name when organization SSO is required or unavailable',
+      async route => {
+        const headers =
+          route.body === undefined ? undefined : { 'content-type': 'application/json' };
+        const requestInit = (): RequestInit => ({
+          method: route.method,
+          ...(route.body === undefined ? {} : { headers, body: route.body }),
+        });
+
+        const first = route.setup();
+        admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+        const refused = await makeApiApp(first.appOptions).fetch(
+          new Request(`http://local${route.path}`, requestInit()),
+          first.env ?? makeTestEnv()
+        );
+        expect(refused.status).toBe(403);
+        expect(refused.headers.get('cache-control')).toBe('no-store');
+        expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+        expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+          organizationId,
+          amr: undefined,
+        });
+        first.assertRefused();
+
+        const second = route.setup();
+        admitsInteractiveOrganizationCredential.mockRejectedValueOnce(
+          new Error('sso policy read failed')
+        );
+        const unavailable = await makeApiApp(second.appOptions).fetch(
+          new Request(`http://local${route.path}`, requestInit()),
+          second.env ?? makeTestEnv()
+        );
+        expect(unavailable.status).toBe(503);
+        expect(unavailable.headers.get('cache-control')).toBe('no-store');
+        expect(unavailable.headers.get('retry-after')).toBe('5');
+        expect(await unavailable.json()).toEqual({
+          success: false,
+          error: 'Service temporarily unavailable',
+        });
+      }
+    );
+
+    type TenantRouteCase = {
+      name: string;
+      method: string;
+      path: string;
+      body?: string;
+      setup: () => void;
+    };
+
+    const tenantRoutes: TenantRouteCase[] = [
+      {
+        name: 'DELETE /session/:sessionId',
+        method: 'DELETE',
+        path: `/session/${sessionId}`,
+        setup: () => {
+          const { db, fns } = makeDbFakes();
+          vi.mocked(getWorkerDb).mockReturnValue(db);
+          fns.selectResult
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ session_id: sessionId }]);
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/ingest',
+        method: 'POST',
+        path: `/session/${sessionId}/ingest`,
+        body: JSON.stringify({ data: [] }),
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'GET /session/:sessionId/export',
+        method: 'GET',
+        path: `/session/${sessionId}/export`,
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'GET /session/:sessionId/diff',
+        method: 'GET',
+        path: `/session/${sessionId}/diff`,
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/share',
+        method: 'POST',
+        path: `/session/${sessionId}/share`,
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/unshare',
+        method: 'POST',
+        path: `/session/${sessionId}/unshare`,
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+      {
+        name: 'POST /session/:sessionId/rename-notify',
+        method: 'POST',
+        path: `/session/${sessionId}/rename-notify`,
+        body: JSON.stringify({ title: 'Renamed' }),
+        setup: () => {
+          vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+        },
+      },
+    ];
+
+    it.each(tenantRoutes)('scopes $name to legacyOrganizationId', async route => {
+      route.setup();
+      const headers = route.body === undefined ? undefined : { 'content-type': 'application/json' };
+      const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local${route.path}`, {
+          method: route.method,
+          ...(route.body === undefined ? {} : { headers, body: route.body }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(response.status).toBe(404);
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          kiloUserId: 'usr_test',
+          kiloSessionId: sessionId,
+          expectedOrganizationId: organizationId,
+        })
+      );
+    });
+
+    it('inserts legacyOrganizationId on POST /session and rejects a conflicting tenant', async () => {
+      const created = {
+        session_id: sessionId,
+        kilo_user_id: 'usr_test',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: organizationId,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      };
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([created]);
+      const putValidated = vi.fn(async () => undefined);
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+
+      const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(fns.insertValues).toHaveBeenCalledWith(
+        expect.objectContaining({ session_id: sessionId, organization_id: organizationId })
+      );
+      expect(putValidated).toHaveBeenCalledWith({
+        sessionId,
+        organizationId,
+        cloudAgentSessionScopeId: null,
+      });
+
+      const conflict = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(conflict.db);
+      conflict.fns.selectResult
+        .mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }])
+        .mockResolvedValueOnce([]);
+      conflict.fns.insertResult.mockResolvedValueOnce([]);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        isDeleted: vi.fn(async () => false),
+        isRetired: vi.fn(async () => false),
+      } as never);
+      const refused = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        }),
+        makeTestEnv()
+      );
+      expect(refused.status).toBe(404);
+      expect(
+        conflict.fns.selectWhere.mock.calls.some(([predicate]) => {
+          const query = sqlOf(predicate);
+          return query.params.includes(organizationId) && query.sql.includes('"organization_id"');
+        })
+      ).toBe(true);
+    });
+
+    it('scopes messages reads to legacyOrganizationId and pins bot tokens to personal rows', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([]);
+
+      const scoped = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local/session/${sessionId}/messages?limit=50`, {
+          method: 'GET',
+        }),
+        makeTestEnv()
+      );
+      expect(scoped.status).toBe(404);
+      const scopedWhere = sqlOf(fns.selectWhere.mock.calls[0]?.[0]);
+      expect(scopedWhere.params).toContain(organizationId);
+      expect(scopedWhere.sql).toContain('"organization_id"');
+
+      fns.selectWhere.mockClear();
+      fns.selectResult.mockResolvedValueOnce([]);
+      const bot = await makeApiApp({ legacyOrganizationId: null }).fetch(
+        new Request(`http://local/session/${sessionId}/messages?limit=50`, { method: 'GET' }),
+        makeTestEnv()
+      );
+      expect(bot.status).toBe(404);
+      const botWhere = sqlOf(fns.selectWhere.mock.calls[0]?.[0]);
+      expect(botWhere.sql).toMatch(/"organization_id"\s+is\s+null/i);
+    });
+
+    it('scopes share rotation and unshare lookups to legacyOrganizationId', async () => {
+      const share = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(share.db);
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+      share.fns.selectResult.mockResolvedValue([{ publicId: null }]);
+      vi.mocked(getSessionIngestDO).mockReturnValue(shareIngestStub() as never);
+      share.fns.executeResult.mockImplementation(async query => {
+        if (!(query instanceof SQL)) throw new Error('Expected share query');
+        const generated = new PgDialect().sqlToQuery(query);
+        if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+        if (generated.sql.includes('SET public_id =')) {
+          expect(generated.sql).toContain('"organization_id" =');
+          expect(generated.params).toContain(organizationId);
+          return { rows: [{ public_id: generated.params[0] }] };
+        }
+        return { rows: [] };
+      });
+
+      const shared = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local/session/${sessionId}/share`, { method: 'POST' }),
+        makeTestEnv()
+      );
+      expect(shared.status).toBe(200);
+
+      const unshare = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(unshare.db);
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(orgSession);
+      unshare.fns.selectResult.mockResolvedValueOnce([{ publicId: 'retired-generation' }]);
+      const ingestStub = shareIngestStub();
+      vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+
+      const unshared = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local/session/${sessionId}/unshare`, { method: 'POST' }),
+        makeTestEnv()
+      );
+      expect(unshared.status).toBe(200);
+      expect(
+        unshare.fns.selectWhere.mock.calls.some(([predicate]) => {
+          const query = sqlOf(predicate);
+          return query.params.includes(organizationId) && query.sql.includes('"organization_id"');
+        })
+      ).toBe(true);
+      expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('retired-generation');
+    });
+
+    it('scopes legacy title updates to legacyOrganizationId', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([titleRow({ title: 'Old' })]);
+      fns.updateResult.mockResolvedValueOnce([titleRow({ title: 'New' })]);
+
+      const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local/session/${sessionId}/title`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'New', generated: false }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(sqlOf(fns.selectWhere.mock.calls[0]?.[0]).params).toContain(organizationId);
+      expect(sqlOf(fns.updateWhere.mock.calls[0]?.[0]).params).toContain(organizationId);
+      expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    });
+
+    it('refuses rename-notify when the committed tenant differs from legacyOrganizationId', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ organizationId: otherOrganizationId }]);
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyPersonalSessionRenamed: vi.fn(async () => ({ delivered: true })),
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Renamed' }),
+        }),
+        makeTestEnv({ STS_ENVIRONMENT: 'production' })
+      );
+
+      expect(response.status).toBe(404);
+      expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
     });
   });
 });

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SessionCreationFenceModule from '../services/session-creation-fence';
 import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -40,6 +41,12 @@ vi.mock('@kilocode/worker-utils', async importOriginal => ({
   hasOrganizationAccess: workerUtils.hasOrganizationAccess,
 }));
 
+const organizationSso = vi.hoisted(() => ({ admitsInteractiveOrganizationCredential: vi.fn() }));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: organizationSso.admitsInteractiveOrganizationCredential,
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_retirements } from '@kilocode/db/schema';
 import {
@@ -64,10 +71,23 @@ const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
 const cloudAgentSessionId = 'cloud-agent-session-1';
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
 
-function makeApp() {
-  const app = new Hono<{ Bindings: Record<string, unknown>; Variables: { user_id: string } }>();
+function makeApp(
+  options: { legacyOrganizationId?: string | null; legacyInteractiveSso?: boolean } = {}
+) {
+  const app = new Hono<{
+    Bindings: Record<string, unknown>;
+    Variables: {
+      user_id: string;
+      legacyOrganizationId?: string | null;
+      legacyInteractiveSso?: boolean;
+    };
+  }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
+    if (options.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options.legacyInteractiveSso === true) c.set('legacyInteractiveSso', true);
     await next();
   });
   app.route('/', cloudAgentSessionScopeApi);
@@ -174,6 +194,7 @@ describe('Cloud Agent session scope routes', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     workerUtils.hasOrganizationAccess.mockResolvedValue(true);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
     vi.mocked(canCreateCliSessionForUser).mockResolvedValue(true);
   });
 
@@ -730,6 +751,156 @@ describe('Cloud Agent session scope routes', () => {
       });
     }
   );
+
+  it('enforces legacy interactive SSO during v1 creation using the active transaction', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const root = {
+      sessionId: rootSessionId,
+      organizationId,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+      worktreeId: null,
+    };
+
+    const first = makeDb([[root]], []);
+    vi.mocked(getWorkerDb).mockReturnValue(first.db as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+    const refused = await makeApp({ legacyInteractiveSso: true }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env
+    );
+
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(first.insertedValues).toEqual([]);
+    expect(first.updateSets).toEqual([]);
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId, amr: undefined }
+    );
+
+    vi.resetAllMocks();
+    workerUtils.hasOrganizationAccess.mockResolvedValue(true);
+    vi.mocked(canCreateCliSessionForUser).mockResolvedValue(true);
+    const second = makeDb([[root]], []);
+    vi.mocked(getWorkerDb).mockReturnValue(second.db as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockRejectedValueOnce(
+      new Error('sso policy read failed')
+    );
+    const unavailable = await makeApp({ legacyInteractiveSso: true }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env
+    );
+
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+    expect(await unavailable.json()).toEqual({
+      success: false,
+      error: 'Service temporarily unavailable',
+    });
+    expect(second.insertedValues).toEqual([]);
+  });
+
+  it('scopes v1 creation root resolution to legacyOrganizationId', async () => {
+    const child = persistedRow();
+    const { db, selectConditions } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId: child.organization_id,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+            worktreeId: null,
+          },
+        ],
+      ],
+      [child]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const response = await makeApp({ legacyOrganizationId: child.organization_id }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const rootQuery = queryOf(selectConditions[0]);
+    expect(rootQuery.sql).toContain('"organization_id"');
+    expect(rootQuery.params).toContain(child.organization_id);
+  });
+
+  it('scopes v1 ingest to legacyOrganizationId and enforces legacy interactive SSO', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(getWorkerDb).mockReturnValue({} as never);
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: childSessionId,
+      organizationId,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+    });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+
+    const denied = await makeApp({
+      legacyOrganizationId: organizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_test',
+      kiloSessionId: childSessionId,
+      expectedCloudAgentSessionScopeId: cloudAgentSessionId,
+      expectedOrganizationId: organizationId,
+    });
+    expect(handleDirectIngestRequest).not.toHaveBeenCalled();
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId, amr: undefined }
+    );
+
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(true);
+    const admitted = await makeApp({
+      legacyOrganizationId: organizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+    expect(admitted.status).toBe(200);
+    expect(handleDirectIngestRequest).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Cloud Agent session scope v2 routes', () => {
@@ -801,6 +972,7 @@ describe('Cloud Agent session scope v2 routes', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
     vi.mocked(canCreateCliSessionForUser).mockResolvedValue(true);
     vi.mocked(readCommittedSessionRetirement).mockResolvedValue(false);
   });
@@ -1650,5 +1822,240 @@ describe('Cloud Agent session scope v2 routes', () => {
 
     expect(response.status).toBe(404);
     expect(updateSets).toHaveLength(0);
+  });
+
+  it('enforces legacy interactive SSO during v2 creation using the active transaction', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({
+      kind: 'ok',
+      parent: rootParentRow(),
+      memberRoot: {
+        sessionId: memberRootId,
+        parentSessionId: null,
+        cloudAgentSessionId: 'workspace_root',
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      memberRootScopeId: 'workspace_root',
+    });
+    const { db, insertedValues } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+
+    const refused = await makeApp({ legacyInteractiveSso: true }).fetch(
+      createRequest(v2Headers()),
+      env
+    );
+
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(insertedValues).toEqual([]);
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: v2OrganizationId, amr: undefined }
+    );
+
+    organizationSso.admitsInteractiveOrganizationCredential.mockRejectedValueOnce(
+      new Error('sso policy read failed')
+    );
+    const unavailable = await makeApp({ legacyInteractiveSso: true }).fetch(
+      createRequest(v2Headers()),
+      env
+    );
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+    expect(await unavailable.json()).toEqual({
+      success: false,
+      error: 'Service temporarily unavailable',
+    });
+    expect(insertedValues).toEqual([]);
+  });
+
+  it('refuses v2 creation when legacyOrganizationId differs from the asserted scope', async () => {
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp({
+      legacyOrganizationId: '44444444-4444-4444-8444-444444444444',
+    }).fetch(createRequest(v2Headers()), env);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ success: false, error: 'session_scope_conflict' });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('scopes v2 ingest to the asserted organization and enforces legacy interactive SSO', async () => {
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const mismatched = await makeApp({
+      legacyOrganizationId: '44444444-4444-4444-8444-444444444444',
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+    expect(mismatched.status).toBe(404);
+    expect(resolveScopedChildSession).not.toHaveBeenCalled();
+
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+    const denied = await makeApp({
+      legacyOrganizationId: v2OrganizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(handleDirectIngestRequest).not.toHaveBeenCalled();
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: v2OrganizationId, amr: undefined }
+    );
+  });
+
+  it('scopes v2 export to legacyOrganizationId and enforces legacy interactive SSO', async () => {
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    vi.mocked(getSessionExport).mockResolvedValue({
+      status: 'ok',
+      stream: new Blob(['{"events":[]}']).stream(),
+    });
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const mismatched = await makeApp({
+      legacyOrganizationId: '44444444-4444-4444-8444-444444444444',
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/export`, {
+        method: 'GET',
+        headers: v2Headers(),
+      }),
+      env
+    );
+    expect(mismatched.status).toBe(404);
+    expect(resolveScopedChildSession).not.toHaveBeenCalled();
+
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+    const denied = await makeApp({
+      legacyOrganizationId: v2OrganizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/export`, {
+        method: 'GET',
+        headers: v2Headers(),
+      }),
+      env
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(getSessionExport).not.toHaveBeenCalled();
+
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(true);
+    const exported = await makeApp({
+      legacyOrganizationId: v2OrganizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/export`, {
+        method: 'GET',
+        headers: v2Headers(),
+      }),
+      env
+    );
+    expect(exported.status).toBe(200);
+    expect(getSessionExport).toHaveBeenCalledWith(env, childSessionId, 'usr_test', {
+      expectedOrganizationId: v2OrganizationId,
+    });
+  });
+
+  it('scopes v2 title to legacyOrganizationId and enforces legacy interactive SSO', async () => {
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    const existing = persistedRow({
+      title: null,
+      cloud_agent_worktree_id: v2WorktreeId,
+      organization_id: v2OrganizationId,
+    });
+
+    const mismatch = makeDb([], [], []);
+    vi.mocked(getWorkerDb).mockReturnValue(mismatch.db as never);
+    const mismatched = await makeApp({
+      legacyOrganizationId: '44444444-4444-4444-8444-444444444444',
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/title`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ title: 'Renamed', generated: false }),
+      }),
+      env
+    );
+    expect(mismatched.status).toBe(404);
+    expect(resolveScopedChildSession).not.toHaveBeenCalled();
+    expect(mismatch.updateSets).toEqual([]);
+
+    const deniedDb = makeDb([[existing]], [], [{ ...existing, title: 'Renamed' }]);
+    vi.mocked(getWorkerDb).mockReturnValue(deniedDb.db as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+    const denied = await makeApp({
+      legacyOrganizationId: v2OrganizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/title`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ title: 'Renamed', generated: false }),
+      }),
+      env
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(deniedDb.updateSets).toEqual([]);
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: v2OrganizationId, amr: undefined }
+    );
+
+    const admittedDb = makeDb([[existing]], [], [{ ...existing, title: 'Renamed' }]);
+    vi.mocked(getWorkerDb).mockReturnValue(admittedDb.db as never);
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValueOnce(true);
+    const admitted = await makeApp({
+      legacyOrganizationId: v2OrganizationId,
+      legacyInteractiveSso: true,
+    }).fetch(
+      new Request(`http://local/session/${childSessionId}/title`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ title: 'Renamed', generated: false }),
+      }),
+      env
+    );
+    expect(admitted.status).toBe(200);
+    expect(admittedDb.updateSets).toContainEqual({
+      title: 'Renamed',
+      updated_at: existing.updated_at,
+    });
   });
 });

@@ -15,9 +15,16 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
-import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
+import {
+  kiloTokenPayload,
+  RelayGrantClaimSchema,
+  type KiloTokenPayload,
+} from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
+import { getWorkerDb } from '@kilocode/db/client';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import {
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_DIFF_SCOPE,
@@ -81,6 +88,12 @@ export type KiloJwtAuthVariables = {
   internalAssertion?: boolean;
   /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
   runtimeSession?: RuntimeIngestSession;
+  /** The verified tenant of a legacy Kilo token: org UUID, null for a personal bot, absent otherwise. */
+  legacyOrganizationId?: string | null;
+  /** The verified bot identity of a legacy Kilo token. */
+  botId?: string;
+  /** A personal interactive legacy Kilo token whose resolved session must still satisfy org SSO. */
+  legacyInteractiveSso?: boolean;
 
   cliRelayGrant?: CliRelayGrant;
 };
@@ -242,6 +255,75 @@ const RELAY_TICKET_MINT_PATHS: readonly string[] = [
   '/api/user/web-ticket',
   '/api/user/web-subscription-ticket',
 ];
+const LEGACY_ACCOUNT_WIDE_PATHS: ReadonlySet<string> = new Set([
+  '/api/sessions/active',
+  '/api/instances/active',
+  '/api/user/cli',
+  '/api/user/web-ticket',
+  '/api/user/web-subscription-ticket',
+]);
+const SESSION_INGEST_PATHS = [
+  /^\/api\/session\/[^/]+\/ingest$/,
+  /^\/internal\/cloud-agent\/v1\/session\/[^/]+\/ingest$/,
+] as const;
+
+const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+const legacyOrganizationIdSchema = z.uuid();
+
+function isLegacyPayloadAllowed(payload: KiloTokenPayload): boolean {
+  return (
+    payload.organizationId === undefined ||
+    legacyOrganizationIdSchema.safeParse(payload.organizationId).success
+  );
+}
+
+function isInteractiveLegacyCredential(
+  auth: { botId?: string },
+  claims: Record<string, unknown>,
+  deletionAudience: boolean
+): boolean {
+  if (deletionAudience) return false;
+  if (
+    auth.botId !== undefined ||
+    claims.cloudAgentAuthority !== undefined ||
+    claims.runtimeAuthorization !== undefined ||
+    claims.internalApiUse === true
+  ) {
+    return false;
+  }
+  const tokenPurpose = typeof claims.tokenPurpose === 'string' ? claims.tokenPurpose : undefined;
+  if (tokenPurpose !== undefined) {
+    return tokenPurpose === 'human-api' || tokenPurpose === 'device-access';
+  }
+  const runtimeAdmission = claims.runtimeAdmission;
+  if (
+    typeof runtimeAdmission === 'object' &&
+    runtimeAdmission !== null &&
+    'source' in runtimeAdmission
+  ) {
+    const source = (runtimeAdmission as { source?: unknown }).source;
+    if (source === 'automation') return false;
+    if (source === 'user') return true;
+  }
+  if (typeof claims.tokenSource === 'string') {
+    return !nonInteractiveLegacyTokenSources.has(claims.tokenSource);
+  }
+  return true;
+}
+
+function isLegacyIngestPath(path: string): boolean {
+  return SESSION_INGEST_PATHS.some(pattern => pattern.test(path));
+}
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
@@ -598,6 +680,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
         allowBlocked: true,
         getUserPepper: readKiloUserPepper,
+        allowVerifiedPayload: isLegacyPayloadAllowed,
       });
       // Only a verified deletion credential is confined to a leaf delete.
       if (auth) {
@@ -619,6 +702,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
         getUserPepper: readKiloUserPepper,
+        allowVerifiedPayload: isLegacyPayloadAllowed,
         // A device bearer reads its account row and device session in one query.
         getUserAuthWithDeviceSession: async (...args) => {
           try {
@@ -675,6 +759,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
     (claims.apiTokenPepper !== undefined ||
       auth.botId !== undefined ||
+      auth.organizationId !== undefined ||
       claims.runtimeAuthorization !== undefined)
   ) {
     return c.json({ success: false, error: 'Managed deletion requires a service assertion' }, 403);
@@ -711,6 +796,91 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         ? observeActiveSessionsAuthRefusal(response, 'runtime_attestation_invalid')
         : response;
     }
+  }
+
+  const legacyOrganizationId =
+    auth.organizationId !== undefined
+      ? auth.organizationId.toLowerCase()
+      : auth.botId !== undefined
+        ? null
+        : undefined;
+  const interactiveLegacyCredential = isInteractiveLegacyCredential(
+    auth,
+    claims as Record<string, unknown>,
+    deletionAudience
+  );
+
+  // Org-scoped and bot legacy tokens are not account-wide credentials.
+  if (legacyOrganizationId !== undefined && LEGACY_ACCOUNT_WIDE_PATHS.has(c.req.path)) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  // A bot key is not the browser principal that may delete a session or deliver its rename.
+  if (
+    auth.botId !== undefined &&
+    ((c.req.method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(c.req.path)) ||
+      (c.req.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path)))
+  ) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+
+  if (legacyOrganizationId !== undefined && legacyOrganizationId !== null) {
+    let organizationAccess: 'admitted' | 'not_member' | 'sso_required' | 'unavailable';
+    if (interactiveLegacyCredential) {
+      try {
+        organizationAccess = await readInteractiveOrganizationAccess(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+          {
+            kiloUserId: auth.userId,
+            organizationId: legacyOrganizationId,
+            amr: undefined,
+            tokenOrganizationId: legacyOrganizationId,
+          }
+        );
+      } catch {
+        organizationAccess = 'unavailable';
+      }
+    } else {
+      try {
+        organizationAccess = (await hasEffectiveOrganizationAccess(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          { kiloUserId: auth.userId, organizationId: legacyOrganizationId }
+        ))
+          ? 'admitted'
+          : 'not_member';
+      } catch {
+        organizationAccess = 'unavailable';
+      }
+    }
+    if (organizationAccess === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      });
+    }
+    if (organizationAccess === 'sso_required') {
+      return c.json({ success: false, error: 'sso_required' }, 403, {
+        'cache-control': 'no-store',
+      });
+    }
+    if (organizationAccess === 'not_member' && !isLegacyIngestPath(c.req.path)) {
+      return c.json({ success: false, error: 'Forbidden' }, 403, {
+        'cache-control': 'no-store',
+      });
+    }
+  }
+
+  if (interactiveLegacyCredential && legacyOrganizationId === undefined) {
+    c.set('legacyInteractiveSso', true);
+  }
+  if (legacyOrganizationId !== undefined) {
+    c.set('legacyOrganizationId', legacyOrganizationId);
+  }
+  if (auth.botId !== undefined) {
+    c.set('botId', auth.botId);
   }
 
   // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the

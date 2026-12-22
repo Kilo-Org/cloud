@@ -292,19 +292,30 @@ describe('postBackendAdmission fault injection', () => {
     expect(JSON.stringify(errors[0])).not.toContain(BEARER);
   });
 
-  it('passes a bounded default abort signal and honors timeout overrides', async () => {
+  it('clears a cancellable bounded timeout on fast responses and honors timeout overrides', async () => {
     expect(BACKEND_ADMISSION_TIMEOUT_MS).toBeGreaterThan(0);
-    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
     const http = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', http);
 
     await expect(postBackendAdmission(admissionParams())).resolves.toEqual({ success: true });
-    expect(timeout).toHaveBeenLastCalledWith(BACKEND_ADMISSION_TIMEOUT_MS);
+    const defaultTimerIndex = setTimeoutSpy.mock.calls.findIndex(
+      call => call[1] === BACKEND_ADMISSION_TIMEOUT_MS
+    );
+    expect(defaultTimerIndex).toBeGreaterThanOrEqual(0);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(
+      setTimeoutSpy.mock.results[defaultTimerIndex]?.value
+    );
 
     await expect(postBackendAdmission({ ...admissionParams(), timeoutMs: 123 })).resolves.toEqual({
       success: true,
     });
-    expect(timeout).toHaveBeenLastCalledWith(123);
+    const overrideTimerIndex = setTimeoutSpy.mock.calls.findIndex(call => call[1] === 123);
+    expect(overrideTimerIndex).toBeGreaterThanOrEqual(0);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(
+      setTimeoutSpy.mock.results[overrideTimerIndex]?.value
+    );
 
     expect(http).toHaveBeenCalledWith(
       new URL('https://backend.test/api/cloud-agent-next/write-admission'),
@@ -360,6 +371,37 @@ describe('postBackendAdmission fault injection', () => {
     await expect(postBackendAdmission(admissionParams())).resolves.toEqual(expected);
     expect(cancel).toHaveBeenCalledTimes(1);
   });
+
+  it.each([204, 502] as const)(
+    'does not stall admission when unread body cancellation never settles (%i)',
+    async status => {
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('unread upstream body'));
+        },
+        cancel,
+      });
+      const response =
+        status === 204
+          ? ({ status, body: stream } as unknown as Response)
+          : new Response(stream, { status });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => response)
+      );
+
+      const outcome = await withDeadline(
+        postBackendAdmission({ ...admissionParams(), timeoutMs: 500 }),
+        1_000
+      );
+
+      expect(outcome).toEqual(
+        status === 204 ? { success: true } : { success: false, status: 503, message: UNAVAILABLE }
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('ignores body cancellation failures without changing status classification', async () => {
     const logs = captureLogs();

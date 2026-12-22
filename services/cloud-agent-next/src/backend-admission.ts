@@ -1,4 +1,5 @@
 import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
 
@@ -15,9 +16,12 @@ function sanitizedErrorMessage(error: unknown, bearer: string): string {
   return sanitized.slice(0, 500);
 }
 
-async function cancelUnreadResponseBody(response: Response): Promise<void> {
+function cancelUnreadResponseBody(response: Response): void {
   try {
-    await response.body?.cancel();
+    // Best-effort teardown that must not change the admission result or outlive the
+    // bounded admission call: start the cancel but never wait on a source whose
+    // cancel() promise does not settle.
+    void response.body?.cancel().catch(() => undefined);
   } catch {
     // Body cancellation is best-effort teardown and must not change the admission result.
   }
@@ -37,16 +41,20 @@ export async function postBackendAdmission<DeniedStatus extends 403 | 404>(param
   // surfaced as a 3xx response and refused below like any other non-success.
   let response: Response;
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        Authorization: `Bearer ${params.bearer}`,
-        'Content-Type': 'application/json',
+    response = await fetchWithTimeout(
+      fetch,
+      url,
+      {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          Authorization: `Bearer ${params.bearer}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(params.body),
       },
-      body: JSON.stringify(params.body),
-      signal: AbortSignal.timeout(params.timeoutMs ?? BACKEND_ADMISSION_TIMEOUT_MS),
-    });
+      params.timeoutMs ?? BACKEND_ADMISSION_TIMEOUT_MS
+    );
   } catch (error) {
     logger
       .withFields({
@@ -89,6 +97,6 @@ export async function postBackendAdmission<DeniedStatus extends 403 | 404>(param
         return { success: false, status: 503, message: params.unavailableMessage };
     }
   } finally {
-    await cancelUnreadResponseBody(response);
+    cancelUnreadResponseBody(response);
   }
 }

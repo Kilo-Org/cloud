@@ -26,6 +26,7 @@ const DEFAULT_DEPLOY_SERVER = 'console.log("app-relay-v2");\n';
 const DEFAULT_DEPLOY_UNIT = '[Unit]\nDescription=app-relay-v2\n';
 const DEFAULT_INITIAL_CADDYFILE = 'github-app-relay.kiloapps.io {\n  encode zstd gzip\n}\n';
 const DEFAULT_DEPLOY_CADDYFILE = 'github-app-relay.kiloapps.io {\n  header X-Relay updated\n}\n';
+const SUBPROCESS_TIMEOUT_MS = 10_000;
 
 type FixtureOptions = {
   deployServer?: string;
@@ -142,6 +143,9 @@ if [[ "$*" == *"http://127.0.0.1:8080/healthz"* ]]; then
     printf 'down'
   fi
 elif [[ "$*" == *"/healthz"* ]]; then
+  if [[ -f "$VM_STATE_DIR/overwrite-marker-before-finalize" ]]; then
+    printf 'other-deploy\\n' > "$VM_OPT_DIR/.deploy-snapshot-id"
+  fi
   printf '%s' "$FAKE_EXTERNAL_HEALTH"
 else
   printf '%s' "$FAKE_EXTERNAL_REFUSAL"
@@ -174,7 +178,25 @@ case "$cmd" in
     if [[ "$now" == "true" ]]; then rm -f "$VM_STATE_DIR/active-$1"; fi
     ;;
   restart|reload)
+    if [[ "$cmd" == "restart" && "$1" == "github-app-relay" ]]; then
+      if [[ -f "$VM_STATE_DIR/overwrite-marker-on-restart" ]]; then
+        printf 'other-deploy\\n' > "$VM_OPT_DIR/.deploy-snapshot-id"
+      fi
+      if [[ -f "$VM_STATE_DIR/overwrite-marker-on-second-restart" ]]; then
+        restarts_file="$VM_STATE_DIR/app-restart-count"
+        count=0
+        if [[ -f "$restarts_file" ]]; then count="$(cat "$restarts_file")"; fi
+        count=$((count + 1))
+        echo "$count" > "$restarts_file"
+        if (( count >= 2 )); then
+          printf 'other-deploy\\n' > "$VM_OPT_DIR/.deploy-snapshot-id"
+        fi
+      fi
+    fi
     if [[ "$cmd" == "restart" && "$1" == "github-app-relay" && -f "$VM_STATE_DIR/drop-restart" ]]; then
+      if [[ -f "$VM_STATE_DIR/fail-validation-on-retry" ]]; then
+        touch "$VM_STATE_DIR/fail-startup"
+      fi
       rm -f "$VM_STATE_DIR/drop-restart"
       touch "$VM_STATE_DIR/transport-dropped"
       kill -TERM "$PPID"
@@ -183,6 +205,7 @@ case "$cmd" in
     if [[ "$1" == "caddy" ]]; then
       echo "$cmd" > "$VM_STATE_DIR/caddy-action"
       if [[ "$cmd" == "reload" && -f "$VM_STATE_DIR/fail-reload" ]]; then exit 1; fi
+      if [[ "$cmd" == "restart" && -f "$VM_STATE_DIR/fail-caddy-restart" ]]; then exit 1; fi
     fi
     touch "$VM_STATE_DIR/active-$1"
     ;;
@@ -207,6 +230,9 @@ if [[ "$sub" == "scp" ]]; then
       cp "\${args[$i]}" "$VM_HOME/$rel/"
     fi
   done
+  if [[ -f "$VM_STATE_DIR/corrupt-scp" && -f "$VM_HOME/$rel/server.mjs" ]]; then
+    printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+  fi
   exit 0
 fi
 if [[ "$sub" != "ssh" ]]; then exit 1; fi
@@ -268,11 +294,14 @@ function runDeploy(fixture: Fixture, envOverrides: Record<string, string> = {}) 
   return spawnSync('bash', [fixture.copiedScript], {
     cwd: fixture.root,
     encoding: 'utf8',
+    timeout: SUBPROCESS_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
     env: {
       ...process.env,
       FAKE_BIN: fixture.bin,
       VM_HOME: fixture.vmHome,
       VM_STATE_DIR: fixture.stateDir,
+      VM_OPT_DIR: fixture.optDir,
       FAKE_LOOPBACK_NEW: 'ok',
       FAKE_EXTERNAL_HEALTH: 'ok',
       FAKE_EXTERNAL_REFUSAL: '403',
@@ -393,7 +422,12 @@ exit 22
           STARTUP_SCRIPT,
           workdir,
         ],
-        { encoding: 'utf8', env: { ...env, CURL_LOG: logPath } }
+        {
+          encoding: 'utf8',
+          timeout: SUBPROCESS_TIMEOUT_MS,
+          killSignal: 'SIGKILL',
+          env: { ...env, CURL_LOG: logPath },
+        }
       );
 
     const caddy = runFetch('fetch_caddy', caddyLog);
@@ -412,6 +446,8 @@ exit 22
 
     const invalid = spawnSync('bash', ['-c', 'source "$1"', 'bash', STARTUP_SCRIPT], {
       encoding: 'utf8',
+      timeout: SUBPROCESS_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
       env: { ...process.env, RELAY_CURL_MAX_TIME: '0' },
     });
     assert.notEqual(invalid.status, 0);
@@ -586,6 +622,96 @@ exit 22
     const result = runDeploy(fixture);
     assert.equal(result.status, 1);
     assert.equal(applyAttempts(fixture), 1);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.deepEqual(stagedDirectories(fixture), []);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('rolls back a partial apply when validation fails on a retry', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'drop-restart'), '1');
+    writeFileSync(join(fixture.stateDir, 'fail-validation-on-retry'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 1);
+    assert.equal(applyAttempts(fixture), 2);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_APP_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_INITIAL_CADDYFILE
+    );
+    assert.deepEqual(stagedDirectories(fixture), []);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('preserves another deploy snapshot marker during failed apply cleanup', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'overwrite-marker-on-restart'), '1');
+    const result = runDeploy(fixture, { FAKE_LOOPBACK_NEW: '500' });
+    assert.equal(result.status, 1);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+      'other-deploy\n'
+    );
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('preserves another deploy snapshot marker during rollback cleanup', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'overwrite-marker-on-second-restart'), '1');
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+    assert.equal(result.status, 1);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+      'other-deploy\n'
+    );
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('keeps the legacy unit and backup when the marker changes before finalize', () => {
+    const fixture = createFixture();
+    const legacyUnit = '[Unit]\nDescription=legacy-relay\n';
+    writeFileSync(join(fixture.systemdDir, 'github-relay.service'), legacyUnit);
+    writeFileSync(join(fixture.stateDir, 'active-github-relay'), '1');
+    writeFileSync(join(fixture.stateDir, 'enabled-github-relay'), '1');
+    writeFileSync(join(fixture.stateDir, 'overwrite-marker-before-finalize'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-relay.service'), 'utf8'),
+      legacyUnit
+    );
+    assert.ok(existsSync(join(fixture.optDir, 'legacy-github-relay.service.backup')));
+    assert.equal(
+      readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+      'other-deploy\n'
+    );
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('cleans staging after a checksum mismatch on the VM', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'corrupt-scp'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 1);
+    assert.equal(applyAttempts(fixture), 1);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.deepEqual(stagedDirectories(fixture), []);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('cleans staging and marker when Caddy restore fails after validation failure', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-startup'), '1');
+    writeFileSync(join(fixture.stateDir, 'fail-caddy-restart'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Failed to restore Caddy/);
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);

@@ -21,6 +21,7 @@ import {
   stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { mintStaffCredentials, type StaffBrowserContext } from '@/lib/admin/staff-credentials';
+import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
@@ -70,7 +71,7 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export class InternalReadProxyStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(STEP_UP_REQUIRED_ERROR);
   }
 }
 

@@ -98,6 +98,27 @@ async function fetchGraphql(url, token, fetchImpl, query) {
   return response.json();
 }
 
+const WORKSPACE_FILTERS = [
+  ['kilocode_backend', 'apps/web'],
+  ['uts', 'services/uts'],
+];
+
+function defaultLocalPrBase(prHeadSha) {
+  try {
+    const line = execFileSync('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const parts = line.split(/\s+/);
+    if (parts.length !== 3 || parts[2] !== prHeadSha || !SHA_RE.test(parts[1])) {
+      return '';
+    }
+    return parts[1];
+  } catch {
+    return '';
+  }
+}
+
 function defaultDetectAffected(baseSha) {
   try {
     const out = execFileSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
@@ -160,7 +181,12 @@ export async function verifyKwfReceipt(
     prHeadSha = process.env.PR_HEAD_SHA ?? '',
     apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
   } = {},
-  { fetchImpl = fetch, detectAffected = defaultDetectAffected, filtersLoader = loadFilters } = {}
+  {
+    fetchImpl = fetch,
+    detectAffected = defaultDetectAffected,
+    localPrBase = defaultLocalPrBase,
+    filtersLoader = loadFilters,
+  } = {}
 ) {
   if (eventName !== 'pull_request') {
     return { reused: false, reason: 'not-pull-request' };
@@ -272,7 +298,11 @@ export async function verifyKwfReceipt(
       fetchImpl
     );
     if (!prCompare) return { reused: false, reason: 'api-error' };
-    if (prCompare.status !== 'ahead' && prCompare.status !== 'identical') {
+    if (
+      (prCompare.status !== 'ahead' && prCompare.status !== 'diverged') ||
+      typeof prCompare.ahead_by !== 'number' ||
+      prCompare.ahead_by <= 0
+    ) {
       return { reused: false, reason: 'invalid-pr-compare-status' };
     }
     if (prCompare.merge_base_commit?.sha !== trailerBase) {
@@ -304,17 +334,23 @@ export async function verifyKwfReceipt(
     const { changedFiles } = filesResult;
 
     const filters = filtersLoader();
-    for (const filterName of FAIL_CLOSED_FILTERS) {
+    for (const filterName of [...FAIL_CLOSED_FILTERS, ...WORKSPACE_FILTERS.map(([n]) => n)]) {
       if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
         return { reused: false, reason: 'missing-filter-definition' };
       }
     }
 
     let hasNonDocsFile = false;
+    const filterRequiredDirs = new Set();
     for (const file of changedFiles) {
       for (const filterName of FAIL_CLOSED_FILTERS) {
         if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
           return { reused: false, reason: `filter-gated-path:${filterName}` };
+        }
+      }
+      for (const [filterName, workspaceDir] of WORKSPACE_FILTERS) {
+        if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
+          filterRequiredDirs.add(workspaceDir);
         }
       }
       if (!isDocsOnlyFile(file)) hasNonDocsFile = true;
@@ -323,7 +359,11 @@ export async function verifyKwfReceipt(
       return { reused: false, reason: 'no-required-scopes' };
     }
 
-    const affected = detectAffected(trailerBase);
+    const localBase = localPrBase(prHeadSha);
+    if (!SHA_RE.test(localBase)) {
+      return { reused: false, reason: 'invalid-local-merge-head' };
+    }
+    const affected = detectAffected(localBase);
     if (
       !affected ||
       affected.base_valid !== true ||
@@ -335,6 +375,7 @@ export async function verifyKwfReceipt(
     const affectedDirs = new Set([
       ...(Array.isArray(affected.dirs) ? affected.dirs : []),
       ...(Array.isArray(affected.test_only_dirs) ? affected.test_only_dirs : []),
+      ...filterRequiredDirs,
     ]);
     if (affectedDirs.size === 0) {
       return { reused: false, reason: 'no-affected-workspaces' };

@@ -22,7 +22,11 @@ import {
   modelAllowListChanges,
   modelSelectionFromSettings,
 } from '@kilocode/app-shared/organizations/model-access';
-import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
+import {
+  KILO_ORGANIZATION_ID,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+} from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
@@ -372,8 +376,11 @@ const SetOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
   model_id: z.string().min(1).max(200),
 });
 
@@ -381,8 +388,11 @@ const ClearOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
 });
 
 const ConfigureOrganizationDefaultBehaviorInputSchema = OrganizationIdInputSchema.extend({

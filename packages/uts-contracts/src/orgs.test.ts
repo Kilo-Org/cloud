@@ -9,6 +9,7 @@ import {
 } from './subjects';
 import { UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES } from './scopes';
 import {
+  ORGANIZATION_ID_HEADER,
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
@@ -26,6 +27,10 @@ const item = {
 };
 
 describe('the organizations list contract', () => {
+  it('names the organization-scoping request header', () => {
+    expect(ORGANIZATION_ID_HEADER).toBe('x-kilocode-organizationid');
+  });
+
   it('names the list scope and path UTS calls', () => {
     expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
     expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');

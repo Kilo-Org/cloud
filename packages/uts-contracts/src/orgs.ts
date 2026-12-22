@@ -27,6 +27,9 @@ export const UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH = '/api/internal/uts/orgs/servi
  */
 export const UTS_AUTHORITY_VERSION_HEADER = 'x-uts-authority-version';
 
+/** The organization-scoping request header read by the Web API and Cloud Agent middleware. */
+export const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
+
 /**
  * Zero-downtime opt-in header for returning active org Service Accounts on owner/admin org items
  * in `/api/internal/uts/orgs/list` for the OAuth 2.1 consent screen picker.

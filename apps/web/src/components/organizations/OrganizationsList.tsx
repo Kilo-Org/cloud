@@ -15,9 +15,9 @@ type OrganizationsListProps = {
 
 export function OrganizationsList({ orgs }: OrganizationsListProps) {
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 grid-cols-1 gap-4">
       {orgs.length > 0 && orgs.map(org => <OrganizationCard key={org.organizationId} org={org} />)}
-      {<NewOrganizationCard />}
+      <NewOrganizationCard />
     </div>
   );
 }

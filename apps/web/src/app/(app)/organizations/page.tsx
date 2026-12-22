@@ -1,12 +1,73 @@
+import * as Sentry from '@sentry/nextjs';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import type { UserOrganizationWithSeats } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { NoOrganizationsState } from '@/components/organizations/NoOrganizationsState';
+import { OrganizationsErrorState } from '@/components/organizations/OrganizationsErrorState';
 import { OrganizationsList } from '@/components/organizations/OrganizationsList';
 import { PageLayout } from '@/components/PageLayout';
 
+const RETRYABLE_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EPIPE',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '40001',
+  '40P01',
+  '53000',
+  '53100',
+  '53200',
+  '53300',
+  '57014',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+
+function isRetryableOrganizationsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const { code, message, cause } = error as {
+    code?: unknown;
+    message?: unknown;
+    cause?: unknown;
+  };
+  if (typeof code === 'string' && RETRYABLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  if (
+    typeof message === 'string' &&
+    /connection|timeout|timed out|temporarily unavailable|too many clients/i.test(message)
+  ) {
+    return true;
+  }
+  if (cause && cause !== error) {
+    return isRetryableOrganizationsError(cause);
+  }
+  return false;
+}
+
 export default async function OrganizationsPage() {
   const user = await getUserFromAuthOrRedirect('/users/sign_in');
-  const orgs = await getUserOrganizationsWithSeats(user.id);
+
+  let orgs: UserOrganizationWithSeats[];
+  try {
+    orgs = await getUserOrganizationsWithSeats(user.id);
+  } catch (error) {
+    Sentry.captureException(error, {
+      tags: { section: 'organizations' },
+      extra: { userId: user.id },
+    });
+    return <OrganizationsErrorState retryable={isRetryableOrganizationsError(error)} />;
+  }
 
   const hasAnyOrganizations = orgs.length > 0;
 

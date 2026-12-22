@@ -14123,18 +14123,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14193,18 +14195,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14810,18 +14814,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -14880,18 +14886,20 @@
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 4096
+                              "maxLength": 8192
                             },
                             {
                               "type": "object",
                               "properties": {
                                 "encryptedData": {
                                   "type": "string",
-                                  "maxLength": 32816
+                                  "maxLength": 32816,
+                                  "description": "AES-encrypted value (base64)"
                                 },
                                 "encryptedDEK": {
                                   "type": "string",
-                                  "maxLength": 684
+                                  "maxLength": 684,
+                                  "description": "RSA-encrypted DEK (base64)"
                                 },
                                 "algorithm": {
                                   "type": "string",
@@ -28227,18 +28235,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -28297,18 +28307,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -28920,18 +28932,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",
@@ -28990,18 +29004,20 @@
                               "anyOf": [
                                 {
                                   "type": "string",
-                                  "maxLength": 4096
+                                  "maxLength": 8192
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "encryptedData": {
                                       "type": "string",
-                                      "maxLength": 32816
+                                      "maxLength": 32816,
+                                      "description": "AES-encrypted value (base64)"
                                     },
                                     "encryptedDEK": {
                                       "type": "string",
-                                      "maxLength": 684
+                                      "maxLength": 684,
+                                      "description": "RSA-encrypted DEK (base64)"
                                     },
                                     "algorithm": {
                                       "type": "string",

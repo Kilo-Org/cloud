@@ -1497,6 +1497,22 @@ describe('basePrepareSessionNextSchema config caps', () => {
     expect(accepts(withRemoteServer({ headers: { '': 'value' } }))).toBe(false);
   });
 
+  it('rejects fractional and non-positive MCP server timeouts', () => {
+    for (const timeout of [0, -1, 1.5]) {
+      expect(accepts(withLocalServer({ timeout }))).toBe(false);
+      expect(accepts(withRemoteServer({ timeout }))).toBe(false);
+    }
+    expect(accepts(withLocalServer({ timeout: 3_600_000 }))).toBe(true);
+    expect(accepts(withRemoteServer({ timeout: 3_600_000 }))).toBe(true);
+  });
+
+  it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8193) } }))).toBe(false);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8193) } }))).toBe(false);
+  });
+
   it('caps the MCP secret plaintext and the submitted size', () => {
     const envWith = (count: number, value: string) =>
       Object.fromEntries(Array.from({ length: count }, (_, index) => [`KEY_${index}`, value]));

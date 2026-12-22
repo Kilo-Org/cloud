@@ -148,8 +148,11 @@ const ORGANIZATION_MODEL_CATALOG_PATH =
 /**
  * The attestation plane that authenticates the upstream endpoint, which is not
  * always the plane of the upstream host. The gateway app serves the
- * organization model catalog with the shared web (kilo-api) tRPC context, so a
- * provider-facade request to it must carry a kilo-api attestation.
+ * organization model catalog with the shared web (kilo-api) tRPC context for
+ * ordinary sessions, so a provider-facade request to it carries a kilo-api
+ * attestation — except for bot-runtime sessions, which only hold a
+ * kilo-gateway:inference lease and authenticate through the gateway's
+ * bot-runtime catalog path with a kilo-gateway attestation.
  */
 function attestationAudience(
   route: RuntimeCredentialProxyRoute,

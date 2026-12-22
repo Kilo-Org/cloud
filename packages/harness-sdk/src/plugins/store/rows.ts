@@ -141,22 +141,38 @@ const toolsIn = (names: readonly string[] | undefined): string | undefined =>
 const inlineForIn = (input: Duration.Input | undefined): string | undefined =>
   input === undefined ? undefined : Duration.fromInputUnsafe(input).toString();
 
+/** What `Duration.fromInputUnsafe` accepts as a string, as a runtime guard. */
+const durationString =
+  /^-?\d+(?:\.\d+)?\s+(?:nanos?|micros?|millis?|seconds?|minutes?|hours?|days?|weeks?)$/;
+
+const isDurationString = (
+  stored: string
+): stored is `${number} ${Duration.Unit}` | 'Infinity' | '-Infinity' =>
+  stored === 'Infinity' || stored === '-Infinity' || durationString.test(stored);
+
 /**
  * The stored duration as the narrowest equivalent input. Milliseconds stay a
  * number, sub-millisecond precision stays a bigint of nanos, and infinities
  * stay numbers, so a row stored before or after this mapping reads the same.
  */
 const inlineForOut = (stored: string): Duration.Input => {
-  const value = Duration.fromInputUnsafe(stored as Duration.Input).value;
+  if (!isDurationString(stored)) {
+    throw new Error(`the inline deadline "${stored}" is not a duration`);
+  }
+  const { value } = Duration.fromInputUnsafe(stored);
   switch (value._tag) {
-    case 'Millis':
+    case 'Millis': {
       return value.millis;
-    case 'Nanos':
+    }
+    case 'Nanos': {
       return value.nanos;
-    case 'Infinity':
+    }
+    case 'Infinity': {
       return Infinity;
-    case 'NegativeInfinity':
+    }
+    case 'NegativeInfinity': {
       return -Infinity;
+    }
   }
 };
 

@@ -87,5 +87,6 @@ const onStore = (
 ): Effect.Effect<void, StoreError> =>
   Option.match(store, { onNone: () => Effect.void, onSome: use });
 
-export type { SessionStoreService, StoredExchange, StoredSession };
+export type { SessionOptions, SessionStoreService, StoredExchange, StoredSession };
+
 export { onStore, SessionStore, StoreError };

@@ -9,11 +9,16 @@ import {
   type ModelUsage,
   zeroUsage,
 } from './model.js';
-import type { SessionOptions } from './options.js';
 import { PromptAssembler, type PromptAssemblerService } from './prompt.js';
 import { type Continued, makePending, type Pending } from './queue.js';
 import type { Session } from './session.js';
-import { onStore, SessionStore, type SessionStoreService, type StoreError } from './storage.js';
+import {
+  onStore,
+  SessionStore,
+  type SessionOptions,
+  type SessionStoreService,
+  type StoreError,
+} from './storage.js';
 import { resolveTools, type Tool, type ToolCall, type ToolMissingError } from './tool.js';
 
 /**
@@ -161,6 +166,5 @@ const wiringFor = (
     return wiring;
   });
 
-export type { SessionOptions };
-export type { ContinuedError, Running, SessionContext, Wiring };
+export type { ContinuedError, Running, SessionContext, SessionOptions, Wiring };
 export { wiringFor };

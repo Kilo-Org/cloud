@@ -315,24 +315,25 @@ it('gives back the options a session was opened with, absent ones included', asy
   });
 });
 
+const durationInputs: readonly Duration.Input[] = [
+  '5 seconds',
+  1500,
+  500_000_000n,
+  [2, 500_000_000] as const,
+  Duration.minutes(2),
+  { seconds: 3, nanoseconds: 5 },
+  'Infinity',
+  '-Infinity',
+  Duration.infinity,
+  Duration.negativeInfinity,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+];
+
 it('round-trips every session option, including every duration input form', async () => {
   const db = database();
-  const inputs: readonly Duration.Input[] = [
-    '5 seconds',
-    1500,
-    500_000_000n,
-    [2, 500_000_000] as const,
-    Duration.minutes(2),
-    { seconds: 3, nanoseconds: 5 },
-    'Infinity',
-    '-Infinity',
-    Duration.infinity,
-    Duration.negativeInfinity,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-  ];
   const stored = await use(db, store =>
-    Effect.forEach(inputs, (inlineFor, index) =>
+    Effect.forEach(durationInputs, (inlineFor, index) =>
       Effect.gen(function* () {
         const id = `ses_${String(index)}`;
         yield* store.create({
@@ -352,7 +353,7 @@ it('round-trips every session option, including every duration input form', asyn
     )
   );
 
-  for (const [index, input] of inputs.entries()) {
+  for (const [index, input] of durationInputs.entries()) {
     const one = stored[index];
     expect(one).toMatchObject({
       system: 'sys',

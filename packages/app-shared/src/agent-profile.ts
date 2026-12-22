@@ -124,6 +124,14 @@ export const MAX_PROFILE_COMMANDS = 20;
 export const MAX_PROFILE_COMMAND_LENGTH = 500;
 export const MAX_PROFILE_VARS = 50;
 
+/** Profile metadata bounds shared by server contracts and client editors. */
+export const MAX_PROFILE_NAME_LENGTH = 100;
+export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
+
+/** Environment variable key and prepare-session value bounds shared by contracts and clients. */
+export const MAX_ENVIRONMENT_KEY_LENGTH = 128;
+export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
+
 /** Kilo command limits shared by server contracts and client editors. */
 export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
 export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
@@ -153,6 +161,45 @@ export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
+
+/**
+ * Environment keys the sandbox runtime owns, mirrored from
+ * `RESERVED_ENV_VARS` and `CONTROL_RUNTIME_RESERVED_ENV_VARS` in the Cloud Agent
+ * runtime environment module. Matching is case-sensitive; callers that
+ * normalize keys before checking (for example the mobile form) apply their own
+ * normalization first.
+ */
+export const RESERVED_ENVIRONMENT_KEY_NAMES = [
+  'HOME',
+  'SESSION_ID',
+  'SESSION_HOME',
+  'pnpm_config_store_dir',
+  'SANDBOX_CONTROL_CREDENTIAL',
+  'SANDBOX_CONTROL_URL',
+  'PROVIDER_INSTANCE_ID',
+  'CONTROL_LOG_UPLOAD_URL',
+  'CONTROL_LOG_UPLOAD_GRANT',
+  'CONTROL_WRAPPER_INSTANCE_ID',
+  'CLOUD_AGENT_SENTRY_DSN',
+  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+  'SANDBOX_TRANSFER_URL',
+  'SANDBOX_TRANSFER_GRANT',
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+] as const;
+
+export const RESERVED_ENVIRONMENT_KEY_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+
+const RESERVED_ENVIRONMENT_KEY_NAME_SET: ReadonlySet<string> = new Set(
+  RESERVED_ENVIRONMENT_KEY_NAMES
+);
+
+/** Whether the sandbox runtime owns this environment variable key. */
+export function isReservedEnvironmentKey(key: string): boolean {
+  return (
+    RESERVED_ENVIRONMENT_KEY_NAME_SET.has(key) ||
+    RESERVED_ENVIRONMENT_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
+  );
+}
 
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;

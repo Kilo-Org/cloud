@@ -10,29 +10,58 @@ import {
   DIRECT_CLOUD_AGENT_MODES,
   INTERNAL_CLOUD_AGENT_MODES,
   isRedundantAgentSlug,
+  isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_DESCRIPTION_LENGTH,
   MAX_PROFILE_KILO_COMMANDS,
   MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_NAME_LENGTH,
   MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   mergePermissions,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  RESERVED_ENVIRONMENT_KEY_NAMES,
+  RESERVED_ENVIRONMENT_KEY_PREFIXES,
   SKILL_NAME_PATTERN,
   type PermissionTool,
 } from './agent-profile';
+
+describe('reserved environment keys', () => {
+  it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {
+    for (const key of RESERVED_ENVIRONMENT_KEY_NAMES) {
+      expect(isReservedEnvironmentKey(key)).toBe(true);
+    }
+    for (const prefix of RESERVED_ENVIRONMENT_KEY_PREFIXES) {
+      expect(isReservedEnvironmentKey(`${prefix}VALUE`)).toBe(true);
+    }
+    expect(isReservedEnvironmentKey('CLOUD_AGENT_SENTRY_DSN')).toBe(true);
+    expect(isReservedEnvironmentKey('SANDBOX_TRANSFER_URL')).toBe(true);
+    expect(isReservedEnvironmentKey('cloud_agent_sentry_dsn')).toBe(false);
+    expect(isReservedEnvironmentKey('API_KEY')).toBe(false);
+  });
+
+  it('keeps the profile and session bounds canonical', () => {
+    expect(MAX_PROFILE_NAME_LENGTH).toBe(100);
+    expect(MAX_PROFILE_DESCRIPTION_LENGTH).toBe(500);
+    expect(MAX_ENVIRONMENT_KEY_LENGTH).toBe(128);
+    expect(MAX_SESSION_ENV_VAR_VALUE_LENGTH).toBe(256);
+  });
+});
 
 describe('agent mode contract', () => {
   it('derives the accepted and internal modes from the built-in and legacy alias lists', () => {

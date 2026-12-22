@@ -13,6 +13,7 @@ import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schem
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getTableName, sql } from 'drizzle-orm';
 import {
+  assertSignedOrganizationScope,
   resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
   type OrganizationAccessContext,
@@ -273,7 +274,8 @@ async function resolveCodeIndexOrganization(
     throw codeIndexingNotAvailable();
   }
 
-  const organizationId = requestedCodeIndexOrganizationId(ctx, input);
+  const organizationId = requestedCodeIndexOrganizationId(ctx, input) || undefined;
+  assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
     const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
       roles: access.roles,
@@ -411,6 +413,13 @@ export async function deleteCodeIndexFiles(
     return { success: true, deletedFiles };
   } catch (e) {
     if (isStaffAuthorityRefusal(e)) throw e;
+    if (
+      e instanceof TRPCError &&
+      e.code === 'FORBIDDEN' &&
+      e.message === 'Organization does not match the credential'
+    ) {
+      throw e;
+    }
     if (
       bulkOrganizationDelete &&
       !resolution &&

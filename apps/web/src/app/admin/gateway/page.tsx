@@ -24,6 +24,7 @@ import { ProviderMetadataContent } from '@/app/admin/gateway/ProviderMetadataCon
 import RequestLoggingOptInsContent from '@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent';
 import { EnkryptCallsContent } from '@/app/admin/gateway/EnkryptCallsContent';
 import { EnkryptLimitsContent } from '@/app/admin/gateway/EnkryptLimitsContent';
+import { UsageBackfillContent } from '@/app/admin/gateway/UsageBackfillContent';
 
 type GatewayTab = {
   value: string;
@@ -152,6 +153,11 @@ const GROUPS: readonly GatewayGroup[] = [
         value: 'provider-metadata',
         label: 'Provider metadata',
         content: () => <ProviderMetadataContent />,
+      },
+      {
+        value: 'usage-backfill',
+        label: 'Usage backfill',
+        content: () => <UsageBackfillContent />,
       },
       {
         value: 'enkrypt-calls',

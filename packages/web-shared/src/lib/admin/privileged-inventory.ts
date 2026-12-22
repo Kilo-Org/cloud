@@ -133,6 +133,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,
   syncProviders: platform,
+  usageBackfill: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   userDataExports: { read: 'support_read', write: 'support_write', target: 'user' },
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,

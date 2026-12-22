@@ -172,6 +172,7 @@ export class HttpTunnelStream implements TunnelStream {
     }
     if (previewResponseHasNoBody(this.method, head.status)) {
       this.settleHead({ ok: true, response: new Response(null, { status: head.status, headers }) });
+      this.finish();
       return null;
     }
     const body = new InboundBody({
@@ -195,10 +196,9 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   private onEnd(): string | null {
-    if (!this.headSeen || this.ended) return 'Preview tunnel end has no open body';
+    if (this.body === null || this.ended) return 'Preview tunnel end has no open body';
     this.ended = true;
-    if (this.body === null) this.finish();
-    else this.body.end();
+    this.body.end();
     return null;
   }
 

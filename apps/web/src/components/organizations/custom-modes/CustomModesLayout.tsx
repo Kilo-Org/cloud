@@ -197,7 +197,7 @@ function ModesList({
 
 export function CustomModesLayout({ organizationId, role }: CustomModesLayoutProps) {
   const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
-  const { data, isLoading, error } = useOrganizationModes(organizationId);
+  const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const deleteMutation = useDeleteOrganizationMode();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -324,13 +324,13 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
     return <LoadingCard title="Custom Modes" description="Loading modes..." rowCount={3} />;
   }
 
-  if (error) {
+  if (error && !data) {
     return (
       <ErrorCard
         title="Custom Modes"
         description="Error loading custom modes"
         error={error instanceof Error ? error : new Error('Unknown error')}
-        onRetry={() => {}}
+        onRetry={() => void refetch()}
       />
     );
   }

@@ -114,6 +114,10 @@ function budgetTimeoutMs(budget: LifecycleBudget | undefined): number | undefine
   return budget.deadlineAt - Date.now();
 }
 
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
@@ -127,7 +131,7 @@ async function lifecycleClient(
     return { kind: 'unconfigured' };
   }
   const signal = budget?.signal;
-  if (signal?.aborted === true) return { kind: 'failed', code: 'timeout' };
+  if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
   const beforeSts = budgetTimeoutMs(budget);
   if (beforeSts !== undefined && beforeSts <= 0) return { kind: 'failed', code: 'timeout' };
   const read = await readStsToken(
@@ -143,11 +147,11 @@ async function lifecycleClient(
     }
   );
   if (read.kind !== 'token') {
-    if (signal?.aborted === true) return { kind: 'failed', code: 'timeout' };
+    if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
     logFailure(operation, read.reason, identity);
     return { kind: 'failed', code: read.reason };
   }
-  if (signal?.aborted === true) return { kind: 'failed', code: 'timeout' };
+  if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
   const timeoutMs = budgetTimeoutMs(budget);
   if (timeoutMs !== undefined && timeoutMs <= 0) return { kind: 'failed', code: 'timeout' };
   return {
@@ -507,25 +511,38 @@ export async function updateHostedSessionMetadata(
   ) {
     return true;
   }
-  const sync = await lifecycleClient(
-    env,
-    'metadata',
-    ctx,
-    input,
-    input.timeoutMs === undefined
-      ? undefined
-      : { deadlineAt: Date.now() + Math.max(0, input.timeoutMs) }
-  );
-  if (sync.kind !== 'client') return false;
-  const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
-    version: 1,
-    principal: hostedPrincipal(input.userId, input.organizationId),
-    ...(input.status === undefined ? {} : { status: input.status }),
-    ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
-    ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
+  const update = (client: SessionSyncInternalClient) =>
+    client.updateHostedMetadata(input.kiloSessionId, {
+      version: 1,
+      principal: hostedPrincipal(input.userId, input.organizationId),
+      ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
+      ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
+    });
+  const finish = (
+    result: Awaited<ReturnType<SessionSyncInternalClient['updateHostedMetadata']>>
+  ): boolean => {
+    if (result.ok) return true;
+    if (result.code === 'session_not_found' || result.code === 'session_type_conflict') {
+      return false;
+    }
+    logFailure('metadata', failureCode(result), input);
+    return false;
+  };
+  const timeoutMs = input.timeoutMs === undefined ? undefined : Math.max(0, input.timeoutMs);
+  if (timeoutMs === undefined) {
+    const sync = await lifecycleClient(env, 'metadata', ctx, input);
+    if (sync.kind !== 'client') return false;
+    return finish(await update(sync.client));
+  }
+  if (!(timeoutMs > 0)) return false;
+  const deadlineAt = Date.now() + timeoutMs;
+  return await withTimeoutSignal(timeoutMs, async signal => {
+    const budget: LifecycleBudget = { deadlineAt, signal };
+    const sync = await withinBudget(lifecycleClient(env, 'metadata', ctx, input, budget), signal);
+    if (sync === BUDGET_EXPIRED || sync.kind !== 'client') return false;
+    const result = await withinBudget(update(sync.client), signal);
+    if (result === BUDGET_EXPIRED) return false;
+    return finish(result);
   });
-  if (result.ok) return true;
-  if (result.code === 'session_not_found' || result.code === 'session_type_conflict') return false;
-  logFailure('metadata', failureCode(result), input);
-  return false;
 }

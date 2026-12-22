@@ -130,6 +130,7 @@ export type HostedLeaseBindOptions = {
 };
 
 type HostedLeaseWaiter = {
+  batch: HostedLeaseBatch;
   resolve: (decision: HostedLeaseDecision) => void;
   reject: (error: unknown) => void;
   deadlineAt: number;
@@ -201,6 +202,16 @@ export function createHostedLeaseCoordinator(input: {
   let active: HostedLeaseBatch | null = null;
   let pending: HostedLeaseBatch | null = null;
 
+  const createBatch = (incoming: HostedLeaseIncoming, deadlineAt: number): HostedLeaseBatch => ({
+    incoming,
+    waiters: new Set(),
+    controller: null,
+    attemptTimer: undefined,
+    deadlineAt,
+    completed: false,
+    evicted: false,
+  });
+
   const samePair = (
     stored: { allocationID: string; wrapperInstanceID: string },
     incoming: { allocationID: string; wrapperInstanceID: string }
@@ -249,6 +260,11 @@ export function createHostedLeaseCoordinator(input: {
     startAttempt(batch);
   }
 
+  /**
+   * The attempt's budget is exhausted. Waiters whose own budget is already spent expire; a waiter
+   * that joined later with a longer budget gets a fresh attempt rather than losing its remaining
+   * time to the earlier attempt's deadline.
+   */
   function expireAttempt(batch: HostedLeaseBatch): void {
     if (batch.completed || batch.evicted) return;
     clearAttemptTimer(batch);
@@ -261,13 +277,70 @@ export function createHostedLeaseCoordinator(input: {
       return;
     }
     if (active !== batch) return;
+    batch.controller?.abort();
+    const now = Date.now();
+    const longer: HostedLeaseWaiter[] = [];
+    for (const waiter of [...batch.waiters]) {
+      if (waiter.deadlineAt > batch.deadlineAt && !waiterExpired(waiter, now)) {
+        longer.push(waiter);
+      } else {
+        removeWaiter(batch, waiter, { kind: 'decision', decision: timeoutDecision() });
+      }
+    }
     active = null;
     batch.evicted = true;
-    batch.controller?.abort();
+    if (longer.length > 0 && pending === null) {
+      const next = createBatch(batch.incoming, 0);
+      moveWaiters(batch, next, longer);
+      active = next;
+      startAttempt(next);
+      return;
+    }
     for (const waiter of [...batch.waiters]) {
       removeWaiter(batch, waiter, { kind: 'decision', decision: timeoutDecision() });
     }
     maybePromotePending();
+  }
+
+  function moveWaiters(
+    from: HostedLeaseBatch,
+    to: HostedLeaseBatch,
+    waiters: readonly HostedLeaseWaiter[]
+  ): void {
+    let deadlineAt = 0;
+    for (const waiter of waiters) {
+      from.waiters.delete(waiter);
+      waiter.batch = to;
+      to.waiters.add(waiter);
+      deadlineAt = Math.max(deadlineAt, waiter.deadlineAt);
+    }
+    to.deadlineAt = deadlineAt;
+  }
+
+  function restartForLongerWaiters(batch: HostedLeaseBatch): boolean {
+    if (batch.completed || batch.evicted || active !== batch || pending !== null) return false;
+    const now = Date.now();
+    const longer: HostedLeaseWaiter[] = [];
+    for (const waiter of [...batch.waiters]) {
+      if (waiter.deadlineAt > batch.deadlineAt && !waiterExpired(waiter, now)) {
+        longer.push(waiter);
+      }
+    }
+    if (longer.length === 0) return false;
+    clearAttemptTimer(batch);
+    batch.controller?.abort();
+    for (const waiter of [...batch.waiters]) {
+      if (!longer.includes(waiter)) {
+        removeWaiter(batch, waiter, { kind: 'decision', decision: timeoutDecision() });
+      }
+    }
+    active = null;
+    batch.evicted = true;
+    const next = createBatch(batch.incoming, 0);
+    moveWaiters(batch, next, longer);
+    active = next;
+    startAttempt(next);
+    return true;
   }
 
   function onWaiterLeft(batch: HostedLeaseBatch): void {
@@ -437,6 +510,7 @@ export function createHostedLeaseCoordinator(input: {
           completeBatch(batch, writeBinding(batch, next));
           return;
         }
+        if (outcome.code === 'timeout' && restartForLongerWaiters(batch)) return;
         completeBatch(batch, { kind: 'unavailable', code: outcome.code });
         return;
       }
@@ -478,6 +552,7 @@ export function createHostedLeaseCoordinator(input: {
   ): Promise<HostedLeaseDecision> => {
     const deferred = Promise.withResolvers<HostedLeaseDecision>();
     const waiter: HostedLeaseWaiter = {
+      batch,
       resolve: deferred.resolve,
       reject: deferred.reject,
       deadlineAt,
@@ -488,14 +563,16 @@ export function createHostedLeaseCoordinator(input: {
     };
     batch.waiters.add(waiter);
     waiter.timer = setTimeout(() => {
-      if (removeWaiter(batch, waiter, { kind: 'decision', decision: timeoutDecision() })) {
-        onWaiterLeft(batch);
+      const current = waiter.batch;
+      if (removeWaiter(current, waiter, { kind: 'decision', decision: timeoutDecision() })) {
+        onWaiterLeft(current);
       }
     }, timeoutMs);
     if (signal !== undefined) {
       waiter.onAbort = () => {
-        if (removeWaiter(batch, waiter, { kind: 'decision', decision: timeoutDecision() })) {
-          onWaiterLeft(batch);
+        const current = waiter.batch;
+        if (removeWaiter(current, waiter, { kind: 'decision', decision: timeoutDecision() })) {
+          onWaiterLeft(current);
         }
       };
       signal.addEventListener('abort', waiter.onAbort, { once: true });
@@ -561,15 +638,7 @@ export function createHostedLeaseCoordinator(input: {
       return addWaiter(active, timeoutMs, options?.signal, deadlineAt);
     }
 
-    const batch: HostedLeaseBatch = {
-      incoming,
-      waiters: new Set(),
-      controller: null,
-      attemptTimer: undefined,
-      deadlineAt,
-      completed: false,
-      evicted: false,
-    };
+    const batch = createBatch(incoming, deadlineAt);
     const result = addWaiter(batch, timeoutMs, options?.signal, deadlineAt);
     if (active === null) {
       active = batch;

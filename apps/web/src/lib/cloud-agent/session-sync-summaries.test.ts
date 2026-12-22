@@ -374,11 +374,8 @@ describe('cumulative default deadlines across pages and chunks', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     let clock = 10_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
-    const timeouts: number[] = [];
-    jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-      timeouts.push(ms);
-      return new AbortController().signal;
-    });
+    // The client now uses a cancellable setTimeout instead of the pinned AbortSignal.timeout.
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementationOnce(async () => {
@@ -403,6 +400,9 @@ describe('cumulative default deadlines across pages and chunks', () => {
 
     expect(result).toEqual({ ok: false, failure: { reason: 'timeout', status: null } });
     // Page 1 gets the full 5s default; page 2 gets only the remaining 1.5s; page 3 never fetches.
+    const timeouts = setTimeoutSpy.mock.calls
+      .map(([, delay]) => delay ?? 0)
+      .filter(delay => delay >= 1_000);
     expect(timeouts).toEqual([5_000, 1_500]);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
@@ -410,11 +410,7 @@ describe('cumulative default deadlines across pages and chunks', () => {
   it('shares one default deadline across sequential getHostedSessionSummaries chunk batches', async () => {
     let clock = 20_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
-    const timeouts: number[] = [];
-    jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-      timeouts.push(ms);
-      return new AbortController().signal;
-    });
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
     let calls = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       calls += 1;
@@ -428,6 +424,9 @@ describe('cumulative default deadlines across pages and chunks', () => {
 
     expect(result).toEqual({ ok: true, value: [] });
     // Batch 1 (4 chunks) starts with 5s; batch 2 (5th chunk) gets only the remaining 1.2s.
+    const timeouts = setTimeoutSpy.mock.calls
+      .map(([, delay]) => delay ?? 0)
+      .filter(delay => delay >= 1_000);
     expect(timeouts).toEqual([5_000, 5_000, 5_000, 5_000, 1_200]);
   });
 });

@@ -685,6 +685,72 @@ describe('hosted lease resilience under injected faults', () => {
     }
   });
 
+  it('gives a later longer-budget waiter a fresh attempt after the earlier deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ signal: AbortSignal; timeoutMs: number }> = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push({ signal: call.signal, timeoutMs: call.timeoutMs });
+        if (calls.length === 1) {
+          return await new Promise<HostedLeaseAdvanceOutcome>(resolve => {
+            call.signal.addEventListener(
+              'abort',
+              () => resolve({ ok: false, kind: 'unavailable', code: 'timeout' }),
+              { once: true }
+            );
+          });
+        }
+        return { ok: true, producerEpoch: 1 };
+      });
+
+      const short = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(1);
+      const long = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 3_000 });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(short).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+      await expect(long).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.signal.aborted).toBe(true);
+      expect(calls[1]?.timeoutMs).toBeGreaterThan(1_000);
+      expect(calls[1]?.timeoutMs).toBeLessThanOrEqual(3_000);
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 1, incarnationSeq: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts a fresh attempt for a longer waiter when the backend reports timeout early', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = Promise.withResolvers<HostedLeaseAdvanceOutcome>();
+      const calls: number[] = [];
+      const { coordinator, values } = resilienceFixture(async call => {
+        calls.push(call.timeoutMs);
+        if (calls.length === 1) return first.promise;
+        return { ok: true, producerEpoch: 1 };
+      });
+
+      const short = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      const long = coordinator.bind({ ...W1, incarnationSeq: 1 }, { timeoutMs: 3_000 });
+      first.resolve({ ok: false, kind: 'unavailable', code: 'timeout' });
+
+      await expect(short).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+      await expect(long).resolves.toEqual({ kind: 'bound', producerEpoch: 1 });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toBe(1_000);
+      expect(calls[1]).toBeGreaterThan(1_000);
+      expect(calls[1]).toBeLessThanOrEqual(3_000);
+      expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: 1, incarnationSeq: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('bounds each coalesced waiter by its own deadline when the backend settles late', async () => {
     vi.useFakeTimers();
     try {

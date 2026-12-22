@@ -4,6 +4,7 @@ import {
   hostedLeaseTransitionId,
   hostedPrincipal,
   precreateHostedSession,
+  updateHostedSessionMetadata,
 } from './session-sync-hosted-lifecycle';
 
 afterEach(() => {
@@ -667,6 +668,39 @@ describe('hosted lease deadline and fault resilience', () => {
       })
     ).rejects.toThrow();
     expect(requests).toHaveLength(0);
+  });
+
+  it('bounds a stalled STS token read with the metadata timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, requests } = envWith(() => ({ session: binding().session }));
+      env.STS.mintTokens = (() => new Promise(() => {})) as never;
+      const startedAt = Date.now();
+      let settled = false;
+      let result: boolean | undefined;
+      const pending = updateHostedSessionMetadata(env, undefined, {
+        ...identity,
+        status: 'idle',
+        timeoutMs: 100,
+      }).then(value => {
+        settled = true;
+        result = value;
+      });
+
+      await vi.advanceTimersByTimeAsync(99);
+      await flushAsync();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushAsync();
+      const settledAtDeadline = settled;
+      await pending;
+      expect(settledAtDeadline).toBe(true);
+      expect(result).toBe(false);
+      expect(Date.now() - startedAt).toBe(100);
+      expect(requests).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('survives a seeded local stub injecting 429/502/timeout/truncated-SSE/crash and concurrent RPCs', async () => {

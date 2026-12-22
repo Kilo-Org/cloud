@@ -83,12 +83,21 @@ export type SecurityFindingAuditOwnerSource = {
   owned_by_user_id?: string | null;
 };
 
+function normalizeAuditOwnerIdentifier(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
 export function toSecurityFindingAuditOwner(
   source: SecurityFindingAuditOwnerSource
 ): SecurityFindingAuditOwner {
-  const organizationId = source.organizationId ?? source.owned_by_organization_id ?? null;
+  const organizationId =
+    normalizeAuditOwnerIdentifier(source.organizationId) ??
+    normalizeAuditOwnerIdentifier(source.owned_by_organization_id);
   if (organizationId) return { type: 'organization', organizationId };
-  const userId = source.userId ?? source.owned_by_user_id ?? null;
+  const userId =
+    normalizeAuditOwnerIdentifier(source.userId) ??
+    normalizeAuditOwnerIdentifier(source.owned_by_user_id);
   if (userId) return { type: 'user', userId };
   throw new Error(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
 }

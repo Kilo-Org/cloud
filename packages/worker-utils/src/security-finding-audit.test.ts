@@ -497,6 +497,59 @@ describe('security finding audit owner helpers', () => {
     );
   });
 
+  it('ignores blank primary identifiers and falls back to column and user owners', () => {
+    expect(
+      toSecurityFindingAuditOwner({
+        organizationId: '',
+        owned_by_organization_id: organizationId,
+      })
+    ).toEqual({ type: 'organization', organizationId });
+    expect(
+      toSecurityFindingAuditOwner({
+        organizationId: '   ',
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+    expect(
+      toSecurityFindingAuditOwner({
+        userId: '',
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+  });
+
+  it('rejects whitespace-only owner identifiers', () => {
+    expect(() =>
+      toSecurityFindingAuditOwner({
+        organizationId: '   ',
+        owned_by_organization_id: ' \t ',
+        userId: '',
+        owned_by_user_id: '  ',
+      })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+    expect(() => toSecurityFindingAuditOwner({ userId: '   ' })).toThrow(
+      SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE
+    );
+    expect(() => securityFindingAuditOwnerKeyPart({ organizationId: '\n' })).toThrow(
+      SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE
+    );
+  });
+
+  it('trims owner identifiers for audit owners and key parts', () => {
+    expect(toSecurityFindingAuditOwner({ organizationId: ` ${organizationId} ` })).toEqual({
+      type: 'organization',
+      organizationId,
+    });
+    expect(toSecurityFindingAuditOwner({ userId: ' user_123 ' })).toEqual({
+      type: 'user',
+      userId: 'user_123',
+    });
+    expect(securityFindingAuditOwnerKeyPart({ owned_by_user_id: ' user_123 ' })).toBe(
+      'user:user_123'
+    );
+  });
+
   it('formats the canonical audit key prefix for both owner kinds', () => {
     expect(securityFindingAuditOwnerKeyPart({ organizationId })).toBe(
       `organization:${organizationId}`

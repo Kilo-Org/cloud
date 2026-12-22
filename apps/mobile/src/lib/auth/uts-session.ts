@@ -17,6 +17,11 @@ import { isSignOutActive } from './sign-out-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
+import {
+  isProtectedDataAvailable,
+  ProtectedDataUnavailableError,
+  subscribeToProtectedDataChange,
+} from '@/lib/protected-data';
 import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
@@ -77,7 +82,33 @@ type Active = {
   startupBatchRefused: boolean;
 };
 let active: Active | undefined = undefined;
+/* Bumped on every drop of the in-memory grant, so a restore that began before a lock or a
+   retirement can tell its session is stale and cannot publish it over the clear. */
+let activeGeneration = 0;
 let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
+
+function dropActiveMobileGrant(): void {
+  active = undefined;
+  activeGeneration += 1;
+}
+
+function hasActiveMobileGrant(): boolean {
+  return active !== undefined;
+}
+
+function assertRestoreUnblocked(generation: number): void {
+  if (!isProtectedDataAvailable() || generation !== activeGeneration) {
+    throw new ProtectedDataUnavailableError();
+  }
+}
+
+// A device lock drops the in-memory refresh grant. Readers also gate on availability, and a
+// restore that raced the lock observes the generation move in `restoreMobileGrant`.
+subscribeToProtectedDataChange(available => {
+  if (!available) {
+    dropActiveMobileGrant();
+  }
+});
 
 export function setMobileGrantRefusedHandler(
   handler: (epoch: number) => Promise<void>
@@ -327,11 +358,13 @@ export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
 ): Promise<MobileUtsSession | null> {
+  const generation = activeGeneration;
   // Best-effort upgrade cleanup runs off the active restore path so a SecureStore read error
   // on the retired namespace never delays current-session startup.
   void purgeRetiredStagingGrant();
   const owner = active;
   const record = await readRecord();
+  assertRestoreUnblocked(generation);
   if (record === null) {
     return null;
   }
@@ -366,9 +399,12 @@ export async function restoreMobileGrant(
       scopes: MOBILE_STARTUP_SCOPES,
       requested: PROFILE_SCOPE,
     });
+    assertRestoreUnblocked(generation);
     await rememberGrantIdLocked(refreshToken, subject.grantId);
+    assertRestoreUnblocked(generation);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
+    assertRestoreUnblocked(generation);
     if (isScopeRefusal(error) && isCurrentAuthEpoch(epoch) && isRestoreCurrent()) {
       // A superseded restore must not overwrite a newer record: only the current auth transition
       // retires the grant. A storage failure must not mask the refusal this restore reports.
@@ -377,7 +413,7 @@ export async function restoreMobileGrant(
         owner.session.refreshToken === refreshToken &&
         active === owner
       ) {
-        active = undefined;
+        dropActiveMobileGrant();
       }
       // The refusal is terminal: retire the record and hint before the provider reports the
       // session ended, so a later offline launch cannot restore signed-in UI.
@@ -388,6 +424,7 @@ export async function restoreMobileGrant(
       // identity hint still name the account the person signed in as. Restore that
       // identity so cached screens stay signed in; tokens are minted again on reconnect.
       const userId = await readIdentityHint();
+      assertRestoreUnblocked(generation);
       if (userId !== undefined) {
         return {
           key,
@@ -412,7 +449,7 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
   if (active !== undefined) {
     return Promise.resolve(true);
   }
-  if (isSignOutActive()) {
+  if (isSignOutActive() || !isProtectedDataAvailable()) {
     return Promise.resolve(false);
   }
   headlessRestore ??= (async () => {
@@ -424,7 +461,7 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
         if (active !== undefined) {
           return true;
         }
-        if (isSignOutActive()) {
+        if (isSignOutActive() || !isProtectedDataAvailable()) {
           return false;
         }
         const epoch = currentAuthEpoch();
@@ -433,7 +470,7 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
           return false;
         }
         publishMobileGrant(session, epoch);
-        return true;
+        return hasActiveMobileGrant();
       });
     } catch {
       return false;
@@ -525,12 +562,35 @@ function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
+  if (!isProtectedDataAvailable()) {
+    dropActiveMobileGrant();
+    return;
+  }
   active = { session, epoch, renewals: new Map(), startupBatchRefused: false };
 }
 
 /** Drops the in-memory grant without touching the durable record (for example, locked keychain). */
 export function clearActiveMobileGrant(): void {
-  active = undefined;
+  dropActiveMobileGrant();
+}
+
+/**
+ * Stages a durable `revoking` record for a grant still held in memory and attempts its
+ * revocation. A failed revocation keeps the record so a later launch or sign-in retries it.
+ */
+async function retireHeldGrant(held: Active): Promise<void> {
+  const { refreshToken, key } = held.session;
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken,
+      key: nativeWidgetKeySchema.safeParse(key).data,
+    }),
+    storageOptions()
+  );
+  dropActiveMobileGrant();
+  await clearRevokedRecord(refreshToken, key).catch(() => undefined);
 }
 
 export async function retireMobileGrant(): Promise<void> {
@@ -555,13 +615,23 @@ export async function retireMobileGrant(): Promise<void> {
         // Malformed JSON has no recoverable widget key; discard below.
       }
     }
-    await deleteStoredValue(storeKey(), storageOptions());
-    clearActiveMobileGrant();
+    const held = active;
+    if (held !== undefined) {
+      await retireHeldGrant(held);
+    } else {
+      await deleteStoredValue(storeKey(), storageOptions());
+      clearActiveMobileGrant();
+    }
     return;
   }
   const refreshToken = record?.refreshToken;
   if (!refreshToken) {
-    clearActiveMobileGrant();
+    const held = active;
+    if (held !== undefined) {
+      await retireHeldGrant(held);
+    } else {
+      clearActiveMobileGrant();
+    }
     return;
   }
   await writeStoredValue(
@@ -662,7 +732,12 @@ async function renewOwner(input: {
       refreshToken: session.refreshToken,
       scopes,
     });
-    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    if (
+      active !== owner ||
+      !isProtectedDataAvailable() ||
+      !isCurrentAuthEpoch(epoch) ||
+      isSignOutActive()
+    ) {
       throw new MobileUtsError('superseded');
     }
     const token = tokens.get(scope);
@@ -709,7 +784,7 @@ async function retireOnGrantRefusal(owner: Active, error: unknown): Promise<void
   ) {
     return;
   }
-  active = undefined;
+  dropActiveMobileGrant();
   /* No provider may be mounted (a widget, a push, an approval action): retire the refused
      grant durably before the refusal is reported, so a later launch reads signed out. */
   await retireRefusedRenewal(owner.session.refreshToken, owner.session.key).catch(() => undefined);
@@ -758,6 +833,7 @@ async function awaitScopeToken(owner: Active, scope: string, epoch: number): Pro
      token if another caller just renewed it). */
   if (
     active !== owner ||
+    !isProtectedDataAvailable() ||
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
     isSignOutActive()
@@ -782,12 +858,16 @@ export async function mobileUtsTicket(input: {
   organizationId?: string;
   epoch: number;
 }): Promise<{ ticket: string; expiresAt: number }> {
+  if (!isProtectedDataAvailable()) {
+    throw new MobileUtsError('resource_not_available');
+  }
   if (active === undefined && !isSignOutActive()) {
     await ensureMobileGrantRestored();
   }
   const owner = active;
   if (
     !owner ||
+    !isProtectedDataAvailable() ||
     owner.epoch !== input.epoch ||
     !isCurrentAuthEpoch(input.epoch) ||
     isSignOutActive()
@@ -807,7 +887,12 @@ export async function mobileUtsTicket(input: {
     await retireOnGrantRefusal(owner, error);
     throw error;
   });
-  if (active !== owner || !isCurrentAuthEpoch(input.epoch) || isSignOutActive()) {
+  if (
+    active !== owner ||
+    !isProtectedDataAvailable() ||
+    !isCurrentAuthEpoch(input.epoch) ||
+    isSignOutActive()
+  ) {
     throw new MobileUtsError('superseded');
   }
   if (issued.purpose !== input.purpose || issued.audience !== input.audience) {
@@ -823,6 +908,9 @@ export async function mobileAccessToken(
   epoch: number
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
+  if (!isProtectedDataAvailable()) {
+    throw new MobileUtsError('resource_not_available');
+  }
   if (active === undefined && !isSignOutActive()) {
     // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
     await ensureMobileGrantRestored();
@@ -830,6 +918,7 @@ export async function mobileAccessToken(
   const owner = active;
   if (
     !owner ||
+    !isProtectedDataAvailable() ||
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
     isSignOutActive() ||

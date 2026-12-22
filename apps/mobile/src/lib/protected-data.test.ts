@@ -6,6 +6,7 @@ import {
   ProtectedDataUnavailableError,
   setProtectedDataAvailable,
   subscribeToProtectedDataAvailable,
+  subscribeToProtectedDataChange,
   whenProtectedDataAvailable,
   whenProtectedDataAvailableWithin,
 } from '@/lib/protected-data';
@@ -79,6 +80,24 @@ describe('protected data gate', () => {
     setProtectedDataAvailable(false);
     setProtectedDataAvailable(true);
     expect(heard).toEqual(['available', 'available']);
+  });
+
+  it('reports both lock and unlock transitions to a change subscriber', () => {
+    const heard: boolean[] = [];
+    const unsubscribe = subscribeToProtectedDataChange(available => {
+      heard.push(available);
+    });
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual([false, true]);
+
+    unsubscribe();
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual([false, true]);
   });
 
   it('resolves a bounded wait on unlock before its deadline and leaves no timer', async () => {

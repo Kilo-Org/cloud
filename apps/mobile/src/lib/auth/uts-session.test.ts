@@ -14,8 +14,10 @@ import {
 } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
-import { handleLockedKeychainFixturePath } from '@/lib/locked-keychain-fixture';
+import { isProtectedDataAvailable, setProtectedDataAvailable } from '@/lib/protected-data';
 import {
+  clearActiveMobileGrant,
+  ensureMobileGrantRestored,
   mobileAccessToken,
   type MobileUtsSession,
   mobileUtsTicket,
@@ -48,12 +50,16 @@ vi.mock('./secure-store-value', () => ({
     deps.store.delete(key);
   }),
 }));
-vi.mock('./secure-store-read', () => ({
-  readStoredValueWithRetry: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return deps.store.get(key) ?? null;
-  }),
-}));
+vi.mock('./secure-store-read', async () => {
+  const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
+  return {
+    readStoredValueWithRetry: vi.fn(async (key: string) => {
+      assertProtectedDataAvailable();
+      await Promise.resolve();
+      return deps.store.get(key) ?? null;
+    }),
+  };
+});
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
   requestUtsTokens: deps.requestUtsTokens,
@@ -187,6 +193,8 @@ beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
   bumpAuthEpoch();
   setSignOutActive(false);
+  setProtectedDataAvailable(true);
+  clearActiveMobileGrant();
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.requestUtsTicket.mockReset();
@@ -518,9 +526,10 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
-  it('drops the cached grant when protected data locks', async () => {
+  it('drops the cached grant and gates reads when protected data locks', async () => {
     const epoch = currentAuthEpoch();
     const session = newSession();
+    await persistMobileGrant(session, new AbortController().signal);
     session.tokens.set(PROFILE_SCOPE, {
       value: 'cached-profile',
       expiresAt: Date.now() + 600_000,
@@ -528,17 +537,79 @@ describe('mobile UTS grant ownership', () => {
     publishMobileGrant(session, epoch);
     expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe('cached-profile');
 
-    handleLockedKeychainFixturePath('/dev/locked-keychain/lock');
+    setProtectedDataAvailable(false);
     try {
+      expect(isProtectedDataAvailable()).toBe(false);
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+        code: 'resource_not_available',
+      });
+      expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    // The lock really dropped the in-memory owner: the next read restores from the stored grant.
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a restore that began before protected data locked', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const exchangeStarted = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => {
+      exchangeStarted.resolve(undefined);
+      return response.promise;
+    });
+
+    const restoring = ensureMobileGrantRestored();
+    await exchangeStarted.promise;
+    setProtectedDataAvailable(false);
+    try {
+      expect(isProtectedDataAvailable()).toBe(false);
+      // Even after the device unlocks again, the restore that began before the lock cannot
+      // repopulate the grant: the lock moved the clear generation.
+      setProtectedDataAvailable(true);
+      response.resolve(issued(MOBILE_STARTUP_SCOPES));
+      await expect(restoring).resolves.toBe(false);
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    // The fenced session was never cached; the next read restores fresh after unlock.
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    await expect(ensureMobileGrantRestored()).resolves.toBe(true);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses to publish tokens while protected data is unavailable', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 60_000,
+    });
+    setProtectedDataAvailable(false);
+    try {
+      publishMobileGrant(session, epoch);
       await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
         code: 'resource_not_available',
       });
     } finally {
-      handleLockedKeychainFixturePath('/dev/locked-keychain/unlock');
+      setProtectedDataAvailable(true);
     }
+
+    // The refused publish never exposed the cached token after unlock either.
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
   });
 
-  it('clears the active in-memory grant when retiring without a stored record', async () => {
+  it('stages and revokes the active in-memory grant when retiring without a stored record', async () => {
     const epoch = currentAuthEpoch();
     const session = newSession();
     session.tokens.set(PROFILE_SCOPE, {
@@ -550,6 +621,42 @@ describe('mobile UTS grant ownership', () => {
 
     await retireMobileGrant();
 
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    await retireMobileGrant();
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('revokes a held grant when the stored record is unreadable', async () => {
+    const epoch = currentAuthEpoch();
+    deps.store.set(grantKey, '{not-json');
+    publishMobileGrant(newSession(), epoch);
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'resource_not_available',
     });

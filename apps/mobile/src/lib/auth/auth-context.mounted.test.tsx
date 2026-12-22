@@ -82,6 +82,7 @@ vi.mock('@/lib/auth/sign-out-telemetry', () => ({ reportAuthBranch: vi.fn() }));
 vi.mock('@/lib/protected-data', () => ({
   assertProtectedDataAvailable: () => undefined,
   isProtectedDataAvailable: () => true,
+  ProtectedDataUnavailableError: class ProtectedDataUnavailableError extends Error {},
   whenProtectedDataAvailable: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({

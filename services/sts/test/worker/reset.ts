@@ -63,7 +63,7 @@ export async function resetRefresherObject(stub: DurableObjectStub): Promise<voi
 }
 
 export async function resetDenialObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, ['denial_window']);
+  await resetObject(stub, ['denial_window', 'denial_applied']);
 }
 
 /** The approval ledger clears whole, so the per-requester active cap starts every test empty. */

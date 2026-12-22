@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { and, asc, eq, lt, ne, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { z } from 'zod';
 import migrations from '../../drizzle.denial/migrations';
 import {
   DenialCountsSchema,
@@ -22,7 +23,12 @@ import {
 } from '../audit/denials';
 import { deniedEvent } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
-import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
+import {
+  DENIAL_BATCH_PRUNE_LIMIT,
+  DENIAL_BATCH_RETENTION_MS,
+  DENIAL_FLUSH_PER_ALARM,
+  RELAY_RETRY_MS,
+} from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { doCapabilityRefused } from './capability-auth';
@@ -58,6 +64,16 @@ function acceptedMinute(claimed: string, now: number): string {
   return claimed;
 }
 
+/** An isolate-generated opaque batch identifier; invalid input is refused with the counts. */
+const BatchIdSchema = z.string().min(1).max(128);
+
+/** The source row identity of one count, used only in the applied-batch ledger. */
+function sourceRowKey(denial: Denial, overflow: boolean): string {
+  return overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true
+    ? `o:${overflowKey(denial)}`
+    : `n:${denialKey(denial)}`;
+}
+
 /**
  * One object per environment: the `sts:<environment>:denials` audit stream. Refused bundle reads,
  * tokens, deploy tokens, GitHub App tokens, DB migration leases and revokes from identified callers
@@ -87,10 +103,16 @@ export class DenialDO extends DurableObject<Env> {
     });
   }
 
-  /** Adds counts merged in one isolate; identical denials merge again here per minute. */
+  /**
+   * Adds counts merged in one isolate; identical denials merge again here per minute. When
+   * `batchId` is present, each count is the cumulative total for its source row under that batch
+   * and only the increase over what the batch already applied is added, so a retry after a slow
+   * call committed past the caller's deadline is idempotent.
+   */
   async record(
     raw: DenialCount[],
-    capability?: string
+    capability?: string,
+    batchId?: string
   ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
     if (
       await doCapabilityRefused(
@@ -104,40 +126,111 @@ export class DenialDO extends DurableObject<Env> {
       return { ok: false, reason: 'capability_refused' };
     }
     const counts = DenialCountsSchema.parse(raw);
+    const parsedBatchId = batchId === undefined ? undefined : BatchIdSchema.parse(batchId);
     const now = Date.now();
-    // Both maps are scoped to this synchronous batch and discarded on return.
-    const distinctByMinute = new Map<
-      string,
-      { total: number; byActorChannel: Map<string, number> }
-    >();
-    const overflowBuckets = new Map<string, Set<string>>();
-    for (const { denial, count, overflow, minute: claimed } of counts) {
-      const minute = acceptedMinute(claimed, now);
-      if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
-        this.#addOverflow(minute, denial, count, overflowBuckets);
-        continue;
+    this.ctx.storage.transactionSync(() => {
+      // Sum repeated source rows in this batch before comparing with the ledger: distinct
+      // isolate rows can share one denial-object key (for example a caller named `overflow`
+      // and a bucket's actor-less row).
+      const merged = new Map<
+        string,
+        {
+          denial: Denial;
+          count: number;
+          overflow: boolean;
+          minute: string;
+          claimed: string;
+          sourceKey: string;
+        }
+      >();
+      for (const { denial, count, overflow, minute: claimed } of counts) {
+        const sourceKey = sourceRowKey(denial, overflow);
+        const mergedKey = `${claimed}\0${sourceKey}`;
+        const held = merged.get(mergedKey);
+        if (held === undefined) {
+          merged.set(mergedKey, {
+            denial,
+            count,
+            overflow,
+            minute: acceptedMinute(claimed, now),
+            claimed,
+            sourceKey,
+          });
+        } else {
+          held.count += count;
+        }
       }
-      const key = denialKey(denial);
-      // One conditional write for a known denial; only a miss counts the minute's rows.
-      if (this.#increment(minute, key, count)) continue;
-      let distinct = distinctByMinute.get(minute);
-      if (distinct === undefined) {
-        distinct = this.#namedDistinctIn(minute);
-        distinctByMinute.set(minute, distinct);
+      // Both maps are scoped to this synchronous batch and discarded on return.
+      const distinctByMinute = new Map<
+        string,
+        { total: number; byActorChannel: Map<string, number> }
+      >();
+      const overflowBuckets = new Map<string, Set<string>>();
+      const applied = new Map<string, number>();
+      if (parsedBatchId !== undefined) {
+        const rows = this.#db
+          .select({
+            minute: schema.denialApplied.minute,
+            key: schema.denialApplied.key,
+            count: schema.denialApplied.count,
+          })
+          .from(schema.denialApplied)
+          .where(eq(schema.denialApplied.batchId, parsedBatchId))
+          .all();
+        for (const row of rows) applied.set(`${row.minute}\0${row.key}`, row.count);
       }
-      const actorChannel = `${denial.actor}\0${denial.channel}`;
-      const actorDistinct = distinct.byActorChannel.get(actorChannel) ?? 0;
-      if (
-        actorDistinct < MAX_DISTINCT_PER_ACTOR_PER_MINUTE &&
-        distinct.total < MAX_DISTINCT_PER_MINUTE
-      ) {
-        this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
-        distinct.total += 1;
-        distinct.byActorChannel.set(actorChannel, actorDistinct + 1);
-      } else {
-        this.#addOverflow(minute, denial, count, overflowBuckets);
+      for (const { denial, count, overflow, minute, claimed, sourceKey } of merged.values()) {
+        const appliedKey = `${claimed}\0${sourceKey}`;
+        const already = applied.get(appliedKey) ?? 0;
+        if (count <= already) continue;
+        const delta = count - already;
+        if (parsedBatchId !== undefined) {
+          applied.set(appliedKey, count);
+          this.#db
+            .insert(schema.denialApplied)
+            .values({
+              batchId: parsedBatchId,
+              minute: claimed,
+              key: sourceKey,
+              count,
+              appliedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [
+                schema.denialApplied.batchId,
+                schema.denialApplied.minute,
+                schema.denialApplied.key,
+              ],
+              set: { count, appliedAt: now },
+            })
+            .run();
+        }
+        if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
+          this.#addOverflow(minute, denial, delta, overflowBuckets);
+          continue;
+        }
+        const key = denialKey(denial);
+        // One conditional write for a known denial; only a miss counts the minute's rows.
+        if (this.#increment(minute, key, delta)) continue;
+        let distinct = distinctByMinute.get(minute);
+        if (distinct === undefined) {
+          distinct = this.#namedDistinctIn(minute);
+          distinctByMinute.set(minute, distinct);
+        }
+        const actorChannel = `${denial.actor}\0${denial.channel}`;
+        const actorDistinct = distinct.byActorChannel.get(actorChannel) ?? 0;
+        if (
+          actorDistinct < MAX_DISTINCT_PER_ACTOR_PER_MINUTE &&
+          distinct.total < MAX_DISTINCT_PER_MINUTE
+        ) {
+          this.#db.insert(schema.denialWindow).values({ minute, key, count: delta, denial }).run();
+          distinct.total += 1;
+          distinct.byActorChannel.set(actorChannel, actorDistinct + 1);
+        } else {
+          this.#addOverflow(minute, denial, delta, overflowBuckets);
+        }
       }
-    }
+    });
     await this.#scheduleAlarm(now, false);
     return { ok: true };
   }
@@ -198,6 +291,7 @@ export class DenialDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    this.#pruneAppliedBatches(now);
     let failed = !(await this.#flushClosedWindows(now));
     try {
       await this.#audit.relay(this.#stream);
@@ -302,6 +396,15 @@ export class DenialDO extends DurableObject<Env> {
       byActorChannel.set(actorChannel, (byActorChannel.get(actorChannel) ?? 0) + 1);
     }
     return { total: rows.length, byActorChannel };
+  }
+
+  /** Removes applied-batch watermarks past their retention window, bounded per alarm. */
+  #pruneAppliedBatches(now: number): void {
+    this.ctx.storage.sql.exec(
+      'DELETE FROM denial_applied WHERE rowid IN (SELECT rowid FROM denial_applied WHERE applied_at < ? LIMIT ?)',
+      now - DENIAL_BATCH_RETENTION_MS,
+      DENIAL_BATCH_PRUNE_LIMIT
+    );
   }
 
   /** The oldest minute with an open window, or null when none is open. */

@@ -17,3 +17,20 @@ export const denialWindow = sqliteTable(
   },
   table => [primaryKey({ columns: [table.minute, table.key] })]
 );
+
+/**
+ * The cumulative count already applied for each source row (`key`) of one isolate batch id.
+ * A retried record with the same batch id applies only the increase, so a slow call that
+ * committed after the caller's deadline is not counted twice.
+ */
+export const denialApplied = sqliteTable(
+  'denial_applied',
+  {
+    batchId: text('batch_id').notNull(),
+    minute: text('minute').notNull(),
+    key: text('key').notNull(),
+    count: integer('count').notNull(),
+    appliedAt: integer('applied_at').notNull(),
+  },
+  table => [primaryKey({ columns: [table.batchId, table.minute, table.key] })]
+);

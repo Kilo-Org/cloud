@@ -775,3 +775,12 @@ export const DENIAL_OBJECT_DEADLINE_MS = 5_000;
  * cancelled waitUntil whose finally never ran leaves the lease to expire and be recovered.
  */
 export const DENIAL_DISPATCH_TIMEOUT_MS = DENIAL_OBJECT_DEADLINE_MS + 1_000;
+
+/**
+ * How long the denial object keeps the applied counts of one batch id for an isolate retry.
+ * Past this window a retried record is applied again (denial counts are then at-least-once).
+ */
+export const DENIAL_BATCH_RETENTION_MS = 2 * 60 * 60 * 1000;
+
+/** Applied-batch rows one denial alarm prunes at most. */
+export const DENIAL_BATCH_PRUNE_LIMIT = 500;

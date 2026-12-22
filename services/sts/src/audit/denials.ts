@@ -401,7 +401,7 @@ type Pending = {
 };
 
 /** One denial-object hop: the counts of this batch, sent to the denial object of the caller's env. */
-type DenialSend = (counts: DenialCount[]) => Promise<void>;
+type DenialSend = (counts: DenialCount[], batchId: string) => Promise<void>;
 
 /** A count in flight with the pending row it came from, so a failed send restores that row. */
 type InFlight = { count: DenialCount; pendingKey?: string };
@@ -417,10 +417,11 @@ type ActiveDispatch = { items: InFlight[]; expiresAt: number };
  * replayed token costs no hop at all after its first use. The denials of one request (a mint call
  * refused for several audiences) go out in one hop. A failed send gives its counts back and
  * starts a backoff (10 s, doubling to 60 s, reset by a success) during which every denial is only
- * counted; the first denial after it sends everything held. So an isolate makes at most one hop
- * per backoff period while the denial object fails. Past `MAX_ISOLATE_DISTINCT_PER_MINUTE` distinct
- * denials a minute, further ones are counted per channel, kind and reason as overflow. Counts still
- * pending when the isolate ends are lost.
+ * counted; the first denial after it sends everything held under the same batch id until a hop
+ * succeeds, so a slow call that committed past the deadline is not counted twice. So an isolate
+ * makes at most one hop per backoff period while the denial object fails. Past
+ * `MAX_ISOLATE_DISTINCT_PER_MINUTE` distinct denials a minute, further ones are counted per
+ * channel, kind and reason as overflow. Counts still pending when the isolate ends are lost.
  */
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
@@ -439,6 +440,8 @@ export class DenialBuffer {
   private failures = 0;
   private holdUntil = 0;
   private activeDispatch: ActiveDispatch | undefined;
+  /** The batch id retried until a hop succeeds, so the denial object can apply each count once. */
+  private pendingBatchId: string | undefined;
 
   constructor(
     private readonly now: () => number,
@@ -689,23 +692,23 @@ export class DenialBuffer {
       stale.expiresAt + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
     const error = new Error('sts: denial dispatch deadline exceeded');
     error.name = 'TimeoutError';
-    this.onFailure(
-      error,
-      stale.items.map(item => item.count)
-    );
+    const failedCounts = stale.items.map(item => item.count);
+    this.onFailure(error, failedCounts);
     for (const item of stale.items) this.restore(item);
   }
 
   private async dispatch(send: DenialSend, items: InFlight[]): Promise<void> {
     const batch = items.map(item => item.count);
+    const batchId = (this.pendingBatchId ??= crypto.randomUUID());
     const lease: ActiveDispatch = {
       items,
       expiresAt: this.now() + this.dispatchTimeoutMs,
     };
     this.activeDispatch = lease;
     try {
-      await send(batch);
+      await send(batch, batchId);
       if (this.activeDispatch !== lease) return;
+      this.pendingBatchId = undefined;
       if (this.now() >= this.holdUntil) {
         this.failures = 0;
         this.holdUntil = 0;
@@ -794,12 +797,13 @@ export function recordDenial(
     buffers.set(config.environment, buffer);
   }
   const hop = buffer.add(
-    async counts => {
+    async (counts, batchId) => {
       const outcome = await callWithDeadline(
         async () =>
           await getDenialStub(env, config).record(
             counts,
-            await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+            await mintDoCapability(env, 'DenialDO', 'record', config.environment),
+            batchId
           ),
         DENIAL_OBJECT_DEADLINE_MS
       );

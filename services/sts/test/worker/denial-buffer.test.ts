@@ -1099,6 +1099,44 @@ describe('isolate denial buffer dispatch lease faults', () => {
     expect(DENIAL_DISPATCH_TIMEOUT_MS).toBeGreaterThan(DENIAL_OBJECT_DEADLINE_MS);
   });
 
+  it('reuses one batch id across deadline retries and starts a new one after success', async () => {
+    let clock = Date.parse('2026-11-25T12:00:10.000Z');
+    const instance = new DenialBuffer(() => clock);
+    const sent: Array<{ id: string; counts: DenialCount[] }> = [];
+    const hung = Promise.withResolvers<void>();
+    const first = instance.add(async (counts, id) => {
+      sent.push({ id, counts });
+      await hung.promise;
+    }, replayed('refs/heads/main'));
+    expect(first).not.toBeNull();
+    // A repeat while the first hop hangs is only counted, then restored under the same batch id.
+    expect(
+      instance.add(async () => {
+        throw new Error('must not race the active dispatch');
+      }, replayed('refs/heads/main'))
+    ).toBeNull();
+    clock += DENIAL_DISPATCH_TIMEOUT_MS + BACKOFF_BASE_MS;
+    const retry = instance.add(async (counts, id) => {
+      sent.push({ id, counts });
+    }, replayed('refs/heads/main'));
+    expect(retry).not.toBeNull();
+    await retry;
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.id).toBe(sent[0]?.id);
+    expect(sent[1]?.counts).toEqual([
+      { denial: replayed('refs/heads/main'), count: 3, overflow: false, minute: FIRST },
+    ]);
+
+    await instance.add(async (counts, id) => {
+      sent.push({ id, counts });
+    }, replayed('refs/heads/other'));
+    expect(sent).toHaveLength(3);
+    expect(sent[2]?.id).not.toBe(sent[0]?.id);
+
+    hung.resolve();
+    await first;
+  });
+
   it('ignores a late-resolving abandoned dispatch without clearing a newer lease', async () => {
     let clock = Date.parse('2026-11-25T12:00:10.000Z');
     const failures: DenialCount[][] = [];
@@ -1181,6 +1219,37 @@ describe('isolate denial buffer dispatch lease faults', () => {
       { denial: replayed('refs/heads/fourth'), count: 1, overflow: false, minute: FIRST },
       { denial: replayed('refs/heads/fifth'), count: 1, overflow: false, minute: FIRST },
     ]);
+  });
+
+  it('forwards one batch id through a recordDenial deadline retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-25T12:00:10.000Z'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const batchIds: Array<string | undefined> = [];
+    const pending = Promise.withResolvers<Awaited<ReturnType<DenialDO['record']>>>();
+    standInDenialObject(async (_counts, _capability, batchId) => {
+      batchIds.push(batchId);
+      if (batchIds.length === 1) return await pending.promise;
+      return { ok: true } as const;
+    });
+
+    const first: Promise<unknown>[] = [];
+    recordDenial(env, config, promise => first.push(promise), replayed('refs/heads/main'));
+    await vi.advanceTimersByTimeAsync(DENIAL_OBJECT_DEADLINE_MS);
+    await first[0];
+    expect(batchIds).toHaveLength(1);
+    expect(typeof batchIds[0]).toBe('string');
+
+    vi.advanceTimersByTime(BACKOFF_BASE_MS);
+    const retried: Promise<unknown>[] = [];
+    recordDenial(env, config, promise => retried.push(promise), replayed('refs/heads/other'));
+    expect(retried).toHaveLength(1);
+    await retried[0];
+    expect(batchIds).toHaveLength(2);
+    expect(batchIds[1]).toBe(batchIds[0]);
+
+    pending.resolve({ ok: true });
+    await Promise.resolve();
   });
 
   it('bounds recordDenial to a hung DenialDO stub, disposes results, and recovers after backoff', async () => {

@@ -8,6 +8,13 @@
       "when": 1795624216379,
       "tag": "0000_optimal_gunslinger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795624216380,
+      "tag": "0001_denial_applied",
+      "breakpoints": true
     }
   ]
 }

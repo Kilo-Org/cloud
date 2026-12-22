@@ -98,6 +98,47 @@ describe('denial stream', () => {
     ]);
   });
 
+  it('applies a retried batch id only for its increase, so a late commit is not counted twice', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const main = { denial: githubDenial('refs/heads/main'), count: 1, overflow: false, minute };
+    await stub.record([main], undefined, 'late-batch');
+    await stub.record([main], undefined, 'late-batch');
+    await stub.record([{ ...main, count: 3 }], undefined, 'late-batch');
+    await stub.record(
+      [{ denial: githubDenial('refs/heads/other'), count: 1, overflow: false, minute }],
+      undefined,
+      'late-batch'
+    );
+    await closeWindows();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const written = await events();
+    expect(
+      written.map(event => event.data.attributes.count).sort((a, b) => Number(a) - Number(b))
+    ).toEqual([1, 3]);
+  });
+
+  it('sums source rows that share one denial-object key within a retried batch', async () => {
+    const stub = getDenialStub(env, config);
+    const denial: Denial = {
+      channel: 'http',
+      reason: 'unknown_workload',
+      actor: 'overflow',
+      claims: {},
+    };
+    const minute = now();
+    const batch: DenialCount[] = [
+      { denial, count: 2, overflow: true, minute },
+      { denial, count: 3, overflow: true, minute },
+    ];
+    await stub.record(batch, undefined, 'same-key-batch');
+    await stub.record(batch, undefined, 'same-key-batch');
+    await closeWindows();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const written = await events();
+    expect(written.map(event => Number(event.data.attributes.count))).toEqual([5]);
+  });
+
   it('merges identical denials in a minute into one event with a count', async () => {
     const stub = getDenialStub(env, config);
     for (let attempt = 0; attempt < 3; attempt += 1) {

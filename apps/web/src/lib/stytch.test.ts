@@ -839,6 +839,57 @@ describe('first-validation atomicity', () => {
       globalThis.__kilocodeServerSecretRead = undefined;
     }
   });
+
+  test('returns persisted false status when validation update loses to a prior request', async () => {
+    const secret = `test-secret-${Math.random()}`;
+    const lookup = jest.fn(async () => createMockFingerprintData());
+    jest.mocked(Client).mockImplementation(() => ({ fraud: { fingerprint: { lookup } } }) as never);
+    installServerSecretRead(async () => secret);
+
+    try {
+      const user = await insertTestUser({
+        has_validation_stytch: null,
+        google_user_email: 'stale-false-status@example.com',
+      });
+      await db
+        .update(kilocode_users)
+        .set({ has_validation_stytch: false })
+        .where(eq(kilocode_users.id, user.id));
+
+      const result = await getStytchStatus(user, 'telemetry-stale', createMockHeaders());
+
+      expect(result).toEqual({ status: false, isFirstValidation: false });
+    } finally {
+      jest.mocked(Client).mockReset();
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
+  test('returns persisted null status when validation update loses to a novel-card change', async () => {
+    const secret = `test-secret-${Math.random()}`;
+    const lookup = jest.fn(async () => createMockFingerprintData());
+    jest.mocked(Client).mockImplementation(() => ({ fraud: { fingerprint: { lookup } } }) as never);
+    installServerSecretRead(async () => secret);
+
+    try {
+      const user = await insertTestUser({
+        has_validation_stytch: null,
+        has_validation_novel_card_with_hold: false,
+        google_user_email: 'stale-null-status@example.com',
+      });
+      await db
+        .update(kilocode_users)
+        .set({ has_validation_novel_card_with_hold: true })
+        .where(eq(kilocode_users.id, user.id));
+
+      const result = await getStytchStatus(user, 'telemetry-conflict', createMockHeaders());
+
+      expect(result).toEqual({ status: null, isFirstValidation: false });
+    } finally {
+      jest.mocked(Client).mockReset();
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
 });
 
 describe('stytch SDK boundary', () => {

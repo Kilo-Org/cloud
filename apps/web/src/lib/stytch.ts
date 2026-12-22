@@ -4,7 +4,7 @@ import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
-import { stytch_fingerprints } from '@kilocode/db/schema';
+import { kilocode_users, stytch_fingerprints } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -75,7 +75,15 @@ export const getStytchStatus = async (
     headers
   );
 
-  return { status: kilo_free_tier_allowed, isFirstValidation: updatedValidation };
+  if (updatedValidation) {
+    return { status: kilo_free_tier_allowed, isFirstValidation: true };
+  }
+
+  const persistedUser = await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, user.id),
+    columns: { has_validation_stytch: true },
+  });
+  return { status: persistedUser?.has_validation_stytch ?? null, isFirstValidation: false };
 };
 
 export async function getStoredFingerprint(kiloUserId: string) {

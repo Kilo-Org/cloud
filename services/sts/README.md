@@ -446,7 +446,7 @@ the audit relay's own class name).
 
 The binding ban is a repository check, so it cannot stop a compromised same-account Worker that
 binds these objects directly at deploy time. Every public Durable Object RPC method therefore
-verifies a capability token (`src/dos/capability-auth.ts`): a base64url HMAC-SHA256, keyed by this
+verifies a capability token (`src/dos/capability-auth.ts`): a `v2.`-prefixed base64url HMAC-SHA-384, keyed by this
 Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, the object name
 and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
 secret, never an Infisical bundle value, so no workload can read it. Configure it before serving

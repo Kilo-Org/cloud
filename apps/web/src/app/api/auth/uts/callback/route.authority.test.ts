@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { GET } from './route';
 import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -33,6 +34,10 @@ jest.mock('@/lib/auth/auth-audit', () => {
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
   readServerSecret: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/redis'),
@@ -94,6 +99,7 @@ const launchedSubject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 beforeEach(() => {
   jest.resetAllMocks();
   lastReservation = undefined;
+  jest.mocked(readNextAuthSecret).mockResolvedValue('test-only-dbsc-secret');
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   // The route chains `.catch` on both restore and release, so every default is a resolved promise.
   jest.mocked(restoreBrowserContinuation).mockResolvedValue(undefined);

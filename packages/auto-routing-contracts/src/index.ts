@@ -2,12 +2,7 @@ import * as z from 'zod';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
-import {
-  ReasoningEffortSchema,
-  refineVariantExclusivity,
-  ReasoningComplexitySchema,
-  VariantSchema,
-} from './reasoning';
+import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
 import { AutoRoutingPreviewComparisonContextReadSchema } from './preview-comparisons';
 import {
@@ -23,8 +18,11 @@ import { AutoRouterSchema, AutoRoutingModeSchema } from './router';
 import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  ContextComplexitySchema,
+  ExecutionModeSchema,
+  ReasoningComplexitySchema,
+  RiskLevelSchema,
   SUBTYPES_BY_TASK_TYPE,
-  type ClassifierSubtaskType,
 } from './taxonomy';
 
 export {
@@ -153,23 +151,16 @@ export const ClassifierOutputSchema = z
   .strictObject({
     taskType: ClassifierTaskTypeSchema,
     subtaskType: ClassifierSubtaskTypeSchema,
-    contextComplexity: z.enum(['small', 'medium', 'large']),
+    contextComplexity: ContextComplexitySchema,
     reasoningComplexity: ReasoningComplexitySchema,
-    riskLevel: z.enum(['low', 'medium', 'high']),
-    executionMode: z.enum([
-      'answer_only',
-      'code_change',
-      'command_execution',
-      'multi_step_project',
-    ]),
+    riskLevel: RiskLevelSchema,
+    executionMode: ExecutionModeSchema,
     requiresTools: z.boolean(),
     confidence: z.number().min(0).max(1),
   })
   .superRefine((output, ctx) => {
-    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[
-      output.taskType
-    ] as readonly ClassifierSubtaskType[];
-    if (!allowedSubtypes.includes(output.subtaskType)) {
+    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[output.taskType];
+    if (!allowedSubtypes.some(subtype => subtype === output.subtaskType)) {
       ctx.addIssue({
         code: 'custom',
         path: ['subtaskType'],

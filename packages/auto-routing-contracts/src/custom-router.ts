@@ -212,7 +212,11 @@ export function customRouterCandidateModel(entry: CustomRouterEntryRef): string 
  * because the gateway decision schema still accepts a decision without one.
  */
 export function refineEntryModelMatch(
-  decision: { model: string; entry?: CustomRouterEntryRef; servingPin?: CustomRouterServingPin },
+  decision: {
+    model: string;
+    entry?: CustomRouterEntryRef | undefined;
+    servingPin?: CustomRouterServingPin | undefined;
+  },
   ctx: z.RefinementCtx
 ): void {
   if (decision.entry == null) return;
@@ -672,6 +676,9 @@ export async function verifyAutoDecision(
     return { ok: false, reason: 'malformed' };
   }
   const [version, encodedPayload, encodedSignature] = parts;
+  if (version === undefined || encodedPayload === undefined || encodedSignature === undefined) {
+    return { ok: false, reason: 'malformed' };
+  }
   const payloadBytes = base64UrlDecode(encodedPayload);
   const signature = base64UrlDecode(encodedSignature);
   if (payloadBytes === null || signature === null) return { ok: false, reason: 'malformed' };

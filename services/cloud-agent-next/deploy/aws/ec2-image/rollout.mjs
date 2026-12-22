@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   MAX_RELEASE_BYTES,
   canonicalProxyReleasePayload,
+  parseProxyReleaseManifest,
   verifyProxyReleaseDigests,
   verifyProxyReleaseSignature,
 } from '../../../../sandbox-egress/src/proxy-release.ts';
@@ -33,52 +34,17 @@ async function publish(io, bytes, unsigned, checkArtifact) {
   return raw;
 }
 
-function validSignatureFields(m) {
-  const fields = Object.keys(m).sort().join();
-  if (m.format === 1) {
-    return (
-      fields === 'format,keyId,sha256,signature,url,version' && typeof m.signature === 'string'
-    );
-  }
-  if (
-    m.format !== 2 ||
-    typeof m.sha512 !== 'string' ||
-    !/^[a-f0-9]{128}$/.test(m.sha512) ||
-    typeof m.mlDsa87Signature !== 'string' ||
-    m.mlDsa87Signature.length !== 6172
-  ) {
-    return false;
-  }
-  const required = 'format,keyId,mlDsa87Signature,sha256,sha512,url,version';
-  if (m.ed25519 === undefined) return fields === required;
-  return (
-    fields === 'ed25519,' + required &&
-    m.ed25519 !== null &&
-    Object.keys(m.ed25519).sort().join() === 'keyId,signature' &&
-    typeof m.ed25519.keyId === 'string' &&
-    /^[A-Za-z0-9._-]{1,64}$/.test(m.ed25519.keyId) &&
-    typeof m.ed25519.signature === 'string'
-  );
-}
-
 function validate(io, raw) {
-  const m = JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  let m;
+  try {
+    m = parseProxyReleaseManifest(parsed);
+  } catch {
+    throw new Error('untrusted manifest');
+  }
   requireRelease(
-    validSignatureFields(m) &&
-      typeof m.version === 'string' &&
-      m.version !== 'baked' &&
-      /^[A-Za-z0-9._-]{1,64}$/.test(m.version) &&
-      typeof m.sha256 === 'string' &&
-      /^[a-f0-9]{64}$/.test(m.sha256) &&
-      typeof m.url === 'string' &&
-      (m.url === io.url(m.sha256) ||
-        (io.baselineOrigin &&
-          new URL(m.url).origin === io.baselineOrigin &&
-          new URL(m.url).protocol === 'https:' &&
-          !new URL(m.url).username &&
-          !new URL(m.url).password)) &&
-      typeof m.keyId === 'string' &&
-      /^[A-Za-z0-9._-]{1,64}$/.test(m.keyId) &&
+    (m.url === io.url(m.sha256) ||
+      (io.baselineOrigin && new URL(m.url).origin === io.baselineOrigin)) &&
       verifyProxyReleaseSignature(m, io.keys),
     'untrusted manifest'
   );

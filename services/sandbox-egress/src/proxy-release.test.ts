@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_RELEASE_BYTES,
   canonicalProxyReleasePayload,
+  parseProxyReleaseManifest,
   verifyProxyReleaseDigests,
   verifyProxyReleaseSignature,
 } from './proxy-release.js';
@@ -33,6 +34,73 @@ function digestFields(
     ...(includeSha512 ? { sha512: createHash('sha512').update(bytes).digest('hex') } : {}),
   };
 }
+
+const validLegacyManifest = {
+  format: 1 as const,
+  version: '2026.12.08-1',
+  url: 'https://example.com/proxy/stack-proxy.mjs',
+  sha256: 'a'.repeat(64),
+  keyId: 'prod-2026-01',
+  signature: 'A'.repeat(88),
+};
+
+const validModernManifest = {
+  format: 2 as const,
+  version: '2026.12.20-1',
+  url: 'https://example.com/stack-proxy.mjs',
+  sha256: 'a'.repeat(64),
+  sha512: 'b'.repeat(128),
+  keyId: 'pq',
+  mlDsa87Signature: 'A'.repeat(6172),
+};
+
+describe('parseProxyReleaseManifest shared contract', () => {
+  it('accepts valid format 1 and format 2 manifests', () => {
+    expect(parseProxyReleaseManifest(validLegacyManifest)).toEqual(validLegacyManifest);
+    expect(parseProxyReleaseManifest(validModernManifest)).toEqual(validModernManifest);
+    const dual = {
+      ...validModernManifest,
+      ed25519: { keyId: 'prod-2026-01', signature: 'A'.repeat(88) },
+    };
+    expect(parseProxyReleaseManifest(dual)).toEqual(dual);
+  });
+
+  it.each([
+    ['non-object', null],
+    ['array', []],
+    ['unsupported format', { ...validLegacyManifest, format: 3 }],
+    ['missing field', { ...validLegacyManifest, signature: undefined }],
+    ['extra field', { ...validLegacyManifest, extra: true }],
+    ['non-HTTPS URL', { ...validLegacyManifest, url: 'http://example.com/proxy.mjs' }],
+    ['credentialed URL', { ...validLegacyManifest, url: 'https://user@example.com/proxy.mjs' }],
+    ['reserved version', { ...validLegacyManifest, version: 'baked' }],
+    ['invalid version', { ...validLegacyManifest, version: 'bad version' }],
+    ['invalid keyId', { ...validLegacyManifest, keyId: 'bad key' }],
+    ['short sha256', { ...validLegacyManifest, sha256: 'a'.repeat(63) }],
+    ['uppercase sha256', { ...validLegacyManifest, sha256: 'A'.repeat(64) }],
+    ['empty signature', { ...validLegacyManifest, signature: '' }],
+    ['oversized signature', { ...validLegacyManifest, signature: 'A'.repeat(1025) }],
+    ['short sha512', { ...validModernManifest, sha512: 'b'.repeat(127) }],
+    ['short ML-DSA-87 signature', { ...validModernManifest, mlDsa87Signature: 'A'.repeat(6171) }],
+    [
+      'format 2 extra field',
+      { ...validModernManifest, ed25519: { keyId: 'k', signature: 'A' }, extra: true },
+    ],
+    [
+      'invalid ed25519 block',
+      { ...validModernManifest, ed25519: { keyId: 'bad key', signature: 'A' } },
+    ],
+    [
+      'extra ed25519 field',
+      {
+        ...validModernManifest,
+        ed25519: { keyId: 'k', signature: 'A', extra: true },
+      },
+    ],
+  ])('rejects %s', (_name, manifest) => {
+    expect(() => parseProxyReleaseManifest(manifest)).toThrow('Invalid proxy release manifest');
+  });
+});
 
 describe('verifyProxyReleaseDigests size bounds', () => {
   it('rejects an empty payload even with matching digests', () => {

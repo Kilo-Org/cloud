@@ -23,6 +23,7 @@ const v2Settings = [
   'KILO_PROXY_RESOURCE_ID=ProxyInstance',
   'KILO_PUBLIC_SUBNET_ID=subnet-0123456789abcdef0',
 ];
+const v3Settings = [...v2Settings, 'KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT=false'];
 /** Runs the role script against a fake IMDS that answers the token and user-data requests. */
 async function role(imds) {
   const server = createServer((request, response) => {
@@ -71,7 +72,7 @@ test('a VM with IMDS off is a sandbox', async () => {
   assert.equal(result.env, null);
 });
 
-test('the stack proxy writes its settings from the v2 template user data', async () => {
+test('the stack proxy writes its settings from the v3 template user data', async () => {
   const template = JSON.parse(
     readFileSync(new URL('../template.ec2.json', import.meta.url), 'utf8')
   );
@@ -83,21 +84,27 @@ test('the stack proxy writes its settings from the v2 template user data', async
     ResolvedEgressAllocationId: 'eipalloc-0123456789abcdef0',
     'AWS::StackName': 'kilo-00000000000000000000000000000001',
     PublicSubnet: 'subnet-0123456789abcdef0',
+    RequirePrivilegedSourcePort: 'false',
   };
   const rawSub = template.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'];
   const templateText = Array.isArray(rawSub) ? rawSub[0] : rawSub;
   const userData = templateText.replace(/\$\{([^}]+)\}/g, (_, name) => values[name]);
   const result = await role(proxy(userData));
   assert.equal(result.code, 0, result.stderr);
-  assert.equal(result.env, `${v2Settings.join('\n')}\n`);
+  assert.equal(result.env, `${v3Settings.join('\n')}\n`);
   assert.equal(result.mode, 0o600);
 });
 
-test('the stack proxy remains backwards-compatible with v1 template user data', async () => {
-  const result = await role(proxy(['#kilo-proxy-env v1', ...v1Settings, ''].join('\n')));
-  assert.equal(result.code, 0, result.stderr);
-  assert.equal(result.env, `${v1Settings.join('\n')}\n`);
-  assert.equal(result.mode, 0o600);
+test('the stack proxy remains backwards-compatible with v1 and v2 template user data', async () => {
+  for (const [header, settings] of [
+    ['#kilo-proxy-env v1', v1Settings],
+    ['#kilo-proxy-env v2', v2Settings],
+  ]) {
+    const result = await role(proxy([header, ...settings, ''].join('\n')));
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.env, `${settings.join('\n')}\n`);
+    assert.equal(result.mode, 0o600);
+  }
 });
 
 test('a proxy with other user data fails and never becomes a sandbox', async () => {
@@ -110,6 +117,9 @@ test('a proxy with other user data fails and never becomes a sandbox', async () 
     ['#kilo-proxy-env v2', ...v1Settings].join('\n'),
     ['#kilo-proxy-env v2', ...v2Settings, 'KILO_EXTRA=1'].join('\n'),
     ['#kilo-proxy-env v2', ...v2Settings.slice(1), 'KILO_ORIGIN=$(reboot)'].join('\n'),
+    ['#kilo-proxy-env v3', ...v2Settings].join('\n'),
+    ['#kilo-proxy-env v3', ...v3Settings, 'KILO_EXTRA=1'].join('\n'),
+    ['#kilo-proxy-env v3', ...v3Settings.slice(1), 'KILO_ORIGIN=$(reboot)'].join('\n'),
   ]) {
     const result = await role(proxy(userData));
     assert.equal(result.code, 1, userData);

@@ -23,8 +23,8 @@ A capacity error such as `InsufficientInstanceCapacity` keeps the retry.
 The image has cloud-init off, no SSH server, and no SSH host keys; the stack exposes no SSH port.
 At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
-a `#kilo-proxy-env v1` or `#kilo-proxy-env v2` file. Any other answer fails the boot, so a proxy
-never starts as a sandbox.
+a `#kilo-proxy-env v1`, `#kilo-proxy-env v2`, or `#kilo-proxy-env v3` file. Any other answer fails
+the boot, so a proxy never starts as a sandbox.
 The sandbox subnet has no route to the internet, no AWS DNS, and no instance identity.
 DHCP points DNS at the stack proxy (`10.84.0.10`). All sandbox egress, Git included, goes
 through that proxy and leaves from the stack's Elastic IP. Customers can allowlist that address.
@@ -303,6 +303,10 @@ deletion during updates.
   parameters can replace `ProxyInstance` while keeping `EgressAddress` untouched and rolling back
   automatically on failure. Existing retained workspaces resume cleanly on their creation-time AMI
   while new sandboxes launch on the updated `HostAmiId`.
+- **Source-port rollout gate:** The `RequirePrivilegedSourcePort` stack parameter defaults to
+  `false` and sets `KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT` for the stack proxy. Set it to `true`
+  after every live and retained sandbox host uses a host image that binds the reserved source
+  port; routine stack updates preserve the stack's value.
 - **Upgrading a legacy v1 stack to v2 is not available yet:** In v1, `ProxyInterface` owns
   `10.84.0.10` as its **primary** private IP attached to the old `ProxyInstance` at device 0. EC2
   `AssignPrivateIpAddresses` can only reassign secondary IPs, while CloudFormation

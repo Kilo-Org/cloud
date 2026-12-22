@@ -21,9 +21,9 @@ describe('stack proxy user-data env contract artifacts', () => {
     expect(syncTemplateSource(templateText)).toBe(templateText);
 
     const lines = rawSub.trimEnd().split('\n');
-    expect(lines[0]).toBe(awsStackProxyEnvVersions.v2.header);
+    expect(lines[0]).toBe(awsStackProxyEnvVersions.v3.header);
     expect(lines.slice(1).map(line => line.split('=')[0])).toEqual([
-      ...awsStackProxyEnvVersions.v2.keys,
+      ...awsStackProxyEnvVersions.v3.keys,
     ]);
   });
 

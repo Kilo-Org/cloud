@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   awsStackProxyEnvFilePathSchema,
-  awsStackProxyEnvV2Schema,
+  awsStackProxyEnvV3Schema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import {
@@ -439,7 +439,7 @@ async function removeKernelAddress(address: string) {
   await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
 }
 
-const envSchema = awsStackProxyEnvV2Schema
+const envSchema = awsStackProxyEnvV3Schema
   .pick({
     KILO_INSTALLATION_ID: true,
     KILO_PROXY_ADDRESS: true,

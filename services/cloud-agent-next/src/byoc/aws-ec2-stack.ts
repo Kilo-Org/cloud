@@ -23,6 +23,7 @@ export const AWS_EC2_STACK_PARAMETERS = {
   ProxyAmiId: 'ProxyAmiId',
   ProxyRelease: 'ProxyRelease',
   ProxyInstanceType: 'ProxyInstanceType',
+  RequirePrivilegedSourcePort: 'RequirePrivilegedSourcePort',
   PermissionsBoundaryArn: 'PermissionsBoundaryArn',
 } as const;
 
@@ -45,6 +46,7 @@ export const AWS_EC2_STACK_PARAMETER_METADATA = {
   ProxyAmiId: { quickCreate: 'v2', preserveOnUpdate: 'always' },
   ProxyRelease: { quickCreate: 'never', preserveOnUpdate: 'always' },
   ProxyInstanceType: { quickCreate: 'never', preserveOnUpdate: 'always' },
+  RequirePrivilegedSourcePort: { quickCreate: 'never', preserveOnUpdate: 'when-set' },
   PermissionsBoundaryArn: { quickCreate: 'never', preserveOnUpdate: 'when-set' },
 } as const satisfies Record<AwsEc2StackParameter, AwsEc2StackParameterMetadata>;
 

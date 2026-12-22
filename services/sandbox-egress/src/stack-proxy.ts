@@ -45,8 +45,9 @@ const configSchema = awsStackProxyEnvV1Schema.extend({
   KILO_PROXY_VERSION: awsStackProxyVersionSchema.optional(),
   KILO_READY_FILE: awsStackProxyEnvFilePathSchema.optional(),
   KILO_EXPECTED_EGRESS_IP_FILE: awsStackProxyEnvFilePathSchema.optional(),
-  // Runtime-only rollout gate for host images that still send /launch and /stopped from port >= 1024.
-  KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT: z.enum(['true', 'false']).optional(),
+  // Rollout gate for host images that still send /launch and /stopped from port >= 1024.
+  KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT:
+    awsStackProxyEnvKeySchemas.KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT.optional(),
 });
 const authoritySchema = z.object({ certificate: z.string(), privateKey: z.string() }).strict();
 let stage = 'configuration';

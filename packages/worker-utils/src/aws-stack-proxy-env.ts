@@ -32,6 +32,7 @@ export const awsStackProxyEnvKeySchemas = {
   KILO_STACK_NAME: z.string().min(1).max(128),
   KILO_PROXY_RESOURCE_ID: z.string().min(1).max(128),
   KILO_PUBLIC_SUBNET_ID: awsEc2SubnetIdSchema,
+  KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT: z.enum(['true', 'false']),
 } as const;
 
 export type AwsStackProxyEnvKey = keyof typeof awsStackProxyEnvKeySchemas;
@@ -52,6 +53,15 @@ const AWS_STACK_PROXY_ENV_V2_ADDED_KEYS = [
   'KILO_PUBLIC_SUBNET_ID',
 ] as const satisfies readonly AwsStackProxyEnvKey[];
 
+const AWS_STACK_PROXY_ENV_V3_ADDED_KEYS = [
+  'KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT',
+] as const satisfies readonly AwsStackProxyEnvKey[];
+
+const AWS_STACK_PROXY_ENV_V2_KEYS = [
+  ...AWS_STACK_PROXY_ENV_V1_KEYS,
+  ...AWS_STACK_PROXY_ENV_V2_ADDED_KEYS,
+] as const;
+
 /** Ordered keys each user-data version must set. Order is the template line order. */
 export const awsStackProxyEnvVersions = {
   v1: {
@@ -60,7 +70,11 @@ export const awsStackProxyEnvVersions = {
   },
   v2: {
     header: `${AWS_STACK_PROXY_ENV_HEADER_PREFIX} v2`,
-    keys: [...AWS_STACK_PROXY_ENV_V1_KEYS, ...AWS_STACK_PROXY_ENV_V2_ADDED_KEYS] as const,
+    keys: AWS_STACK_PROXY_ENV_V2_KEYS,
+  },
+  v3: {
+    header: `${AWS_STACK_PROXY_ENV_HEADER_PREFIX} v3`,
+    keys: [...AWS_STACK_PROXY_ENV_V2_KEYS, ...AWS_STACK_PROXY_ENV_V3_ADDED_KEYS] as const,
   },
 } as const;
 
@@ -74,5 +88,7 @@ function envObjectSchema<Key extends AwsStackProxyEnvKey>(keys: readonly Key[]) 
 
 /** V1 user data, still accepted by stack-proxy for stacks launched before v2. */
 export const awsStackProxyEnvV1Schema = envObjectSchema(awsStackProxyEnvVersions.v1.keys);
-/** V2 user data emitted by the current CloudFormation template. */
+/** V2 user data, still accepted by stack-proxy for stacks launched before v3. */
 export const awsStackProxyEnvV2Schema = envObjectSchema(awsStackProxyEnvVersions.v2.keys);
+/** V3 user data emitted by the current CloudFormation template. */
+export const awsStackProxyEnvV3Schema = envObjectSchema(awsStackProxyEnvVersions.v3.keys);

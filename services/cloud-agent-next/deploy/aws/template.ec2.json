@@ -50,6 +50,12 @@
       "AllowedValues": ["t3.small", "t3.medium", "t3.large", "m7i.large"],
       "Description": "EC2 instance type for the stack egress proxy."
     },
+    "RequirePrivilegedSourcePort": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": ["false", "true"],
+      "Description": "Require stack proxy VM endpoint requests to use a reserved TCP source port below 1024. Enable after every live and retained sandbox host uses a host image that binds the reserved port."
+    },
     "KiloOrigin": {
       "Type": "String",
       "Description": "Kilo origin that the stack proxy connects to.",
@@ -775,7 +781,7 @@
         "UserData": {
           "Fn::Base64": {
             "Fn::Sub": [
-              "#kilo-proxy-env v2\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\nKILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}\nKILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release\nKILO_STACK_NAME=${AWS::StackName}\nKILO_PROXY_RESOURCE_ID=ProxyInstance\nKILO_PUBLIC_SUBNET_ID=${PublicSubnet}\n",
+              "#kilo-proxy-env v3\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\nKILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}\nKILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release\nKILO_STACK_NAME=${AWS::StackName}\nKILO_PROXY_RESOURCE_ID=ProxyInstance\nKILO_PUBLIC_SUBNET_ID=${PublicSubnet}\nKILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT=${RequirePrivilegedSourcePort}\n",
               {
                 "ResolvedEgressAllocationId": {
                   "Fn::If": [

@@ -136,6 +136,11 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
   assert.equal(template.Parameters.ProxyAmiId.Default, '');
   assert.equal(template.Parameters.ProxyRelease.Default, 'baked');
   assert.equal(template.Parameters.ProxyInstanceType.Default, 't3.small');
+  assert.equal(template.Parameters.RequirePrivilegedSourcePort.Default, 'false');
+  assert.deepEqual(template.Parameters.RequirePrivilegedSourcePort.AllowedValues, [
+    'false',
+    'true',
+  ]);
 
   const instance = resources.ProxyInstance.Properties;
   assert.deepEqual(resources.ProxyInstance.CreationPolicy, {
@@ -167,7 +172,7 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
   assert.equal(
     userDataTemplate,
     [
-      '#kilo-proxy-env v2',
+      '#kilo-proxy-env v3',
       'KILO_ORIGIN=${KiloOrigin}',
       'KILO_INSTALLATION_ID=${InstallationId}',
       `KILO_PROXY_ADDRESS=${PROXY_ADDRESS}`,
@@ -178,6 +183,7 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
       'KILO_STACK_NAME=${AWS::StackName}',
       'KILO_PROXY_RESOURCE_ID=ProxyInstance',
       'KILO_PUBLIC_SUBNET_ID=${PublicSubnet}',
+      'KILO_VM_ENDPOINT_REQUIRE_PRIVILEGED_PORT=${RequirePrivilegedSourcePort}',
       '',
     ].join('\n')
   );

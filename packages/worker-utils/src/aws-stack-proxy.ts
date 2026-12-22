@@ -22,6 +22,7 @@ export {
   awsStackProxyEnvKeySchemas,
   awsStackProxyEnvV1Schema,
   awsStackProxyEnvV2Schema,
+  awsStackProxyEnvV3Schema,
   awsStackProxyEnvVersions,
   awsStackProxyInstallationIdSchema,
   awsStackProxyVersionSchema,

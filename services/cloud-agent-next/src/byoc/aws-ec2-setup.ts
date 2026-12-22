@@ -207,10 +207,11 @@ export function buildAwsEc2ChangeSetCommand(input: {
   stackName: string;
   templateUrl: string;
   preservePermissionsBoundary?: boolean;
+  liveParameters?: readonly AwsEc2StackParameter[];
 }): string {
-  const liveParameters = new Set<AwsEc2StackParameter>(
-    input.preservePermissionsBoundary ? [AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn] : []
-  );
+  const liveParameters = new Set<AwsEc2StackParameter>(input.liveParameters ?? []);
+  if (input.preservePermissionsBoundary)
+    liveParameters.add(AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn);
   const paramArgs = (Object.keys(AWS_EC2_STACK_PARAMETER_METADATA) as AwsEc2StackParameter[])
     .filter(name => {
       const metadata = AWS_EC2_STACK_PARAMETER_METADATA[name];
@@ -733,6 +734,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
                 region: resolved.region,
                 stackName: stack.stackName,
                 templateUrl,
+                liveParameters: (
+                  Object.keys(AWS_EC2_STACK_PARAMETERS) as AwsEc2StackParameter[]
+                ).filter(name => Boolean(stack.parameters[name])),
                 preservePermissionsBoundary: Boolean(
                   stack.parameters[AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn]
                 ),

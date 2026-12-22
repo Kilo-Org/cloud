@@ -33,6 +33,7 @@ const FAIL_CLOSED_FILTERS = [
   'test_scripts',
   'test_scripts_db',
   'session_sync',
+  'auto_routing_postgres',
   'harness_sdk',
   'ai_gateway_secure_proxy',
   'ai_gateway',

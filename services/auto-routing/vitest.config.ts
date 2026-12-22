@@ -19,5 +19,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // Needs a migrated Postgres at POSTGRES_URL; run with `test:postgres`.
+    exclude: ['src/**/*.postgres.test.ts'],
   },
 });

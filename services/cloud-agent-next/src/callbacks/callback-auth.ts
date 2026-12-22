@@ -16,6 +16,11 @@ import {
   CALLBACK_CAPABILITY_HEADER,
   CALLBACK_CAPABILITY_PATTERN,
 } from '@kilocode/worker-utils';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+  SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
+} from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
 export type CallbackSenderAuthEnv = StsBrokerEnv & {
@@ -61,9 +66,9 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
     ...STS_WEB_SECURITY_ANALYSIS_CALLBACK,
     origin: 'https://app.kilo.ai',
-    path: /^\/api\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    webProofHeader: 'x-security-analysis-attempt-proof',
+    path: SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER_LOWER],
+    webProofHeader: SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
   },
   {
     ...STS_WEB_CODE_REVIEW_AGENT_CALLBACK,

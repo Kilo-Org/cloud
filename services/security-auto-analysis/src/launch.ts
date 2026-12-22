@@ -7,6 +7,12 @@ import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
+  buildSecurityAnalysisCallbackUrl,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  securityCallbackResourceParts,
+} from '@kilocode/worker-utils/security-callback-binding';
+import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
   getSecurityFindingStatusById,
@@ -157,15 +163,14 @@ export async function buildSecurityAnalysisCallbackTarget(
 ): Promise<{ url: string; headers: Record<string, string> }> {
   if (callbackTokenSecret === undefined)
     throw new Error('Development callback secret is not configured');
-  const resourceParts = [findingId, attemptToken];
+  const resourceParts = securityCallbackResourceParts(findingId, attemptToken);
   const headers: Record<string, string> = {
-    'X-Callback-Token': await deriveCallbackToken({
+    [SECURITY_CALLBACK_TOKEN_HEADER]: await deriveCallbackToken({
       secret: callbackTokenSecret,
-      scope: 'security-analysis-callback',
+      scope: SECURITY_ANALYSIS_CALLBACK_SCOPE,
       resourceParts,
     }),
   };
-  const encodedAttemptToken = encodeURIComponent(attemptToken);
   const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   if (!baseUrl) {
     throw new Error(
@@ -174,7 +179,7 @@ export async function buildSecurityAnalysisCallbackTarget(
   }
 
   return {
-    url: `${baseUrl}/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
+    url: buildSecurityAnalysisCallbackUrl(baseUrl, findingId, attemptToken),
     headers,
   };
 }

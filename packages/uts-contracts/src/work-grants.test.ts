@@ -6,7 +6,9 @@ import {
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
+  BotRuntimeLinkSchema,
   BotRuntimePurposeSchema,
+  BotRuntimeSessionIdSchema,
   isBotSessionScope,
   parseBotSessionScope,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
@@ -126,6 +128,28 @@ describe('bot work-grant canonical contract', () => {
     expect(UtsInstallationTargetSchema.safeParse(target).success).toBe(true);
     expect(
       UtsInstallationTargetSchema.safeParse(target.replace('4b1d2c3e', '4B1D2C3E')).success
+    ).toBe(false);
+  });
+
+  it('validates bot session IDs and link targets with the canonical lowercase schemas', () => {
+    const sessionId = `workspace_${uuid(7)}`;
+    expect(BotRuntimeSessionIdSchema.safeParse(sessionId).success).toBe(true);
+    expect(
+      BotRuntimeSessionIdSchema.safeParse(sessionId.replace('4b1d2c3e', '4B1D2C3E')).success
+    ).toBe(false);
+    const link = {
+      grantId: uuid(1),
+      subject: 'linked-user',
+      purpose: 'slack-bot',
+      target: `installation:${uuid(4)}`,
+      organizationId: null,
+    };
+    expect(BotRuntimeLinkSchema.safeParse(link).success).toBe(true);
+    expect(
+      BotRuntimeLinkSchema.safeParse({
+        ...link,
+        target: link.target.replace('4b1d2c3e', '4B1D2C3E'),
+      }).success
     ).toBe(false);
   });
 });

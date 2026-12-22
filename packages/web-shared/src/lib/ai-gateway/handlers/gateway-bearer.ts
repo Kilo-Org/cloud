@@ -26,7 +26,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { isServiceAccountUserId } from '@kilocode/uts-contracts';
+import { isServiceAccountUserId, type BotRuntimePurpose } from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
@@ -83,7 +83,7 @@ export type GatewayBearer =
       organizationId: string | null;
       leaseId: string;
       target: string;
-      purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
+      purpose?: BotRuntimePurpose;
     }
   | { kind: 'refused'; auth: RefusedAuth };
 

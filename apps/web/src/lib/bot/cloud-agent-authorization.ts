@@ -1,13 +1,14 @@
 import 'server-only';
 import {
   BOT_SESSION_APPLICATIONS,
+  BOT_WORK_GRANT_AUDIENCE,
   botSessionScope,
   type BotSessionApplication,
 } from '@kilocode/uts-contracts';
 import type { BotPlatform } from '@/lib/bot-grants';
 import { exchangeBotWorkGrant } from './work-grant-authorization';
 
-const audience = 'cloud-agent-next';
+const audience = BOT_WORK_GRANT_AUDIENCE;
 const sessions = Object.fromEntries(
   (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => [
     BOT_SESSION_APPLICATIONS[application].platform,
@@ -61,10 +62,11 @@ export async function botCloudAgentToken(input: {
   operation: 'launch' | 'continue';
 }): Promise<string | null> {
   const { platform, integrationId, providerAccountId, subject, organizationId, operation } = input;
-  if (platform !== 'slack' && platform !== 'github' && platform !== 'discord') return null;
-  const config = sessions[platform];
+  if (!Object.hasOwn(sessions, platform)) return null;
+  const botPlatform = platform as BotPlatform;
+  const config = sessions[botPlatform];
   const { value } = await exchangeBotWorkGrant({
-    platform,
+    platform: botPlatform,
     integrationId,
     providerAccountId,
     subject,

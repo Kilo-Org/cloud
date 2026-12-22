@@ -1,9 +1,14 @@
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { BotRuntimeSessionIdSchema } from '@kilocode/uts-contracts';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
-import { BOT_SESSION_ID, authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
+import {
+  BOT_SESSION_ID,
+  authorizeBotSession,
+  botReservationSchema,
+  type BotGrantBinding,
+} from './bot-work-grant.js';
 
 const readStsToken = vi.hoisted(() => vi.fn());
 vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
@@ -19,7 +24,7 @@ const source = {
   requestId: '22222222-2222-4222-8222-222222222222',
   target: 'user/user-id/trigger-id',
 } as BotGrantBinding;
-const sessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+const sessionId = 'workspace_33333333-3333-4333-8333-33333333333a';
 const dispatch = { source, cloudAgentSessionId: sessionId, phase: 'prepare' };
 
 function envWith(sts: unknown, allowed: boolean) {
@@ -49,8 +54,38 @@ beforeEach(() => readStsToken.mockReset());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('bot session id contract', () => {
-  it('reuses the canonical cloud agent session id schema', () => {
-    expect(BOT_SESSION_ID).toBe(cloudAgentSessionIdSchema);
+  it('reuses the canonical lowercase bot session and link schemas', () => {
+    expect(BOT_SESSION_ID).toBe(BotRuntimeSessionIdSchema);
+    expect(BOT_SESSION_ID.safeParse(sessionId).success).toBe(true);
+    const uppercaseSession = `workspace_${sessionId.slice('workspace_'.length).toUpperCase()}`;
+    expect(BOT_SESSION_ID.safeParse(uppercaseSession).success).toBe(false);
+    const reservation = {
+      binding: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: 'user-id',
+        target: 'installation:22222222-2222-4222-8222-222222222222',
+        organizationId: null,
+        purpose: 'slack-bot',
+      },
+      sessionId,
+      deadline: 1,
+      kiloSessionId: 'kilo-session',
+      initialMessageId: 'initial-message',
+      intentFingerprint: 'a'.repeat(64),
+    };
+    expect(botReservationSchema.safeParse(reservation).success).toBe(true);
+    expect(
+      botReservationSchema.safeParse({ ...reservation, sessionId: uppercaseSession }).success
+    ).toBe(false);
+    expect(
+      botReservationSchema.safeParse({
+        ...reservation,
+        binding: {
+          ...reservation.binding,
+          target: 'installation:22222222-2222-4222-8222-22222222222A',
+        },
+      }).success
+    ).toBe(false);
   });
 });
 

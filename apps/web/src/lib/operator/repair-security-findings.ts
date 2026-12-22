@@ -20,10 +20,7 @@ import {
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
-import {
-  type OperatorBatchContext,
-  type OperatorBatchResult,
-} from '@/lib/operator/operator-route';
+import { type OperatorBatchContext, type OperatorBatchResult } from '@/lib/operator/operator-route';
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
@@ -32,7 +29,10 @@ const FindingRenameItemSchema = z
     findingId: z.string().uuid(),
     expectedRepoFullName: z.string().regex(REPO_FULL_NAME_RE).max(256),
     targetRepoFullName: z.string().regex(REPO_FULL_NAME_RE).max(256),
-    targetProviderRepositoryId: z.string().regex(/^[1-9][0-9]*$/).max(32),
+    targetProviderRepositoryId: z
+      .string()
+      .regex(/^[1-9][0-9]*$/)
+      .max(32),
   })
   .refine(
     item => item.expectedRepoFullName !== item.targetRepoFullName,

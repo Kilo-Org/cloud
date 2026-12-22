@@ -81,8 +81,9 @@ export const CreateReviewParamsSchema = z.object({
   gitLabInstanceUrl: HttpUrlSchema.optional(),
   /**
    * Immutable provider repository identity captured from the trusted ingress
-   * response: GitHub's numeric repository ID, GitLab's numeric target project
-   * ID, or Bitbucket's repository UUID. Never derived from a mutable name.
+   * response: GitHub's numeric repository ID, GitLab's instance-qualified
+   * `<instanceUrl>/-/projects/<projectId>` identity, or Bitbucket's repository
+   * UUID. Never derived from a mutable name.
    */
   providerRepositoryId: z.string().min(1).optional(),
   manualConfig: ManualCodeReviewConfigSchema.nullable().optional(),

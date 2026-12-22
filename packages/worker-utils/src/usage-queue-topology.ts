@@ -1,5 +1,3 @@
-import rawTopology from './usage-queue-topology.json';
-
 export type UsageQueuePair = {
   readonly source: string;
   readonly deadLetterQueue: string;
@@ -25,8 +23,34 @@ export type UsageQueueTopology = {
 };
 
 // Canonical production identities for services/usage-ingest/wrangler.jsonc, queue
-// preparation, and o11y alerting. Change this file and the Worker config together.
-export const USAGE_QUEUE_TOPOLOGY = rawTopology as unknown as UsageQueueTopology;
+// preparation, and o11y alerting. Keep in sync with usage-queue-topology.json
+// (read by the queue preparation script) and the Worker config; the parity test in
+// usage-queue-topology.test.ts guards the JSON copy against drift.
+export const USAGE_QUEUE_TOPOLOGY: UsageQueueTopology = {
+  worker: 'usage-ingest',
+  selection: 'eu',
+  bindings: {
+    mainQueue: 'USAGE_INGEST_QUEUE',
+    mainDlq: 'USAGE_INGEST_DLQ',
+    hedgeQueue: 'USAGE_INGEST_HEDGE_QUEUE',
+    taggedQueue: 'USAGE_INGEST_ENKRYPT_QUEUE',
+    taggedDlq: 'USAGE_INGEST_ENKRYPT_DLQ',
+  },
+  queues: {
+    eu: {
+      source: 'usage-ingest-processing-eu',
+      deadLetterQueue: 'usage-ingest-processing-dlq-eu',
+    },
+    global: {
+      source: 'usage-ingest-processing',
+      deadLetterQueue: 'usage-ingest-processing-dlq',
+    },
+    tagged: {
+      source: 'usage-ingest-enkrypt-eu',
+      deadLetterQueue: 'usage-ingest-enkrypt-dlq-eu',
+    },
+  },
+};
 
 export const USAGE_INGEST_QUEUE_BINDINGS = USAGE_QUEUE_TOPOLOGY.bindings;
 export const USAGE_INGEST_SELECTED_QUEUE =

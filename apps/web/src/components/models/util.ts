@@ -263,13 +263,13 @@ export function formatModelPrices(
     }
   }
 
-  const formatPaidRate = (label: RegExp): string | undefined => {
+  const formatPaidRate = (label: RegExp, minTokenPrice = 0): string | undefined => {
     const rate = pricing.display_pricing?.find(
       ({ sku_label, price }) => Number(price) > 0 && label.test(sku_label ?? '')
     );
     if (rate?.price === undefined) return undefined;
     return rate.kind === 'token'
-      ? formatPrice(rate.price, tokenUnit)
+      ? formatPrice(String(Math.max(Number(rate.price), minTokenPrice)), tokenUnit)
       : formatUnitPrice(Number(rate.price), rate);
   };
   const promptPrice = formatPrice(prompt, tokenUnit);
@@ -281,8 +281,10 @@ export function formatModelPrices(
   if (outputModalities.includes('image') && !outputModalities.includes('text')) {
     return {
       promptPrice: hasPromptPrice ? promptPrice : (formatPaidRate(/^Image Input/i) ?? '—'),
+      // Vercel reports image output as `completion`, which can exceed OpenRouter's image rate.
       completionPrice:
-        formatPaidRate(/^Image Output/i) ?? (hasCompletionPrice ? completionPrice : '—'),
+        formatPaidRate(/^Image Output/i, Number(completion)) ??
+        (hasCompletionPrice ? completionPrice : '—'),
     };
   }
 

@@ -141,6 +141,14 @@ describe('getOfferingPricing', () => {
       expected: { promptPrice: '$8.00/1M', completionPrice: '$30.00/1M' },
     },
     {
+      name: 'a merged Vercel output price above the image output rate',
+      prompt: '0.000008',
+      completion: '0.00005',
+      rates: [tokenRate('Image Output', '0.00003')],
+      outputs: ['image'],
+      expected: { promptPrice: '$8.00/1M', completionPrice: '$50.00/1M' },
+    },
+    {
       name: 'per-request prices',
       prompt: '0',
       completion: '0',

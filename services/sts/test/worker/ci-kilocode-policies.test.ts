@@ -225,6 +225,7 @@ function claims(
     environment,
     ref,
     event_name: event,
+    ref_protected: 'true',
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(file, ref),
     run_id: '4242',
@@ -301,8 +302,31 @@ describe('shipped Kilo-Org/kilocode policies', () => {
               ])
             )
       );
+      if (expected.environment === 'automation' && expected.ref === MAIN) {
+        expect(policy.identity.requireRefProtected, expected.workload).toBe(true);
+      }
       expect(policyIndex.get('development', expected.workload)).toBeNull();
       expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${expected.workload}` });
+    }
+  });
+
+  it.each(
+    cases.filter(([, , , policy]) => policy.environment === 'automation' && policy.ref === MAIN)
+  )('requires a protected ref for %s on %s', async (workload, file, event, policy) => {
+    const { verify } = await fixture('production');
+    const valid = claims(policy.environment, file, event, policy.ref);
+    expect(await verify(valid)).toMatchObject({ status: 'verified', workload });
+    for (const refProtected of ['false', 'TRUE', true, undefined] as const) {
+      const { ref_protected: _refProtected, ...rest } = valid;
+      const body = refProtected === undefined ? rest : { ...rest, ref_protected: refProtected };
+      expect(
+        await verify(body as unknown as Record<string, string>),
+        String(refProtected)
+      ).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload },
+      });
     }
   });
 

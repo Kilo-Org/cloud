@@ -273,7 +273,7 @@ export function releaseDeltaApl(args: {
     requestPrelude(args.window.startMs, args.window.endMs),
     `| where project == ${aplString(args.project)} and deploymentId in (${aplList(args.deploymentIds)})`,
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), distinctActors = dcountif(actorId, isnotempty(actorId)) by deploymentId, surface, method, route',
+    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), distinctActors = dcountif(actorId, status >= 400 and isnotempty(actorId)) by deploymentId, surface, method, route',
     ROW_CAP,
   ].join('\n');
 }

@@ -94,8 +94,11 @@ function resolveFlow(args: { route?: string; event?: string }): CriticalFlow | u
     if (byProcedure !== undefined) return byProcedure;
   }
   if (args.event !== undefined && args.event !== '') {
-    const byEvent = flowForRefusalEvent(args.event);
-    if (byEvent !== undefined) return byEvent;
+    const event = boundedRefusalSlug(args.event);
+    if (event !== '') {
+      const byEvent = flowForRefusalEvent(event);
+      if (byEvent !== undefined) return byEvent;
+    }
   }
   return args.route === undefined ? undefined : flowForRoute(args.route);
 }
@@ -540,19 +543,25 @@ function actorLoopsInWindow(rows: readonly SignalEventRow[]): boolean {
   let left = 0;
   let fails = 0;
   let oks = 0;
-  for (const row of sorted) {
-    if (isFailureStatus(row.status)) fails += 1;
-    else if (isSuccessStatus(row.status)) oks += 1;
-    while (
-      row.timestampMs - (sorted[left]?.timestampMs ?? row.timestampMs) >
-      REPETITION_WINDOW_MS
-    ) {
+  for (let i = 0; i < sorted.length;) {
+    const first = sorted[i];
+    if (first === undefined) break;
+    const timestampMs = first.timestampMs;
+    let next = i;
+    while (next < sorted.length && sorted[next]?.timestampMs === timestampMs) {
+      const row = sorted[next];
+      if (row !== undefined && isFailureStatus(row.status)) fails += 1;
+      else if (row !== undefined && isSuccessStatus(row.status)) oks += 1;
+      next += 1;
+    }
+    while (timestampMs - (sorted[left]?.timestampMs ?? timestampMs) > REPETITION_WINDOW_MS) {
       const leaving = sorted[left];
       if (leaving !== undefined && isFailureStatus(leaving.status)) fails -= 1;
       else if (leaving !== undefined && isSuccessStatus(leaving.status)) oks -= 1;
       left += 1;
     }
     if (isRepetitionLoop(oks, fails)) return true;
+    i = next;
   }
   return false;
 }
@@ -646,6 +655,8 @@ export type ReleaseDeltaAggregate = {
   okCount: number;
   failCount: number;
   distinctActors: number;
+  /** Distinct actors among the failing requests, when known. */
+  failingActors?: number;
 };
 
 /** A deployment's outcomes for one (method, route). */
@@ -681,8 +692,9 @@ export function evaluateReleaseDelta(input: ReleaseDeltaInput): SignalFinding | 
   const priorTotal = input.prior.okCount + input.prior.failCount;
   const currentTotal = input.current.okCount + input.current.failCount;
   if (priorTotal <= 0 || currentTotal <= 0) return null;
-  if (input.current.distinctActors < MIN_DISTINCT_ACTORS) return null;
-  if (input.current.failCount === 0) return null;
+  const failingActors = input.current.failingActors ?? input.current.distinctActors;
+  if (failingActors < MIN_DISTINCT_ACTORS) return null;
+  if (input.current.failCount < MIN_DISTINCT_ACTORS) return null;
 
   // Compare ratios and percentage-point deltas with exact cross-multiplied
   // integer arithmetic so exact +5pp boundaries are not lost to floating point.
@@ -729,6 +741,11 @@ function mergeReleaseRoutes(
     okCount: into.okCount + next.okCount,
     failCount: into.failCount + next.failCount,
     distinctActors: Math.max(into.distinctActors, next.distinctActors),
+    ...(into.failingActors === undefined && next.failingActors === undefined
+      ? {}
+      : {
+          failingActors: Math.max(into.failingActors ?? 0, next.failingActors ?? 0),
+        }),
   }));
 }
 

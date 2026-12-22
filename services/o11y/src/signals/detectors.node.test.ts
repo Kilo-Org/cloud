@@ -30,6 +30,7 @@ import {
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
 import { buildWebhookPayload } from './runner';
+import { releaseDeltaApl } from './telemetry';
 
 const T0 = 1_700_000_000_000;
 
@@ -342,6 +343,83 @@ describe('detectRepetitionLoop', () => {
     ];
     expect(detectRepetitionLoop(rows, { windowMinutes: 10 })).toEqual([]);
   });
+
+  it('evaluates rows sharing a timestamp together regardless of input order', () => {
+    const equalTimestampRows = (actorId: string): SignalEventRow[] => [
+      ...Array.from({ length: 30 }, () =>
+        row({ actorId, route: '/api/kilo-chat/messages', status: 401, timestampMs: T0 })
+      ),
+      ...Array.from({ length: 2 }, () =>
+        row({ actorId, route: '/api/kilo-chat/messages', status: 200, timestampMs: T0 })
+      ),
+    ];
+    const rows = [
+      ...equalTimestampRows('a'),
+      ...equalTimestampRows('b'),
+      ...equalTimestampRows('c'),
+    ];
+    expect(detectRepetitionLoop(rows, { windowMinutes: 10 })).toEqual([]);
+  });
+
+  it('evicts failures that fall outside the 10-minute window', () => {
+    const rows = ['a', 'b', 'c'].flatMap(actorId => [
+      ...Array.from({ length: 29 }, (_, i) =>
+        row({
+          actorId,
+          route: '/api/kilo-chat/messages',
+          status: 401,
+          timestampMs: T0 + i * 1000,
+        })
+      ),
+      row({
+        actorId,
+        route: '/api/kilo-chat/messages',
+        status: 401,
+        timestampMs: T0 + 10 * 60 * 1000 + 1,
+      }),
+    ]);
+    expect(detectRepetitionLoop(rows, { windowMinutes: 10 })).toEqual([]);
+  });
+
+  it('includes the exact 10-minute boundary in the sliding window', () => {
+    const rows = ['a', 'b', 'c'].flatMap(actorId => [
+      ...Array.from({ length: 29 }, (_, i) =>
+        row({
+          actorId,
+          route: '/api/kilo-chat/messages',
+          status: 401,
+          timestampMs: T0 + i * 1000,
+        })
+      ),
+      row({
+        actorId,
+        route: '/api/kilo-chat/messages',
+        status: 401,
+        timestampMs: T0 + 10 * 60 * 1000,
+      }),
+    ]);
+    const findings = detectRepetitionLoop(rows, { windowMinutes: 10 });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence.distinctActors).toBe(3);
+  });
+
+  it('drops early successes once they expire out of the sliding window', () => {
+    const rows = ['a', 'b', 'c'].flatMap(actorId => [
+      row({ actorId, route: '/api/kilo-chat/messages', status: 200, timestampMs: T0 }),
+      row({ actorId, route: '/api/kilo-chat/messages', status: 200, timestampMs: T0 + 1000 }),
+      ...Array.from({ length: 30 }, (_, i) =>
+        row({
+          actorId,
+          route: '/api/kilo-chat/messages',
+          status: 401,
+          timestampMs: T0 + 10 * 60 * 1000 + 2000 + i * 1000,
+        })
+      ),
+    ]);
+    const findings = detectRepetitionLoop(rows, { windowMinutes: 10 });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence.distinctActors).toBe(3);
+  });
 });
 
 describe('evaluateReleaseDelta', () => {
@@ -380,6 +458,35 @@ describe('evaluateReleaseDelta', () => {
     expect(
       evaluateReleaseDelta({ ...base, current: { okCount: 0, failCount: 10, distinctActors: 2 } })
     ).toBeNull();
+  });
+
+  it('does not count healthy actors toward the failing-actor floor', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { ...base.current, distinctActors: 50, failingActors: 2 },
+      })
+    ).toBeNull();
+  });
+
+  it('does not fire when fewer than 3 requests failed', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        prior: { okCount: 100, failCount: 0, distinctActors: 100 },
+        current: { okCount: 0, failCount: 2, distinctActors: 50, failingActors: 3 },
+      })
+    ).toBeNull();
+  });
+
+  it('fires using failingActors when provided and falls back to distinctActors otherwise', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { ...base.current, distinctActors: 2, failingActors: 3 },
+      })
+    ).not.toBeNull();
+    expect(evaluateReleaseDelta(base)).not.toBeNull();
   });
 
   it('fires on exact +5pp and 2x boundaries', () => {
@@ -427,6 +534,20 @@ describe('evaluateReleaseDelta', () => {
         current: { okCount: 81, failCount: 19, distinctActors: 50 },
       })
     ).toBeNull();
+  });
+});
+
+describe('releaseDeltaApl', () => {
+  it('counts only failing actors toward the distinct actor floor', () => {
+    const apl = releaseDeltaApl({
+      window: { startMs: T0, endMs: T0 + 60 * 60 * 1000 },
+      project: 'kilocode-app',
+      deploymentIds: ['dpl_abc123'],
+    });
+    expect(apl).not.toBeNull();
+    expect(apl).toContain(
+      'distinctActors = dcountif(actorId, status >= 400 and isnotempty(actorId))'
+    );
   });
 });
 
@@ -596,6 +717,22 @@ describe('tRPC and refusal-event flow resolution', () => {
       route: '/some/internal/path',
       status: 402,
       event: 'checkout_settled',
+      reason: 'card_network_new_code',
+    });
+    const findings = detectNewRefusalReason(rows, {
+      priorRefusalKeys: new Set(),
+      windowMinutes: 60,
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('checkout_topup');
+    expect(findings[0]?.severity).toBe('page');
+  });
+
+  it('normalizes refusal event names before flow resolution', () => {
+    const rows = rowsForActors(['a', 'b', 'c'], {
+      route: '/some/internal/path',
+      status: 402,
+      event: '  Checkout_Settled  ',
       reason: 'card_network_new_code',
     });
     const findings = detectNewRefusalReason(rows, {

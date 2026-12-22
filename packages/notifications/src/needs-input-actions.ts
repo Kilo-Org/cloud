@@ -1,3 +1,9 @@
+import {
+  ATTENTION_STATUS_KINDS,
+  isAttentionStatusKind,
+  type AttentionStatusKind,
+} from '@kilocode/app-shared/cloud-agent';
+
 /**
  * Shared needs-input notification contract.
  *
@@ -20,17 +26,11 @@ export type NeedsInputActionId =
   (typeof NEEDS_INPUT_ACTION_IDS)[keyof typeof NEEDS_INPUT_ACTION_IDS];
 
 /** The kinds a producer may attach to a needs-input raise. */
-export const NEEDS_INPUT_ATTENTION_KINDS = ['question', 'permission'] as const;
-export type NeedsInputAttentionKind = (typeof NEEDS_INPUT_ATTENTION_KINDS)[number];
-
-const NEEDS_INPUT_ATTENTION_KIND_SET: ReadonlySet<string> = new Set(NEEDS_INPUT_ATTENTION_KINDS);
+export const NEEDS_INPUT_ATTENTION_KINDS = ATTENTION_STATUS_KINDS;
+export type NeedsInputAttentionKind = AttentionStatusKind;
 
 /** True when `value` is one of the producer-classified attention kinds. */
-export function isNeedsInputAttentionKind(
-  value: string | null | undefined
-): value is NeedsInputAttentionKind {
-  return value != null && NEEDS_INPUT_ATTENTION_KIND_SET.has(value);
-}
+export const isNeedsInputAttentionKind = isAttentionStatusKind;
 
 /**
  * The attention kind a stored session status names, or `fallback` (null by
@@ -52,12 +52,7 @@ export function needsInputAttentionKindForStatus(
   status: string | null | undefined,
   fallback: NeedsInputAttentionKind | null = null
 ): NeedsInputAttentionKind | null {
-  for (const kind of NEEDS_INPUT_ATTENTION_KINDS) {
-    if (status === kind) {
-      return kind;
-    }
-  }
-  return fallback;
+  return isAttentionStatusKind(status) ? status : fallback;
 }
 
 /** The app-side default for a producer that did not classify the raise. */

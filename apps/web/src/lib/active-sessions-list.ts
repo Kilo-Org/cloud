@@ -2,6 +2,12 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
+import {
+  CLOUD_AGENT_CONNECTION_ID,
+  activeSessionWireFields,
+  isAttentionStatusKind,
+  resolveActiveSessionStatus,
+} from '@kilocode/app-shared/cloud-agent';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -41,73 +47,63 @@ import {
   type HostedSessionCandidate,
 } from '@/lib/cloud-agent/hosted-session-rows';
 
-export const activeSessionSchema = z.object({
-  id: z.string(),
-  status: z.string(),
-  title: z.string(),
-  connectionId: z.string(),
-  scopedRosterWorktreeId: z.string().nullable().optional(),
-  scopedRosterFence: z.uuid().optional(),
-  gitUrl: z.string().optional(),
-  gitBranch: z.string().optional(),
-  worktreeId: z.string().optional(),
-  createdOnPlatform: z.string().optional(),
-  createdAt: z.string().optional(),
-  updatedAt: z.string().optional(),
-  /**
-   * Latest agent activity timestamp from `cli_sessions_v2.last_activity_at`
-   * (raw DB text, same treatment as `createdAt`/`updatedAt`). Omitted when
-   * the column is NULL or the row was never enriched.
-   */
-  lastActivityAt: z.string().optional(),
-  /**
-   * When this session's status last changed, from
-   * `cli_sessions_v2.status_updated_at`, normalized to ISO 8601. Omitted when
-   * the column is NULL, unparseable, dates a different status than the resolved
-   * status, or the row was never enriched. The glanceable snapshot reads it to
-   * report how long the longest-waiting agent has needed input, and Hermes only
-   * parses the ISO form.
-   */
-  statusUpdatedAt: z.string().optional(),
-  /**
-   * Wake time for a `scheduled` session, as an ISO 8601 string relayed on the
-   * live worker row. `z.object` strips undeclared keys, so the field must be
-   * declared here or the worker's value never reaches the client or the
-   * server-built glanceable snapshot. The cloud-agent candidate path has no
-   * wake time and omits the key; a `scheduled` row without one omits it too.
-   */
-  scheduledAt: z.string().optional(),
-  /**
-   * Capabilities advertised by the CLI connection that owns this session.
-   * Omitted when the owning connection's latest heartbeat did not include a
-   * capabilities object (legacy CLI, or a CLI that predates the field).
-   */
-  capabilities: z.object({ attachments: z.boolean().optional() }).optional(),
-  // Optional: legacy CLIs (predating the `kilo remote` spawner) never
-  // report a platform. Only present in the response when the CLI supplied it.
-  platform: z.string().optional(),
-  /**
-   * Optional total session cost from `cli_sessions_v2.total_cost_microdollars`
-   * (microdollars, bigint). Only present when the DB row carries a non-null
-   * value — null never goes on the wire. Unenriched heartbeat rows (no
-   * `cli_sessions_v2` join) omit the key. The wire may legitimately carry
-   * zero; display still omits it via `formatSessionTotalCost`.
-   */
-  totalCostMicrodollars: z.number().optional(),
-  /**
-   * Associated pull request for this session's branch, merged from the
-   * per-tenant PR cache during enrichment. Old clients omit this key;
-   * remove optional when every client is past this release.
-   */
-  associatedPr: associatedPrSchema.optional(),
-  /**
-   * The Cloud Agent runtime id (`workspace_…`) of a live cloud row. It is what
-   * the control-plane routes address the session by, so a client that opens a
-   * terminal in the session's sandbox needs it; CLI rows have no such id and
-   * omit the key.
-   */
-  cloudAgentSessionId: z.string().optional(),
-});
+export const activeSessionSchema = z
+  .object({
+    id: z.string(),
+    status: z.string(),
+    title: z.string(),
+    connectionId: z.string(),
+    scopedRosterWorktreeId: z.string().nullable().optional(),
+    scopedRosterFence: z.uuid().optional(),
+    gitUrl: z.string().optional(),
+    gitBranch: z.string().optional(),
+    worktreeId: z.string().optional(),
+    createdOnPlatform: z.string().optional(),
+    createdAt: z.string().optional(),
+    updatedAt: z.string().optional(),
+    /**
+     * Latest agent activity timestamp from `cli_sessions_v2.last_activity_at`
+     * (raw DB text, same treatment as `createdAt`/`updatedAt`). Omitted when
+     * the column is NULL or the row was never enriched.
+     */
+    lastActivityAt: z.string().optional(),
+    /**
+     * When this session's status last changed, from
+     * `cli_sessions_v2.status_updated_at`, normalized to ISO 8601. Omitted when
+     * the column is NULL, unparseable, dates a different status than the resolved
+     * status, or the row was never enriched. The glanceable snapshot reads it to
+     * report how long the longest-waiting agent has needed input, and Hermes only
+     * parses the ISO form.
+     */
+    statusUpdatedAt: z.string().optional(),
+    // Optional: legacy CLIs (predating the `kilo remote` spawner) never
+    // report a platform. Only present in the response when the CLI supplied it.
+    platform: z.string().optional(),
+    /**
+     * Optional total session cost from `cli_sessions_v2.total_cost_microdollars`
+     * (microdollars, bigint). Only present when the DB row carries a non-null
+     * value — null never goes on the wire. Unenriched heartbeat rows (no
+     * `cli_sessions_v2` join) omit the key. The wire may legitimately carry
+     * zero; display still omits it via `formatSessionTotalCost`.
+     */
+    totalCostMicrodollars: z.number().optional(),
+    /**
+     * Associated pull request for this session's branch, merged from the
+     * per-tenant PR cache during enrichment. Old clients omit this key;
+     * remove optional when every client is past this release.
+     */
+    associatedPr: associatedPrSchema.optional(),
+    /**
+     * The Cloud Agent runtime id (`workspace_…`) of a live cloud row. It is what
+     * the control-plane routes address the session by, so a client that opens a
+     * terminal in the session's sandbox needs it; CLI rows have no such id and
+     * omit the key.
+     */
+    cloudAgentSessionId: z.string().optional(),
+  })
+  // Shared wire fields: `scheduledAt` (explicit null normalized to absent) and
+  // `capabilities` (strict object so unknown capability keys are dropped).
+  .extend(activeSessionWireFields);
 
 const activeSessionsResponseSchema = z.object({
   sessions: z.array(activeSessionSchema),
@@ -126,8 +122,7 @@ export type ActiveSession = z.infer<typeof activeSessionSchema> & {
   organizationId?: string | null;
 };
 
-/** Sentinel `connectionId` for cloud-agent rows merged when the flag is on. */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+export { CLOUD_AGENT_CONNECTION_ID, resolveActiveSessionStatus };
 
 /**
  * Recency window shared by the two time-bounded liveness proofs for a cloud
@@ -250,25 +245,6 @@ function associatedPrFromRow(row: EnrichmentRow): z.infer<typeof associatedPrSch
 }
 
 /**
- * Overlay stored attention (question/permission) onto a live heartbeat
- * status. Non-attention DB values yield to live so busy/idle remain
- * authoritative while the CLI is connected.
- *
- * Must run in the router: client fetchQuery replaces the cache wholesale,
- * so sticky attention held only in client helpers is wiped on every
- * enrichment / reconnect / cli.connected refresh.
- */
-export function resolveActiveSessionStatus(
-  liveStatus: string,
-  storedStatus: string | null | undefined
-): string {
-  if (storedStatus === 'question' || storedStatus === 'permission') {
-    return storedStatus;
-  }
-  return liveStatus;
-}
-
-/**
  * Resolve a cloud candidate's status. `cli_sessions_v2.status` syncs
  * asynchronously and reads `idle` (or null) while the agent works, so the
  * open run — the tray's own liveness proof (`cloud_agent_session_runs.
@@ -282,7 +258,7 @@ export function resolveCloudCandidateStatus(
   storedStatus: string | null | undefined,
   runOpen: boolean
 ): string {
-  if (storedStatus === 'question' || storedStatus === 'permission' || storedStatus === 'retry') {
+  if (isAttentionStatusKind(storedStatus) || storedStatus === 'retry') {
     return storedStatus;
   }
   if (runOpen) {

@@ -1815,6 +1815,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.match(affectedStep.run, /contains\(\["container-usage-meter"\]\)/);
   assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
+  assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
   assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
 
   for (const path of scriptSuiteInputs) {
@@ -1902,8 +1903,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     dbStep('Run worker-utils membership Postgres tests').if,
-    "matrix.suite == 'worker-utils' && needs.changes.outputs.test_scripts_db == 'true'",
-    'the worker-utils suite runs only for its matrix suite when the data filter selects it'
+    "matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')",
+    'the worker-utils suite keeps the data filters alongside its matrix suite'
   );
   assert.equal(
     dbStep('Run worker-utils membership Postgres tests').run,
@@ -2455,6 +2456,15 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, 'apps/web');
     } else if (name === 'build-ai-gateway') {
       assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway');
+    }
+    if (name === 'build' || name === 'build-ai-gateway') {
+      const setupNode = steps.find(step => String(step.uses).startsWith('actions/setup-node@'));
+      assert.ok(setupNode, `${name} sets up Node`);
+      assert.ok(
+        steps.indexOf(setupNode) < steps.indexOf(key),
+        `${name} sets up Node before computing the check cache key`
+      );
+      assert.equal(setupNode.if, undefined, `${name} always sets up Node for the key step`);
     }
     const restore = steps.find(step => step.id === 'check_cache');
     assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);

@@ -181,9 +181,13 @@ jobs:
             test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'
           else
             test_scripts_db_suites=$(jq -c '
+              (if .full == true then [] else (.packages // []) end) as $packages |
+              ($packages | contains(["container-usage-meter"])) as $meter |
+              ($packages | contains(["cloudflare-session-ingest"])) as $session |
               [
-                (if .full != true and ((.packages // []) | contains(["container-usage-meter"])) then "container-usage" else empty end),
-                (if .full != true and ((.packages // []) | contains(["cloudflare-session-ingest"])) then "session-ingest" else empty end)
+                (if $meter then "container-usage" else empty end),
+                (if $session then "session-ingest" else empty end),
+                (if ($meter or $session) then "worker-utils" else empty end)
               ]' <<< "$affected")
           fi
           {
@@ -1207,7 +1211,7 @@ jobs:
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres
 
       - name: Run worker-utils membership Postgres tests
-        if: matrix.suite == 'worker-utils' && needs.changes.outputs.test_scripts_db == 'true'
+        if: matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
   # In its own job, madge runs beside the script tests instead of before them.
@@ -1304,6 +1308,11 @@ jobs:
           persist-credentials: false
           lfs: false
 
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Compute check cache key
         id: check_key
         env:
@@ -1329,12 +1338,6 @@ jobs:
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
 
       # The build runs one Next production build, and that build's type check
       # reads the app's tsconfig include: the app sources and tests, the two
@@ -1423,6 +1426,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Compute check cache key
         id: check_key
         env:
@@ -1448,12 +1456,6 @@ jobs:
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
 
       # Only this app's dependency closure and the root project are installed:
       # every step below runs `--filter ai-gateway`. Widen the filter when a

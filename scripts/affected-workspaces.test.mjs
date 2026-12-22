@@ -476,6 +476,10 @@ test('workspace patterns support exclusions and fail closed on unsupported synta
   ]);
   assert.deepEqual(workspaceDirectories(root), ['packages/a', 'packages/b']);
 
+  const excludedFirst = 'packages:\n  - "!packages/excluded"\n  - packages/*\n';
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), excludedFirst);
+  assert.deepEqual(workspaceDirectories(root), ['packages/a', 'packages/b']);
+
   for (const [name, content] of [
     ['recursive glob', 'packages:\n  - packages/**\n'],
     ['brace expansion', 'packages:\n  - packages/{a,b}\n'],

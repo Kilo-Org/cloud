@@ -276,16 +276,15 @@ export function expandWorkspacePattern(root, pattern) {
 }
 
 export function workspaceDirectories(root) {
+  const patterns = parseWorkspacePatterns(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'));
   const dirs = new Set();
-  for (const pattern of parseWorkspacePatterns(
-    readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')
-  )) {
-    const negated = pattern.startsWith('!');
-    const body = negated ? pattern.slice(1) : pattern;
-    for (const dir of expandWorkspacePattern(root, body)) {
-      if (negated) dirs.delete(dir);
-      else dirs.add(dir);
-    }
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) continue;
+    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
+  }
+  for (const pattern of patterns) {
+    if (!pattern.startsWith('!')) continue;
+    for (const dir of expandWorkspacePattern(root, pattern.slice(1))) dirs.delete(dir);
   }
   return [...dirs].sort();
 }

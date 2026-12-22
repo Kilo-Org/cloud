@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { RoutingTable } from '@kilocode/auto-routing-contracts';
+import {
+  ACCURACY_WEIGHT,
+  LATENCY_TOTAL_WEIGHT,
+  LATENCY_WEIGHT,
+  type RoutingTable,
+} from '@kilocode/auto-routing-contracts';
 import {
   REQUIRED_AA_HEADERS,
   auditPlatformPools,
   computeAaSnapshotHash,
   computeArenaSnapshotHash,
+  computeRankValueProxy,
   isWithinParetoBand,
   parseAaRows,
   validateAaSnapshot,
@@ -637,5 +643,22 @@ describe('pool-audit', () => {
     expect(r2.frontier.selected.map(c => c.kiloId)).toEqual(
       r1.frontier.selected.map(c => c.kiloId)
     );
+  });
+
+  it('scores the ranking proxy from the canonical routing policy weights', () => {
+    const params = {
+      prodWeightedCostUsd: 2.5,
+      ttftSec: 0.2,
+      timePerTaskMin: 1,
+      aaScore: 60,
+      topScore: 100,
+    };
+    const accuracy = Math.max(0.01, Math.min(1, params.aaScore / params.topScore));
+    const totalSec = Math.max(0.1, params.timePerTaskMin * 60);
+    const effectiveLatencySec = Math.max(0.1, params.ttftSec + LATENCY_TOTAL_WEIGHT * totalSec);
+    const expected =
+      (params.prodWeightedCostUsd * effectiveLatencySec ** LATENCY_WEIGHT) /
+      accuracy ** ACCURACY_WEIGHT;
+    expect(computeRankValueProxy(params)).toBe(expected);
   });
 });

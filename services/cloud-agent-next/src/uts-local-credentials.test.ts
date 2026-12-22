@@ -11,6 +11,11 @@ import {
   type SandboxGrantEnv,
 } from './uts-sandbox-grant.js';
 
+vi.mock('@kilocode/sts-contracts', async original => ({
+  ...(await original<object>()),
+  mintBrokerProof: vi.fn(async () => 'synthetic-broker-proof'),
+}));
+
 const sts = {
   async getBundle(): Promise<BundleResult> {
     return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 1 };
@@ -43,7 +48,44 @@ function answer(status: number, body: string | null = null) {
   );
 }
 
-afterEach(() => vi.unstubAllGlobals());
+function freshEnv() {
+  return {
+    ...env,
+    STS: {
+      getBundle: sts.getBundle,
+      mintTokens: sts.mintTokens,
+    },
+  };
+}
+
+function stsWithMint(mintTokens: (request: MintRequest) => Promise<MintResult>) {
+  return {
+    async getBundle(): Promise<BundleResult> {
+      return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 1 };
+    },
+    mintTokens(request: MintRequest): Promise<MintResult> {
+      return mintTokens(request);
+    },
+  };
+}
+
+function unreadResponse(status: number) {
+  const cancel = vi.fn(async () => undefined);
+  return {
+    response: {
+      status,
+      ok: status >= 200 && status < 300,
+      headers: new Headers(),
+      body: { cancel },
+    } as unknown as Response,
+    cancel,
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('localCredentialIssuer', () => {
   it.each([
@@ -121,6 +163,167 @@ describe('requestUtsLocalCredential', () => {
         )
       ).resolves.toEqual({ status: 'unavailable', dispatched: true });
     }
+  });
+
+  it.each([
+    ['a 429 refusal', 429, 'POST', { status: 'unavailable', dispatched: true }],
+    ['a 500 refusal', 500, 'POST', { status: 'unavailable', dispatched: true }],
+    ['a 502 upstream error', 502, 'POST', { status: 'unavailable', dispatched: true }],
+    ['an unexpected 200 on DELETE', 200, 'DELETE', { status: 'unavailable', dispatched: true }],
+    ['a 204 on POST', 204, 'POST', { status: 'ok', body: null }],
+  ] as const)('cancels the unread body on %s', async (_, status, method, expected) => {
+    const { response, cancel } = unreadResponse(status);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => response)
+    );
+    await expect(
+      requestUtsLocalCredential(
+        env,
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END,
+        undefined,
+        method
+      )
+    ).resolves.toEqual(expected);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a 403 refusal fail-closed for a malformed body', async () => {
+    answer(403, '{');
+    await expect(
+      requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END)
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true });
+    answer(403, JSON.stringify({ error: 'access_denied', error_description: 'account_inactive' }));
+    await expect(
+      requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END)
+    ).resolves.toEqual({
+      status: 'denied',
+      error: 'access_denied',
+      description: 'account_inactive',
+    });
+  });
+
+  it('aborts a stalled STS token mint at the default deadline', async () => {
+    vi.useFakeTimers();
+    let mintCalls = 0;
+    const stalled = stsWithMint(() => {
+      mintCalls++;
+      return new Promise<MintResult>(() => {});
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const request = requestUtsLocalCredential(
+      { ...env, STS: stalled },
+      '/internal/sandbox-grants',
+      'uts:sandbox-grant.issue',
+      END
+    );
+    let outcome: Awaited<typeof request> | 'pending' | 'rejected' = 'pending';
+    void request.then(
+      value => {
+        outcome = value;
+      },
+      () => {
+        outcome = 'rejected';
+      }
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(outcome).toEqual({ status: 'unavailable' });
+    await expect(request).resolves.toEqual({ status: 'unavailable' });
+    expect(mintCalls).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled STS token mint when the caller signal aborts', async () => {
+    vi.useFakeTimers();
+    const stalled = stsWithMint(() => new Promise<MintResult>(() => {}));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const request = requestUtsLocalCredential(
+      { ...env, STS: stalled },
+      '/internal/sandbox-grants',
+      'uts:sandbox-grant.issue',
+      END,
+      undefined,
+      'POST',
+      { signal: controller.signal, timeoutMs: 60_000 }
+    );
+    let outcome: Awaited<typeof request> | 'pending' | 'rejected' = 'pending';
+    void request.then(
+      value => {
+        outcome = value;
+      },
+      () => {
+        outcome = 'rejected';
+      }
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcome).toEqual({ status: 'unavailable' });
+    await expect(request).resolves.toEqual({ status: 'unavailable' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts and cancels a stalled success body at the shared deadline', async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"grant_id":'));
+      },
+      cancel,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(stream, { status: 200 }))
+    );
+    const request = requestUtsLocalCredential(
+      freshEnv(),
+      '/internal/sandbox-grants',
+      'uts:sandbox-grant.issue',
+      END
+    );
+    let outcome: Awaited<typeof request> | 'pending' | 'rejected' = 'pending';
+    void request.then(
+      value => {
+        outcome = value;
+      },
+      () => {
+        outcome = 'rejected';
+      }
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(outcome).toEqual({ status: 'unavailable', dispatched: true });
+    await expect(request).resolves.toEqual({ status: 'unavailable', dispatched: true });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns unavailable for a truncated success body', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"grant_id":'));
+        controller.close();
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(stream, { status: 200 }))
+    );
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true });
   });
 
   it('keeps an end queued when UTS answers an unexpected 200', async () => {

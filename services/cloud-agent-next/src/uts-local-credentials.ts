@@ -2,7 +2,7 @@ import { stsBrokerProof, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { UTS_ENDPOINTS, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 
@@ -32,13 +32,42 @@ function canMint(binding: Partial<MintBinding> | undefined): binding is MintBind
   return typeof binding?.mintTokens === 'function';
 }
 
+/**
+ * One deadline signal over a whole local credential request, clearable so a finished request
+ * leaves neither a timer nor a listener on the caller's signal.
+ */
+function requestDeadline(
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else if (timeoutMs <= 0) {
+    controller.abort();
+  } else {
+    timer = setTimeout(onAbort, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    clear: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 export async function requestUtsLocalCredential(
   env: UtsLocalCredentialsEnv,
   path: string,
   scope: string,
   body: unknown,
   ctx?: SecretsExecutionContext,
-  method: 'POST' | 'DELETE' = 'POST'
+  method: 'POST' | 'DELETE' = 'POST',
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<
   | { status: 'ok'; body: unknown; headers?: Headers }
   | { status: 'denied'; error: string | null; description: string | null }
@@ -46,53 +75,74 @@ export async function requestUtsLocalCredential(
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
-  const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx, {
-    brokerProof: stsBrokerProof(env),
-  });
-  if (token.kind !== 'token') return { status: 'unavailable' };
+  const deadline = requestDeadline(options?.signal, options?.timeoutMs ?? 3_000);
+  let response: Response | undefined;
+  let bodyClaimed = false;
   try {
-    const response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
-      method,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(3_000),
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token.token}`,
-      },
-      body: JSON.stringify(body),
+    const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx, {
+      brokerProof: stsBrokerProof(env),
+      signal: deadline.signal,
     });
-    if (response.status === 403) {
-      // The OAuth error tells a refusal of the request (`access_denied`) from a refusal of the
-      // caller (`insufficient_scope`), which says nothing about the grant.
-      const refusal = response.body ? await readBoundedStream(response.body, 8192) : null;
-      const parsed = refusal?.ok
-        ? DenialSchema.safeParse(JSON.parse(new TextDecoder().decode(refusal.bytes)))
-        : null;
-      return parsed?.success
-        ? {
-            status: 'denied',
-            error: parsed.data.error,
-            description: parsed.data.error_description ?? null,
+    if (token.kind !== 'token') return { status: 'unavailable' };
+    try {
+      response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
+        method,
+        redirect: 'manual',
+        signal: deadline.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token.token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 403) {
+        // The OAuth error tells a refusal of the request (`access_denied`) from a refusal of the
+        // caller (`insufficient_scope`), which says nothing about the grant.
+        let refusal: Awaited<ReturnType<typeof readBoundedBody>> | null = null;
+        if (response.body) {
+          bodyClaimed = true;
+          refusal = await readBoundedBody(response.body, 8192, { signal: deadline.signal });
+          if (!refusal.ok && refusal.reason !== 'too_large') {
+            return { status: 'unavailable', dispatched: true };
           }
-        : { status: 'denied', error: null, description: null };
-    }
-    // An end is confirmed by 204 alone; any other success answer leaves it unconfirmed.
-    if (method === 'DELETE') {
-      return response.status === 204
-        ? { status: 'ok', body: null }
-        : { status: 'unavailable', dispatched: true };
-    }
-    if (response.status === 204) return { status: 'ok', body: null };
-    if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
-    const result = await readBoundedStream(response.body, 8192);
-    return result.ok
-      ? {
-          status: 'ok',
-          body: JSON.parse(new TextDecoder().decode(result.bytes)),
-          headers: response.headers,
         }
-      : { status: 'unavailable', dispatched: true };
-  } catch {
-    return { status: 'unavailable', dispatched: true };
+        const parsed = refusal?.ok
+          ? DenialSchema.safeParse(JSON.parse(new TextDecoder().decode(refusal.bytes)))
+          : null;
+        return parsed?.success
+          ? {
+              status: 'denied',
+              error: parsed.data.error,
+              description: parsed.data.error_description ?? null,
+            }
+          : { status: 'denied', error: null, description: null };
+      }
+      // An end is confirmed by 204 alone; any other success answer leaves it unconfirmed.
+      if (method === 'DELETE') {
+        return response.status === 204
+          ? { status: 'ok', body: null }
+          : { status: 'unavailable', dispatched: true };
+      }
+      if (response.status === 204) return { status: 'ok', body: null };
+      if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
+      bodyClaimed = true;
+      const result = await readBoundedBody(response.body, 8192, { signal: deadline.signal });
+      return result.ok
+        ? {
+            status: 'ok',
+            body: JSON.parse(new TextDecoder().decode(result.bytes)),
+            headers: response.headers,
+          }
+        : { status: 'unavailable', dispatched: true };
+    } catch {
+      return { status: 'unavailable', dispatched: true };
+    }
+  } finally {
+    deadline.clear();
+    // Every path that did not read the body cancels it so an unread subrequest stream never
+    // keeps its connection alive.
+    if (response?.body && !bodyClaimed) {
+      void response.body.cancel().catch(() => undefined);
+    }
   }
 }

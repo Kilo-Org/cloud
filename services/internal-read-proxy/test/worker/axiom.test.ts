@@ -346,7 +346,7 @@ describe('Axiom APL query route', () => {
 
   it.each([
     "['vercel'] | extend parts = split(message, ',') | mv-expand parts to typeof(string) | summarize count() by parts",
-    "['cloudflare-logpush'] | mv-expand Logs",
+    "['vercel'] | mv-expand message",
     "['vercel'] | union (['cloudflare-logpush'] | mv-expand Logs) | count",
   ])('allows mv-expand of one plain column (case %#)', async apl => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>

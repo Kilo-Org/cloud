@@ -50,12 +50,21 @@ const WORKSPACE_SCOPES = {
   ],
   'apps/extension': ['apps/extension/package.json#test'],
   'apps/mobile': ['apps/mobile/package.json#test'],
+  // No package test suite; covered by STATIC_SCOPES (typecheck + lint).
+  'apps/storybook': [],
+  'packages/trpc': [],
+  'packages/db': ['packages/db/package.json#test'],
+  'services/latency-ingest': ['services/latency-ingest/package.json#test'],
+  // Direct services/cloud-agent-next/** edits fail closed via FAIL_CLOSED_FILTERS;
+  // indirect consumer hits (e.g. apps/web) only trigger cloud-agent-next test:all in ci.yml.
+  'services/cloud-agent-next': ['services/cloud-agent-next/package.json#test:all'],
   'services/uts': [
     'services/uts/package.json#test:postgres',
     'services/uts/package.json#test',
     'services/uts/package.json#test:migration-gate',
     'services/uts/package.json#test:issuance-receipts',
   ],
+  'services/uts-feed': ['services/uts-feed/package.json#test'],
 };
 
 function isDocsOnlyFile(file) {
@@ -383,11 +392,10 @@ export async function verifyKwfReceipt(
 
     const requiredScopes = new Set(STATIC_SCOPES);
     for (const dir of affectedDirs) {
-      const scopes = WORKSPACE_SCOPES[dir];
-      if (!Array.isArray(scopes) || scopes.length === 0) {
+      if (!Object.hasOwn(WORKSPACE_SCOPES, dir)) {
         return { reused: false, reason: `uncovered-affected-workspace:${dir}` };
       }
-      for (const scope of scopes) requiredScopes.add(scope);
+      for (const scope of WORKSPACE_SCOPES[dir]) requiredScopes.add(scope);
     }
 
     for (const scope of requiredScopes) {

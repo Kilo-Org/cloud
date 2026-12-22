@@ -166,6 +166,62 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
     );
     assert.equal(out.reused, true, dir);
   }
+
+  // Realistic affected-workspaces.mjs outputs for real apps/web and apps/mobile edits.
+  const realisticWebScopes = [
+    ...WEB_SCOPES,
+    'apps/extension/package.json#test',
+    'apps/mobile/package.json#test',
+    'packages/db/package.json#test',
+    'services/cloud-agent-next/package.json#test:all',
+    ...UTS_SCOPES,
+  ];
+  const realisticWeb = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: [
+          'apps/extension',
+          'apps/mobile',
+          'apps/storybook',
+          'apps/web',
+          'packages/trpc',
+          'services/cloud-agent-next',
+          'services/uts',
+        ],
+        test_only_dirs: ['packages/db'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/app/page.tsx' }]],
+        commits: [makeCommit(HEAD_SHA, `feat: web\n\n${trailer(realisticWebScopes)}\n`)],
+      },
+    })
+  );
+  assert.equal(realisticWeb.reused, true);
+
+  const realisticMobile = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: ['apps/mobile'],
+        test_only_dirs: ['services/latency-ingest'],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/mobile/src/App.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: mobile\n\n${trailer([
+              ...STATIC_SCOPES,
+              'apps/mobile/package.json#test',
+              'services/latency-ingest/package.json#test',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(realisticMobile.reused, true);
 });
 
 test('paginates /pulls/{n}/files across multiple pages and enforces >=300 cap and rename checks', async () => {
@@ -316,7 +372,10 @@ test('fails closed on trailers, compare status, stale main, local merge head, an
     [{ full: true }, 'affected-full-or-invalid'],
     [{ full_checks: ['lint'] }, 'affected-full-or-invalid'],
     [{ dirs: ['apps/web', 'services/sts'] }, 'uncovered-affected-workspace:services/sts'],
-    [{ dirs: [], test_only_dirs: ['packages/db'] }, 'uncovered-affected-workspace:packages/db'],
+    [
+      { dirs: [], test_only_dirs: ['packages/env-config'] },
+      'uncovered-affected-workspace:packages/env-config',
+    ],
   ]) {
     const out = await verifyKwfReceipt(baseEnv, makeDeps({ affected }));
     assert.equal(out.reason, expected);

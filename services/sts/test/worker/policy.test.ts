@@ -2810,7 +2810,11 @@ describe('the shipped KWF security workload policies', () => {
         serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
         subject: '104246656482200768197',
       },
-      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_AXIOM_ANNOTATIONS_READ_TOKEN'],
+      secrets: [
+        'KWF_SLACK_ALERT_WEBHOOK_URL',
+        'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+        'KWF_AXIOM_PLATFORM_AUDIT_TOKEN',
+      ],
       audiences: [],
       scopes: [],
       dynamic: [

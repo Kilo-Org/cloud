@@ -796,17 +796,19 @@ describe('runSpendAlertSweep batched persistence', () => {
     candidates: string[];
     personalRecipients: { userId: string; email: string }[];
     organizationRecipients: { organization_id: string; user_id: string; email: string }[];
+    enqueuedDeliveries?: number;
   }) {
     const inserts: InsertCall[] = [];
     let transactionCalls = 0;
     let selectCalls = 0;
-    let organizationQueries = 0;
+    const personalQueries: { sql: string; params: unknown[] }[] = [];
+    const organizationQueries: { sql: string; params: unknown[] }[] = [];
 
     const database = {
       execute: async (statement: SQL) => {
-        const { sql: text } = new PgDialect().sqlToQuery(statement);
-        if (text.includes('organization_memberships')) {
-          organizationQueries += 1;
+        const query = new PgDialect().sqlToQuery(statement);
+        if (query.sql.includes('organization_memberships')) {
+          organizationQueries.push(query);
           return { rows: options.organizationRecipients };
         }
         return { rows: options.candidates.map(scope_key => ({ scope_key })) };
@@ -815,7 +817,10 @@ describe('runSpendAlertSweep batched persistence', () => {
         selectCalls += 1;
         const chain = {
           from: () => chain,
-          where: () => Promise.resolve(options.personalRecipients),
+          where: (condition: SQL) => {
+            personalQueries.push(new PgDialect().sqlToQuery(condition));
+            return Promise.resolve(options.personalRecipients);
+          },
         };
         return chain;
       },
@@ -841,8 +846,9 @@ describe('runSpendAlertSweep batched persistence', () => {
           },
           returning() {
             const count = Array.isArray(values) ? values.length : 0;
+            const returned = Math.min(count, options.enqueuedDeliveries ?? count);
             return Promise.resolve(
-              Array.from({ length: count }, (_, index) => ({ id: `delivery-${index}` }))
+              Array.from({ length: returned }, (_, index) => ({ id: `delivery-${index}` }))
             );
           },
         };
@@ -858,7 +864,8 @@ describe('runSpendAlertSweep batched persistence', () => {
       database,
       inserts,
       selectCalls: () => selectCalls,
-      organizationQueries: () => organizationQueries,
+      personalQueries,
+      organizationQueries,
       transactionCalls: () => transactionCalls,
     };
   }
@@ -929,7 +936,20 @@ describe('runSpendAlertSweep batched persistence', () => {
 
     expect(fake.transactionCalls()).toBe(1);
     expect(fake.selectCalls()).toBe(1);
-    expect(fake.organizationQueries()).toBe(1);
+    expect(fake.organizationQueries).toHaveLength(1);
+
+    // Clearing scopes resolve no recipients: only the firing scopes are looked up.
+    expect(fake.personalQueries).toHaveLength(1);
+    expect([...(fake.personalQueries[0].params as string[])].sort()).toEqual([
+      'personal-fire',
+      'personal-missing',
+    ]);
+    expect(
+      fake.organizationQueries[0].params.slice(0, 2).map(params => [...(params as string[])].sort())
+    ).toEqual([
+      ['org-fire', 'org-missing'],
+      ['org-fire', 'org-missing'],
+    ]);
 
     const stateInserts = fake.inserts.filter(insert => insert.table === spend_alert_rule_state);
     expect(stateInserts).toHaveLength(1);
@@ -937,6 +957,22 @@ describe('runSpendAlertSweep batched persistence', () => {
     expect(stateInserts[0].conflictConfig).toMatchObject({
       target: spend_alert_rule_state.rule_id,
     });
+    const stateSet = (stateInserts[0].conflictConfig as { set: Record<string, SQL> }).set;
+    const dialect = new PgDialect();
+    expect(Object.keys(stateSet).sort()).toEqual([
+      'condition_started_at',
+      'firing',
+      'last_value_microdollars',
+      'updated_at',
+    ]);
+    expect(dialect.sqlToQuery(stateSet.firing).sql).toBe('excluded.firing');
+    expect(dialect.sqlToQuery(stateSet.condition_started_at).sql).toBe(
+      'excluded.condition_started_at'
+    );
+    expect(dialect.sqlToQuery(stateSet.last_value_microdollars).sql).toBe(
+      'excluded.last_value_microdollars'
+    );
+    expect(dialect.sqlToQuery(stateSet.updated_at).sql).toBe('now()');
     const stateRows = stateInserts[0].values as StateRow[];
     expect(stateRows).toHaveLength(7);
     expect(stateRows.find(row => row.rule_id === 'rule-personal-clear')).toMatchObject({
@@ -1008,7 +1044,159 @@ describe('runSpendAlertSweep batched persistence', () => {
     });
     expect(fake.transactionCalls()).toBe(0);
     expect(fake.selectCalls()).toBe(0);
-    expect(fake.organizationQueries()).toBe(0);
+    expect(fake.personalQueries).toHaveLength(0);
+    expect(fake.organizationQueries).toHaveLength(0);
     expect(fake.inserts).toEqual([]);
+  });
+
+  it('persists clear transitions without resolving recipients when the chunk only clears', async () => {
+    const candidates = ['user:clear-only', 'org:clear-only'];
+    const clearingSnapshot = (scopeKey: string, ruleId: string) =>
+      snapshot({
+        scopeKey,
+        rules: [
+          thresholdRule({
+            ruleId,
+            firing: true,
+            conditionStartedAt: '2026-09-16T12:00:00.000Z',
+          }),
+        ],
+        windowMicrodollars: { 24: 0 },
+      });
+    const fake = persistenceDatabase({
+      candidates,
+      personalRecipients: [],
+      organizationRecipients: [],
+    });
+
+    const result = await runSpendAlertSweep(
+      fake.database,
+      {
+        store: storeForSnapshots([
+          clearingSnapshot('user:clear-only', 'rule-clear-user'),
+          clearingSnapshot('org:clear-only', 'rule-clear-org'),
+        ]),
+      },
+      { now: NOW }
+    );
+
+    expect(result).toEqual({
+      candidateScopes: 2,
+      fired: 0,
+      cleared: 2,
+      deliveriesEnqueued: 0,
+    });
+    expect(fake.transactionCalls()).toBe(1);
+    expect(fake.selectCalls()).toBe(0);
+    expect(fake.personalQueries).toHaveLength(0);
+    expect(fake.organizationQueries).toHaveLength(0);
+    const stateInserts = fake.inserts.filter(insert => insert.table === spend_alert_rule_state);
+    expect(stateInserts).toHaveLength(1);
+    expect(
+      (stateInserts[0].values as StateRow[])
+        .map(row => ({ ruleId: row.rule_id, firing: row.firing }))
+        .sort((left, right) => left.ruleId.localeCompare(right.ruleId))
+    ).toEqual([
+      { ruleId: 'rule-clear-org', firing: false },
+      { ruleId: 'rule-clear-user', firing: false },
+    ]);
+    expect(fake.inserts.filter(insert => insert.table === spend_alert_deliveries)).toEqual([]);
+  });
+
+  it('reports the number of delivery rows the insert actually enqueued', async () => {
+    const candidates = ['user:conflict'];
+    const fake = persistenceDatabase({
+      candidates,
+      personalRecipients: [{ userId: 'conflict', email: 'conflict@example.com' }],
+      organizationRecipients: [],
+      enqueuedDeliveries: 1,
+    });
+
+    const result = await runSpendAlertSweep(
+      fake.database,
+      {
+        store: storeForSnapshots([
+          snapshot({
+            scopeKey: 'user:conflict',
+            rules: [thresholdRule({ ruleId: 'rule-conflict', pushEnabled: true })],
+            windowMicrodollars: { 24: 5_000_000 },
+          }),
+        ]),
+      },
+      { now: NOW }
+    );
+
+    expect(result).toEqual({
+      candidateScopes: 1,
+      fired: 1,
+      cleared: 0,
+      deliveriesEnqueued: 1,
+    });
+    const deliveryInserts = fake.inserts.filter(insert => insert.table === spend_alert_deliveries);
+    expect(deliveryInserts).toHaveLength(1);
+    expect((deliveryInserts[0].values as DeliveryRow[]).map(row => row.channel)).toEqual([
+      'email',
+      'push',
+    ]);
+  });
+
+  it('keeps resolving recipients for a later firing scope after an earlier clearing scope', async () => {
+    const candidates = ['user:clear-first', 'user:fire-second'];
+    const fake = persistenceDatabase({
+      candidates,
+      personalRecipients: [{ userId: 'fire-second', email: 'fire-second@example.com' }],
+      organizationRecipients: [],
+    });
+
+    const result = await runSpendAlertSweep(
+      fake.database,
+      {
+        store: storeForSnapshots([
+          snapshot({
+            scopeKey: 'user:clear-first',
+            rules: [
+              thresholdRule({
+                ruleId: 'rule-clear-first',
+                firing: true,
+                conditionStartedAt: '2026-09-16T12:00:00.000Z',
+              }),
+            ],
+            windowMicrodollars: { 24: 0 },
+          }),
+          snapshot({
+            scopeKey: 'user:fire-second',
+            rules: [thresholdRule({ ruleId: 'rule-fire-second' })],
+            windowMicrodollars: { 24: 5_000_000 },
+          }),
+        ]),
+      },
+      { now: NOW }
+    );
+
+    expect(result).toEqual({
+      candidateScopes: 2,
+      fired: 1,
+      cleared: 1,
+      deliveriesEnqueued: 1,
+    });
+    expect(fake.personalQueries).toHaveLength(1);
+    expect(fake.personalQueries[0].params).toEqual(['fire-second']);
+    expect(fake.organizationQueries).toHaveLength(0);
+    const stateInserts = fake.inserts.filter(insert => insert.table === spend_alert_rule_state);
+    expect(stateInserts).toHaveLength(1);
+    expect(
+      (stateInserts[0].values as StateRow[])
+        .map(row => ({ ruleId: row.rule_id, firing: row.firing }))
+        .sort((left, right) => left.ruleId.localeCompare(right.ruleId))
+    ).toEqual([
+      { ruleId: 'rule-clear-first', firing: false },
+      { ruleId: 'rule-fire-second', firing: true },
+    ]);
+    const deliveryInserts = fake.inserts.filter(insert => insert.table === spend_alert_deliveries);
+    expect(deliveryInserts).toHaveLength(1);
+    const deliveryRows = deliveryInserts[0].values as DeliveryRow[];
+    expect(deliveryRows.map(row => [row.scope_key, row.recipients])).toEqual([
+      ['user:fire-second', { userIds: ['fire-second'], emails: ['fire-second@example.com'] }],
+    ]);
   });
 });

@@ -3,7 +3,6 @@ import 'server-only';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
-  organization_memberships,
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
@@ -382,7 +381,8 @@ export async function authorizedBillingContactsByScope(
     else organizationIds.push(scope.organizationId);
   }
 
-  if (personalUserIds.length > 0) {
+  const readPersonal = async (): Promise<void> => {
+    if (personalUserIds.length === 0) return;
     const rows = await database
       .select({ userId: kilocode_users.id, email: kilocode_users.google_user_email })
       .from(kilocode_users)
@@ -397,9 +397,10 @@ export async function authorizedBillingContactsByScope(
         emails: [row.email],
       });
     }
-  }
+  };
 
-  if (organizationIds.length > 0) {
+  const readOrganizations = async (): Promise<void> => {
+    if (organizationIds.length === 0) return;
     const rows = await database.execute<{
       organization_id: string;
       user_id: string;
@@ -430,6 +431,15 @@ export async function authorizedBillingContactsByScope(
       contacts.userIds.push(row.user_id);
       contacts.emails.push(row.email);
     }
+  };
+
+  // Pool queries are independent and can overlap; a transaction shares one
+  // connection, so run them in order there.
+  if (isDatabase(database)) {
+    await Promise.all([readPersonal(), readOrganizations()]);
+  } else {
+    await readPersonal();
+    await readOrganizations();
   }
 
   return contactsByScope;

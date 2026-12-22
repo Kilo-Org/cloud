@@ -775,4 +775,90 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(truncatedResult.status).toBe(503);
     expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
+
+  it('advances queued pprof captures past a stalled capture without exceeding concurrency four', async () => {
+    let started = 0;
+    let active = 0;
+    let peakActive = 0;
+    let releaseStall!: () => void;
+    const stall = new Promise<void>(resolve => {
+      releaseStall = resolve;
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
+      const call = (started += 1);
+      active += 1;
+      peakActive = Math.max(peakActive, active);
+      try {
+        if (call === 1) await stall;
+        const gzipped = await gzip(
+          pprofProfile(body.profile_type, SYNTHETIC_SYMBOL, 'services/example/src/index.ts')
+        );
+        return new Response(gzipped, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      } finally {
+        active -= 1;
+      }
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    try {
+      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(5), {
+        interval: 5,
+        timeout: 2_000,
+      });
+      expect(peakActive).toBeLessThanOrEqual(4);
+    } finally {
+      releaseStall();
+    }
+    const result = await pending;
+    expect(result.status).toBe(200);
+    expect(started).toBe(PERF_PROFILE_MAX_PROFILES);
+    expect(peakActive).toBeLessThanOrEqual(4);
+    const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.profiles).toHaveLength(PERF_PROFILE_MAX_PROFILES);
+  });
+
+  it('cancels sibling pprof captures and preserves the first fatal error', async () => {
+    let started = 0;
+    let siblingAborted = false;
+    const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
+      const call = (started += 1);
+      if (call === 2) {
+        return new Response(null, { status: 403 });
+      }
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const onAbort = () => {
+          clearTimeout(timer);
+          siblingAborted = true;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 100);
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      return new Response(null, { status: 500 });
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({
+      status: 'query_error',
+      code: 'upstream_denied',
+      message: 'upstream refused the read credential',
+    });
+    expect(siblingAborted).toBe(true);
+    expect(started).toBe(4);
+  });
 });

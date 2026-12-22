@@ -20,6 +20,17 @@ const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
   SentryTagKeySchema.options.map(option => [option, option])
 );
 
+const DELIMITER_CHARS = '\r\n,}]) \t;';
+
+// A closing bracket only delimits a value when no non-delimiter text is glued after it, so
+// `[secret])tail` / `[secret]]tail` consume the glued tail while `[secret])` stays intact.
+function isClosingBracketBoundary(text: string, index: number): boolean {
+  let next = index + 1;
+  while (next < text.length && (text[next] === ')' || text[next] === ']')) next++;
+  const after = text[next];
+  return after === undefined || DELIMITER_CHARS.includes(after);
+}
+
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
   if (first === undefined) return start;
@@ -61,15 +72,15 @@ function secretValueEnd(text: string, start: number): number {
           while (end < text.length) {
             const tail = text[end];
             if (
-              tail === '\r' ||
-              tail === '\n' ||
-              tail === ',' ||
-              tail === '}' ||
-              tail === ']' ||
-              tail === ')' ||
-              tail === ';' ||
-              tail === ' ' ||
-              tail === '\t'
+              tail === ')' || tail === ']'
+                ? isClosingBracketBoundary(text, end)
+                : tail === '\r' ||
+                  tail === '\n' ||
+                  tail === ',' ||
+                  tail === '}' ||
+                  tail === ';' ||
+                  tail === ' ' ||
+                  tail === '\t'
             ) {
               break;
             }
@@ -87,15 +98,15 @@ function secretValueEnd(text: string, start: number): number {
     while (pos < text.length) {
       const char = text[pos];
       if (
-        char === '\r' ||
-        char === '\n' ||
-        char === ',' ||
-        char === '}' ||
-        char === ']' ||
-        char === ')' ||
-        char === ';' ||
-        char === ' ' ||
-        char === '\t'
+        char === ')' || char === ']'
+          ? isClosingBracketBoundary(text, pos)
+          : char === '\r' ||
+            char === '\n' ||
+            char === ',' ||
+            char === '}' ||
+            char === ';' ||
+            char === ' ' ||
+            char === '\t'
       ) {
         break;
       }

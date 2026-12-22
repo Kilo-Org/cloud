@@ -1351,6 +1351,23 @@ describe('Sentry internal read proxy', () => {
     ).toBe('{"[redacted-header]":"[secret]"} {"ok":1}');
   });
 
+  it('consumes bracket-glued tails on Sentry-only keys without touching standalone closers', () => {
+    for (const message of [
+      'jwt: [secret])hunter2',
+      'jwt: [secret]]hunter2',
+      'jwt: [abc])hunter2',
+      'session: [secret]]tail',
+    ]) {
+      expect(Event.parse({ eventID: EVENT_ID, message }).message).not.toMatch(/hunter2|tail/);
+    }
+    expect(Event.parse({ eventID: EVENT_ID, message: 'jwt: [secret]) next' }).message).toBe(
+      'jwt: [secret]) next'
+    );
+    expect(Event.parse({ eventID: EVENT_ID, message: 'session: [abc]] next' }).message).toBe(
+      '[redacted-header]=[secret]] next'
+    );
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

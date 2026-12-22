@@ -1600,13 +1600,12 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
 }
 
 /**
- * The sole account-wide Scripts Write exceptions (`ACCOUNT_WIDE_SCRIPTS_WORKLOADS`, shared with
- * the deploy-token object's defence in depth): o11y's Basin Pipelines upload fails with
- * Cloudflare 10164 under Individual Workers Editor (T6-A1), and the bench workflow deploys both
- * Workers with one token while only dashboard has a script tag until the first ingest deploy
- * creates its Worker (T6-A2). Until T6-A1/A2 tags their Workers, these two tokens stay
- * account-wide and can still in principle replace a reserved Worker; every other grant with
- * Workers Scripts Write must declare `scriptTags`. Remove each exception when its blocker is gone.
+ * The sole remaining account-wide Scripts Write exception (`ACCOUNT_WIDE_SCRIPTS_WORKLOADS`,
+ * shared with the deploy-token object's defence in depth): o11y's Basin Pipelines upload fails
+ * with Cloudflare 10164 under Individual Workers Editor (T6-A1). Until T6-A1 tags its Worker, this
+ * token stays account-wide and can still in principle replace a reserved Worker; every other grant
+ * with Workers Scripts Write must declare `scriptTags`. Remove this exception when its blocker is
+ * gone.
  */
 function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
   const { identity } = policy;

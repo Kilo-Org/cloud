@@ -82,12 +82,16 @@ jest.mock(
         '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
       ),
       getProviderSlugsForModel: jest.fn(),
+      getProviderSlugsForModels: jest.fn(),
     };
   }
 );
 
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { CLAUDE_SONNET_LATEST_MODEL_ALIAS } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
@@ -136,20 +140,35 @@ const mockedGetEnhancedOpenRouterModels =
 const mockedGetProviderSlugsForModel = getProviderSlugsForModel as unknown as jest.MockedFunction<
   typeof getProviderSlugsForModel
 >;
+const mockedGetProviderSlugsForModels = getProviderSlugsForModels as unknown as jest.MockedFunction<
+  typeof getProviderSlugsForModels
+>;
+
+function providerSlugsForTestModel(modelId: string): Set<string> {
+  const provider = {
+    'anthropic/claude-3-opus': 'anthropic',
+    'gpt-3.5-turbo': 'openai',
+    'gpt-4': 'openai',
+    'openai/gpt-4o': 'openai',
+  }[normalizeModelId(modelId)];
+  return provider ? new Set([provider]) : new Set();
+}
 
 describe('organizations settings trpc router', () => {
   beforeEach(() => {
     mockedGetProviderSlugsForModel.mockReset();
     // The lookup receives exact ids (e.g. `openai/gpt-4o:free`); this fixture
     // serves every variant from the same provider.
-    mockedGetProviderSlugsForModel.mockImplementation(async modelId => {
-      const provider = {
-        'anthropic/claude-3-opus': 'anthropic',
-        'gpt-3.5-turbo': 'openai',
-        'gpt-4': 'openai',
-        'openai/gpt-4o': 'openai',
-      }[normalizeModelId(modelId)];
-      return provider ? new Set([provider]) : new Set();
+    mockedGetProviderSlugsForModel.mockImplementation(async modelId =>
+      providerSlugsForTestModel(modelId)
+    );
+    mockedGetProviderSlugsForModels.mockReset();
+    mockedGetProviderSlugsForModels.mockImplementation(async modelIds => {
+      const providers = new Map<string, ReadonlySet<string>>();
+      for (const modelId of modelIds) {
+        providers.set(modelId, providerSlugsForTestModel(modelId));
+      }
+      return providers;
     });
     mockedGetEnhancedOpenRouterModels.mockReset();
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({
@@ -1477,6 +1496,38 @@ describe('organizations settings trpc router', () => {
       expect(updatedOrg?.settings?.default_model).toBe('gpt-4');
     });
 
+    it('preloads only provider slugs when setting a default model', async () => {
+      const caller = await createCallerForUser(owner.id);
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateDefaultModel({
+        organizationId: orgWithSettings.id,
+        default_model: 'gpt-4',
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+    });
+
+    it('skips preloading catalog lookups when clearing the default model', async () => {
+      const caller = await createCallerForUser(owner.id);
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateDefaultModel({
+        organizationId: orgWithSettings.id,
+        default_model: null,
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModels).not.toHaveBeenCalled();
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+    });
+
     it('preserves an exact catalog variant when setting the default model', async () => {
       const caller = await createCallerForUser(owner.id);
       const freshOrg = await createTestOrganization('Variant Default Org', owner.id, 0, {}, false);
@@ -1703,6 +1754,59 @@ describe('organizations settings trpc router', () => {
         where: eq(organization_audit_logs.organization_id, noOpOrg.id),
       });
       expect(auditLogs).toHaveLength(1);
+    });
+
+    it('validates multiple active Organization Auto targets with one preloaded lookup', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Batched Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { code: 'gpt-4', chat: 'openai/gpt-4o' },
+            fallback_model: 'gpt-3.5-turbo',
+          },
+        },
+        false
+      );
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetProviderSlugsForModels.mockClear();
+      mockedGetProviderSlugsForModel.mockClear();
+
+      await caller.organizations.settings.updateAllowLists({
+        organizationId: autoOrg.id,
+        provider_allow_list: ['openai'],
+      });
+
+      expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModels).toHaveBeenCalledTimes(1);
+      expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+    });
+
+    it('reports the first invalid Organization Auto route in deterministic order', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const autoOrg = await createTestOrganization(
+        'Ordered Invalid Auto Policy Org',
+        owner.id,
+        0,
+        {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { first: 'missing/first', second: 'missing/second' },
+            fallback_model: 'kilo-auto/balanced',
+          },
+        },
+        false
+      );
+
+      await expect(
+        caller.organizations.settings.updateAllowLists({
+          organizationId: autoOrg.id,
+          provider_allow_list: ['openai'],
+        })
+      ).rejects.toThrow('active Organization Auto route "first" is invalid');
     });
 
     it('validates stored routes before enabling Organization Auto', async () => {

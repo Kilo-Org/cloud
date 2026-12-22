@@ -3,10 +3,18 @@ import type { Organization } from '@kilocode/db/schema';
 import type { EnabledByokProvider } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
+  findCustomRouter,
+  listCustomRouters,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import {
   getDirectByokCatalogModelId,
   getDirectByokModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   getAllowedDirectByokCatalogModelIds,
   modelsServedByOrganizationInferenceProviderUserByok,
@@ -14,7 +22,11 @@ import {
 import { isModelAllowedForProviderKey } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import type { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { validateOrganizationAutoTarget } from './organization-auto-model';
+import {
+  getOrganizationAutoTargetProviderLookup,
+  preloadOrganizationAutoTargetValidationContext,
+  validateOrganizationAutoTarget,
+} from './organization-auto-model';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
@@ -22,6 +34,7 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
+  listCustomRouters: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   isCustomLlm: jest.fn(async () => false),
@@ -35,6 +48,10 @@ jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
   () => ({
     getProviderSlugsForModel: jest.fn(async () => new Set(['moonshotai'])),
+    getProviderSlugsForModels: jest.fn(
+      async (modelIds: string[]) =>
+        new Map(modelIds.map(modelId => [modelId, new Set(['moonshotai'])]))
+    ),
   })
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
@@ -92,6 +109,12 @@ function key(serveCatalogModels: boolean): EnabledByokProvider {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest
+    .mocked(getProviderSlugsForModels)
+    .mockImplementation(
+      async modelIds => new Map(modelIds.map(modelId => [modelId, new Set(['moonshotai'])]))
+    );
+  jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['moonshotai']));
   mockedPolicyContext.mockResolvedValue(policyContext());
   mockedGetDirectByokModel.mockImplementation(async modelId =>
     modelId.startsWith('synthetic/')
@@ -308,6 +331,162 @@ describe('validateOrganizationAutoTarget with private provider targets', () => {
       kind: 'error',
       message: `Organization Auto route target '${PRIVATE_MODEL}' is unavailable because no enabled private provider of this organization serves it.`,
     });
+  });
+});
+
+describe('preloaded organization auto target validation context', () => {
+  test('reuses one preloaded catalog, BYOK, policy, and provider lookup across targets', async () => {
+    jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({
+      data: [{ id: 'moonshotai/kimi-k2.6' }, { id: 'openai/gpt-4o' }],
+    } as never);
+    jest
+      .mocked(modelsServedByOrganizationInferenceProviderUserByok)
+      .mockResolvedValue(['moonshotai/kimi-k2.6', 'openai/gpt-4o']);
+    const org = organization({ provider_allow_list: ['anthropic'] });
+
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: org.id,
+      targetModelIds: ['moonshotai/kimi-k2.6', 'openai/gpt-4o'],
+    });
+    const results = await Promise.all([
+      validateOrganizationAutoTarget(org, 'moonshotai/kimi-k2.6', { context }),
+      validateOrganizationAutoTarget(org, 'openai/gpt-4o', { context }),
+    ]);
+
+    expect(results).toEqual([
+      { kind: 'ok', modelId: 'moonshotai/kimi-k2.6' },
+      { kind: 'ok', modelId: 'openai/gpt-4o' },
+    ]);
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockedPolicyContext).toHaveBeenCalledTimes(1);
+    expect(modelsServedByOrganizationInferenceProviderUserByok).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getAllowedDirectByokCatalogModelIds).toHaveBeenCalledTimes(1);
+  });
+
+  test('falls back to a memoized lookup for a target absent from the preloaded snapshot', async () => {
+    jest.mocked(findCustomRouter).mockResolvedValue({ slug: 'new' } as never);
+    const tx = { select: jest.fn() } as never;
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['moonshotai/kimi-k2.6'],
+    });
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'kilo-auto/custom/org/new', {
+        read: { tx },
+        context,
+      })
+    ).resolves.toEqual({ kind: 'ok', modelId: 'kilo-auto/custom/org/new' });
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'kilo-auto/custom/org/new', {
+        read: { tx },
+        context,
+      })
+    ).resolves.toEqual({ kind: 'ok', modelId: 'kilo-auto/custom/org/new' });
+    expect(listCustomRouters).toHaveBeenCalledTimes(1);
+    expect(findCustomRouter).toHaveBeenCalledTimes(1);
+    expect(findCustomRouter).toHaveBeenCalledWith({ type: 'org', id: 'org-1' }, 'new', tx);
+  });
+
+  test('does not answer a variant provider lookup from the preloaded base model', async () => {
+    const mockedSlugsForModels = jest.mocked(getProviderSlugsForModels);
+    const mockedSlugForModel = jest.mocked(getProviderSlugsForModel);
+    mockedSlugsForModels.mockImplementation(async modelIds => {
+      const providers = new Map<string, ReadonlySet<string>>();
+      for (const modelId of modelIds) {
+        providers.set(modelId, new Set(['openai']));
+      }
+      return providers;
+    });
+    mockedSlugForModel.mockResolvedValue(new Set(['variant-only']));
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['openai/gpt-4o'],
+    });
+    const lookup = getOrganizationAutoTargetProviderLookup('org-1', context);
+
+    await expect(lookup('openai/gpt-4o')).resolves.toEqual(new Set(['openai']));
+    await expect(lookup('openai/gpt-4o:free')).resolves.toEqual(new Set(['variant-only']));
+    expect(mockedSlugForModel).toHaveBeenCalledWith('openai/gpt-4o:free');
+  });
+
+  test('provider-only preload skips auto-target catalog, BYOK, router, and policy lookups', async () => {
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['openai/gpt-4o'],
+      includeAutoTargetLookups: false,
+    });
+    const lookup = getOrganizationAutoTargetProviderLookup('org-1', context);
+
+    await expect(lookup('openai/gpt-4o')).resolves.toEqual(new Set(['moonshotai']));
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
+    expect(mockedGetEnabledByokProviders).not.toHaveBeenCalled();
+    expect(listCustomRouters).not.toHaveBeenCalled();
+    expect(mockedPolicyContext).not.toHaveBeenCalled();
+    expect(modelsServedByOrganizationInferenceProviderUserByok).not.toHaveBeenCalled();
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+  });
+
+  test('re-verifies preloaded BYOK keys against the transaction connection', async () => {
+    mockedGetEnabledByokProviders.mockResolvedValueOnce([key(false)]).mockResolvedValueOnce([]);
+    const tx = {} as never;
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['synthetic/foo'],
+    });
+
+    const result = await validateOrganizationAutoTarget(organization(), 'synthetic/foo', {
+      read: { tx },
+      context,
+    });
+    expect(result).toEqual({
+      kind: 'error',
+      message:
+        "Organization Auto route target 'synthetic/foo' is unavailable because this organization does not have an enabled BYOK credential for synthetic.",
+    });
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(2);
+  });
+
+  test('re-verifies preloaded custom routers against the transaction connection', async () => {
+    jest.mocked(listCustomRouters).mockResolvedValueOnce([{ slug: 'old' }] as never);
+    const tx = {} as never;
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['moonshotai/kimi-k2.6'],
+    });
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'kilo-auto/custom/org/old', {
+        read: { tx },
+        context,
+      })
+    ).resolves.toEqual({
+      kind: 'error',
+      message:
+        "Organization Auto route target 'kilo-auto/custom/org/old' is not a custom router of this organization.",
+    });
+    expect(listCustomRouters).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not refetch the catalog for an unknown target when the preloaded catalog succeeded', async () => {
+    const tx = {} as never;
+    const context = await preloadOrganizationAutoTargetValidationContext({
+      organizationId: 'org-1',
+      targetModelIds: ['moonshotai/kimi-k2.6'],
+    });
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'missing/model', {
+        read: { tx },
+        context,
+      })
+    ).resolves.toEqual({
+      kind: 'error',
+      message: "Organization Auto route target 'missing/model' is unavailable.",
+    });
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
   });
 });
 

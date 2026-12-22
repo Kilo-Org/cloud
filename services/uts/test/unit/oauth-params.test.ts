@@ -5,8 +5,10 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
@@ -190,6 +192,43 @@ describe('request parameters', () => {
     expect(targetMismatch(['gateway:models.read'], ['gateway'])).toBe(false);
     expect(targetMismatch(['gateway:models.read'], ['gateway', 'mcp'])).toBe(true);
     expect(targetMismatch(['gateway:models.read', 'mcp:tools.call'], ['gateway'])).toBe(true);
+  });
+
+  it('accepts advertised OIDC scopes with the issuer resource but not as a requirement', () => {
+    for (const scope of [UTS_OPENID_SCOPE, UTS_OPENID_EMAIL_SCOPE]) {
+      expect(targetMismatch([scope], [UTS_ACCOUNT_AUDIENCE])).toBe(false);
+      expect(targetMismatch([scope], [KILO_GATEWAY_AUDIENCE])).toBe(true);
+    }
+    expect(
+      targetMismatch([UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE], [KILO_GATEWAY_AUDIENCE])
+    ).toBe(false);
+    expect(
+      targetMismatch([UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE], [UTS_ACCOUNT_AUDIENCE])
+    ).toBe(true);
+    expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], ['uts'])).toBe(true);
+  });
+
+  it('accepts advertised OIDC scopes with the issuer resource exactly across resource kinds', () => {
+    const issuer = 'https://uts.kiloapps.io';
+    const gateway = 'https://ai-gateway.kilo.ai';
+    const profile = `${gateway}${KILO_GATEWAY_PROFILE_PATH}`;
+    for (const scope of [UTS_OPENID_SCOPE, UTS_OPENID_EMAIL_SCOPE]) {
+      expect(resourceTargetMismatch([scope], [issuer], 'production')).toBe(false);
+      expect(resourceTargetMismatch([scope], [gateway], 'production')).toBe(true);
+      expect(resourceTargetMismatch([scope], [profile], 'production')).toBe(true);
+      expect(
+        resourceTargetMismatch([scope, KILO_GATEWAY_INFERENCE_SCOPE], [issuer], 'production')
+      ).toBe(true);
+      expect(
+        resourceTargetMismatch([scope, KILO_GATEWAY_INFERENCE_SCOPE], [gateway], 'production')
+      ).toBe(false);
+      expect(
+        resourceTargetMismatch([scope, KILO_GATEWAY_PROFILE_READ_SCOPE], [profile], 'production')
+      ).toBe(false);
+    }
+    expect(resourceTargetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [issuer], 'production')).toBe(
+      true
+    );
   });
 
   it('parse each unique resource once and stop once distinct audiences exceed the cap', () => {

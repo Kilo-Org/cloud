@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
+  KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   OIDC_WIRE_SCOPES,
   OpenIdProviderMetadataSchema,
@@ -14,6 +15,7 @@ import {
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  resourceOriginOf,
   type TokenResponse,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -172,8 +174,22 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
  * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    resource?: string;
+    wireScopes?: readonly string[];
+    mintedScopes?: readonly string[];
+  } = {}
+) {
+  const {
+    amr = ['passkey'],
+    tokenConfig = config,
+    resource,
+    wireScopes = ['openid', 'email', KILO_GATEWAY_INFERENCE_SCOPE],
+    mintedScopes = [KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE],
+  } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -188,8 +204,8 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
         subjectId: ACCOUNT,
         authTime,
         amr: [...amr],
-        scopes: [KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE],
-        tokenIds: [crypto.randomUUID(), crypto.randomUUID()],
+        scopes: [...mintedScopes],
+        tokenIds: mintedScopes.map(() => crypto.randomUUID()),
         oidc: { nonce: storedNonce, email: { address: EMAIL, verified: true } },
       }),
       refreshExpiresAt: new Date(Date.now() + 600_000),
@@ -197,7 +213,12 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
   });
   const seen: PendingAuthorization[] = [];
   const authorized = await call(
-    new Request(await authorizeUrl({ scope: `openid email ${KILO_GATEWAY_INFERENCE_SCOPE}` })),
+    new Request(
+      await authorizeUrl({
+        scope: wireScopes.join(' '),
+        ...(resource === undefined ? {} : { resource }),
+      })
+    ),
     oauthDeps(grants.access, { clients: cimdClients, handoff: approving(authTime, seen) })
   );
   const location = locationOf(authorized);
@@ -209,6 +230,7 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
       code,
       redirect_uri: REDIRECT,
       code_verifier: VERIFIER,
+      ...(resource === undefined ? {} : { resource, scope: wireScopes.join(' ') }),
     }),
     oauthDeps(grants.access, {
       config: tokenConfig,
@@ -376,6 +398,34 @@ describe('OIDC authorization code flow', () => {
       UTS_OPENID_EMAIL_SCOPE,
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
+    for (const [wireScopes, mintedScopes] of [
+      [['openid'], [UTS_OPENID_SCOPE]],
+      [['openid', 'email'], [UTS_OPENID_EMAIL_SCOPE]],
+    ] as const) {
+      const signedIn = await oidcSignIn({ resource: ISSUER, wireScopes, mintedScopes });
+      expect(signedIn.grants.calls[0]?.input).toMatchObject({
+        scopes: [...mintedScopes],
+        audiences: ['uts'],
+      });
+      expect(signedIn.body.scope).toBe(mintedScopes[0]);
+      expect(signedIn.body.issued_tokens.map(token => token.scope)).toEqual([...mintedScopes]);
+    }
+    const gatewayOrigin = resourceOriginOf(config.environment, KILO_GATEWAY_AUDIENCE);
+    if (gatewayOrigin === null) throw new Error('missing gateway origin');
+    for (const fields of [
+      {
+        resource: ISSUER,
+        scope: `openid email ${KILO_GATEWAY_INFERENCE_SCOPE}`,
+      },
+      { resource: gatewayOrigin, scope: 'openid' },
+    ]) {
+      const refused = await call(
+        new Request(await authorizeUrl(fields)),
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: approving(new Date()) })
+      );
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_target');
+    }
     expect(body.access_token).toBe(body.issued_tokens[0]?.access_token);
     expect(decodeJwt(body.access_token)).toMatchObject({
       aud: 'uts',

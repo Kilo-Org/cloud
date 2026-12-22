@@ -1,5 +1,6 @@
 import {
   UTS_ACR_VALUES,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_MAX_TOKENS_PER_CALL,
   UtsScopeSchema,
   type UtsAcr,
@@ -159,16 +160,20 @@ export function targetMismatch(
   requested: readonly string[],
   audiences: readonly string[]
 ): boolean {
-  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
+  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource; it covers the
+  // issuer audience when that resource is named, but does not require naming it.
   const scopeAudiences = new Set<string>();
+  let hasOidcScope = false;
   for (const scope of new Set(requested)) {
-    if (!isOidcScope(scope)) scopeAudiences.add(audienceOfScope(scope));
+    if (isOidcScope(scope)) hasOidcScope = true;
+    else scopeAudiences.add(audienceOfScope(scope));
   }
   const namedAudiences = new Set(audiences);
   for (const audience of scopeAudiences) {
     if (!namedAudiences.has(audience)) return true;
   }
   for (const audience of namedAudiences) {
+    if (hasOidcScope && audience === UTS_ACCOUNT_AUDIENCE) continue;
     if (!scopeAudiences.has(audience)) return true;
   }
   return false;
@@ -186,8 +191,13 @@ export function resourceTargetMismatch(
 ): boolean {
   const scopes = new Set<string>();
   const scopesByAudience = new Map<string, string[]>();
+  let hasOidcScope = false;
   for (const scope of requested) {
-    if (isOidcScope(scope) || scopes.has(scope)) continue;
+    if (isOidcScope(scope)) {
+      hasOidcScope = true;
+      continue;
+    }
+    if (scopes.has(scope)) continue;
     scopes.add(scope);
     const audience = audienceOfScope(scope);
     const matching = scopesByAudience.get(audience);
@@ -214,7 +224,10 @@ export function resourceTargetMismatch(
     }
     const audience = audienceOfResource(resource, environment);
     const matching = audience === null ? undefined : scopesByAudience.get(audience);
-    if (matching === undefined) return true;
+    if (matching === undefined) {
+      if (hasOidcScope && audience === UTS_ACCOUNT_AUDIENCE) continue;
+      return true;
+    }
     for (const scope of matching) covered.add(scope);
   }
   return covered.size !== scopes.size;

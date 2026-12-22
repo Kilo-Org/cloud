@@ -250,16 +250,27 @@ describe('validateAndParseIngestPayload', () => {
         ],
       })
     );
+    // Zod compiles each object shape parser on first use, which serializes the
+    // shape's keys. Warm the schemas before spying so the check measures only
+    // validation work and does not depend on test order.
+    expect(validateAndParseIngestPayload(payload).ok).toBe(true);
+
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    let stringifyCalls = 0;
+    let encodeCalls = 0;
+    let ok = false;
+    try {
+      const result = validateAndParseIngestPayload(payload);
+      stringifyCalls = stringifySpy.mock.calls.length;
+      encodeCalls = encodeSpy.mock.calls.length;
+      ok = result.ok;
+    } finally {
+      stringifySpy.mockRestore();
+      encodeSpy.mockRestore();
+    }
 
-    const result = validateAndParseIngestPayload(payload);
-    const stringifyCalls = stringifySpy.mock.calls.length;
-    const encodeCalls = encodeSpy.mock.calls.length;
-    stringifySpy.mockRestore();
-    encodeSpy.mockRestore();
-
-    expect(result.ok).toBe(true);
+    expect(ok).toBe(true);
     expect(stringifyCalls).toBe(0);
     expect(encodeCalls).toBe(0);
   });

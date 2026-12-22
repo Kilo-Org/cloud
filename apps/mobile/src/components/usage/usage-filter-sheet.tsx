@@ -123,9 +123,19 @@ export function UsageFilterSheetView({
     }
   }, []);
   // Keep the member lookup running through the sheet's dismiss animation so
-  // user rows do not flip back to raw ids while still on screen.
+  // user rows do not flip back to raw ids while still on screen, then let it
+  // go once the sheet finishes dismissing.
+  const [sheetPresented, setSheetPresented] = useState(visible);
+  useEffect(() => {
+    if (visible) {
+      setSheetPresented(true);
+    }
+  }, [visible]);
   const organizationId =
-    dimension === 'user' && scope.kind === 'organization' && scope.orgWide
+    (visible || sheetPresented) &&
+    dimension === 'user' &&
+    scope.kind === 'organization' &&
+    scope.orgWide
       ? scope.organizationId
       : null;
   const orgWithMembers = useOrgWithMembers(organizationId);
@@ -214,7 +224,15 @@ export function UsageFilterSheetView({
   }
 
   return (
-    <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      onDismiss={() => {
+        setSheetPresented(false);
+        onSearchChange('');
+      }}
+      dismissGestures={false}
+    >
       <SheetHeader
         title={t('usage.filters.title')}
         onDone={onClose}
@@ -310,13 +328,6 @@ export function UsageFilterSheet({
   const dimensions = dimensionsForScope(scope);
   const activeDimension = dimensions.includes(dimension) ? dimension : (dimensions[0] ?? 'feature');
   const suggestions = useUsageFilterSuggestions(scope, range, activeDimension, visible);
-  // The field remounts empty once the dismiss completes, so clear the query
-  // that filters the reopened sheet's rows.
-  useEffect(() => {
-    if (!visible) {
-      setSearch('');
-    }
-  }, [visible]);
   return (
     <UsageFilterSheetView
       visible={visible}

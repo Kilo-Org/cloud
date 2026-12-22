@@ -214,27 +214,44 @@ describe('UsageFilterSheetView states', () => {
     ui.unmount();
   });
 
-  it('keeps resolved user labels while the sheet is dismissing', async () => {
+  it('keeps resolved user labels while dismissing then drops the member lookup', async () => {
     org.result = {
       data: {
         members: [{ id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' }],
       },
       isPending: false,
     };
-    const ui = await renderWithProviders(
-      createElement(
-        UsageFilterSheetView,
-        props({
-          visible: false,
-          scope: ORG,
-          dimension: 'user',
-          suggestions: suggestions({ keys: ['user-1'] }),
-        })
-      )
-    );
+    const viewProps = props({
+      visible: true,
+      scope: ORG,
+      dimension: 'user',
+      suggestions: suggestions({ keys: ['user-1'] }),
+    });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const updateVisible = (visible: boolean) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, { ...viewProps, visible })
+          )
+        );
+      });
+    };
+    updateVisible(false);
     const rows = ui.renderer.root.findAll(type('ChoiceRow'));
     expect(rows.map(row => row.props.label)).toEqual(['ada@example.com']);
     expect(org.calls.at(-1)).toEqual(['org-1']);
+
+    const sheet = ui.renderer.root.findAll(type('Sheet'))[0];
+    if (sheet === undefined) {
+      throw new Error('expected a sheet');
+    }
+    act(() => {
+      (sheet.props.onDismiss as () => void)();
+    });
+    expect(org.calls.at(-1)).toEqual([null]);
     ui.unmount();
   });
 
@@ -350,7 +367,23 @@ describe('UsageFilterSheet connected search state', () => {
     ]);
 
     updateVisible(false);
+    expect(searchField()?.props.hasText).toBe(true);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+
+    const sheet = ui.renderer.root.findAll(type('Sheet'))[0];
+    if (sheet === undefined) {
+      throw new Error('expected a sheet');
+    }
+    act(() => {
+      (sheet.props.onDismiss as () => void)();
+    });
     expect(searchField()?.props.hasText).toBe(false);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+      'slack',
+    ]);
 
     updateVisible(true);
     expect(searchField()?.props.hasText).toBe(false);

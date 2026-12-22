@@ -3,6 +3,7 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -28,6 +29,18 @@ import {
 export type BalanceOnlyResult =
   | { success: true }
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
+
+export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+
+function cancelUnreadResponseBody(response: Response): void {
+  try {
+    // Best-effort teardown that must not change the balance result or outlive the
+    // bounded call: start the cancel but never await a source whose cancel() never settles.
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Body cancellation is best-effort teardown and must not change the balance result.
+  }
+}
 
 /**
  * Validates balance only, skipping JWT validation.
@@ -104,10 +117,15 @@ export async function validateBalanceOnly(
 
   let response: Response;
   try {
-    response = await fetch(`${backendUrl}${balancePath}`, {
-      method: 'GET',
-      headers,
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      `${backendUrl}${balancePath}`,
+      {
+        method: 'GET',
+        headers,
+      },
+      BALANCE_VALIDATION_TIMEOUT_MS
+    );
   } catch (error) {
     logger
       .withFields({ error: error instanceof Error ? error.message : String(error) })
@@ -116,6 +134,7 @@ export async function validateBalanceOnly(
   }
 
   if (!response.ok) {
+    cancelUnreadResponseBody(response);
     logger
       .withFields({ status: response.status, statusText: response.statusText })
       .error('Balance API returned error');

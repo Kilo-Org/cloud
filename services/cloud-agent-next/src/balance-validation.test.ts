@@ -1,3 +1,4 @@
+import { createServer, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import jwt from 'jsonwebtoken';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
@@ -6,6 +7,7 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BALANCE_VALIDATION_TIMEOUT_MS,
   validateBalanceOnly,
   extractProcedureName,
   extractProcedureNames,
@@ -41,8 +43,53 @@ describe('balance-validation', () => {
     global.fetch = fetchMock as unknown as typeof fetch;
   });
 
-  afterEach(() => {
+  const servers = new Set<Server>();
+
+  async function startStubServer(listener: RequestListener): Promise<string> {
+    const server = createServer(listener);
+    servers.add(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected a TCP stub address');
+    }
+    return `http://127.0.0.1:${address.port}`;
+  }
+
+  async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void promise.catch(() => {});
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  afterEach(async () => {
     global.fetch = originalFetch;
+    vi.useRealTimers();
+    await Promise.all(
+      [...servers].map(
+        server =>
+          new Promise<void>(resolve => {
+            server.closeAllConnections();
+            server.close(() => resolve());
+          })
+      )
+    );
+    servers.clear();
   });
 
   describe('validateBalanceOnly', () => {
@@ -324,6 +371,159 @@ describe('balance-validation', () => {
             method: 'GET',
           })
         );
+      });
+    });
+
+    describe('fault injection', () => {
+      const INJECTED_FAULTS = [
+        'rate_limited_429',
+        'bad_gateway_502',
+        'timeout',
+        'socket_crash',
+        'truncated_stream',
+      ] as const;
+
+      function seededShuffle<T>(items: readonly T[], seed: number): T[] {
+        const shuffled = [...items];
+        let state = seed >>> 0;
+        const next = () => {
+          state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+          return state / 0x1_0000_0000;
+        };
+        for (let index = shuffled.length - 1; index > 0; index -= 1) {
+          const swapIndex = Math.floor(next() * (index + 1));
+          const current = shuffled[index];
+          shuffled[index] = shuffled[swapIndex];
+          shuffled[swapIndex] = current;
+        }
+        return shuffled;
+      }
+
+      function injectFault(fault: (typeof INJECTED_FAULTS)[number], response: ServerResponse) {
+        switch (fault) {
+          case 'rate_limited_429':
+            response.writeHead(429, { 'content-type': 'text/plain' });
+            response.end('rate limited');
+            return;
+          case 'bad_gateway_502':
+            response.writeHead(502, { 'content-type': 'text/event-stream' });
+            response.write('data: upstream failure\n\n');
+            return;
+          case 'truncated_stream':
+            response.writeHead(502, {
+              'content-type': 'application/json',
+              'content-length': '128',
+            });
+            response.flushHeaders();
+            response.end('{"balance":');
+            return;
+          case 'socket_crash':
+            response.destroy();
+            return;
+          case 'timeout':
+            return;
+          default:
+            response.writeHead(404);
+            response.end();
+        }
+      }
+
+      it('clears the bounded timeout on fast responses', async () => {
+        expect(BALANCE_VALIDATION_TIMEOUT_MS).toBeGreaterThan(0);
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+        try {
+          fetchMock.mockResolvedValue(Response.json({ balance: 10, isDepleted: false }));
+
+          await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+            success: true,
+          });
+
+          const timerIndex = setTimeoutSpy.mock.calls.findIndex(
+            call => call[1] === BALANCE_VALIDATION_TIMEOUT_MS
+          );
+          expect(timerIndex).toBeGreaterThanOrEqual(0);
+          expect(clearTimeoutSpy).toHaveBeenCalledWith(
+            setTimeoutSpy.mock.results[timerIndex]?.value
+          );
+          expect(fetchMock).toHaveBeenCalledWith(
+            'https://app.kilo.ai/api/profile/balance',
+            expect.objectContaining({ signal: expect.any(AbortSignal) })
+          );
+        } finally {
+          setTimeoutSpy.mockRestore();
+          clearTimeoutSpy.mockRestore();
+        }
+      });
+
+      it('cancels unread non-OK streaming response bodies promptly', async () => {
+        const closed = Promise.withResolvers<void>();
+        const baseUrl = await startStubServer((_request, response) => {
+          response.writeHead(502, { 'content-type': 'text/event-stream' });
+          response.write('data: upstream failure\n\n');
+          response.once('close', () => closed.resolve());
+        });
+        global.fetch = originalFetch;
+
+        await expect(
+          validateBalanceOnly('valid-token', undefined, {
+            ...mockEnv,
+            KILOCODE_BACKEND_BASE_URL: baseUrl,
+          } as Env)
+        ).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+
+        await withDeadline(closed.promise, 1_000);
+      });
+
+      it.each(seededShuffle(INJECTED_FAULTS, 0xc10d))(
+        'fails closed on locally injected %s fault without hanging',
+        async fault => {
+          const baseUrl = await startStubServer((_request, response) => {
+            injectFault(fault, response);
+          });
+          global.fetch = originalFetch;
+
+          const outcome = await withDeadline(
+            validateBalanceOnly('valid-token', undefined, {
+              ...mockEnv,
+              KILOCODE_BACKEND_BASE_URL: baseUrl,
+            } as Env),
+            6_000
+          );
+
+          expect(outcome).toEqual({
+            success: false,
+            status: 500,
+            message: 'Failed to verify balance',
+          });
+        },
+        10_000
+      );
+
+      it('does not stall when unread non-OK body cancellation never settles', async () => {
+        const cancel = vi.fn(() => new Promise<void>(() => {}));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('unread upstream body'));
+          },
+          cancel,
+        });
+        const response = new Response(stream, { status: 429 });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
+
+        await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+        expect(cancel).toHaveBeenCalledTimes(1);
       });
     });
 

@@ -209,16 +209,23 @@ describe('manager key-ring rotation', () => {
     expect(afterPublish.keys.map(k => k.kid)).toEqual([legacy.kid, next.kid]);
     expect(ringAfterPublish?.keys.find(k => k.state === 'current')?.kid).toBe(legacy.kid);
     expect((await storedLegacy(warm))?.kid).toBe(legacy.kid);
+    const activationAt = t0 + MANAGER_KEY_CURRENT_MS;
+    expect(await storedAlarm(warm)).toBe(activationAt);
+    // Sign shortly before activation so the assertion is still in flight when verification runs
+    // during retired grace; jose checks exp against the real clock unless given currentDate.
+    const signedAt = activationAt - 60_000;
+    clock.mockReturnValue(signedAt);
     const beforeRotation = await warm.signManagerAssertion({
       jti: crypto.randomUUID(),
-      issuedAt: Math.floor(publishAt / 1000),
+      issuedAt: Math.floor(signedAt / 1000),
     });
     expect(decodeProtectedHeader(beforeRotation).kid).toBe(legacy.kid);
     await expect(
-      jwtVerify(beforeRotation, await importJWK(initial.keys[0]), claims)
+      jwtVerify(beforeRotation, await importJWK(initial.keys[0]), {
+        ...claims,
+        currentDate: new Date(signedAt),
+      })
     ).resolves.toBeDefined();
-    const activationAt = t0 + MANAGER_KEY_CURRENT_MS;
-    expect(await storedAlarm(warm)).toBe(activationAt);
 
     // Activation swaps the live signing key, wipes the retired private key, and deletes the
     // adopted legacy KV entry immediately while keeping the retired public key published.
@@ -241,7 +248,10 @@ describe('manager key-ring rotation', () => {
       throw new Error('expected both ring keys during retired grace');
     }
     await expect(
-      jwtVerify(beforeRotation, await importJWK(retiredJwk), claims)
+      jwtVerify(beforeRotation, await importJWK(retiredJwk), {
+        ...claims,
+        currentDate: new Date(activationAt),
+      })
     ).resolves.toBeDefined();
     const afterActivation = await warm.signManagerAssertion({
       jti: crypto.randomUUID(),
@@ -249,7 +259,10 @@ describe('manager key-ring rotation', () => {
     });
     expect(decodeProtectedHeader(afterActivation).kid).toBe(next.kid);
     await expect(
-      jwtVerify(afterActivation, await importJWK(nextJwk), claims)
+      jwtVerify(afterActivation, await importJWK(nextJwk), {
+        ...claims,
+        currentDate: new Date(activationAt),
+      })
     ).resolves.toBeDefined();
     const graceEndsAt = activationAt + MANAGER_KEY_RETIRED_GRACE_MS;
     expect(await storedAlarm(warm)).toBe(graceEndsAt);
@@ -269,7 +282,10 @@ describe('manager key-ring rotation', () => {
     });
     expect(decodeProtectedHeader(afterGraceToken).kid).toBe(next.kid);
     await expect(
-      jwtVerify(afterGraceToken, await importJWK(nextJwk), claims)
+      jwtVerify(afterGraceToken, await importJWK(nextJwk), {
+        ...claims,
+        currentDate: new Date(graceEndsAt),
+      })
     ).resolves.toBeDefined();
     const nextPublishAt = t0 + 2 * MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS;
     expect(await storedAlarm(warm)).toBe(nextPublishAt);

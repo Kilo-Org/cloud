@@ -35,16 +35,19 @@ const PEAK_MULTIPLIED_KEYS = [
   'internal_reasoning',
 ] as const satisfies readonly PriceKey[];
 
+function undoDiscount(price: string, discount = 0): string {
+  if (discount <= 0 || discount >= 1) return price;
+  return (Number.parseFloat(price) / (1 - discount)).toFixed(12);
+}
+
 export function undoPricingDiscount(pricing: EndpointPricing): EndpointPricing {
   const { discount, ...prices } = pricing;
   if (discount === undefined || discount <= 0) return pricing;
-  const factor = 1 - discount;
-  if (factor <= 0) return prices;
   const result = { ...prices };
   for (const key of PRICE_KEYS) {
     const value = prices[key];
     if (value !== undefined) {
-      result[key] = (Number.parseFloat(value) / factor).toFixed(12);
+      result[key] = undoDiscount(value, discount);
     }
   }
   return result;
@@ -53,13 +56,10 @@ export function undoPricingDiscount(pricing: EndpointPricing): EndpointPricing {
 /** The `display_pricing` rates of a provider card, without its discount. */
 export function getUndiscountedDisplayRates({
   display_pricing,
-  discount = 0,
+  discount,
 }: OpenRouterPricing): OpenRouterPricing['display_pricing'] {
-  if (discount <= 0 || discount >= 1) return display_pricing;
   return display_pricing?.map(rate =>
-    rate.price === undefined
-      ? rate
-      : { ...rate, price: (Number.parseFloat(rate.price) / (1 - discount)).toFixed(12) }
+    rate.price === undefined ? rate : { ...rate, price: undoDiscount(rate.price, discount) }
   );
 }
 

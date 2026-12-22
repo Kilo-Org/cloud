@@ -26,6 +26,10 @@ RELAY_SKIP_BUILD="${RELAY_SKIP_BUILD:-false}"
 RELAY_SSH_KEY_EXPIRE_AFTER="${RELAY_SSH_KEY_EXPIRE_AFTER:-15m}"
 RELAY_SSH_ATTEMPTS="${RELAY_SSH_ATTEMPTS:-4}"
 RELAY_SSH_RETRY_SLEEP_SECONDS="${RELAY_SSH_RETRY_SLEEP_SECONDS:-5}"
+RELAY_SSH_CONNECT_TIMEOUT="${RELAY_SSH_CONNECT_TIMEOUT:-15}"
+RELAY_SSH_SERVER_ALIVE_INTERVAL="${RELAY_SSH_SERVER_ALIVE_INTERVAL:-15}"
+RELAY_SSH_SERVER_ALIVE_COUNT_MAX="${RELAY_SSH_SERVER_ALIVE_COUNT_MAX:-3}"
+RELAY_CURL_CONNECT_TIMEOUT="${RELAY_CURL_CONNECT_TIMEOUT:-15}"
 RELAY_OPT_DIR="${RELAY_OPT_DIR:-/opt/github-app-relay}"
 RELAY_SYSTEMD_DIR="${RELAY_SYSTEMD_DIR:-/etc/systemd/system}"
 RELAY_CADDY_DIR="${RELAY_CADDY_DIR:-/etc/caddy}"
@@ -34,13 +38,16 @@ GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 CURL_BIN="${CURL_BIN:-curl}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
 
-for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS RELAY_SSH_ATTEMPTS; do
+for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS RELAY_SSH_ATTEMPTS \
+  RELAY_SSH_CONNECT_TIMEOUT RELAY_SSH_SERVER_ALIVE_INTERVAL RELAY_SSH_SERVER_ALIVE_COUNT_MAX \
+  RELAY_CURL_CONNECT_TIMEOUT; do
   if ! [[ "${!var_name}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::${var_name} must be a positive integer" >&2
     exit 1
   fi
 done
-for var_name in RELAY_HEALTH_SLEEP_SECONDS RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS; do
+for var_name in RELAY_HEALTH_SLEEP_SECONDS RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS \
+  RELAY_SSH_RETRY_SLEEP_SECONDS; do
   if ! [[ "${!var_name}" =~ ^[0-9]+$ ]]; then
     echo "::error::${var_name} must be a non-negative integer" >&2
     exit 1
@@ -81,7 +88,12 @@ gcloud_ssh() {
       --quiet \
       "${SSH_KEY_ARGS[@]}" \
       --command="$remote_cmd" \
-      -- -T -o StrictHostKeyChecking=accept-new -o BatchMode=yes || rc=$?
+      -- -T \
+      -o StrictHostKeyChecking=accept-new \
+      -o BatchMode=yes \
+      -o ConnectTimeout="$RELAY_SSH_CONNECT_TIMEOUT" \
+      -o ServerAliveInterval="$RELAY_SSH_SERVER_ALIVE_INTERVAL" \
+      -o ServerAliveCountMax="$RELAY_SSH_SERVER_ALIVE_COUNT_MAX" < /dev/null || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       return 0
     fi
@@ -106,7 +118,10 @@ gcloud_scp() {
       "${SSH_KEY_ARGS[@]}" \
       --scp-flag=-o --scp-flag=StrictHostKeyChecking=accept-new \
       --scp-flag=-o --scp-flag=BatchMode=yes \
-      "$@" || rc=$?
+      --scp-flag=-o --scp-flag=ConnectTimeout="$RELAY_SSH_CONNECT_TIMEOUT" \
+      --scp-flag=-o --scp-flag=ServerAliveInterval="$RELAY_SSH_SERVER_ALIVE_INTERVAL" \
+      --scp-flag=-o --scp-flag=ServerAliveCountMax="$RELAY_SSH_SERVER_ALIVE_COUNT_MAX" \
+      "$@" < /dev/null || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       return 0
     fi
@@ -191,21 +206,29 @@ EOF
 REMOTE_APPLY_SCRIPT=$(cat <<EOF
 set -euo pipefail
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
+DEPLOY_ID="${REMOTE_STAGE}"
 ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
 SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
+CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
 OPT_DIR=${RELAY_OPT_DIR}
 SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
 CADDY_DIR=${RELAY_CADDY_DIR}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
+SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
 
 cleanup_stage() {
   rm -rf -- "\$STAGE_DIR"
 }
-trap cleanup_stage EXIT
+cleanup_terminal() {
+  cleanup_stage
+  sudo rm -f "\$SNAPSHOT_MARKER"
+}
 
 cd "\$STAGE_DIR"
-sha256sum --check --strict -
+sha256sum --check --strict - <<'SHA256SUMS'
+${SUMS}
+SHA256SUMS
 
 sudo install -d -m 0755 "\$OPT_DIR"
 
@@ -223,28 +246,39 @@ $RESTORE_CADDY
 caddy_unit="\${SYSTEMD_DIR}/caddy.service"
 caddy_backup="\${OPT_DIR}/caddy.service.previous"
 absent="\${OPT_DIR}/caddy.service.was-absent"
-if sudo test -f "\$caddy_unit"; then
-  backup_if_present "\$caddy_unit" "\$caddy_backup"
-  sudo rm -f "\$absent"
-else
-  sudo rm -f "\$caddy_backup"
-  sudo touch "\$absent"
+snapshot_id=""
+if sudo test -f "\$SNAPSHOT_MARKER"; then
+  snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
 fi
-backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
-backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
-backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
-if sudo test -f "\$LEGACY_UNIT"; then
-  backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
+# Only capture pre-deploy rollback backups once per deploy. A retry after a
+# mid-apply disconnect must keep the original snapshot instead of backing up
+# artifacts from the interrupted attempt.
+if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
+  if sudo test -f "\$caddy_unit"; then
+    backup_if_present "\$caddy_unit" "\$caddy_backup"
+    sudo rm -f "\$absent"
+  else
+    sudo rm -f "\$caddy_backup"
+    sudo touch "\$absent"
+  fi
+  backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
+  backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
+  backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
+  if sudo test -f "\$LEGACY_UNIT"; then
+    backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
+  fi
+  printf '%s\n' "\$DEPLOY_ID" | sudo tee "\$SNAPSHOT_MARKER" >/dev/null
 fi
 if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
   restore_caddy
+  cleanup_terminal
   exit 1
 fi
 
 # Reload cannot apply unit settings, replace the binary or evict a cached leaf.
 caddy_action=restart
 if sudo cmp -s "\$caddy_unit" "\$caddy_backup" &&
-  cmp -s Caddyfile "\$CADDY_DIR/Caddyfile" &&
+  sudo cmp -s Caddyfile "\${OPT_DIR}/Caddyfile.previous" &&
   pid="\$(systemctl show -p MainPID --value caddy)" &&
   sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy; then
   caddy_action=reload
@@ -255,7 +289,7 @@ check_loopback_health() {
   local attempt body
   for attempt in \$(seq 1 "\$ATTEMPTS"); do
     if sudo systemctl is-active --quiet "\$unit" && sudo systemctl is-active --quiet caddy; then
-      body="\$(curl -fsS --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
+      body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
       if [[ "\$body" == "ok" ]]; then
         return 0
       fi
@@ -317,6 +351,7 @@ if ! {
   check_loopback_health github-app-relay
 }; then
   rollback
+  cleanup_terminal
   exit 1
 fi
 
@@ -324,20 +359,37 @@ echo "Loopback health check passed on ${RELAY_GCP_INSTANCE}."
 EOF
 )
 
-echo "Installing and verifying on ${RELAY_GCP_INSTANCE}..."
-printf '%s\n' "$SUMS" | gcloud_ssh "$REMOTE_APPLY_SCRIPT"
-
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
 set -euo pipefail
+STAGE_DIR="\$HOME/${REMOTE_STAGE}"
+DEPLOY_ID="${REMOTE_STAGE}"
 ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
 SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
+CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
 OPT_DIR=${RELAY_OPT_DIR}
 SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
 CADDY_DIR=${RELAY_CADDY_DIR}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
+SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
+
+cleanup_rollback() {
+  rm -rf -- "\$STAGE_DIR"
+  sudo rm -f "\$SNAPSHOT_MARKER"
+}
 
 $RESTORE_CADDY
+
+snapshot_id=""
+if sudo test -f "\$SNAPSHOT_MARKER"; then
+  snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
+fi
+if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
+  echo "No matching deploy snapshot (\$DEPLOY_ID) on VM; skipping rollback." >&2
+  rm -rf -- "\$STAGE_DIR"
+  exit 0
+fi
+
 restore_caddy || echo "::error::Failed to restore Caddy." >&2
 if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
   sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
@@ -357,12 +409,14 @@ elif sudo test -f "\$LEGACY_BACKUP"; then
   target_unit=github-relay
 else
   echo "::error::No previous artifact or legacy unit found to roll back to." >&2
+  cleanup_rollback
   exit 1
 fi
 for attempt in \$(seq 1 "\$ATTEMPTS"); do
-  body="\$(curl -fsS --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
+  body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
   if [[ "\$body" == "ok" ]] && sudo systemctl is-active --quiet "\$target_unit"; then
     echo "External-check rollback restored healthy loopback /healthz (\$target_unit)." >&2
+    cleanup_rollback
     exit 0
   fi
   if [[ "\$attempt" -lt "\$ATTEMPTS" ]]; then
@@ -370,14 +424,19 @@ for attempt in \$(seq 1 "\$ATTEMPTS"); do
   fi
 done
 echo "::error::External-check rollback did not restore loopback /healthz." >&2
+cleanup_rollback
 exit 1
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
+STAGE_DIR="\$HOME/${REMOTE_STAGE}"
+DEPLOY_ID="${REMOTE_STAGE}"
+OPT_DIR=${RELAY_OPT_DIR}
 LEGACY_UNIT="${RELAY_SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="${RELAY_OPT_DIR}/legacy-github-relay.service.backup"
+SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
 removed=false
 if sudo test -f "\$LEGACY_UNIT"; then
   sudo systemctl disable --now github-relay >/dev/null 2>&1 || true
@@ -391,14 +450,34 @@ if [[ "\$removed" == "true" ]]; then
   sudo systemctl daemon-reload
   echo "Removed retired legacy github-relay.service unit."
 fi
+snapshot_id=""
+if sudo test -f "\$SNAPSHOT_MARKER"; then
+  snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
+fi
+if [[ "\$snapshot_id" == "\$DEPLOY_ID" ]]; then
+  sudo rm -f "\$SNAPSHOT_MARKER"
+fi
+rm -rf -- "\$STAGE_DIR"
 EOF
 )
+
+echo "Installing and verifying on ${RELAY_GCP_INSTANCE}..."
+apply_rc=0
+gcloud_ssh "$REMOTE_APPLY_SCRIPT" < /dev/null || apply_rc=$?
+if [[ "$apply_rc" -eq 255 ]]; then
+  echo "::error::SSH transport failed during apply on ${RELAY_GCP_INSTANCE} (exit 255); attempting guarded rollback..." >&2
+  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || true
+  exit 1
+fi
+if [[ "$apply_rc" -ne 0 ]]; then
+  exit "$apply_rc"
+fi
 
 echo "Checking external HTTPS health (${RELAY_HEALTH_URL}) and refusal (${RELAY_REFUSAL_URL})..."
 external_ok=false
 for attempt in $(seq 1 "$RELAY_EXTERNAL_HEALTH_ATTEMPTS"); do
-  health_body="$("$CURL_BIN" -fsS --tlsv1.3 --max-time 10 "$RELAY_HEALTH_URL" 2>/dev/null || true)"
-  refusal_code="$("$CURL_BIN" -sS --tlsv1.3 --max-time 10 -o /dev/null -w '%{http_code}' "$RELAY_REFUSAL_URL" 2>/dev/null || true)"
+  health_body="$("$CURL_BIN" -fsS --connect-timeout "$RELAY_CURL_CONNECT_TIMEOUT" --tlsv1.3 --max-time 10 "$RELAY_HEALTH_URL" 2>/dev/null || true)"
+  refusal_code="$("$CURL_BIN" -sS --connect-timeout "$RELAY_CURL_CONNECT_TIMEOUT" --tlsv1.3 --max-time 10 -o /dev/null -w '%{http_code}' "$RELAY_REFUSAL_URL" 2>/dev/null || true)"
   if [[ "$health_body" == "ok" && "$refusal_code" == "403" ]]; then
     external_ok=true
     break

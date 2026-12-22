@@ -281,4 +281,89 @@ describe('respondToUpstream response splitting', () => {
     await Promise.resolve();
     expect(cancelReason).toBe('right');
   });
+
+  it('skips zero-length chunks so empty reads cannot fill the branch queues', async () => {
+    const encoder = new TextEncoder();
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 100; i += 1) controller.enqueue(new Uint8Array(0));
+        controller.enqueue(encoder.encode('payload'));
+        controller.close();
+      },
+    });
+    const response = new Response(source, { status: 200 });
+    const [first, second] = splitResponseBounded(response, 1024);
+    const firstReader = first.body!.getReader();
+    const firstChunk = await firstReader.read();
+    expect(firstChunk.done).toBe(false);
+    expect(new TextDecoder().decode(firstChunk.value)).toBe('payload');
+    await expect(firstReader.read()).resolves.toMatchObject({ done: true });
+    const secondReader = second.body!.getReader();
+    const secondChunk = await secondReader.read();
+    expect(new TextDecoder().decode(secondChunk.value)).toBe('payload');
+    await secondReader.cancel();
+  });
+
+  it('cancels the client branch when the rewrite throws so accounting can finish', async () => {
+    const totalChunks = 4;
+    const chunkSize = 64 * 1024;
+    let produced = 0;
+    const upstream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (produced >= totalChunks) {
+          controller.close();
+          return;
+        }
+        produced += 1;
+        controller.enqueue(new Uint8Array(chunkSize));
+      },
+    });
+    const response = new Response(upstream, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    let accountingBytes = 0;
+    const accountingDone = Promise.withResolvers<void>();
+    mockedAccountForUsage.mockImplementation(accountingResponse => {
+      const statsPromise = (async () => {
+        const reader = accountingResponse.body!.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            accountingBytes += value!.byteLength;
+          }
+        } finally {
+          accountingDone.resolve();
+        }
+        return { messageId: null };
+      })() as ReturnType<typeof accountForMicrodollarUsage>['statsPromise'];
+      return {
+        statsPromise,
+        usagePromise: Promise.resolve(null),
+      } as unknown as ReturnType<typeof accountForMicrodollarUsage>;
+    });
+    mockedRewriteModelResponse.mockRejectedValueOnce(new Error('rewrite failed'));
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'test-model',
+        messages: [{ role: 'user', content: 'test' }],
+        stream: true,
+      },
+    };
+    const input = makeInput(response, request);
+
+    await expect(
+      respondToUpstream(input as unknown as Parameters<typeof respondToUpstream>[0])
+    ).rejects.toThrow('rewrite failed');
+    await Promise.race([
+      accountingDone.promise,
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('accounting waited for the client branch')), 1000);
+      }),
+    ]);
+
+    expect(accountingBytes).toBe(totalChunks * chunkSize);
+  });
 });

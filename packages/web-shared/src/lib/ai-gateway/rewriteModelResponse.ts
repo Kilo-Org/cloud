@@ -261,9 +261,10 @@ export async function logUnrewrittenResponse({
 }: LogUnrewrittenResponseParams): Promise<void> {
   const capture = await createRequestLogCapture(response, model, logging, error);
   if (!capture) {
-    // The replacement response is returned to the client; release the upstream body.
+    // The replacement response is returned to the client; release the upstream body without
+    // waiting, since cancelling a teed branch can remain pending until its sibling finishes.
     try {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
     } catch {
       // Cancellation only releases resources; a failure must not break the answer.
     }

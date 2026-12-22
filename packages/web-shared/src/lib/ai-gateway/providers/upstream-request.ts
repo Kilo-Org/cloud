@@ -321,25 +321,6 @@ function clientDisconnectResponse(vercelRequestId: string | null | undefined) {
   );
 }
 
-function upstreamResponseTooLargeResponse(
-  limit: number,
-  vercelRequestId: string | null | undefined
-) {
-  const error = withRequestId(
-    `The upstream response exceeded the maximum allowed size of ${limit} bytes.`,
-    vercelRequestId
-  );
-  return NextResponse.json(
-    {
-      error,
-      error_type: 'upstream_response_too_large',
-      message: error,
-      ...(vercelRequestId && { vercel_request_id: vercelRequestId }),
-    },
-    { status: 502 }
-  );
-}
-
 function isStreamingRequestBody(body: object): boolean {
   return (
     typeof body === 'object' &&
@@ -349,12 +330,19 @@ function isStreamingRequestBody(body: object): boolean {
   );
 }
 
-function upstreamResponseByteLimit(response: Response, requestBody: object): number {
+function upstreamResponseByteLimit(response: Response, requestStreaming: boolean): number {
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-  const isSse =
-    contentType.includes('text/event-stream') ||
-    (contentType === '' && isStreamingRequestBody(requestBody));
-  return isSse ? MAX_UPSTREAM_STREAM_RESPONSE_BYTES : MAX_JSON_RESPONSE_BYTES;
+  if (contentType.includes('application/json')) return MAX_JSON_RESPONSE_BYTES;
+  if (contentType !== '' || requestStreaming) return MAX_UPSTREAM_STREAM_RESPONSE_BYTES;
+  return MAX_JSON_RESPONSE_BYTES;
+}
+
+function oversizedResponseBody(error: UpstreamResponseTooLargeError): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(error);
+    },
+  });
 }
 
 /**
@@ -550,6 +538,8 @@ type UpstreamFetchInput = {
   vercelRequestId?: string | null;
   reasoningEffort?: string | null;
   requestErrorMessage?: string;
+  /** Whether the request asked for a streamed response. */
+  requestStreaming?: boolean;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -569,6 +559,7 @@ async function sendUpstreamFetch({
   vercelRequestId,
   reasoningEffort = null,
   requestErrorMessage,
+  requestStreaming,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -786,16 +777,26 @@ async function sendUpstreamFetch({
       budgetSignal.removeEventListener('abort', onBudgetExceeded);
       return { type: 'error', response: redirectRejection };
     }
-    const responseByteLimit = upstreamResponseByteLimit(response, body);
+    const responseByteLimit = upstreamResponseByteLimit(
+      response,
+      requestStreaming ?? isStreamingRequestBody(body)
+    );
     const declaredLength = response.headers.get('content-length');
     if (declaredLength !== null) {
       const parsedLength = Number(declaredLength);
       if (Number.isFinite(parsedLength) && parsedLength > responseByteLimit) {
         budgetSignal.removeEventListener('abort', onBudgetExceeded);
-        void response.body?.cancel().catch(() => undefined);
+        const error = new UpstreamResponseTooLargeError(
+          `The upstream response exceeded the maximum allowed size of ${responseByteLimit} bytes.`
+        );
+        void response.body?.cancel(error).catch(() => undefined);
         return {
-          type: 'error',
-          response: upstreamResponseTooLargeResponse(responseByteLimit, vercelRequestId),
+          type: 'success',
+          response: new Response(oversizedResponseBody(error), {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          }),
         };
       }
     }
@@ -968,6 +969,7 @@ export async function upstreamRequest({
     signal,
     vercelRequestId,
     reasoningEffort,
+    requestStreaming: isStreamingRequestBody(request.body),
     durationBudgetMs,
   });
 }

@@ -1,6 +1,9 @@
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
-import type { OpenRouterChatCompletionRequest } from './openrouter/types';
+import type {
+  GatewayGenerateContentRequest,
+  OpenRouterChatCompletionRequest,
+} from './openrouter/types';
 import { MAX_UPSTREAM_STREAM_RESPONSE_BYTES, upstreamRequest } from './upstream-request';
 import { MAX_JSON_RESPONSE_BYTES, UpstreamResponseTooLargeError } from '../processUsage.shared';
 
@@ -52,7 +55,7 @@ describe('upstreamRequest response size limits', () => {
     jest.restoreAllMocks();
   });
 
-  it('rejects a Content-Length over the JSON limit with 502 and cancels the body', async () => {
+  it('bounds a response whose declared length exceeds the JSON limit on the success path', async () => {
     const cancel = jest.fn();
     global.fetch = jest.fn(async () => {
       const body = new ReadableStream<Uint8Array>({
@@ -69,14 +72,73 @@ describe('upstreamRequest response size limits', () => {
 
     const result = await request(false);
 
-    if (result.type !== 'error') throw new Error('expected an error result');
-    expect(result.response.status).toBe(502);
-    await expect(result.response.json()).resolves.toMatchObject({
-      error_type: 'upstream_response_too_large',
-      message: `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes. (request id: iad1::request-id)`,
+    if (result.type !== 'success') throw new Error('expected a successful response');
+    expect(result.response.status).toBe(200);
+    await expect(result.response.text()).rejects.toMatchObject({
+      name: 'UpstreamResponseTooLargeError',
+      message: `The upstream response exceeded the maximum allowed size of ${MAX_JSON_RESPONSE_BYTES} bytes.`,
     });
     await Promise.resolve();
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the stream limit for a streamed generate_content response without a content type', async () => {
+    const encoder = new TextEncoder();
+    global.fetch = jest.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"ok":true}'));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-length': String(MAX_JSON_RESPONSE_BYTES + 1) },
+      });
+    });
+    const requestBody: GatewayGenerateContentRequest = {
+      model: 'test-model',
+      stream: true,
+      contents: [],
+    };
+
+    const result = await upstreamRequest({
+      search: '?alt=sse',
+      method: 'POST',
+      request: { kind: 'generate_content', body: requestBody },
+      extraHeaders: {},
+      provider: OPENROUTER,
+      vercelRequestId: 'iad1::request-id',
+      reasoningEffort: null,
+      durationBudgetMs: 60_000,
+    });
+
+    if (result.type !== 'success') throw new Error('expected a successful response');
+    await expect(result.response.text()).resolves.toBe('{"ok":true}');
+  });
+
+  it('uses the stream limit for a non-JSON response type', async () => {
+    const encoder = new TextEncoder();
+    global.fetch = jest.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"ok":true}\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'content-type': 'text/plain',
+          'content-length': String(MAX_JSON_RESPONSE_BYTES + 1),
+        },
+      });
+    });
+
+    const result = await request(false);
+
+    if (result.type !== 'success') throw new Error('expected a successful response');
+    await expect(result.response.text()).resolves.toBe('data: {"ok":true}\n\n');
   });
 
   it('errors a streamed response once it exceeds the SSE limit and cancels the upstream reader', async () => {

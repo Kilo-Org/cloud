@@ -3431,6 +3431,32 @@ describe('rewriteModelResponse', () => {
     expect(mockedAfter).not.toHaveBeenCalled();
     expect(mockedOptIn).toHaveBeenCalledWith({ accountId: LOG_USER_ID, organizationId: null });
   });
+
+  test('starts cancelling an unlogged response without waiting for it to settle', async () => {
+    const pendingCancel = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => pendingCancel.promise);
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel,
+      }),
+      { status: 400 }
+    );
+
+    await Promise.race([
+      logUnrewrittenResponse({
+        response,
+        model: 'kilo-internal/my-model',
+        logging: makeLogging(),
+        error: null,
+      }),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('logging waited for cancellation')), 1000);
+      }),
+    ]);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    pendingCancel.resolve();
+  });
 });
 
 describe('api_request_log_2 storage', () => {

@@ -946,6 +946,7 @@ export function rewriteSseStream({
         const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
         if (!responseReadError) {
           settleReadError(error);
+          cancelUpstream(error);
           stopTimers();
           releaseReader();
           throw error;
@@ -958,6 +959,7 @@ export function rewriteSseStream({
         settleReadError(error);
         currentWriter.send(makeReadError(responseReadError, generationId), readErrorEventName);
         controller.close();
+        cancelUpstream(error);
         stopTimers();
         releaseReader();
       }

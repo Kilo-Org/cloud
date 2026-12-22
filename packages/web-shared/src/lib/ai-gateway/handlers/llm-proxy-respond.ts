@@ -124,7 +124,7 @@ export function splitResponseBounded(
           }
           return;
         }
-        if (!value) continue;
+        if (!value || value.byteLength === 0) continue;
         for (const branch of activeBranches()) {
           const controller = branch.controller;
           if (!controller || (controller.desiredSize ?? 0) <= 0) continue;
@@ -318,25 +318,35 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return declineAfterAnswer(errorResponse);
   }
 
-  return declineAfterAnswer(
-    setResolvedModelHeader(
-      await rewriteModelResponse({
-        streamObserver: input.streamObserver,
-        response: clientResponse,
+  try {
+    return declineAfterAnswer(
+      setResolvedModelHeader(
+        await rewriteModelResponse({
+          streamObserver: input.streamObserver,
+          response: clientResponse,
+          model,
+          providerId: provider.type,
+          kind: request.kind,
+          isFree: usageContext.is_free,
+          userByok: usageContext.user_byok,
+          pricing: usageContext.pricing,
+          logging: input.logging,
+          responseTransforms: provider.responseTransforms,
+          providerMetadataCapture: usageContext.providerMetadataCapture,
+          onUsageLimit: upstream.onUsageLimit,
+          keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
+        }),
         model,
-        providerId: provider.type,
-        kind: request.kind,
-        isFree: usageContext.is_free,
-        userByok: usageContext.user_byok,
-        pricing: usageContext.pricing,
-        logging: input.logging,
-        responseTransforms: provider.responseTransforms,
-        providerMetadataCapture: usageContext.providerMetadataCapture,
-        onUsageLimit: upstream.onUsageLimit,
-        keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
-      }),
-      model,
-      input.requestedModel
-    )
-  );
+        input.requestedModel
+      )
+    );
+  } catch (error) {
+    // Release the client branch so accounting can drain the peer branch.
+    try {
+      void clientResponse.body?.cancel(error).catch(() => undefined);
+    } catch {
+      // The branch may already be locked or cancelled.
+    }
+    throw error;
+  }
 }

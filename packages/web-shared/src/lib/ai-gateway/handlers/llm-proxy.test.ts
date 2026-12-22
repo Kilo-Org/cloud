@@ -852,7 +852,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
   });
 
-  it('clones the upstream response only for usage accounting', async () => {
+  it('splits the upstream response into independent branches without cloning it', async () => {
     const upstreamResponse = upstreamJsonResponse({
       id: 'chatcmpl-1',
       model: 'openai/gpt-4o',
@@ -866,10 +866,15 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
     expect(response.status).toBe(200);
-    expect(cloneSpy).toHaveBeenCalledTimes(1);
-    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[0]).toBe(
-      cloneSpy.mock.results[0]?.value
-    );
+    expect(cloneSpy).not.toHaveBeenCalled();
+    const accountingResponse = mockedAccountForMicrodollarUsage.mock.calls[0]?.[0];
+    expect(accountingResponse).toBeInstanceOf(Response);
+    expect(accountingResponse).not.toBe(upstreamResponse);
+    const clientResponse = mockedRewriteModelResponse.mock.calls[0]?.[0].response;
+    expect(clientResponse).not.toBe(upstreamResponse);
+    expect(clientResponse).not.toBe(accountingResponse);
+    await expect(accountingResponse!.text()).resolves.toContain('"chatcmpl-1"');
+    await expect(response.json()).resolves.toMatchObject({ id: 'chatcmpl-1' });
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[1]).toBe(
       mockedAccountForMicrodollarUsage.mock.results[0]?.value.statsPromise
     );

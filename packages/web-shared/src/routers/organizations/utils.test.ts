@@ -2277,6 +2277,125 @@ describe('organization credential binding', () => {
     });
   });
 
+  test('organizationRestAccessContext derives browser provenance from each session marker without a web session id', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const request = { headers: new Headers() };
+    const restAuth = (extra: Record<string, unknown>) =>
+      extra as unknown as Parameters<typeof organizationRestAccessContext>[0];
+    const browserSsoFor = (extra: Record<string, unknown>) =>
+      organizationRestAccessContext(restAuth({ user, ...extra }), request).browserSso;
+
+    expect(browserSsoFor({ credential: 'session' })).toEqual({});
+    expect(browserSsoFor({ credential: 'uts_session' })).toEqual({});
+    expect(browserSsoFor({ webSessionId: 'web-session-1' })).toEqual({});
+    expect(browserSsoFor({ browserSessionFamily: 'uts' })).toEqual({});
+    expect(browserSsoFor({ browserSessionSsoOrganization: organization.id })).toEqual({
+      workosOrganizationId: organization.id,
+    });
+
+    const sourceOrganizationContext = organizationRestAccessContext(
+      restAuth({ user, ssoSourceOrganizationId: organization.id }),
+      request
+    );
+    expect(sourceOrganizationContext.browserSso).toEqual({
+      ssoOrganizationId: organization.id,
+    });
+    await expect(
+      assertOrganizationSso(sourceOrganizationContext, organization.id)
+    ).resolves.toBeUndefined();
+
+    const otherOrganizationId = crypto.randomUUID();
+    const otherOrganizationContext = organizationRestAccessContext(
+      restAuth({ user, credential: 'session', ssoSourceOrganizationId: otherOrganizationId }),
+      request
+    );
+    expect(otherOrganizationContext.browserSso).toEqual({
+      ssoOrganizationId: otherOrganizationId,
+    });
+    await expect(
+      assertOrganizationSso(otherOrganizationContext, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('organizationRestAccessContext keeps non-browser credentials out of browser provenance', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    const request = { headers: new Headers() };
+    const restAuth = (extra: Record<string, unknown>) =>
+      extra as unknown as Parameters<typeof organizationRestAccessContext>[0];
+    const browserSsoFor = (extra: Record<string, unknown>) =>
+      organizationRestAccessContext(restAuth({ user, ...extra }), request).browserSso;
+
+    expect(
+      browserSsoFor({
+        credential: 'human_bearer',
+        ssoSourceOrganizationId: organization.id,
+      })
+    ).toBeUndefined();
+    expect(
+      browserSsoFor({
+        userBearerFamily: 'uts',
+        credential: 'uts_session',
+        ssoSourceOrganizationId: organization.id,
+      })
+    ).toBeUndefined();
+    expect(
+      browserSsoFor({
+        userBearerFamily: 'uts',
+        browserSessionFamily: 'uts',
+        browserSessionSsoOrganization: organization.id,
+      })
+    ).toBeUndefined();
+  });
+
+  test('organizationRestAccessContext keeps bot and workload markers for grant admission', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const request = { headers: new Headers() };
+    const restAuth = (extra: Record<string, unknown>) =>
+      extra as unknown as Parameters<typeof organizationRestAccessContext>[0];
+
+    const botContext = organizationRestAccessContext(
+      restAuth({ user, botId: 'bot-1', credential: 'human_bearer' }),
+      request
+    );
+    expect(botContext.botId).toBe('bot-1');
+    expect(botContext.browserSso).toBeUndefined();
+    await expect(assertOrganizationSso(botContext, organization.id)).resolves.toBeUndefined();
+
+    const workloadContext = organizationRestAccessContext(
+      restAuth({
+        user,
+        cloudAgentAuthority: { kind: 'agent' },
+        credential: 'human_bearer',
+      }),
+      request
+    );
+    expect(workloadContext.cloudAgentAuthority).toEqual({ kind: 'agent' });
+    expect(workloadContext.browserSso).toBeUndefined();
+    await expect(assertOrganizationSso(workloadContext, organization.id)).resolves.toBeUndefined();
+  });
+
+  test('assertOrganizationSso does not reuse browser provenance for a UTS context without interactive SSO', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      assertOrganizationSso(
+        {
+          user,
+          userBearerFamily: 'uts',
+          browserSso: { ssoOrganizationId: organization.id },
+        },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   test('refuses a personal bearer without SSO on an SSO-required organization', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

@@ -22,9 +22,9 @@ import {
 } from '@/lib/chat/remote-mcp-app';
 import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { deviceZone } from '@/lib/chat/tool-set';
-import { openExternalUrl } from '@/lib/external-link';
 
 import { GenericToolCard } from './generic-tool-card';
+import { createMcpAppLinkHandler, type McpAppLinkHandler } from './mcp-app-link-confirm';
 
 /**
  * An MCP Apps view, drawn under the tool call it belongs to.
@@ -81,6 +81,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
 
   const webView = useRef<WebView<unknown> | null>(null);
   const bridge = useRef<RemoteMcpApp | null>(null);
+  const linkHandler = useRef<McpAppLinkHandler | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -117,6 +118,8 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
     () => () => {
       const held = bridge.current;
       bridge.current = null;
+      linkHandler.current?.dispose();
+      linkHandler.current = null;
       void held?.close();
     },
     [attempt]
@@ -132,6 +135,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
     let active = true;
     const html = documentState.html;
     const open = async () => {
+      const links = createMcpAppLinkHandler();
       const app = openRemoteMcpApp(view, {
         context: {
           theme: dark ? 'dark' : 'light',
@@ -139,15 +143,19 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
           timeZone: deviceZone(),
           maxHeight: MAX_VIEW_HEIGHT,
         },
-        openLink: uri => void openExternalUrl(uri),
+        openLink: uri => {
+          links.handle(uri);
+        },
       });
       if (app === undefined) {
+        links.dispose();
         if (active) {
           setDocumentState({ kind: 'unavailable' });
         }
         return;
       }
       bridge.current = app;
+      linkHandler.current = links;
       app.onSizeChanged(size => {
         const reported = viewHeightOf(size.height);
         setHeight(reported);
@@ -168,6 +176,10 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
         webView.current?.injectJavaScript(mountCall(html, t('modelChat.mcp.app.label')));
       } catch {
         // The handshake or the mount failed: the row says so and offers a retry.
+        links.dispose();
+        if (linkHandler.current === links) {
+          linkHandler.current = null;
+        }
         if (active) {
           setDocumentState({ kind: 'unavailable' });
         }

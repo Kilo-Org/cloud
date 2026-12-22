@@ -46,10 +46,10 @@ pnpm typecheck
 
 Requires: kiloclaw worker running locally, a provisioned bot on Fly with the gmail-push controller image, and a Cloudflare Tunnel for public ingress.
 
-**Terminal 1** - Run the local STS broker and kiloclaw worker locally:
+**Terminal 1** - Run the local STS broker (`local-auth`) and kiloclaw worker locally:
 
 ```bash
-cd services/kiloclaw && pnpm dev
+pnpm dev:start local-auth kiloclaw
 ```
 
 **Terminal 2** - Run this worker locally via `dev/local/auth/worker.ts` (auto-wires `sts-local`, local broker caller proof, and service bindings to local kiloclaw):

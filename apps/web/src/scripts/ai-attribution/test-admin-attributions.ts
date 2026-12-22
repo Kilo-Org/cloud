@@ -1,11 +1,11 @@
 /**
  * Test script to hit the AI Attribution Worker's /admin/attributions endpoint.
  *
- * It defaults to the local dev Worker (http://localhost:8787), where the
- * X-Admin-Secret check applies. Production /admin/* routes run sts-only: they
- * accept only an STS `web` bearer token and refuse X-Admin-Secret. Set
- * AI_ATTRIBUTION_SERVICE_URL to target another origin that still admits the
- * legacy secret.
+ * `/admin/*` routes run STS-only in every environment: they accept only an STS
+ * `web` bearer token (`ai-attribution:admin.read`) and refuse `X-Admin-Secret`.
+ * Defaults to the local dev Worker (http://localhost:8787). Set
+ * `AI_ATTRIBUTION_STS_TOKEN` to a scoped STS bearer token and optionally
+ * `AI_ATTRIBUTION_SERVICE_URL` to target another origin.
  *
  * Usage:
  *   pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]
@@ -66,9 +66,9 @@ export async function run(
     process.exit(1);
   }
 
-  const adminSecret = getEnvVariable('AI_ATTRIBUTION_ADMIN_SECRET');
-  if (!adminSecret) {
-    console.error('Error: AI_ATTRIBUTION_ADMIN_SECRET environment variable is not set');
+  const stsToken = getEnvVariable('AI_ATTRIBUTION_STS_TOKEN');
+  if (!stsToken) {
+    console.error('Error: AI_ATTRIBUTION_STS_TOKEN environment variable is not set');
     process.exit(1);
   }
 
@@ -85,10 +85,10 @@ export async function run(
 
   const response = await fetch(url.toString(), {
     method: 'GET',
-    // A redirect would carry X-Admin-Secret to another origin.
+    // A redirect would carry Authorization to another origin.
     redirect: 'error',
     headers: {
-      'X-Admin-Secret': adminSecret,
+      Authorization: `Bearer ${stsToken}`,
     },
   });
 

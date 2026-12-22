@@ -475,6 +475,7 @@ describe('microdollar_usage_v2', () => {
     `);
     const replacements = new Map([
       ['kilo_user_id', 'user_numeric_id'],
+      ['organization_id', 'organization_numeric_id'],
       ['provider', 'provider_id'],
       ['model', 'model_id'],
       ['requested_model', 'requested_model_id'],
@@ -485,7 +486,8 @@ describe('microdollar_usage_v2', () => {
       ['parent_session_id', 'parent_session_numeric_id'],
     ]);
     const omitted = new Set(['cache_discount', 'routing_candidates', 'routing_candidate_count']);
-    const expected = new Map<string, string>();
+    // Old deployments can still write the UUID during the rolling release.
+    const expected = new Map<string, string>([['organization_id', 'uuid']]);
     const actual = new Map<string, string>();
     for (const { table_name, column_name, data_type } of columns.rows) {
       if (table_name === 'microdollar_usage_v2') {

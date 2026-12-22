@@ -324,8 +324,12 @@ describe('argument digest', () => {
     const digest = await digestBrowserToolArguments({ first: 1, second: [2] });
 
     expect(digest).toMatch(/^[0-9a-f]{64}$/u);
-    expect(await digestBrowserToolArguments(reversedArgumentKeys())).toBe(digest);
-    expect(await digestBrowserToolArguments({ first: 2, second: [2] })).not.toBe(digest);
+    expect(digest).toBe('5f196747c9afaa1e8e8d483f5e553e6ab45eb1eba0715d5d4a3e005e2fa82d60');
+    await expect(digestBrowserToolArguments(reversedArgumentKeys())).resolves.toBe(digest);
+    await expect(digestBrowserToolArguments({ first: 2, second: [2] })).resolves.not.toBe(digest);
+    await expect(digestBrowserToolArguments({ text: 'a😀b' })).resolves.toBe(
+      '82d2f6b22c52bedc137653c9441a95e519f690d8d96b8a94917ea4cda3a6d5e4'
+    );
   });
 
   it('separates distinct arguments that share one FNV-1a wire hash', async () => {
@@ -333,7 +337,7 @@ describe('argument digest', () => {
     const colliding = { target: 'e12', text: 'bKQsFXug' };
 
     expect(hashBrowserToolArguments(approved)).toBe(hashBrowserToolArguments(colliding));
-    expect(await digestBrowserToolArguments(approved)).not.toBe(
+    await expect(digestBrowserToolArguments(approved)).resolves.not.toBe(
       await digestBrowserToolArguments(colliding)
     );
   });

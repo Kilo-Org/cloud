@@ -1029,6 +1029,7 @@ describe('the recorded state', () => {
   it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {
     const storedStep = {
       ...step,
+      argumentDigest: 'digest-1',
       boundOrigin: 'https://pay.example',
       element: 'button#download',
     };
@@ -1066,6 +1067,7 @@ describe('the recorded state', () => {
     expect(record?.need).toMatchObject({
       kind: 'armed',
       step: {
+        argumentDigest: 'digest-1',
         boundOrigin: 'https://pay.example',
         element: 'button#download',
       },
@@ -1074,10 +1076,15 @@ describe('the recorded state', () => {
     expect(record?.owed[0]).toMatchObject({
       filename: 'q4.pdf',
       kept: false,
-      step: { boundOrigin: 'https://pay.example', element: 'button#download' },
+      step: {
+        argumentDigest: 'digest-1',
+        boundOrigin: 'https://pay.example',
+        element: 'button#download',
+      },
       tabId: 7,
     });
     expect(record?.owed[0]?.url).toBeUndefined();
+    expect(record?.tabs[0]?.step?.argumentDigest).toBe('digest-1');
     expect(record?.tabs[0]?.step?.boundOrigin).toBe('https://pay.example');
     expect(record?.tabs[0]?.step?.element).toBe('button#download');
   });

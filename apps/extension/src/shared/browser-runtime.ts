@@ -4327,7 +4327,7 @@ export const createBrowserRuntime = ({
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
         const stepToolName = stepInput?.toolName ?? toolName;
         const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
-        let stepDigestPromise: Promise<string> | undefined;
+        let stepDigestPromise: Promise<string> | null = null;
         /** Computes the token-binding digest once, only for a call that binds a step. */
         const ensureStepDigest = (): Promise<string> =>
           (stepDigestPromise ??= digestBrowserToolArguments(stepArgumentsRecord));
@@ -5454,7 +5454,7 @@ export const createBrowserRuntime = ({
               };
             }
 
-            return browserBlockedRefusal({
+            return await browserBlockedRefusal({
               need: { kind: 'page', tabId: approvedNeed.tabId, url: approvedNeed.url },
               origin: preflight?.ok ? preflight.origin : '',
               step: downloadStep,
@@ -5709,7 +5709,7 @@ export const createBrowserRuntime = ({
             return { from: changed.from, kind: 'origin_changed', result: settled, to: changed.to };
           }
 
-          return browserBlockedRefusal({
+          return await browserBlockedRefusal({
             need:
               approvedUrl === undefined
                 ? undefined

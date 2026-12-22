@@ -467,7 +467,7 @@ function countQueries(kind: Query['kind'], table?: string) {
 beforeEach(reset);
 
 describe('worktreeGrant query and admission optimization', () => {
-  it('issues a fresh grant with a single admission query and no fallback select', async () => {
+  it('issues a fresh grant with no fallback select or separate timing query, then revalidates', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     state.browserRow = browserRow();
@@ -484,7 +484,7 @@ describe('worktreeGrant query and admission optimization', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(state.browserDeadlineCalls).toBe(1);
+    expect(state.browserDeadlineCalls).toBe(2);
     expect(countQueries('select', 'worktree_runtime_grants')).toBe(0);
     expect(
       state.queries.some(
@@ -493,7 +493,7 @@ describe('worktreeGrant query and admission optimization', () => {
     ).toBe(false);
   });
 
-  it('does not revalidate a freshly inserted worktree grant after the write', async () => {
+  it('refuses an issuance whose fresh post-write revalidation loses the browser session', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     state.browserRow = browserRow();
@@ -502,9 +502,8 @@ describe('worktreeGrant query and admission optimization', () => {
 
     expect(
       await worktreeGrant(store, environment, input, destination, source, null, undefined)
-    ).not.toBeNull();
-    expect(state.browserDeadlineCalls).toBe(1);
-    expect(countQueries('select', 'worktree_runtime_grants')).toBe(0);
+    ).toBeNull();
+    expect(state.browserDeadlineCalls).toBe(2);
   });
 
   it('refuses an issuance whose folded timing predicate fails', async () => {
@@ -740,7 +739,7 @@ describe('worktreeGrant query and admission optimization', () => {
 });
 
 describe('sidebarGrant query and admission optimization', () => {
-  it('registers a fresh grant with a single admission query and no renewal update or fallback select', async () => {
+  it('registers a fresh grant with no renewal update, fallback select, or separate timing query', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     state.browserRow = browserRow();
@@ -755,7 +754,7 @@ describe('sidebarGrant query and admission optimization', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(state.browserDeadlineCalls).toBe(1);
+    expect(state.browserDeadlineCalls).toBe(2);
     expect(state.sidebarUpdateCalls).toBe(0);
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect(
@@ -765,7 +764,7 @@ describe('sidebarGrant query and admission optimization', () => {
     ).toBe(false);
   });
 
-  it('renews a conflicting registration with a returning update and no post-write revalidation', async () => {
+  it('renews a conflicting registration with a returning update and post-write revalidation', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     state.browserRow = browserRow();
@@ -784,10 +783,53 @@ describe('sidebarGrant query and admission optimization', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(state.browserDeadlineCalls).toBe(1);
+    expect(state.browserDeadlineCalls).toBe(2);
     expect(state.sidebarUpdateCalls).toBe(1);
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect((state.sidebarStored as Row).subjectIssuedAt).toBe(issuedAt.toISOString());
+  });
+
+  it('refuses a fresh registration whose post-write revalidation loses the browser session', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.browserRowCalls = 1;
+    const { parent } = sidebarFixture();
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(state.browserDeadlineCalls).toBe(2);
+  });
+
+  it('refuses a renewal whose post-write revalidation loses the browser session', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.browserRowCalls = 1;
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({
+      subjectIssuedAt: new Date(issuedAt.getTime() - 60_000).toISOString(),
+      parent,
+    });
+
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'admit' },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(state.browserDeadlineCalls).toBe(2);
+    expect(state.sidebarUpdateCalls).toBe(1);
   });
 
   it('revalidates an idempotent matching replay after the write', async () => {

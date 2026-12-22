@@ -20,7 +20,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
@@ -308,6 +308,16 @@ export function botRuntimeDelegations(
             if (existing === undefined) return { status: 'invalid_grant' };
             if (await subjectRevoked(tx, link.subject, existing.launchIssuedAt))
               return { status: 'invalid_grant' };
+          } else if (
+            await freshLeaseRevoked(
+              tx,
+              link.subject,
+              issuedAt.toISOString(),
+              kid,
+              deadline.toISOString()
+            )
+          ) {
+            return { status: 'invalid_grant' };
           }
           if (tokenIssuedAt === undefined || lifetime === null) return { status: 'registered' };
           const tokenId = crypto.randomUUID();
@@ -561,17 +571,43 @@ export function botRuntimeDelegations(
   };
 }
 
+function subjectRevokedSql(subject: string, issuedAt: string): SQL {
+  return sql`(exists (select 1 from ${accounts} where ${accounts.id} = ${subject}
+    and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
+    or exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
+      and ${revocations.subjectId} = ${subject}
+      and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz))`;
+}
+
 async function subjectRevoked(tx: UtsDb, subject: string, issuedAt: string) {
   const {
     rows: [row],
   } = await tx.execute<{ revoked: boolean }>(sql`
-    select exists (select 1 from ${accounts} where ${accounts.id} = ${subject}
-      and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
-      or exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
-        and ${revocations.subjectId} = ${subject}
-        and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz) as revoked
+    select ${subjectRevokedSql(subject, issuedAt)} as revoked
   `);
   return row.revoked;
+}
+
+/**
+ * A fresh insert cannot rely on the pre-insert probes: signing-key revocations do not take the
+ * shared subject lock and a revocation can commit after the probes but before this transaction
+ * commits. Re-check in a fresh statement after the write, including the lease deadline.
+ */
+async function freshLeaseRevoked(
+  tx: UtsDb,
+  subject: string,
+  issuedAt: string,
+  kid: string,
+  deadline: string
+) {
+  const {
+    rows: [row],
+  } = await tx.execute<{ revoked: boolean }>(sql`
+    select (${deadline}::timestamptz <= clock_timestamp()
+      or exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
+      or ${subjectRevokedSql(subject, issuedAt)}) as revoked
+  `);
+  return row?.revoked === true;
 }
 
 async function liveAutomationLease(

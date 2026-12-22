@@ -356,11 +356,7 @@ export function worktreeGrant(
         })
         .onConflictDoNothing()
         .returning(storedFields);
-      let freshWrite = false;
-      if (inserted !== undefined) {
-        stored = inserted;
-        freshWrite = true;
-      }
+      if (inserted !== undefined) stored = inserted;
       if (stored === undefined) {
         const [existing] = await tx
           .select(storedFields)
@@ -373,19 +369,18 @@ export function worktreeGrant(
         stored === undefined ||
         !stored.live ||
         stored.browser_session_id !== source.id ||
-        (!freshWrite &&
-          (
-            await browserDeadline(
-              tx,
-              stored.accountId,
-              stored.orgId,
-              stored.browser_session_id,
-              stored.subjectIssuedAt,
-              stored.subjectKid,
-              authority,
-              sessionSso
-            )
-          ).kind !== 'admitted')
+        (
+          await browserDeadline(
+            tx,
+            stored.accountId,
+            stored.orgId,
+            stored.browser_session_id,
+            stored.subjectIssuedAt,
+            stored.subjectKid,
+            authority,
+            sessionSso
+          )
+        ).kind !== 'admitted'
       )
         return null;
     } else {
@@ -567,10 +562,8 @@ export function sidebarGrant(
         })
         .onConflictDoNothing()
         .returning(storedFields);
-      let freshWrite = false;
       if (inserted !== undefined) {
         stored = inserted;
-        freshWrite = true;
       } else {
         const [renewed] = await tx
           .update(sidebar)
@@ -583,10 +576,7 @@ export function sidebarGrant(
             )
           )
           .returning(storedFields);
-        if (renewed !== undefined) {
-          stored = renewed;
-          freshWrite = true;
-        }
+        if (renewed !== undefined) stored = renewed;
       }
       if (stored === undefined) {
         const [existing] = await tx.select(storedFields).from(sidebar).where(matches).for('share');
@@ -597,19 +587,18 @@ export function sidebarGrant(
         stored.endedAt !== null ||
         !stored.live ||
         stored.browserSessionId !== source.id ||
-        (!freshWrite &&
-          (
-            await browserDeadline(
-              tx,
-              stored.accountId,
-              stored.orgId,
-              stored.browserSessionId,
-              stored.subjectIssuedAt,
-              stored.subjectKid,
-              authority,
-              sessionSso
-            )
-          ).kind !== 'admitted')
+        (
+          await browserDeadline(
+            tx,
+            stored.accountId,
+            stored.orgId,
+            stored.browserSessionId,
+            stored.subjectIssuedAt,
+            stored.subjectKid,
+            authority,
+            sessionSso
+          )
+        ).kind !== 'admitted'
       )
         return null;
     } else {

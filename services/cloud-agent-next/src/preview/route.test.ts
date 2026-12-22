@@ -2140,6 +2140,48 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     }
   });
 
+  it('does not let an older concurrent lookup overwrite a newer cached target', async () => {
+    const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
+    const newTarget: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+    };
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    resolvePreviewTarget
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return CONTAINERS_TARGET;
+      })
+      .mockResolvedValueOnce(newTarget);
+    const oldRequest = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await started.promise;
+    const newToken = sessionToken({ allocationRef: 'allocation-ref-2' });
+    const newResponse = await handlePreviewRequest(
+      new Request(`${ORIGIN}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${newToken}` },
+      }),
+      env,
+      deps
+    );
+    expect(newResponse.status).toBe(200);
+    gate.resolve();
+    expect((await oldRequest).status).toBe(200);
+
+    const cachedResponse = await handlePreviewRequest(
+      new Request(`${ORIGIN}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${newToken}` },
+      }),
+      env,
+      deps
+    );
+    expect(cachedResponse.status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    expect(coordinatesOf(fetchUpstream, 2)).toEqual(newTarget.coordinates);
+  });
+
   it('does not join a stale in-flight lookup after invalidation', async () => {
     const { deps, validateAccess } = fixture();
     const gate = deferred<void>();
@@ -2320,6 +2362,54 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
     expect(validateAccess).toHaveBeenCalledTimes(3);
   });
+
+  it('bounds per-state invalidation epochs and keeps state invalidation effective after overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      invalidatePreviewProxyLookup(`state_overflow_target_${i}`, deps);
+    }
+    // Overflowing the per-state epoch map resets it under a new state epoch,
+    // so the previously cached lookup must not be reused.
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    invalidatePreviewProxyLookup(undefined, deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['state epoch overflow', 'deps-wide invalidation'] as const)(
+    'blocks an in-flight lookup from repopulating the cache after %s',
+    async mode => {
+      const { deps, validateAccess, resolvePreviewTarget } = fixture();
+      const started = deferred<void>();
+      const gate = deferred<void>();
+      resolvePreviewTarget.mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return CONTAINERS_TARGET;
+      });
+      const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      await started.promise;
+      if (mode === 'state epoch overflow') {
+        for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+          invalidatePreviewProxyLookup(`state_inflight_overflow_target_${i}`, deps);
+        }
+      } else {
+        invalidatePreviewProxyLookup(undefined, deps);
+      }
+      gate.resolve();
+      expect((await first).status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it('invalidates only the requested target when deps are omitted', async () => {
     const { deps, validateAccess, resolvePreviewTarget } = fixture();

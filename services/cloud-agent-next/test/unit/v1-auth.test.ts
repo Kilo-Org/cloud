@@ -599,6 +599,36 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
 });
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent %s account lookups across execution contexts',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementation(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    try {
+      const stream = auth.revalidate();
+      const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+        waitUntil: vi.fn(),
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([stream, preview])).toEqual([true, true]);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'reuses the held %s revocation feed for non-fresh preview revalidation',
   async kind => {
     const input = await credentialFor(kind);
@@ -734,6 +764,42 @@ it.each(['UTS', 'PAT'] as const)(
     release();
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent non-fresh %s organization SSO lookups across execution contexts',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementation(async () => {
+      await gate;
+      return 'admitted';
+    });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      const second = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        { waitUntil: vi.fn() },
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    } finally {
+      release();
+    }
   }
 );
 

@@ -345,6 +345,56 @@ async function revalidateOrg(
   return decision === 'admitted';
 }
 
+/**
+ * Coalesces in-flight lookups within one request execution context, since Cloudflare
+ * Workers reject awaiting another request's I/O promise. Requests without a context
+ * do not coalesce rather than risk sharing across execution contexts.
+ */
+class ContextInflightLookups<T> {
+  private readonly contextRegistries = new WeakMap<object, Map<string, Promise<T>>>();
+  private readonly trackedRegistries = new Set<Map<string, Promise<T>>>();
+
+  get(ctx: object | undefined, key: string): Promise<T> | undefined {
+    if (ctx === undefined) return undefined;
+    return this.contextRegistries.get(ctx)?.get(key);
+  }
+
+  set(ctx: object | undefined, key: string, promise: Promise<T>): void {
+    if (ctx === undefined) return;
+    const registry = this.registryFor(ctx);
+    registry.set(key, promise);
+    promise
+      .finally(() => {
+        if (registry.get(key) !== promise) return;
+        registry.delete(key);
+        if (registry.size === 0) this.trackedRegistries.delete(registry);
+      })
+      .catch(() => {});
+  }
+
+  deleteEverywhere(key: string): void {
+    for (const registry of [...this.trackedRegistries]) {
+      registry.delete(key);
+      if (registry.size === 0) this.trackedRegistries.delete(registry);
+    }
+  }
+
+  clear(): void {
+    for (const registry of this.trackedRegistries) registry.clear();
+    this.trackedRegistries.clear();
+  }
+
+  private registryFor(ctx: object): Map<string, Promise<T>> {
+    let registry = this.contextRegistries.get(ctx);
+    if (registry === undefined) {
+      registry = new Map();
+      this.contextRegistries.set(ctx, registry);
+    }
+    this.trackedRegistries.add(registry);
+    return registry;
+  }
+}
+
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
 
 type CachedAccountRevalidation = {
@@ -353,7 +403,7 @@ type CachedAccountRevalidation = {
 };
 
 const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
-const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+const accountRevalidationInflight = new ContextInflightLookups<AccountRevalidation>();
 
 export function clearAccountRevalidationCache(): void {
   accountRevalidationCache.clear();
@@ -390,11 +440,15 @@ function writeCachedAccountRevalidation(key: string, result: AccountRevalidation
   });
 }
 
-async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+async function revalidateAccount(
+  env: Env,
+  userId: string,
+  ctx?: HonoExecutionContext
+): Promise<AccountRevalidation> {
   const key = accountRevalidationKey(env, userId);
   const cached = readCachedAccountRevalidation(key);
   if (cached !== undefined) return cached;
-  const inflight = accountRevalidationInflight.get(key);
+  const inflight = accountRevalidationInflight.get(ctx, key);
   if (inflight !== undefined) return inflight;
   const lookup = (async (): Promise<AccountRevalidation> => {
     let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
@@ -408,21 +462,17 @@ async function revalidateAccount(env: Env, userId: string): Promise<AccountReval
     writeCachedAccountRevalidation(key, result);
     return result;
   })();
-  accountRevalidationInflight.set(key, lookup);
-  lookup
-    .finally(() => {
-      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
-    })
-    .catch(() => {});
+  accountRevalidationInflight.set(ctx, key, lookup);
   return lookup;
 }
 
 async function accountAllowsRevalidation(
   env: Env,
   userId: string,
-  routeId: V1RouteId
+  routeId: V1RouteId,
+  ctx?: HonoExecutionContext
 ): Promise<boolean> {
-  const account = await revalidateAccount(env, userId);
+  const account = await revalidateAccount(env, userId, ctx);
   return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
 }
 
@@ -496,7 +546,7 @@ export async function authenticateV1(
           return false;
         }
         if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
-        return accountAllowsRevalidation(env, userId, routeId);
+        return accountAllowsRevalidation(env, userId, routeId, ctx);
       },
     };
   }
@@ -549,7 +599,7 @@ export async function authenticateV1(
           binding.workspaceId === factory.workspaceId &&
           binding.workflowId === factory.workflowId &&
           Math.floor(Date.now() / 1000) < claims.exp &&
-          (await accountAllowsRevalidation(env, userId, routeId))
+          (await accountAllowsRevalidation(env, userId, routeId, ctx))
         );
       }
       if (
@@ -562,7 +612,7 @@ export async function authenticateV1(
       ) {
         return false;
       }
-      return accountAllowsRevalidation(env, userId, routeId);
+      return accountAllowsRevalidation(env, userId, routeId, ctx);
     },
   };
   if (factory !== undefined) {
@@ -596,7 +646,7 @@ export async function authenticateV1(
 type CachedOrgRevalidation = { expiresAt: number };
 
 const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
-const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
+const orgRevalidationInflight = new ContextInflightLookups<UtsAuthOrgDecision>();
 /** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
 let orgRevalidationEpoch = 0;
 
@@ -650,7 +700,7 @@ async function authorizePreviewOrganization(
   const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
   if (!options.fresh) {
     if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
-    const inflight = orgRevalidationInflight.get(key);
+    const inflight = orgRevalidationInflight.get(gateEnv.ctx, key);
     if (inflight !== undefined) return inflight;
   }
   const lookup = (async (): Promise<UtsAuthOrgDecision> => {
@@ -660,7 +710,7 @@ async function authorizePreviewOrganization(
       if (options.fresh) {
         // A fresh denial invalidates any older lookup that is still in flight for this key.
         orgRevalidationEpoch += 1;
-        orgRevalidationInflight.delete(key);
+        orgRevalidationInflight.deleteEverywhere(key);
       }
       return decision;
     }
@@ -668,12 +718,7 @@ async function authorizePreviewOrganization(
     return decision;
   })();
   if (options.fresh) return lookup;
-  orgRevalidationInflight.set(key, lookup);
-  lookup
-    .finally(() => {
-      if (orgRevalidationInflight.get(key) === lookup) orgRevalidationInflight.delete(key);
-    })
-    .catch(() => {});
+  orgRevalidationInflight.set(gateEnv.ctx, key, lookup);
   return lookup;
 }
 
@@ -716,7 +761,7 @@ export async function revalidatePreviewCredential(
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
-  const account = await revalidateAccount(env, principal.userId);
+  const account = await revalidateAccount(env, principal.userId, ctx);
   if (account === 'missing') return false;
   if (account === 'blocked') {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');

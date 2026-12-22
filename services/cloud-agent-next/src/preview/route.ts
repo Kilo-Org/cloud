@@ -171,6 +171,8 @@ type CachedProxyLookup = {
 type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
   targetEpochs: Map<string, number>;
+  lookupSequences: Map<string, number>;
+  nextLookupSequence: number;
   epoch: number;
 };
 
@@ -201,6 +203,8 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
     state = {
       cache: new Map(),
       targetEpochs: new Map(),
+      lookupSequences: new Map(),
+      nextLookupSequence: 0,
       epoch: 0,
     };
     previewLookupStates.set(deps, state);
@@ -210,6 +214,19 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
 
 function stateTargetEpoch(state: PreviewLookupState, targetId: string | null): number {
   return targetId === null ? 0 : (state.targetEpochs.get(targetId) ?? 0);
+}
+
+function beginLookupSequence(state: PreviewLookupState, key: string): number {
+  const sequence = state.nextLookupSequence + 1;
+  state.nextLookupSequence = sequence;
+  state.lookupSequences.delete(key);
+  while (state.lookupSequences.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES) {
+    const oldest = state.lookupSequences.keys().next().value;
+    if (oldest === undefined) break;
+    state.lookupSequences.delete(oldest);
+  }
+  state.lookupSequences.set(key, sequence);
+  return sequence;
 }
 
 function bumpStateTargetEpoch(state: PreviewLookupState, targetId: string): void {
@@ -308,6 +325,7 @@ function writeCachedProxyLookup(
     targetEpoch: number;
     globalEpoch: number;
     targetGlobalEpoch: number;
+    lookupSequence: number;
   }
 ): void {
   const now = Date.now();
@@ -315,7 +333,8 @@ function writeCachedProxyLookup(
     captured.epoch !== state.epoch ||
     captured.targetEpoch !== stateTargetEpoch(state, targetId) ||
     captured.globalEpoch !== previewLookupGlobalEpoch ||
-    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId)
+    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId) ||
+    state.lookupSequences.get(key) !== captured.lookupSequence
   ) {
     return;
   }
@@ -370,17 +389,23 @@ async function resolveProxyAccessAndTarget(
     if (cached !== undefined) return { ...cached.outcome, fromCache: true };
   }
   const targetId = previewTargetId(claims);
+  const lookupSequence = beginLookupSequence(state, key);
   const captured = {
     epoch: state.epoch,
     targetEpoch: stateTargetEpoch(state, targetId),
     globalEpoch: previewLookupGlobalEpoch,
     targetGlobalEpoch: previewLookupTargetGlobalEpoch(targetId),
+    lookupSequence,
   };
-  const outcome = await resolveProxyAccessAndTargetLive(claims, env, deps);
-  if (cache && outcome.status === 'ok' && outcome.target.status === 'ok' && targetId !== null) {
-    writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
+  try {
+    const outcome = await resolveProxyAccessAndTargetLive(claims, env, deps);
+    if (cache && outcome.status === 'ok' && outcome.target.status === 'ok' && targetId !== null) {
+      writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
+    }
+    return { ...outcome, fromCache: false };
+  } finally {
+    if (state.lookupSequences.get(key) === lookupSequence) state.lookupSequences.delete(key);
   }
-  return { ...outcome, fromCache: false };
 }
 
 function revalidatePreviewCredentialOutcome(

@@ -38,6 +38,7 @@ import {
   type SandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  cloudAgentAuthorityProcedures,
   ParentCallbackTargetSchema,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -1164,8 +1165,11 @@ describe('environment setup integration boundaries', () => {
         egressAllowlist: [],
       })
     );
-    const api = caller(user, authority(user, run.runId, run.draftEnvironmentId));
-    expect('requestNetworkHosts' in api.agent).toBe(false);
+    const setupAuthority = authority(user, run.runId, run.draftEnvironmentId);
+    expect(cloudAgentAuthorityProcedures(setupAuthority)).not.toContain(
+      'cloudEnvironments.setupRuns.agent.requestNetworkHosts'
+    );
+    const api = caller(user, setupAuthority);
     const draft = await api.agent.getDraft({ runId: run.runId });
     await expect(
       api.agent.updateDraft({

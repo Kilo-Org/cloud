@@ -13,6 +13,7 @@ const FULL_SCOPES = [
   'package.json#typecheck',
   'package.json#lint',
   'apps/web/package.json#test',
+  'apps/web/package.json#build',
   'services/cloud-agent-next/package.json#test:all',
 ];
 
@@ -71,7 +72,7 @@ function makeFetch(overrides = {}) {
 
   return async url => {
     if (overrides.status) return jsonResponse({}, overrides.status);
-    if (url === 'https://api.github.test/graphql') {
+    if (url.endsWith('/graphql')) {
       const repository = {};
       const count = Array.isArray(commits) ? commits.length : 0;
       for (let index = 0; index < count; index += 1) {
@@ -199,8 +200,14 @@ test('fails closed when main moved more than 50 commits past the trailer base', 
   assert.equal(result.reason, 'stale-trailer-base');
 });
 
-test('fails closed on uncovered changed paths', async () => {
-  for (const filename of ['packages/db/src/schema.ts', 'pnpm-lock.yaml']) {
+test('fails closed on uncovered changed paths including SDKs, mobile Rust, and non-unit agent paths', async () => {
+  for (const filename of [
+    'packages/db/src/schema.ts',
+    'packages/harness-sdk/src/index.ts',
+    'packages/cloud-agent-sdk/src/index.ts',
+    'apps/mobile/modules/kilo-ssh/rust/src/lib.rs',
+    'services/cloud-agent-next/deploy/aws/template.json',
+  ]) {
     const result = await verifyKwfReceipt(baseEnv, {
       fetchImpl: makeFetch({
         prCompare: {
@@ -209,9 +216,130 @@ test('fails closed on uncovered changed paths', async () => {
         },
       }),
     });
-    assert.equal(result.reused, false);
-    assert.equal(result.reason, 'uncovered-changed-path');
+    assert.equal(result.reused, false, filename);
+    assert.equal(result.reason, 'uncovered-changed-path', filename);
   }
+});
+
+test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS scopes, and boundary caps', async () => {
+  for (const filename of ['services/uts/wrangler.jsonc', 'pnpm-lock.yaml']) {
+    const wiring = await verifyKwfReceipt(baseEnv, {
+      fetchImpl: makeFetch({
+        prCompare: {
+          merge_base_commit: { sha: TRAILER_BASE },
+          files: [{ filename }],
+        },
+      }),
+    });
+    assert.equal(wiring.reused, false, filename);
+    assert.equal(wiring.reason, 'wiring-path-changed', filename);
+  }
+
+  // Markdown inside apps/web is NOT docs-only and requires apps/web scopes.
+  const webMd = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      commits: [
+        makeCommit(
+          HEAD_SHA,
+          `feat: x\n\n${trailer(['services/sts/package.json#test', 'package.json#format:check', 'package.json#typecheck', 'package.json#lint'])}\n`
+        ),
+      ],
+      prCompare: {
+        merge_base_commit: { sha: TRAILER_BASE },
+        files: [
+          { filename: 'services/sts/src/index.ts' },
+          { filename: 'apps/web/src/scripts/mcp-catalog/skill-template.md' },
+        ],
+      },
+    }),
+  });
+  assert.equal(webMd.reused, false);
+  assert.equal(webMd.reason, 'missing-required-scope');
+
+  // services/uts requires both test:postgres and test.
+  const utsOnlyPg = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      commits: [
+        makeCommit(
+          HEAD_SHA,
+          `feat: x\n\n${trailer(['services/uts/package.json#test:postgres', 'package.json#format:check', 'package.json#typecheck', 'package.json#lint'])}\n`
+        ),
+      ],
+      prCompare: {
+        merge_base_commit: { sha: TRAILER_BASE },
+        files: [{ filename: 'services/uts/src/worker.ts' }],
+      },
+    }),
+  });
+  assert.equal(utsOnlyPg.reused, false);
+  assert.equal(utsOnlyPg.reason, 'missing-required-scope');
+
+  // Docs-only diff returns no-required-scopes; >=300 files returns too-many-files; diverged main fails.
+  const docsOnly = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      prCompare: {
+        merge_base_commit: { sha: TRAILER_BASE },
+        files: [{ filename: 'docs/guide.md' }, { filename: 'README.md' }],
+      },
+    }),
+  });
+  assert.equal(docsOnly.reused, false);
+  assert.equal(docsOnly.reason, 'no-required-scopes');
+
+  const tooMany = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      prCompare: {
+        merge_base_commit: { sha: TRAILER_BASE },
+        files: Array.from({ length: 300 }, (_, i) => ({ filename: `apps/web/src/f${i}.ts` })),
+      },
+    }),
+  });
+  assert.equal(tooMany.reused, false);
+  assert.equal(tooMany.reason, 'too-many-files');
+
+  const diverged = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({ mainCompare: { status: 'diverged', ahead_by: 1 } }),
+  });
+  assert.equal(diverged.reused, false);
+  assert.equal(diverged.reason, 'stale-trailer-base');
+
+  // Rename previous_filename checked for uncovered paths.
+  const renamed = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      prCompare: {
+        merge_base_commit: { sha: TRAILER_BASE },
+        files: [
+          {
+            filename: 'apps/web/src/a.ts',
+            previous_filename: 'packages/db/src/a.ts',
+          },
+        ],
+      },
+    }),
+  });
+  assert.equal(renamed.reused, false);
+  assert.equal(renamed.reason, 'uncovered-changed-path');
+
+  // Truncated 100-commit page whose last commit != head fails closed.
+  const truncated = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({ commits: [makeCommit(FIRST_SHA)] }),
+  });
+  assert.equal(truncated.reused, false);
+
+  // GHE /api/v3 derives /api/graphql cleanly.
+  const urls = [];
+  const inner = makeFetch();
+  const ghe = await verifyKwfReceipt(
+    { ...baseEnv, apiBase: 'https://ghe.example.test/api/v3' },
+    {
+      fetchImpl: async (url, init) => {
+        urls.push(url);
+        return inner(url, init);
+      },
+    }
+  );
+  assert.equal(ghe.reused, true);
+  assert.ok(urls.includes('https://ghe.example.test/api/graphql'));
 });
 
 test('fails closed when a required scope is missing from the trailer', async () => {

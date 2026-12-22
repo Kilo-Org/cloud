@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
+import { loadFilters, matchesFilterPattern } from './match-path-filters.mjs';
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TRAILER_RE = /^Kwf-Verified: v1 base=([0-9a-f]{40}) patch=([0-9a-f]{16}) scopes=(\S+)$/gm;
-const DOCS_FILE_RE = /\.mdx?$/i;
-const DOCS_PREFIX_RE = /^(?:docs|\.specs)\//;
+const ROOT_DOCS_RE = /^[^/]+\.mdx?$/i;
+const DOCS_TREE_RE = /^(?:docs|\.specs)\//;
 const CODE_EXT_RE = /\.(?:ts|tsx|mts|js|mjs|json|yml|yaml)$/;
 
 export const CANONICAL_REPO = 'Kilo-Org/cloud';
@@ -18,20 +20,34 @@ const MAX_COMPARE_FILES = 300;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
 
+// Subpaths inside otherwise-covered workspaces that trigger separate CI jobs
+// (cargo, postgres, AWS templates, etc.) and must fail closed to full PR CI.
+const EXCLUDED_PREFIXES = ['apps/mobile/modules/kilo-ssh/rust/'];
+
 const PREFIX_SCOPES = [
-  [['apps/web/'], 'apps/web/package.json#test'],
-  [['apps/extension/'], 'apps/extension/package.json#test'],
-  [['apps/mobile/'], 'apps/mobile/package.json#test'],
-  [['services/uts/', 'packages/uts-contracts/'], 'services/uts/package.json#test:postgres'],
-  [['services/sts/', 'packages/sts-contracts/'], 'services/sts/package.json#test'],
+  [['apps/web/'], ['apps/web/package.json#test', 'apps/web/package.json#build']],
+  [['apps/extension/'], ['apps/extension/package.json#test']],
+  [['apps/mobile/'], ['apps/mobile/package.json#test']],
   [
-    ['services/cloud-agent-next/', 'packages/harness-sdk/', 'packages/cloud-agent-sdk/'],
-    'services/cloud-agent-next/package.json#test:all',
+    ['services/uts/', 'packages/uts-contracts/'],
+    ['services/uts/package.json#test:postgres', 'services/uts/package.json#test'],
+  ],
+  [['services/sts/', 'packages/sts-contracts/'], ['services/sts/package.json#test']],
+  [
+    [
+      'services/cloud-agent-next/src/',
+      'services/cloud-agent-next/test/unit/',
+      'services/cloud-agent-next/wrapper/',
+    ],
+    ['services/cloud-agent-next/package.json#test:all'],
   ],
 ];
 
+// Exempt only root markdown files and non-code files inside docs/ or .specs/.
+// Markdown inside workspace trees (e.g. runtime templates or Next.js .mdx)
+// stays subject to its owning workspace's required scopes.
 function isDocsOnlyFile(file) {
-  return DOCS_FILE_RE.test(file) || (DOCS_PREFIX_RE.test(file) && !CODE_EXT_RE.test(file));
+  return ROOT_DOCS_RE.test(file) || (DOCS_TREE_RE.test(file) && !CODE_EXT_RE.test(file));
 }
 
 function graphqlUrl(apiBase) {
@@ -217,16 +233,25 @@ export async function verifyKwfReceipt(
       }
     }
 
+    const wiringPatterns = loadFilters().wiring ?? [];
     const requiredScopes = new Set();
     for (const file of changedFiles) {
+      if (wiringPatterns.some(pattern => matchesFilterPattern(file, pattern))) {
+        return { reused: false, reason: 'wiring-path-changed' };
+      }
       if (isDocsOnlyFile(file)) continue;
+      if (EXCLUDED_PREFIXES.some(prefix => file.startsWith(prefix))) {
+        return { reused: false, reason: 'uncovered-changed-path' };
+      }
       const matched = PREFIX_SCOPES.filter(([prefixes]) =>
         prefixes.some(prefix => file.startsWith(prefix))
       );
       if (matched.length === 0) {
         return { reused: false, reason: 'uncovered-changed-path' };
       }
-      for (const [, scope] of matched) requiredScopes.add(scope);
+      for (const [, scopes] of matched) {
+        for (const scope of scopes) requiredScopes.add(scope);
+      }
       if (CODE_EXT_RE.test(file) && file !== 'package.json' && file !== 'pnpm-workspace.yaml') {
         for (const scope of STATIC_SCOPES) requiredScopes.add(scope);
       }

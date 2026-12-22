@@ -1217,7 +1217,10 @@ export async function isSharedGitHubInstallation(
   appType: 'standard' | 'lite'
 ): Promise<boolean> {
   const associations = await db
-    .select({ role: platform_integrations.github_connection_role })
+    .select({
+      role: platform_integrations.github_connection_role,
+      organizationId: platform_integrations.owned_by_organization_id,
+    })
     .from(platform_integrations)
     .where(
       and(
@@ -1227,7 +1230,11 @@ export async function isSharedGitHubInstallation(
       )
     )
     .limit(2);
-  return associations.length > 1 || associations[0]?.role === 'agent_only';
+  if (associations.length > 1) return true;
+  const sole = associations[0];
+  return Boolean(
+    sole && (sole.role === 'agent_only' || (sole.role === null && sole.organizationId !== null))
+  );
 }
 
 export async function canUninstallGitHubInstallation(

@@ -54,6 +54,7 @@ import {
   lockGitHubInstallationIdentity,
   materializeGitHubInstallationIdentity,
   disconnectGitHubInstallation,
+  isSharedGitHubInstallation,
   observeGitHubInstallationLifecycle,
   recordCompletedGitHubInstallationDelivery,
   releaseGitHubInstallationDelivery,
@@ -1023,6 +1024,13 @@ describe('GitHub installation persistence', () => {
       { id: 501, name: 'newest-repo', full_name: 'acme/newest-repo', private: true },
       { id: 502, name: 'other-repo', full_name: 'acme/other-repo', private: false },
     ]);
+
+    // Legacy roleless organization workflow associations route through installation-level dispatch.
+    await db
+      .update(platform_integrations)
+      .set({ github_connection_role: null })
+      .where(eq(platform_integrations.id, connected.integrationId));
+    await expect(isSharedGitHubInstallation('773005', 'standard')).resolves.toBe(true);
   });
 
   test('serializes shared attach commit before a concurrent agent enable recheck', async () => {

@@ -662,9 +662,7 @@ export async function fetchGitHubRepositoryById(
     });
     return GitHubRepositoryByIdSchema.parse(response.data);
   } catch (error) {
-    const status =
-      typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
-    if (status === 404 || (status === 403 && !isGitHubRateLimitError(error))) {
+    if (isHttpError(error) && error.status === 404) {
       return null;
     }
     throw error;

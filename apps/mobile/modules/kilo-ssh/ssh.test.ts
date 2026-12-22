@@ -1,12 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type ConnectOptions, type ParsedKey } from './src/ReactNativeSsh.types';
-import { connect, connectVia, parsePrivateKey, SshError } from './src/ssh';
+import {
+  BACKGROUND_SESSION_COUNT_TOKEN,
+  type ConnectOptions,
+  type ParsedKey,
+} from './src/ReactNativeSsh.types';
+import {
+  configureBackgroundSessions,
+  connect,
+  connectVia,
+  parsePrivateKey,
+  SshError,
+} from './src/ssh';
 
 const native = vi.hoisted(() => ({
+  addListener: vi.fn(),
+  configureBackgroundSessions: vi.fn(),
   connect: vi.fn(),
   connectVia: vi.fn(),
   parsePrivateKey: vi.fn(),
+  updateSessionsBody: vi.fn(),
 }));
 
 vi.mock('expo', () => ({
@@ -203,6 +216,61 @@ describe('connectVia', () => {
       code: 'Network',
       message: 'connection refused',
     });
+  });
+});
+
+describe('configureBackgroundSessions', () => {
+  it('forwards the notification texts and immediately updates the body template', () => {
+    const texts = {
+      channelName: 'Active sessions',
+      title: 'Background sessions',
+      bodyTemplate: `Active SSH sessions: ${BACKGROUND_SESSION_COUNT_TOKEN}`,
+      disconnectAllLabel: 'Disconnect all',
+    };
+
+    configureBackgroundSessions(texts);
+
+    expect(native.configureBackgroundSessions).toHaveBeenCalledWith(
+      'Active sessions',
+      'Background sessions',
+      'Disconnect all'
+    );
+    expect(native.updateSessionsBody).toHaveBeenCalledWith(
+      `Active SSH sessions: ${BACKGROUND_SESSION_COUNT_TOKEN}`
+    );
+    const configureOrder = native.configureBackgroundSessions.mock.invocationCallOrder[0];
+    const updateOrder = native.updateSessionsBody.mock.invocationCallOrder[0];
+    if (configureOrder === undefined || updateOrder === undefined) {
+      throw new Error('expected both native methods to be called');
+    }
+    expect(configureOrder).toBeLessThan(updateOrder);
+    expect(native.addListener).not.toHaveBeenCalled();
+  });
+
+  it('applies updated texts immediately on reconfiguration without adding listeners', () => {
+    configureBackgroundSessions({
+      channelName: 'Active sessions',
+      title: 'Background sessions',
+      bodyTemplate: `Active SSH sessions: ${BACKGROUND_SESSION_COUNT_TOKEN}`,
+      disconnectAllLabel: 'Disconnect all',
+    });
+    configureBackgroundSessions({
+      channelName: 'Sesiones active',
+      title: 'Sesiones en segundo plano',
+      bodyTemplate: `Sesiones SSH activas: ${BACKGROUND_SESSION_COUNT_TOKEN}`,
+      disconnectAllLabel: 'Desconectar todo',
+    });
+
+    expect(native.configureBackgroundSessions).toHaveBeenLastCalledWith(
+      'Sesiones active',
+      'Sesiones en segundo plano',
+      'Desconectar todo'
+    );
+    expect(native.updateSessionsBody).toHaveBeenLastCalledWith(
+      `Sesiones SSH activas: ${BACKGROUND_SESSION_COUNT_TOKEN}`
+    );
+    expect(native.updateSessionsBody).toHaveBeenCalledTimes(2);
+    expect(native.addListener).not.toHaveBeenCalled();
   });
 });
 

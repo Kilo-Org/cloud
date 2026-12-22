@@ -9,6 +9,7 @@ import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 import {
   API_METRICS_INGEST_PATH,
+  ApiMetricsParamsSchema,
   STREAM_OUTCOMES,
   type ApiMetricsParams,
   type ApiMetricsTokens,
@@ -314,21 +315,42 @@ async function stsAuthorization(
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'sts') return;
+
+  const parsed = ApiMetricsParamsSchema.safeParse(params);
+  if (!parsed.success) {
+    console.error('o11y api metrics: dropping invalid metric', {
+      issues: parsed.error.issues.map(issue => ({
+        path: issue.path.join('.'),
+        code: issue.code,
+      })),
+    });
+    return;
+  }
+
   const credential = await stsAuthorization(sender.environment);
   if (credential === null) return;
 
-  await fetch(sender.url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...credential,
-    },
-    body: JSON.stringify(params),
-    // The credential is for this origin only; a redirect never carries it elsewhere.
-    redirect: 'error',
-  }).catch(() => {
+  try {
+    const response = await fetch(sender.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...credential,
+      },
+      body: JSON.stringify(parsed.data),
+      // The credential is for this origin only; a redirect never carries it elsewhere.
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      console.error('o11y api metrics: ingest rejected metric', { status: response.status });
+    }
+  } catch (error) {
     // Best-effort only; never fail the caller request.
-  });
+    console.error('o11y api metrics: send failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {

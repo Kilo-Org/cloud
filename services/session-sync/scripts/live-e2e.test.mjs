@@ -1,25 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('./live-e2e.mjs', import.meta.url));
+const sessionGrantSource = fileURLToPath(new URL('./session-grant.mjs', import.meta.url));
 
 test('live e2e rejects a wrangler spawn failure promptly', () => {
   const root = mkdtempSync(join(tmpdir(), 'live-e2e-spawn-'));
   try {
     mkdirSync(join(root, 'scripts'), { recursive: true });
     copyFileSync(source, join(root, 'scripts', 'live-e2e.mjs'));
-    const jose = join(root, 'node_modules', 'jose');
-    mkdirSync(jose, { recursive: true });
-    writeFileSync(
-      join(jose, 'package.json'),
-      JSON.stringify({ name: 'jose', type: 'module', exports: './index.js' })
-    );
-    writeFileSync(join(jose, 'index.js'), 'export class SignJWT {}\n');
+    copyFileSync(sessionGrantSource, join(root, 'scripts', 'session-grant.mjs'));
     const child = spawnSync(process.execPath, [join(root, 'scripts', 'live-e2e.mjs')], {
       cwd: root,
       encoding: 'utf8',

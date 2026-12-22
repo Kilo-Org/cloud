@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { budgetLimits } from './perf-budget.mjs';
 import { assertManifestIdentity, checkWatchdog } from './perf-identity.mjs';
+import { signSessionGrant } from './session-grant.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
 export const nativeBundleHash = '9388572658ea4c0a6a3184e872485f51e4959637cafd369fea4d4b70885b6120';
@@ -372,25 +373,15 @@ export function event(s, sequence, scheduled, sent) {
   return { channel: 'events', type, body };
 }
 export function grant(s, secret, environment, organizationID, ttlSeconds = 300) {
-  const now = Math.floor(Date.now() / 1000);
-  const input =
-    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url') +
-    '.' +
-    Buffer.from(
-      JSON.stringify({
-        version: 1,
-        iss: 'session-sync',
-        aud: 'session-sync',
-        sub: s.user,
-        iat: now,
-        exp: now + ttlSeconds,
-        env: environment,
-        tenant: organizationID
-          ? { type: 'organization', id: organizationID }
-          : { type: 'user', id: s.user },
-      })
-    ).toString('base64url');
-  return input + '.' + createHmac('sha256', secret).update(input).digest('base64url');
+  return signSessionGrant({
+    subject: s.user,
+    tenant: organizationID
+      ? { type: 'organization', id: organizationID }
+      : { type: 'user', id: s.user },
+    environment,
+    secret,
+    ttlSeconds,
+  });
 }
 export function histogram() {
   return { count: 0, sum: 0, max: 0, negative: 0, bins: new Uint32Array(10002) };

@@ -471,8 +471,10 @@ describe('paid staging', () => {
       { budgetSlots: 174, now: Date.parse(AT) }
     );
     expect(staged).toEqual({ status: 'staged', staged: 174, total: 174, complete: true });
-    expect(captured.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(1);
-    expect(captured.filter(sql => sql.includes('SELECT DISTINCT source.case_id'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('pending_decider_outputs AS source'))).toHaveLength(
+      1
+    );
   });
 
   it('drops cached pair evidence when concurrent staging jumps the cursor', async () => {
@@ -511,7 +513,7 @@ describe('paid staging', () => {
     );
     expect(staged).toEqual({ status: 'staged', staged: 300, total: 300, complete: true });
     // The cursor jump invalidated the first window's cached draws, so a fresh read ran.
-    expect(captured.filter(sql => sql.includes('PARTITION BY source.case_id'))).toHaveLength(2);
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(2);
   });
   it('writes one reused batch and one recount per slice and returns the exact count', async () => {
     const captured: string[] = [];

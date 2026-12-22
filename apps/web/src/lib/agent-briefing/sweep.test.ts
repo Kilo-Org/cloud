@@ -1,15 +1,30 @@
 import { eq } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  agent_briefing_context_preferences,
+  agent_briefing_preferences,
   agent_briefing_snapshots,
+  cli_sessions_v2,
   microdollar_usage,
   microdollar_usage_metadata,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { dispatchAgentBriefingPush } from '@kilocode/web-shared/lib/notifications-worker-client';
+import { briefingSnapshotKey, buildBriefingSnapshot, collectBriefingSnapshots } from './evidence';
 import { emptySummary } from './store';
 import { BRIEFING_CHARGE_BATCH_SIZE, reconcileBriefingCharges } from './summary';
-import { BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE, sweepAgentBriefings } from './sweep';
+import {
+  BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE,
+  BRIEFING_NOTIFICATION_PUSH_CONCURRENCY,
+  sweepAgentBriefings,
+} from './sweep';
+
+jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
+  dispatchAgentBriefingPush: jest.fn().mockResolvedValue(true),
+}));
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -46,7 +61,10 @@ function snapshotValues(
 }
 
 beforeEach(cleanupDbForTest);
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.mocked(dispatchAgentBriefingPush).mockReset().mockResolvedValue(true);
+});
 
 it('discovers only charge ids and reconciles one grouped batch across personal and organization scopes', async () => {
   const user = await insertTestUser();
@@ -359,6 +377,224 @@ it('reconciles a single due charge through the batched entry point', async () =>
   expect(settled.summary.chargeStatus).toBe('settled');
   expect(settled.next_charge_check_at).toBeNull();
   await expect(reconcileBriefingCharges([], now.toISOString())).resolves.toBe(0);
+});
+
+it('captures due users and contexts in one transaction with batched reads and writes', async () => {
+  const now = new Date('2026-10-28T08:05:00.000Z');
+  const users = await Promise.all([0, 1, 2].map(() => insertTestUser()));
+  await db.insert(agent_briefing_preferences).values(
+    users.map(user => ({
+      kilo_user_id: user.id,
+      timezone: 'UTC',
+      night_start: '22:00',
+      morning_start: '08:00',
+      morning_end: '12:00',
+      next_run_at: '2026-10-28T08:00:00.000Z',
+    }))
+  );
+  await db.insert(agent_briefing_context_preferences).values(
+    users.map(user => ({
+      kilo_user_id: user.id,
+      context_key: 'personal',
+      enabled: true,
+      model: 'test/snapshot',
+    }))
+  );
+  await db.insert(cli_sessions_v2).values(
+    users.map((user, index) => ({
+      kilo_user_id: user.id,
+      session_id: `ses_capture_${index}`,
+      last_activity_at: '2026-10-28T07:00:00.000Z',
+    }))
+  );
+  const transactionSpy = jest.spyOn(db, 'transaction');
+  await sweepAgentBriefings(now);
+  expect(transactionSpy).toHaveBeenCalledTimes(1);
+  const rows = await db.select().from(agent_briefing_snapshots);
+  expect(rows).toHaveLength(users.length);
+  for (const row of rows) {
+    expect(row.facts.scorecard).toEqual({ sessions: 1, pullRequests: 0, blockers: 0 });
+    expect(row.summary.status).toBe('pending');
+  }
+});
+
+it('collects personal and organization snapshot evidence with indexable scope predicates', async () => {
+  const user = await insertTestUser();
+  const organization = await createTestOrganization('Briefing organization', user.id, 0);
+  const nightStartAt = '2026-10-28T00:00:00.000Z';
+  const cutoffAt = '2026-10-28T07:00:00.000Z';
+  await db.insert(cli_sessions_v2).values([
+    {
+      kilo_user_id: user.id,
+      session_id: 'ses_scope_personal',
+      last_activity_at: cutoffAt,
+    },
+    {
+      kilo_user_id: user.id,
+      organization_id: organization.id,
+      session_id: 'ses_scope_organization',
+      last_activity_at: cutoffAt,
+    },
+  ]);
+  let statement: SQL | undefined;
+  const realExecute = db.execute.bind(db);
+  const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+    query: Parameters<typeof db.execute>[0]
+  ) => {
+    if (statement === undefined) statement = query as SQL;
+    return realExecute(query);
+  }) as typeof db.execute);
+  const snapshots = await collectBriefingSnapshots([
+    { userId: user.id, organizationId: null, nightStartAt, cutoffAt },
+    { userId: user.id, organizationId: organization.id, nightStartAt, cutoffAt },
+  ]);
+  executeSpy.mockRestore();
+  expect(
+    snapshots.get(briefingSnapshotKey(user.id, null))?.sessions.map(session => session.sessionId)
+  ).toEqual(['ses_scope_personal']);
+  expect(
+    snapshots
+      .get(briefingSnapshotKey(user.id, organization.id))
+      ?.sessions.map(session => session.sessionId)
+  ).toEqual(['ses_scope_organization']);
+  if (!statement) throw new Error('Missing snapshot evidence query');
+  const { sql: text } = new PgDialect().sqlToQuery(statement);
+  expect(text).not.toMatch(/IS NOT DISTINCT FROM/i);
+  expect(text).toMatch(/sessions\.organization_id = req\.organization_id/);
+  expect(text).toMatch(/sessions\.organization_id IS NULL/);
+  expect(text.match(/\bUNION ALL\b/g)).toHaveLength(1);
+});
+
+it('expires due running and pending jobs with two set-based updates', async () => {
+  const user = await insertTestUser();
+  const now = new Date('2026-10-28T08:10:00.000Z');
+  await db.insert(agent_briefing_snapshots).values([
+    ...Array.from({ length: 3 }, (_, index) =>
+      snapshotValues(user.id, {
+        local_date: `expired-pending-${index}`,
+        job_due_at: '2026-10-28T08:00:00.000Z',
+        morning_end_at: '2026-10-28T08:00:00.000Z',
+        summary: { ...emptySummary, status: 'pending' },
+      })
+    ),
+    ...Array.from({ length: 2 }, (_, index) =>
+      snapshotValues(user.id, {
+        local_date: `expired-running-${index}`,
+        job_due_at: '2026-10-28T08:05:00.000Z',
+        generation_id: `agent-briefing:expired-${index}`,
+        generation_deadline_at: '2026-10-28T08:05:00.000Z',
+        summary: { ...emptySummary, status: 'running' },
+      })
+    ),
+  ]);
+  const updateSpy = jest.spyOn(db, 'update');
+  await sweepAgentBriefings(now);
+  expect(updateSpy).toHaveBeenCalledTimes(2);
+  const rows = await db.select().from(agent_briefing_snapshots);
+  expect(rows.filter(row => row.summary.status === 'failed')).toHaveLength(2);
+  expect(rows.filter(row => row.summary.status === 'unavailable')).toHaveLength(3);
+  expect(rows.every(row => row.job_due_at === null)).toBe(true);
+});
+
+it('suppresses revoked notification sources in one batched update', async () => {
+  const user = await insertTestUser();
+  await db.insert(agent_briefing_preferences).values({
+    kilo_user_id: user.id,
+    timezone: 'UTC',
+    notifications_enabled: true,
+    next_run_at: '2026-10-29T08:00:00.000Z',
+  });
+  const facts = buildBriefingSnapshot([
+    {
+      session_id: 'ses_missing',
+      title: 'Missing source',
+      status: 'idle',
+      last_activity_at: '2026-10-28T07:00:00.000Z',
+      briefing_excerpt: null,
+      live_summary: null,
+      pr_url: null,
+      pr_link_verified_at: null,
+    },
+  ]);
+  await db.insert(agent_briefing_snapshots).values(
+    Array.from({ length: 4 }, (_, index) =>
+      snapshotValues(user.id, {
+        local_date: `revoked-${index}`,
+        cutoff_at: '2026-10-28T08:00:00.000Z',
+        morning_end_at: '2026-10-28T12:00:00.000Z',
+        facts,
+        summary: { ...emptySummary, status: 'ready' },
+      })
+    )
+  );
+  const updateSpy = jest.spyOn(db, 'update');
+  await sweepAgentBriefings(new Date('2026-10-28T08:10:00.000Z'));
+  expect(updateSpy).toHaveBeenCalledTimes(3);
+  const rows = await db.select().from(agent_briefing_snapshots);
+  expect(rows.every(row => row.summary.notificationSuppressed === true)).toBe(true);
+  expect(rows.every(row => row.notification_sent_at === null)).toBe(true);
+});
+
+it('dispatches notifications with bounded concurrency and marks accepted deliveries once', async () => {
+  const user = await insertTestUser();
+  await db.insert(agent_briefing_preferences).values({
+    kilo_user_id: user.id,
+    timezone: 'UTC',
+    notifications_enabled: true,
+    next_run_at: '2026-10-29T08:00:00.000Z',
+  });
+  const [source] = await db
+    .insert(cli_sessions_v2)
+    .values({
+      kilo_user_id: user.id,
+      session_id: 'ses_notify',
+      title: 'Notify',
+      status: 'idle',
+      last_activity_at: '2026-10-28T07:00:00.000Z',
+    })
+    .returning();
+  if (!source) throw new Error('Missing notification source');
+  const facts = buildBriefingSnapshot([source]);
+  await db.insert(agent_briefing_snapshots).values(
+    Array.from({ length: BRIEFING_NOTIFICATION_PUSH_CONCURRENCY + 4 }, (_, index) =>
+      snapshotValues(user.id, {
+        local_date: `notify-${index}`,
+        cutoff_at: '2026-10-28T08:00:00.000Z',
+        morning_end_at: '2026-10-28T12:00:00.000Z',
+        facts,
+        summary: { ...emptySummary, status: 'ready' },
+      })
+    )
+  );
+  const dispatch = jest.mocked(dispatchAgentBriefingPush);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let capReached!: () => void;
+  const reached = new Promise<void>(resolve => {
+    capReached = resolve;
+  });
+  dispatch.mockImplementation(async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    if (inFlight === BRIEFING_NOTIFICATION_PUSH_CONCURRENCY) capReached();
+    await gate;
+    inFlight -= 1;
+    return true;
+  });
+  const updateSpy = jest.spyOn(db, 'update');
+  const sweep = sweepAgentBriefings(new Date('2026-10-28T08:10:00.000Z'));
+  await reached;
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await sweep;
+  expect(maxInFlight).toBe(BRIEFING_NOTIFICATION_PUSH_CONCURRENCY);
+  expect(updateSpy).toHaveBeenCalledTimes(3);
+  const rows = await db.select().from(agent_briefing_snapshots);
+  expect(rows.every(row => row.notification_sent_at !== null)).toBe(true);
 });
 
 it('deletes expired snapshots in capped batches and stops on the partial batch', async () => {

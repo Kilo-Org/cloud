@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises';
+import { access, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   WorktreeBranchOperation,
@@ -10,6 +10,8 @@ import { isMissingRemoteRef } from '../git-errors.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DURABLE_REF_PREFIX = 'refs/kilo/last-known-remote/';
+const PENDING_RESTACK_FILE = 'kilo-pending-restack.json';
+const PENDING_RESTACK_VERSION = 1;
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
 
@@ -162,7 +164,7 @@ export function invalidateChangesRemoteRefreshCache(directory?: string, branch?:
 export class WorktreeGitError extends Error {
   constructor(
     message: string,
-    readonly code: 'git_network_failed' | 'git_failed' = 'git_failed',
+    readonly code: 'git_network_failed' | 'git_failed' | 'operation_outcome_unknown' = 'git_failed',
     readonly retryable = true
   ) {
     super(message);
@@ -195,15 +197,103 @@ export type WorktreeGitOptions = {
 
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
 
+function isValidBranch(branch: string): boolean {
+  return (
+    branch.length > 0 && branch.length <= 256 && !branch.startsWith('-') && !/[\0\r\n]/.test(branch)
+  );
+}
+
 function assertBranch(branch: string): void {
-  if (
-    branch.length === 0 ||
-    branch.length > 256 ||
-    branch.startsWith('-') ||
-    /[\0\r\n]/.test(branch)
-  ) {
+  if (!isValidBranch(branch)) {
     throw new WorktreeGitError('Invalid branch name', 'git_failed', false);
   }
+}
+
+type PendingRestack = {
+  version: typeof PENDING_RESTACK_VERSION;
+  branch: string;
+  originalHead: string;
+  rebasedHead: string;
+  remoteSha: string;
+  baseBranch: string;
+  baseSha: string;
+  previousRemoteSha: string | null;
+};
+
+function parsePendingRestack(value: unknown): PendingRestack | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.version !== PENDING_RESTACK_VERSION) return null;
+  if (typeof record.branch !== 'string' || !isValidBranch(record.branch)) return null;
+  if (typeof record.baseBranch !== 'string' || !isValidBranch(record.baseBranch)) return null;
+  if (typeof record.originalHead !== 'string' || !COMMIT_PATTERN.test(record.originalHead)) {
+    return null;
+  }
+  if (typeof record.rebasedHead !== 'string' || !COMMIT_PATTERN.test(record.rebasedHead)) {
+    return null;
+  }
+  if (typeof record.remoteSha !== 'string' || !COMMIT_PATTERN.test(record.remoteSha)) return null;
+  if (typeof record.baseSha !== 'string' || !COMMIT_PATTERN.test(record.baseSha)) return null;
+  if (
+    record.previousRemoteSha !== null &&
+    (typeof record.previousRemoteSha !== 'string' || !COMMIT_PATTERN.test(record.previousRemoteSha))
+  ) {
+    return null;
+  }
+  return {
+    version: PENDING_RESTACK_VERSION,
+    branch: record.branch,
+    originalHead: record.originalHead,
+    rebasedHead: record.rebasedHead,
+    remoteSha: record.remoteSha,
+    baseBranch: record.baseBranch,
+    baseSha: record.baseSha,
+    previousRemoteSha: record.previousRemoteSha,
+  };
+}
+
+let pendingRestackWriteSequence = 0;
+
+async function writePendingRestackFile(filePath: string, pending: PendingRestack): Promise<void> {
+  const tempPath = `${filePath}.${process.pid}.${pendingRestackWriteSequence++}.tmp`;
+  await writeFile(tempPath, `${JSON.stringify(pending)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  try {
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await unlink(tempPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function clearPendingRestackFile(filePath: string): Promise<void> {
+  try {
+    await unlink(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+type WorktreeGitStatePaths = {
+  rebaseMerge: string;
+  rebaseApply: string;
+  pendingRestack: string;
+};
+
+async function anyPathPresent(paths: readonly string[]): Promise<boolean> {
+  const present = await Promise.all(
+    paths.map(async gitPath => {
+      try {
+        await access(gitPath);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+  );
+  return present.some(Boolean);
 }
 
 export function lastKnownRemoteRef(branch: string): string {
@@ -284,31 +374,64 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     return (await text(['status', '--porcelain'])).trim().length > 0;
   }
 
-  async function rebaseInProgress(): Promise<boolean> {
+  async function resolveStatePaths(): Promise<WorktreeGitStatePaths | null> {
     const result = await exec([
       'rev-parse',
       '--git-path',
       'rebase-merge',
       '--git-path',
       'rebase-apply',
+      '--git-path',
+      PENDING_RESTACK_FILE,
     ]);
-    if (result.exitCode !== 0 || result.terminationReason !== undefined) return false;
-    const paths = result.stdout
+    if (result.exitCode !== 0 || result.terminationReason !== undefined) return null;
+    const values = result.stdout
       .split('\n')
       .map(value => value.trim())
-      .filter(value => value.length > 0)
-      .map(value => path.resolve(options.directory, value));
-    const present = await Promise.all(
-      paths.map(async gitPath => {
-        try {
-          await access(gitPath);
-          return true;
-        } catch {
-          return false;
-        }
-      })
-    );
-    return present.some(Boolean);
+      .filter(value => value.length > 0);
+    if (values.length < 3) return null;
+    return {
+      rebaseMerge: path.resolve(options.directory, values[0]!),
+      rebaseApply: path.resolve(options.directory, values[1]!),
+      pendingRestack: path.resolve(options.directory, values[2]!),
+    };
+  }
+
+  async function rebaseInProgress(): Promise<boolean> {
+    const paths = await resolveStatePaths();
+    if (paths === null) return false;
+    return anyPathPresent([paths.rebaseMerge, paths.rebaseApply]);
+  }
+
+  async function readPendingRestack(filePath: string | null): Promise<PendingRestack | null> {
+    if (filePath === null) return null;
+    let raw: string;
+    try {
+      raw = await readFile(filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    try {
+      return parsePendingRestack(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  async function writePendingRestack(filePath: string, pending: PendingRestack): Promise<void> {
+    if (parsePendingRestack(pending) === null) {
+      throw new WorktreeGitError(
+        'Refusing to persist an invalid pending restack record',
+        'git_failed',
+        false
+      );
+    }
+    await writePendingRestackFile(filePath, pending);
+  }
+
+  async function clearPendingRestack(filePath: string): Promise<void> {
+    await clearPendingRestackFile(filePath);
   }
 
   async function conflictedFiles(): Promise<string[]> {
@@ -446,6 +569,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     head,
     isDirty,
     rebaseInProgress,
+    resolveStatePaths,
+    readPendingRestack,
+    writePendingRestack,
+    clearPendingRestack,
     conflictedFiles,
     resolveLastKnownRemote,
     writeLastKnownRemote,
@@ -469,16 +596,25 @@ type WorktreePreflight = {
   headSha: string | null;
   dirty: boolean;
   rebaseInProgress: boolean;
+  pendingRestackPath: string | null;
+  pendingRestack: PendingRestack | null;
 };
 
 async function readPreflight(executor: WorktreeGitExecutorInternal): Promise<WorktreePreflight> {
-  const [branch, headSha, dirty, rebaseInProgress] = await Promise.all([
+  const [branch, headSha, dirty, statePaths] = await Promise.all([
     executor.currentBranch(),
     executor.tryResolve('HEAD'),
     executor.isDirty(),
-    executor.rebaseInProgress(),
+    executor.resolveStatePaths(),
   ]);
-  return { branch, headSha, dirty, rebaseInProgress };
+  const pendingRestackPath = statePaths?.pendingRestack ?? null;
+  const [rebaseInProgress, pendingRestack] = await Promise.all([
+    statePaths === null
+      ? Promise.resolve(false)
+      : anyPathPresent([statePaths.rebaseMerge, statePaths.rebaseApply]),
+    executor.readPendingRestack(pendingRestackPath),
+  ]);
+  return { branch, headSha, dirty, rebaseInProgress, pendingRestackPath, pendingRestack };
 }
 
 /** Quote a ref for a shell command that the agent may run. Branch names can contain `$(...)`. */
@@ -576,6 +712,81 @@ async function rollbackAfterPushFailure(
   }
 }
 
+function completedRestackResult(pending: PendingRestack): WorktreeBranchOperationResult {
+  return {
+    status: 'changed',
+    operation: 'restack',
+    branch: pending.branch,
+    baseBranch: pending.baseBranch,
+    baseSha: pending.baseSha,
+    previousRemoteSha: pending.previousRemoteSha ?? pending.remoteSha,
+    remoteSha: pending.rebasedHead,
+    headSha: pending.rebasedHead,
+  };
+}
+
+type PendingRestackReconciliation =
+  | { kind: 'none' }
+  | { kind: 'finalized'; result: WorktreeBranchOperationResult }
+  | { kind: 'rolled_back'; originalHead: string };
+
+async function reconcilePendingRestack(
+  executor: WorktreeGitExecutorInternal,
+  input: {
+    pending: PendingRestack | null;
+    pendingPath: string | null;
+    branch: string;
+    currentHead: string;
+    remoteSha: string | null;
+  }
+): Promise<PendingRestackReconciliation> {
+  const pending = input.pending;
+  if (
+    pending === null ||
+    input.pendingPath === null ||
+    pending.branch !== input.branch ||
+    input.currentHead !== pending.rebasedHead
+  ) {
+    return { kind: 'none' };
+  }
+  if (input.remoteSha === pending.rebasedHead) {
+    invalidateChangesRemoteRefreshCache(undefined, pending.branch);
+    await executor.text([
+      'update-ref',
+      `refs/remotes/origin/${pending.branch}`,
+      pending.rebasedHead,
+    ]);
+    await executor.writeLastKnownRemote(pending.branch, pending.rebasedHead);
+    await executor.clearPendingRestack(input.pendingPath);
+    return { kind: 'finalized', result: completedRestackResult(pending) };
+  }
+  await rollbackAfterPushFailure(executor, pending.originalHead, pending.rebasedHead);
+  await executor.clearPendingRestack(input.pendingPath);
+  return { kind: 'rolled_back', originalHead: pending.originalHead };
+}
+
+type RemoteBranchInspection =
+  | { kind: 'ok'; sha: string }
+  | { kind: 'missing' }
+  | { kind: 'failed' };
+
+async function inspectRemoteBranch(
+  executor: WorktreeGitExecutorInternal,
+  branch: string
+): Promise<RemoteBranchInspection> {
+  assertBranch(branch);
+  const result = await executor.exec(
+    ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+    NETWORK_GIT_TIMEOUT_MS
+  );
+  if (result.exitCode === 0 && result.terminationReason === undefined) {
+    const sha = await executor.tryResolve(`refs/remotes/origin/${branch}`);
+    return sha === null ? { kind: 'failed' } : { kind: 'ok', sha };
+  }
+  if (isMissingRemoteRef(result)) return { kind: 'missing' };
+  return { kind: 'failed' };
+}
+
 async function effectiveSyncBase(
   executor: WorktreeGitExecutorInternal,
   finalHead: string,
@@ -633,6 +844,8 @@ async function runWorktreeSyncBody(
   let baseFetch: RemoteFetch | undefined;
   if (prefetched === undefined) {
     const preflight = await readPreflight(executor);
+    const pendingRestack = preflight.pendingRestack;
+    const pendingRestackPath = preflight.pendingRestackPath;
     if (preflight.branch === null) {
       return refused('sync', null, 'branch_mismatch', 'HEAD is detached', {
         headSha: preflight.headSha ?? '0'.repeat(40),
@@ -673,15 +886,6 @@ async function runWorktreeSyncBody(
       requestedBaseBranch === null ? [branch] : [branch, requestedBaseBranch]
     );
     const ownFetch = fetches.get(branch);
-    if (ownFetch?.kind === 'missing') {
-      return refused(
-        'sync',
-        branch,
-        'remote_branch_missing',
-        `The remote branch origin/${branch} does not exist`,
-        { previousRemoteSha: previousDurable, headSha: originalHead }
-      );
-    }
     if (ownFetch?.kind === 'failed') {
       throw new WorktreeGitError(
         `git fetch origin ${branch} failed: ${ownFetch.message}`,
@@ -689,7 +893,19 @@ async function runWorktreeSyncBody(
         true
       );
     }
-    const resolvedRemote = await executor.tryResolve(`refs/remotes/origin/${branch}`);
+    const resolvedRemote =
+      ownFetch?.kind === 'missing'
+        ? null
+        : await executor.tryResolve(`refs/remotes/origin/${branch}`);
+    const reconciled = await reconcilePendingRestack(executor, {
+      pending: pendingRestack,
+      pendingPath: pendingRestackPath,
+      branch,
+      currentHead: originalHead,
+      remoteSha: resolvedRemote,
+    });
+    if (reconciled.kind === 'finalized') return reconciled.result;
+    if (reconciled.kind === 'rolled_back') originalHead = reconciled.originalHead;
     if (resolvedRemote === null) {
       return refused(
         'sync',
@@ -891,7 +1107,9 @@ async function runWorktreeRestackBody(
   if (preflight.headSha === null) {
     throw new WorktreeGitError('Unknown git revision HEAD');
   }
-  const originalHead = preflight.headSha;
+  let originalHead = preflight.headSha;
+  const pendingRestack = preflight.pendingRestack;
+  const pendingRestackPath = preflight.pendingRestackPath;
   if (options.expectedBranch !== undefined && options.expectedBranch !== branch) {
     return refused(
       'restack',
@@ -949,17 +1167,19 @@ async function runWorktreeRestackBody(
       true
     );
   }
-  if (ownFetch?.kind === 'missing') {
-    return refused(
-      'restack',
-      branch,
-      'remote_branch_missing',
-      `The remote branch origin/${branch} does not exist`,
-      { headSha: originalHead }
-    );
-  }
-
-  const remoteSha = await executor.tryResolve(`refs/remotes/origin/${branch}`);
+  const remoteSha =
+    ownFetch?.kind === 'missing'
+      ? null
+      : await executor.tryResolve(`refs/remotes/origin/${branch}`);
+  const reconciled = await reconcilePendingRestack(executor, {
+    pending: pendingRestack,
+    pendingPath: pendingRestackPath,
+    branch,
+    currentHead: originalHead,
+    remoteSha,
+  });
+  if (reconciled.kind === 'finalized') return reconciled.result;
+  if (reconciled.kind === 'rolled_back') originalHead = reconciled.originalHead;
   if (remoteSha === null) {
     return refused(
       'restack',
@@ -1100,6 +1320,35 @@ async function runWorktreeRestackBody(
     };
   }
 
+  if (pendingRestackPath === null) {
+    throw new WorktreeGitError(
+      'Unable to resolve the pending restack state path',
+      'git_failed',
+      false
+    );
+  }
+  const pending: PendingRestack = {
+    version: PENDING_RESTACK_VERSION,
+    branch,
+    originalHead,
+    rebasedHead,
+    remoteSha,
+    baseBranch,
+    baseSha: newBaseSha,
+    previousRemoteSha: previousDurable,
+  };
+  try {
+    await executor.writePendingRestack(pendingRestackPath, pending);
+  } catch (error) {
+    if (error instanceof WorktreeGitError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new WorktreeGitError(
+      `Unable to persist pending restack state: ${detail}`,
+      'git_failed',
+      false
+    );
+  }
+
   // The lease is the freshly fetched remote tip. It is only used after proving
   // above that origin/<branch> had no commits this worktree had not seen.
   const destination = `refs/heads/${branch}`;
@@ -1109,9 +1358,9 @@ async function runWorktreeRestackBody(
   );
   if (push.exitCode !== 0 || push.terminationReason !== undefined) {
     const output = `${push.stderr}\n${push.stdout}`;
-    const lease = leaseRejected(output);
-    await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
-    if (lease) {
+    if (push.terminationReason === undefined && leaseRejected(output)) {
+      await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
+      await executor.clearPendingRestack(pendingRestackPath);
       return refused(
         'restack',
         branch,
@@ -1126,10 +1375,73 @@ async function runWorktreeRestackBody(
         }
       );
     }
-    throw new WorktreeGitError(
-      `git push --force-with-lease failed: ${push.stderr.trim() || push.stdout.trim()}`,
-      'git_network_failed',
-      true
+
+    // A timeout, abort, dropped connection or 5xx may have reached the remote.
+    // Inspect the remote branch before deciding whether the local rewrite can
+    // be rolled back.
+    const inspection = await inspectRemoteBranch(executor, branch);
+    if (inspection.kind === 'failed') {
+      const pushFailure = push.stderr.trim() || push.stdout.trim();
+      throw new WorktreeGitError(
+        `Unable to verify remote branch state after git push failed: ${pushFailure}`,
+        'operation_outcome_unknown',
+        false
+      );
+    }
+    if (inspection.kind === 'missing') {
+      await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
+      await executor.clearPendingRestack(pendingRestackPath);
+      return refused(
+        'restack',
+        branch,
+        'remote_branch_missing',
+        `The remote branch origin/${branch} no longer exists; the local branch was restored`,
+        {
+          baseBranch,
+          baseSha: newBaseSha,
+          previousRemoteSha: previousDurable ?? remoteSha,
+          remoteSha: null,
+          headSha: originalHead,
+        }
+      );
+    }
+    if (inspection.sha === rebasedHead) {
+      invalidateChangesRemoteRefreshCache(undefined, branch);
+      await executor.text(['update-ref', `refs/remotes/origin/${branch}`, rebasedHead]);
+      await executor.writeLastKnownRemote(branch, rebasedHead);
+      await executor.clearPendingRestack(pendingRestackPath);
+      return {
+        status: 'changed',
+        operation: 'restack',
+        branch,
+        baseBranch,
+        baseSha: newBaseSha,
+        previousRemoteSha: previousDurable ?? remoteSha,
+        remoteSha: rebasedHead,
+        headSha: rebasedHead,
+      };
+    }
+    await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
+    await executor.clearPendingRestack(pendingRestackPath);
+    if (inspection.sha === remoteSha) {
+      throw new WorktreeGitError(
+        `git push --force-with-lease failed: ${push.stderr.trim() || push.stdout.trim()}`,
+        'git_network_failed',
+        true
+      );
+    }
+    return refused(
+      'restack',
+      branch,
+      'lease_rejected',
+      `The remote branch ${branch} changed while restacking; the local branch was restored`,
+      {
+        baseBranch,
+        baseSha: newBaseSha,
+        previousRemoteSha: previousDurable ?? remoteSha,
+        remoteSha: inspection.sha,
+        headSha: originalHead,
+      }
     );
   }
 
@@ -1138,6 +1450,7 @@ async function runWorktreeRestackBody(
   // durable-ref write can fail.
   invalidateChangesRemoteRefreshCache(undefined, branch);
   await executor.writeLastKnownRemote(branch, rebasedHead);
+  await executor.clearPendingRestack(pendingRestackPath);
   return {
     status: 'changed',
     operation: 'restack',

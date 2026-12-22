@@ -39,6 +39,7 @@ import {
   needsInputAttentionKindForStatus,
   needsInputCategoryId,
   NOTIFICATION_PREFERENCE_DEFAULTS,
+  NOTIFICATION_PREVIEW_MODES,
   type NotificationPreviews,
   type PushData,
 } from '@kilocode/notifications';
@@ -58,14 +59,6 @@ import {
   notificationIdentifierForSession,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
-
-/**
- * The user's message-preview choice, mirroring the server's
- * `notification_previews` column: `full` shows the session title, and `generic`
- * — the server's default, and the fallback here — shows the shared generic
- * copy.
- */
-export type { NotificationPreviews };
 
 /** One published notification, as the next plan remembers it. */
 export type NeedsInputNotificationRow = {
@@ -316,7 +309,7 @@ function needsRepublish(
     postedRaiseChanged(notifiedRow, next) ||
     notifiedRow.prUrl !== next.prUrl ||
     notifiedRow.previews !== next.previews ||
-    (next.previews === 'full' && notifiedRow.title !== next.title)
+    (next.previews === NOTIFICATION_PREVIEW_MODES[1] && notifiedRow.title !== next.title)
   );
 }
 
@@ -336,7 +329,7 @@ function pushDataForRow(
 }
 
 function notificationContentForRow(row: NeedsInputNotificationRow) {
-  if (row.previews === 'full') {
+  if (row.previews === NOTIFICATION_PREVIEW_MODES[1]) {
     return { title: row.title, body: i18n.t('agentChat.questionCard.title') };
   }
   return genericPushContentForPushData(pushDataForRow(row), getLanguageSnapshot());

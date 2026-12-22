@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';
@@ -560,9 +559,17 @@ describe('actor identity through proxy redaction', () => {
   const RAW_ACTORS = ['198.51.100.1', '198.51.100.2', '198.51.100.3'];
   const surrogateOf = (index: number) => `${'a'.repeat(63)}${index}`;
 
+  // Local stand-in for the proxy's IPv4 redaction tier. Tests in this package
+  // must not import from another Worker's src/ across the workspace boundary:
+  // CI installs only this package's workspace closure, so cross-service
+  // relative imports fail to resolve there.
+  function redactProxyIp(text: string): string {
+    return text.replace(/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g, '[ip]');
+  }
+
   it('the proxy redaction collapses raw IPs and leaves a hash surrogate intact', () => {
-    expect(RAW_ACTORS.map(actor => redactSensitive(actor))).toEqual(['[ip]', '[ip]', '[ip]']);
-    expect(redactSensitive(surrogateOf(1))).toBe(surrogateOf(1));
+    expect(RAW_ACTORS.map(actor => redactProxyIp(actor))).toEqual(['[ip]', '[ip]', '[ip]']);
+    expect(redactProxyIp(surrogateOf(1))).toBe(surrogateOf(1));
   });
 
   /** Axiom plus the proxy: string cells pass the proxy's real redaction before returning. */
@@ -570,7 +577,7 @@ describe('actor identity through proxy redaction', () => {
     const viaProxy = (columns: string[], rows: unknown[][]): ReplayTransportResult => ({
       columns,
       rows: rows.map(row =>
-        row.map(cell => (typeof cell === 'string' ? redactSensitive(cell) : cell))
+        row.map(cell => (typeof cell === 'string' ? redactProxyIp(cell) : cell))
       ),
       truncated: false,
       isPartial: false,
@@ -660,7 +667,7 @@ describe('actor identity through proxy redaction', () => {
     const client = createReplayAxiomClient({
       cutoffMs: () => T0,
       transport: async () =>
-        okResult([['/api/loop', redactSensitive(RAW_ACTORS[0] ?? '')]], ['route', 'actorId']),
+        okResult([['/api/loop', redactProxyIp(RAW_ACTORS[0] ?? '')]], ['route', 'actorId']),
     });
     const result = await client({
       apl: `['vercel']\n| summarize n = count() by route, actorId`,

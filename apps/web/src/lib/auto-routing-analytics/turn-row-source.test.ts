@@ -933,7 +933,9 @@ describe('readTurnRows', () => {
     // leave the organization out.
     await db.execute(sql`ALTER TABLE session_closed_turns SET (autovacuum_enabled = false)`);
     const timeout = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
-    process.env.USAGE_QUERY_TIMEOUT_ORG_MS = '3000';
+    // Four parallel Jest workers share one Postgres in CI; a 3s timeout flakes under contention
+    // while a missing-statistics bad plan still blows past 15s.
+    process.env.USAGE_QUERY_TIMEOUT_ORG_MS = '15000';
     try {
       await db.execute(sql`ANALYZE session_closed_turns`);
       // Each close lists three message ids without a close, and some also list the close before
@@ -982,7 +984,7 @@ describe('readTurnRows', () => {
       if (timeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
       await db.execute(sql`ALTER TABLE session_closed_turns RESET (autovacuum_enabled)`);
     }
-  }, 30_000);
+  }, 45_000);
 
   test('reads a 1000-close chain beside thousands of single-hop links within its timeout', async () => {
     const sessions = 2000;

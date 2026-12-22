@@ -1,5 +1,10 @@
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
+import {
+  SESSION_TRANSCRIPT_SOURCE,
+  SessionTranscriptNotFoundError,
+  type SessionTranscriptReader,
+} from './session-transcripts';
 
 export type ExportRecord = {
   source: string;
@@ -83,6 +88,12 @@ export type SourceAdapter = {
   warehouseTable?: string;
   /** Overrides the caller's default page size. Set where rows are large. */
   pageSize?: number;
+  /**
+   * False when a binding this source needs is absent from the deployment. The pre-flight
+   * probe classifies the source unavailable in the header instead of discovering it after
+   * the header was already written.
+   */
+  isAvailable?: () => boolean;
   readPage?: (input: {
     subject: ExportSubject;
     snapshotAt: string;
@@ -333,6 +344,39 @@ function compositePositionQueries(input: {
   };
 }
 
+/**
+ * A keyset page over a composite text primary key. Both current session tables use a
+ * composite primary key, so a single-column cursor could repeat or skip rows across a
+ * page boundary; ordering on the table-qualified key tuple matches the primary-key index.
+ */
+function compositeTextKeyPageQuery(input: {
+  table: string;
+  columns: string;
+  keyColumns: readonly string[];
+  scope: keyof typeof SCOPE_COLUMNS;
+}): string {
+  const keyTuple = input.keyColumns.join(', ');
+  const cursorParameters = input.keyColumns.map((_, index) => `$${index + 2}::text`).join(', ');
+  const orderBy = input.keyColumns.map(column => `${input.table}.${column}`).join(', ');
+  return `SELECT ${input.columns}
+FROM ${input.table}
+WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+  AND ($2::text IS NULL OR (${keyTuple}) > (${cursorParameters}))
+ORDER BY ${orderBy}
+LIMIT $${input.keyColumns.length + 2}`;
+}
+
+function compositeTextKeyQueries(input: {
+  table: string;
+  columns: string;
+  keyColumns: readonly string[];
+}): Record<ExportSubject['type'], string> {
+  return {
+    user: compositeTextKeyPageQuery({ ...input, scope: 'user' }),
+    organization: compositeTextKeyPageQuery({ ...input, scope: 'organization' }),
+  };
+}
+
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
@@ -363,6 +407,90 @@ const messageQueries = subjectPageQueries({
 const cliSessionQueries = compositePositionQueries({
   table: 'cli_sessions',
   columns: 'session_id, title, git_url, git_branch',
+});
+
+/**
+ * The current session catalogue. Its primary key is `(session_id, kilo_user_id)`, so the
+ * cursor is that pair; an organization export may hold the same session id for more than
+ * one member. The free-text transcript itself lives in Session Ingest and is exported by
+ * the separate transcript source.
+ */
+const CLI_SESSION_V2_FIELDS: Record<string, (value: unknown) => string | number | boolean | null> =
+  {
+    session_id: warehouseText,
+    version: warehouseIntegerText,
+    title: warehouseText,
+    public_id: warehouseText,
+    parent_session_id: warehouseText,
+    organization_id: warehouseText,
+    profile_id: warehouseText,
+    cloud_agent_session_id: warehouseText,
+    cloud_agent_session_scope_id: warehouseText,
+    cloud_agent_worktree_id: warehouseText,
+    ingest_scope_revision: warehouseText,
+    created_on_platform: warehouseText,
+    git_url: warehouseText,
+    git_branch: warehouseText,
+    platform: warehouseText,
+    pr_url: warehouseText,
+    pr_number: warehouseIntegerText,
+    pr_head_ref: warehouseText,
+    pr_head_sha: warehouseText,
+    pr_link_verified_at: warehouseText,
+    status: warehouseText,
+    status_updated_at: warehouseText,
+    last_activity_at: warehouseText,
+    total_cost_microdollars: warehouseIntegerText,
+    live_summary: jsonValue,
+    briefing_excerpt: jsonValue,
+  };
+
+const CLI_SESSION_V2_KEY_COLUMNS = ['session_id', 'kilo_user_id'] as const;
+const CLI_SESSION_V2_COLUMNS = [
+  ...new Set([...CLI_SESSION_V2_KEY_COLUMNS, ...Object.keys(CLI_SESSION_V2_FIELDS)]),
+];
+
+const cliSessionV2Queries = compositeTextKeyQueries({
+  table: 'cli_sessions_v2',
+  columns: CLI_SESSION_V2_COLUMNS.join(', '),
+  keyColumns: CLI_SESSION_V2_KEY_COLUMNS,
+});
+
+/**
+ * Closed turns are keyed by `(kilo_user_id, session_id, turn_message_id)`. The same
+ * session id can belong to different owners, so all three key columns are the cursor.
+ */
+const SESSION_CLOSED_TURN_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  session_id: warehouseText,
+  turn_message_id: warehouseText,
+  organization_id: warehouseText,
+  closed_at: warehouseText,
+  reason: warehouseText,
+  requested_model: jsonValue,
+  auto: warehouseBoolean,
+  continuation_message_ids: jsonValue,
+};
+
+const SESSION_CLOSED_TURN_KEY_COLUMNS = ['kilo_user_id', 'session_id', 'turn_message_id'] as const;
+const SESSION_CLOSED_TURN_COLUMNS = [
+  ...new Set([...SESSION_CLOSED_TURN_KEY_COLUMNS, ...Object.keys(SESSION_CLOSED_TURN_FIELDS)]),
+];
+
+const sessionClosedTurnQueries = compositeTextKeyQueries({
+  table: 'session_closed_turns',
+  columns: SESSION_CLOSED_TURN_COLUMNS.join(', '),
+  keyColumns: SESSION_CLOSED_TURN_KEY_COLUMNS,
+});
+
+/** Candidate sessions for the transcript source come from the same scoped v2 projection. */
+const SESSION_TRANSCRIPT_KEY_COLUMNS = ['session_id', 'kilo_user_id'] as const;
+const sessionTranscriptQueries = compositeTextKeyQueries({
+  table: 'cli_sessions_v2',
+  columns: SESSION_TRANSCRIPT_KEY_COLUMNS.join(', '),
+  keyColumns: SESSION_TRANSCRIPT_KEY_COLUMNS,
 });
 
 /**
@@ -1532,6 +1660,8 @@ function jsonValue(value: unknown): string | null {
 export type SourceAdapterQueries = {
   /** Export warehouse. Read only, frozen at its load cutoff. */
   warehouseQuery: ReplicaQuery;
+  /** Reads one session's transcript from Session Ingest; absent makes the source fail closed. */
+  sessionTranscript?: SessionTranscriptReader;
 };
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
@@ -2510,6 +2640,138 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
+    {
+      name: 'cli_sessions_v2',
+      warehouseTable: 'cli_sessions_v2',
+      async readPage(input): Promise<SourcePage> {
+        const [afterSessionId, afterUserId] = keyCursorValues(input.cursor, 2);
+        const rows = await warehouseQuery(cliSessionV2Queries[input.subject.type], [
+          subjectScopeValue(input.subject),
+          afterSessionId,
+          afterUserId,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            fields: Object.entries(CLI_SESSION_V2_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => {
+            const id = `${row.session_id}.${row.kilo_user_id}`;
+            return row.fields.map(({ field, value }) => ({
+              source: 'cli_sessions_v2',
+              id,
+              field,
+              value,
+            }));
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
+        };
+      },
+    },
+    {
+      name: 'session_closed_turns',
+      warehouseTable: 'session_closed_turns',
+      async readPage(input): Promise<SourcePage> {
+        const [afterUserId, afterSessionId, afterTurnId] = keyCursorValues(input.cursor, 3);
+        const rows = await warehouseQuery(sessionClosedTurnQueries[input.subject.type], [
+          subjectScopeValue(input.subject),
+          afterUserId,
+          afterSessionId,
+          afterTurnId,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            session_id: requiredString(row.session_id, 'session_id'),
+            turn_message_id: requiredString(row.turn_message_id, 'turn_message_id'),
+            fields: Object.entries(SESSION_CLOSED_TURN_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => {
+            const id = `${row.kilo_user_id}.${row.session_id}.${row.turn_message_id}`;
+            return row.fields.map(({ field, value }) => ({
+              source: 'session_closed_turns',
+              id,
+              field,
+              value,
+            }));
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [
+            row.kilo_user_id,
+            row.session_id,
+            row.turn_message_id,
+          ]),
+        };
+      },
+    },
+    {
+      name: SESSION_TRANSCRIPT_SOURCE,
+      warehouseTable: 'cli_sessions_v2',
+      // One transcript per page bounds Worker memory: a transcript can include
+      // R2-offloaded bodies and is returned whole to serialize a single record.
+      pageSize: 1,
+      isAvailable: () => {
+        const reader = queries.sessionTranscript;
+        return reader !== undefined && (reader.isAvailable?.() ?? true);
+      },
+      async readPage(input): Promise<SourcePage> {
+        const [afterSessionId, afterUserId] = keyCursorValues(input.cursor, 2);
+        const rows = await warehouseQuery(sessionTranscriptQueries[input.subject.type], [
+          subjectScopeValue(input.subject),
+          afterSessionId,
+          afterUserId,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+          }))
+        );
+        const readTranscript = queries.sessionTranscript;
+        if (readTranscript === undefined) {
+          throw new Error('Session transcript reader is not configured');
+        }
+        const records: ExportRecord[] = [];
+        for (const row of rows) {
+          let transcript: string;
+          try {
+            transcript = await readTranscript({
+              sessionId: row.session_id,
+              kiloUserId: row.kilo_user_id,
+              ...(input.subject.type === 'organization'
+                ? { organizationId: input.subject.organizationId }
+                : {}),
+            });
+          } catch (error) {
+            // The warehouse snapshot can list a session deleted from live storage before
+            // the export runs. Skip that session and keep exporting the rest rather than
+            // failing the entire source on expected snapshot skew.
+            if (error instanceof SessionTranscriptNotFoundError) continue;
+            throw error;
+          }
+          records.push({
+            source: SESSION_TRANSCRIPT_SOURCE,
+            id: `${row.session_id}.${row.kilo_user_id}`,
+            field: 'transcript',
+            value: transcript,
+          });
+        }
+        return {
+          records,
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
+        };
+      },
+    },
   ];
 }
 
@@ -2658,6 +2920,24 @@ const warehouseSourceDefinitions = {
   usageDailyOrgQuery: { query: usageDailyQueries.organization, scope: 'organization_id = $1' },
   // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
   userAuthProviderUserQuery: { query: userAuthProviderQuery, scope: 'kilo_user_id = $1' },
+  cliSessionV2UserQuery: { query: cliSessionV2Queries.user, scope: 'kilo_user_id = $1' },
+  cliSessionV2OrgQuery: { query: cliSessionV2Queries.organization, scope: 'organization_id = $1' },
+  sessionClosedTurnUserQuery: {
+    query: sessionClosedTurnQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  sessionClosedTurnOrgQuery: {
+    query: sessionClosedTurnQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  sessionTranscriptUserQuery: {
+    query: sessionTranscriptQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  sessionTranscriptOrgQuery: {
+    query: sessionTranscriptQueries.organization,
+    scope: 'organization_id = $1',
+  },
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**
@@ -2821,6 +3101,10 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
   // column the query started reading. The scope column `kilo_user_id` is added per
   // subject below; the cursor pair needs no addition, being two of the fields already.
   user_auth_provider: [...USER_AUTH_PROVIDER_COLUMNS],
+  // Both v2 session sources select from the current session catalogue; the transcript
+  // source pages the same projection and never reads a table of its own.
+  cli_sessions_v2: CLI_SESSION_V2_COLUMNS,
+  session_closed_turns: SESSION_CLOSED_TURN_COLUMNS,
 };
 
 /**
@@ -2868,17 +3152,27 @@ export function warehouseRequirements(
   adapters: Pick<SourceAdapter, 'warehouseTable'>[],
   subjectType: ExportSubject['type']
 ): WarehouseTableRequirement[] {
-  return adapters
-    .map(adapter => adapter.warehouseTable)
-    .filter((table): table is string => table !== undefined)
-    .map(table => {
-      const declared = WAREHOUSE_SOURCE_COLUMNS[table] ?? [];
-      if (!SUBJECT_SCOPED_TABLES.has(table)) return { table, requiredColumns: declared };
-      const scopeColumns = TABLES_NEEDING_BOTH_SCOPE_COLUMNS.has(table)
-        ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization]
-        : [SCOPE_COLUMNS[subjectType]];
-      return { table, requiredColumns: [...scopeColumns, ...declared] };
-    });
+  const byTable = new Map<string, WarehouseTableRequirement>();
+  for (const adapter of adapters) {
+    const table = adapter.warehouseTable;
+    if (table === undefined) continue;
+    const declared = WAREHOUSE_SOURCE_COLUMNS[table] ?? [];
+    const requiredColumns = SUBJECT_SCOPED_TABLES.has(table)
+      ? [
+          ...(TABLES_NEEDING_BOTH_SCOPE_COLUMNS.has(table)
+            ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization]
+            : [SCOPE_COLUMNS[subjectType]]),
+          ...declared,
+        ]
+      : declared;
+    const existing = byTable.get(table);
+    if (existing === undefined) {
+      byTable.set(table, { table, requiredColumns });
+    } else {
+      existing.requiredColumns = [...new Set([...existing.requiredColumns, ...requiredColumns])];
+    }
+  }
+  return [...byTable.values()];
 }
 
 export async function findPresentWarehouseTables(

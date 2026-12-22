@@ -58,6 +58,13 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "user-data-export" },
     },
+    // Session transcripts for the v2 session sources. The binding caller props plus a
+    // session-ingest:session-export.read STS token admit the dedicated internal route.
+    {
+      "binding": "SESSION_INGEST",
+      "service": "session-ingest",
+      "props": { "caller": "user-data-export" },
+    },
     // The UTS revocation feed and key set. `props.caller` is the Worker's own
     // deployed name; services/uts-feed/src/reader.ts admits it in production.
     {

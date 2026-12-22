@@ -3605,6 +3605,7 @@
     ],
     "scopes": [
       "web:user-data-exports.ready",
+      "session-ingest:session-export.read",
       "uts-feed:revocation.read"
     ]
   },

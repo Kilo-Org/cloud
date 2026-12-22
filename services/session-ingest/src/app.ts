@@ -33,6 +33,7 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { userDataExportApi } from './routes/user-data-export';
 import { readHostedShareTranscript } from './services/hosted-share';
 import { describeDbFailure, isDbFailureReported } from './util/db-failure';
 import {
@@ -277,6 +278,7 @@ app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', tenantInterruptApi);
 app.route('/api', api);
 app.route('/', accountErasureApi);
+app.route('/', userDataExportApi);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.

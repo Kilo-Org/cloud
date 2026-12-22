@@ -13,12 +13,24 @@ import {
   type ReplicaQuery,
   type SourceAdapter,
 } from './source-adapters';
+import { SessionTranscriptNotFoundError } from './session-transcripts';
 import { TerminalExportError } from './errors';
 
 type Call = { text: string; values: unknown[] };
 
-function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<string, unknown>[]) {
+type TranscriptCall = {
+  sessionId: string;
+  kiloUserId: string;
+  organizationId?: string;
+};
+
+function harness(
+  rows: Record<string, unknown>[] = [],
+  profileRows?: Record<string, unknown>[],
+  transcript?: (input: TranscriptCall) => Promise<string>
+) {
   const warehouseCalls: Call[] = [];
+  const transcriptCalls: TranscriptCall[] = [];
   const warehouseQuery: ReplicaQuery = async (text, values) => {
     warehouseCalls.push({ text, values });
     // The identity source reads the warehouse for the profile fields only; every other
@@ -27,7 +39,21 @@ function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<stri
   };
   // One query function, because the warehouse is the only database a source reads. That
   // the primary cannot be reached is now a property of this type rather than an assertion.
-  return { warehouseCalls, adapters: createSourceAdapters({ warehouseQuery }) };
+  return {
+    warehouseCalls,
+    transcriptCalls,
+    adapters: createSourceAdapters({
+      warehouseQuery,
+      ...(transcript === undefined
+        ? {}
+        : {
+            sessionTranscript: async input => {
+              transcriptCalls.push(input);
+              return transcript(input);
+            },
+          }),
+    }),
+  };
 }
 
 function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter {
@@ -381,6 +407,8 @@ describe('warehouse availability probe', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'cli_sessions_v2',
+      'session_closed_turns',
     ]);
   });
 
@@ -451,6 +479,9 @@ describe('source adapters', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'cli_sessions_v2',
+      'session_closed_turns',
+      'session_transcripts',
     ]);
   });
 
@@ -2456,6 +2487,208 @@ describe('source adapters', () => {
     expect(byField.get('vercel_ip_latitude')).toBeNull();
     expect(byField.get('vercel_ip_longitude')).toBeNull();
     expect(byField.get('project_id')).toBe('project-a');
+  });
+});
+
+describe('v2 session sources', () => {
+  it('exports cli_sessions_v2 rows once with the composite primary-key cursor', async () => {
+    const row = {
+      session_id: 'ses_synthetic_v2',
+      kilo_user_id: 'user-synthetic-owner',
+      version: 2,
+      title: 'Synthetic v2 session canary',
+      public_id: '00000000-0000-0000-0000-000000000000',
+      parent_session_id: 'ses_synthetic_parent',
+      organization_id: '00000000-0000-0000-0000-000000000000',
+      profile_id: null,
+      cloud_agent_session_id: 'agent_synthetic',
+      cloud_agent_session_scope_id: null,
+      cloud_agent_worktree_id: null,
+      ingest_scope_revision: null,
+      created_on_platform: 'cli',
+      git_url: 'https://example.test/synthetic/repo.git',
+      git_branch: 'main',
+      platform: 'github',
+      pr_url: null,
+      pr_number: 7,
+      pr_head_ref: null,
+      pr_head_sha: null,
+      pr_link_verified_at: null,
+      status: 'completed',
+      status_updated_at: '2026-01-01T00:00:01.000Z',
+      last_activity_at: '2026-01-01T00:00:02.000Z',
+      total_cost_microdollars: 123,
+      live_summary: { text: 'synthetic summary canary' },
+      briefing_excerpt: null,
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, 1]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('(session_id, kilo_user_id)');
+    expect(page?.nextCursor).toEqual({ key: ['ses_synthetic_v2', 'user-synthetic-owner'] });
+
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+    expect(page?.records[0]).toMatchObject({
+      source: 'cli_sessions_v2',
+      id: 'ses_synthetic_v2.user-synthetic-owner',
+    });
+    expect(byField.get('title')).toBe('Synthetic v2 session canary');
+    expect(byField.get('version')).toBe('2');
+    expect(byField.get('total_cost_microdollars')).toBe('123');
+    expect(byField.get('live_summary')).toBe('{"text":"synthetic summary canary"}');
+  });
+
+  it('scopes cli_sessions_v2 organization exports to the organization only', async () => {
+    const { adapters, warehouseCalls } = harness([]);
+
+    await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0]?.values[0]).toBe('org-1');
+  });
+
+  it('exports session_closed_turns once with the composite turn-key cursor', async () => {
+    const row = {
+      kilo_user_id: 'user-synthetic-owner',
+      session_id: 'ses_synthetic_v2',
+      turn_message_id: 'msg_synthetic_turn',
+      organization_id: '00000000-0000-0000-0000-000000000000',
+      closed_at: '2026-01-01T00:00:03.000Z',
+      reason: 'completed',
+      requested_model: { providerID: 'synthetic', modelID: 'canary' },
+      auto: true,
+      continuation_message_ids: ['msg_synthetic_continuation'],
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, null, 1]);
+    expect(warehouseCalls[0]?.text).toContain('(kilo_user_id, session_id, turn_message_id)');
+    expect(page?.nextCursor).toEqual({
+      key: ['user-synthetic-owner', 'ses_synthetic_v2', 'msg_synthetic_turn'],
+    });
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+    expect(byField.get('reason')).toBe('completed');
+    expect(byField.get('requested_model')).toBe('{"providerID":"synthetic","modelID":"canary"}');
+    expect(byField.get('auto')).toBe(true);
+  });
+
+  it('emits the stored transcript for each subject-scoped candidate session', async () => {
+    const transcriptCanary = 'synthetic transcript canary: inline and r2 body';
+    const { adapters, transcriptCalls, warehouseCalls } = harness(
+      [{ session_id: 'ses_synthetic_v2', kilo_user_id: 'owner-user' }],
+      undefined,
+      async () => transcriptCanary
+    );
+
+    const page = await requireAdapter(adapters, 'session_transcripts').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(transcriptCalls).toEqual([{ sessionId: 'ses_synthetic_v2', kiloUserId: 'owner-user' }]);
+    expect(page?.records).toEqual([
+      {
+        source: 'session_transcripts',
+        id: 'ses_synthetic_v2.owner-user',
+        field: 'transcript',
+        value: transcriptCanary,
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['ses_synthetic_v2', 'owner-user'] });
+  });
+
+  it('passes the organization tenant when exporting organization session transcripts', async () => {
+    const { adapters, transcriptCalls } = harness(
+      [{ session_id: 'ses_synthetic_org', kilo_user_id: 'member-user' }],
+      undefined,
+      async () => 'synthetic organization transcript'
+    );
+
+    const page = await requireAdapter(adapters, 'session_transcripts').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(transcriptCalls).toEqual([
+      {
+        sessionId: 'ses_synthetic_org',
+        kiloUserId: 'member-user',
+        organizationId: 'org-1',
+      },
+    ]);
+    expect(page?.records[0]?.value).toBe('synthetic organization transcript');
+  });
+
+  it('bounds transcript buffering with a single-transcript page size', () => {
+    const { adapters } = harness([], undefined, async () => 'synthetic transcript');
+    const transcript = requireAdapter(adapters, 'session_transcripts');
+    expect(transcript.pageSize).toBe(1);
+    expect(transcript.isAvailable?.()).toBe(true);
+  });
+
+  it('skips a session deleted from live storage without failing the whole source', async () => {
+    const { adapters, transcriptCalls } = harness(
+      [
+        { session_id: 'ses_synthetic_deleted', kilo_user_id: 'owner-user' },
+        { session_id: 'ses_synthetic_live', kilo_user_id: 'owner-user' },
+      ],
+      undefined,
+      async input => {
+        if (input.sessionId === 'ses_synthetic_deleted') {
+          throw new SessionTranscriptNotFoundError();
+        }
+        return 'synthetic surviving transcript canary';
+      }
+    );
+
+    const page = await requireAdapter(adapters, 'session_transcripts').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 2,
+    });
+
+    expect(transcriptCalls.map(call => call.sessionId)).toEqual([
+      'ses_synthetic_deleted',
+      'ses_synthetic_live',
+    ]);
+    expect(page?.records).toEqual([
+      {
+        source: 'session_transcripts',
+        id: 'ses_synthetic_live.owner-user',
+        field: 'transcript',
+        value: 'synthetic surviving transcript canary',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['ses_synthetic_live', 'owner-user'] });
+  });
+
+  it('does not silently complete when the transcript source cannot read', async () => {
+    const { adapters } = harness(
+      [{ session_id: 'ses_synthetic_v2', kilo_user_id: 'owner-user' }],
+      undefined,
+      async () => {
+        throw new Error('fixed synthetic transcript failure');
+      }
+    );
+
+    await expect(
+      requireAdapter(adapters, 'session_transcripts').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('fixed synthetic transcript failure');
+
+    const { adapters: noReader } = harness([]);
+    await expect(
+      requireAdapter(noReader, 'session_transcripts').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('Session transcript reader is not configured');
   });
 });
 

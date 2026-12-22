@@ -51,6 +51,7 @@ import {
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_EXPORT_READ,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
@@ -448,6 +449,7 @@ describe('STS scope registry', () => {
           'session-ingest:session-rename.notify',
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
+          'session-ingest:session-export.read',
           'session-ingest:rpc.cloud-agent',
         ],
       },
@@ -701,6 +703,11 @@ describe('STS scope registry', () => {
       'session-ingest:security-analysis.result.read',
       'session-ingest',
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    ],
+    [
+      'session-ingest:session-export.read',
+      'session-ingest',
+      STS_SESSION_INGEST_SESSION_EXPORT_READ,
     ],
     [
       'security-auto-analysis:internal.call',

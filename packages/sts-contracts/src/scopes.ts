@@ -582,6 +582,15 @@ export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = stsScope(
   'security-analysis.result.read'
 );
 
+/**
+ * User Data Export reads one stored session transcript from Session Ingest while building a
+ * data export. Only the `user-data-export` workload may send it, over its service binding.
+ */
+export const STS_SESSION_INGEST_SESSION_EXPORT_READ = stsScope(
+  'session-ingest',
+  'session-export.read'
+);
+
 /** Web alone can close sockets after it commits a device session revocation. */
 export const STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE = stsScope(
   'session-ingest',
@@ -1123,6 +1132,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_SESSION_EXPORT_READ,
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_SESSION_SYNC_INTERNAL_CALL,

@@ -27,7 +27,8 @@ import {
 import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
 import type { ExportCursor } from './contracts';
-import type { SourceAdapter } from './source-adapters';
+import { createSourceAdapters, type SourceAdapter } from './source-adapters';
+import { createSessionIngestTranscriptReader } from './session-transcripts';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -236,6 +237,36 @@ describe('source availability', () => {
 
     expect(sources.available.map(adapter => adapter.name)).toEqual(['app_builder_projects']);
     expect(sources.unavailable).toEqual([]);
+  });
+
+  it('marks session_transcripts unavailable in the header when its bindings are absent', () => {
+    const adapters = createSourceAdapters({ warehouseQuery: async () => [] }).filter(
+      adapter => adapter.name === 'session_transcripts'
+    );
+    const sources = partitionSources(adapters, 'user', new Set(['cli_sessions_v2']));
+
+    expect(sources.available).toEqual([]);
+    expect(sources.unavailable).toEqual(['session_transcripts']);
+  });
+
+  it('marks session_transcripts unavailable when the Session Ingest binding is missing', () => {
+    const reader = createSessionIngestTranscriptReader({
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-broker-key',
+      STS: {
+        mintTokens: vi.fn(),
+        getBundle: vi.fn(),
+      },
+      SESSION_INGEST: undefined,
+    } as never);
+    const adapters = createSourceAdapters({
+      warehouseQuery: async () => [],
+      sessionTranscript: reader,
+    }).filter(adapter => adapter.name === 'session_transcripts');
+    const sources = partitionSources(adapters, 'organization', new Set(['cli_sessions_v2']));
+
+    expect(sources.available).toEqual([]);
+    expect(sources.unavailable).toEqual(['session_transcripts']);
   });
 
   it('keeps a user-only source in a personal export', () => {

@@ -31,6 +31,7 @@ import {
   type SourcePage,
 } from './source-adapters';
 import type { SourceAdapter } from './source-adapters';
+import { createSessionIngestTranscriptReader } from './session-transcripts';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
 import {
@@ -439,7 +440,9 @@ export function partitionSources(
   const available: SourceAdapter[] = [];
   const unavailable: string[] = [];
   for (const adapter of applicable) {
-    if (!adapter.warehouseTable || presentTables.has(adapter.warehouseTable)) {
+    const tablePresent = !adapter.warehouseTable || presentTables.has(adapter.warehouseTable);
+    const bindingPresent = adapter.isAvailable?.() ?? true;
+    if (tablePresent && bindingPresent) {
       available.push(adapter);
     } else {
       unavailable.push(adapter.name);
@@ -764,7 +767,10 @@ export async function processGenerateMessage(
     const subject = exportSubject(job);
     warehouse = createReplicaDatabase(env.EXPORT_WAREHOUSE_DB, 'warehouse');
     const activeWarehouse = warehouse;
-    const allAdapters = createSourceAdapters({ warehouseQuery: activeWarehouse.query });
+    const allAdapters = createSourceAdapters({
+      warehouseQuery: activeWarehouse.query,
+      sessionTranscript: createSessionIngestTranscriptReader(env),
+    });
 
     // Before anything is written, because the header names what is missing and cannot
     // be amended once the first part has been uploaded. One query, not one per source.

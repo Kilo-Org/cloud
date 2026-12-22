@@ -12,6 +12,7 @@ interface __BaseEnv_Env {
 	STS_ENVIRONMENT: "production";
 	STS_RESOURCE_ORIGIN: "https://user-data-export.kilosessions.ai";
 	STS: Service /* entrypoint SecretsBroker from sts */;
+	SESSION_INGEST: Service /* entrypoint default from session-ingest */;
 	UTS_FEED: Service /* entrypoint FeedReader from uts-feed */;
 }
 declare namespace Cloudflare {

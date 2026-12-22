@@ -771,7 +771,7 @@ const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint
     WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
   },
   'security-auto-analysis': { '': ['cloud-agent-next'] },
-  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'], '': ['user-data-export'] },
   'cloud-agent-next': {
     '': ['cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
   },

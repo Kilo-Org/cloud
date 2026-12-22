@@ -139,9 +139,21 @@
  *
  *      One entry, following the same rule as 5, 8 and 10: 10 has shipped, so the shape
  *      change gets its own version rather than extending a released one.
+ *  12  three additive sources covering the current session store:
+ *        `cli_sessions_v2`        the current session catalogue: session id, title, parent,
+ *                                 tenant, worktree and Cloud Agent links, repository and pull
+ *                                 request metadata, status, cost and derived summaries
+ *        `session_closed_turns`   one row per closed turn, with its reason, requested model,
+ *                                 auto flag and continuation message ids
+ *        `session_transcripts`    each subject-scoped session's stored transcript from Session
+ *                                 Ingest, including items offloaded to R2
+ *
+ *      One entry, following the same rule as the previous entries: 11 has shipped, so the
+ *      additive shape change gets its own version. Existing sections and their order are
+ *      unchanged.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 11;
+export const EXPORT_FILE_SCHEMA_VERSION = 12;

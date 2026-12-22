@@ -540,7 +540,9 @@ function resolverOverStub(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
-        signal: options.signalFor?.(input) ?? AbortSignal.timeout(options.timeoutMs ?? 300),
+        signal:
+          (input.provider === 'passkey' ? options.signalFor?.(input) : undefined) ??
+          AbortSignal.timeout(options.timeoutMs ?? 300),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);

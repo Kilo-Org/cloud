@@ -17,8 +17,12 @@ import {
   ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
 } from '@kilocode/usage-contracts';
 import { describe, expect, it, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
+import * as schema from './schema';
 import {
+  AUTO_ANALYSIS_FAILURE_CODES,
   AgentConfigSchema,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
@@ -63,6 +67,20 @@ import {
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('security analysis queue failure code constraint', () => {
+  it('renders the database check from the canonical failure code tuple', () => {
+    const config = getTableConfig(schema.security_analysis_queue);
+    const constraint = config.checks.find(
+      check => check.name === 'security_analysis_queue_failure_code_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
+    expect(rendered).toBe(expected);
+  });
+});
 
 describe('code review terminal reasons', () => {
   it('includes every action-required reason exactly once', () => {

@@ -361,7 +361,7 @@ const mockSendNewSignInMethodEmail = jest.mocked(
 );
 
 const mockGetBotState = jest.fn(() => ({}));
-const mockPurgeKiloUserLinks = jest.fn(async () => 0);
+const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
 jest.mock('@/lib/bot/state', () => ({
   getBotState: () => mockGetBotState(),
 }));
@@ -5106,7 +5106,41 @@ describe('User', () => {
 
       await softDeleteUser(user.id);
 
-      expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(mockGetBotState(), user.id);
+      expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+        mockGetBotState(),
+        user.id,
+        expect.objectContaining({ deadlineMs: expect.any(Number) })
+      );
+    });
+
+    it('keeps a durable bot-identity purge marker when cleanup fails after deletion', async () => {
+      const user = await insertTestUser();
+      mockPurgeKiloUserLinks
+        .mockReset()
+        .mockRejectedValueOnce(new Error('synthetic redis failure'))
+        .mockResolvedValue(0);
+
+      await expect(softDeleteUser(user.id)).resolves.toBeUndefined();
+
+      const markers = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(
+          and(
+            eq(external_side_effect_outbox.operation, 'purge_bot_identity_links'),
+            sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+          )
+        );
+      expect(markers).toEqual([
+        expect.objectContaining({
+          operation: 'purge_bot_identity_links',
+          status: 'pending',
+          payload: { userId: user.id },
+        }),
+      ]);
+      await db
+        .delete(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.id, markers[0]!.id));
     });
 
     it('invalidates the connector cache after a successful soft delete', async () => {

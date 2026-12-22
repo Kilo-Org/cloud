@@ -10,13 +10,49 @@ const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
 const BOT_IDENTITY_KEY_PREFIX = 'identity:';
 const LINK_ACCOUNT_CONTEXT_KEY_PREFIX = 'link-account-context:';
 const BOT_IDENTITY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const BOT_IDENTITY_TTL_SECONDS = Math.floor(BOT_IDENTITY_TTL_MS / 1000);
+const BOT_IDENTITY_KEY_PATTERN = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
+
+const COMPARE_AND_DELETE_SCRIPT = `
+local deleted = 0
+for i = 1, #KEYS do
+  if redis.call('GET', KEYS[i]) == ARGV[i] then
+    deleted = deleted + redis.call('DEL', KEYS[i])
+  end
+end
+return deleted
+`;
 
 type RedisScanClient = {
   scanIterator(options: { MATCH: string; COUNT: number }): AsyncIterable<string | string[]>;
   del(keys: string[]): Promise<unknown>;
+  get?(key: string): Promise<string | null>;
+  mGet?(keys: string[]): Promise<(string | null)[]>;
+  eval?(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
+  expire?(key: string, seconds: number): Promise<unknown>;
+  ttl?(key: string): Promise<number>;
 };
+
+export type BotIdentityPurgeOptions = {
+  /** Stops the scan when the caller's handler deadline is reached or cancelled. */
+  signal?: AbortSignal;
+  deadlineMs?: number;
+};
+
+export type BotIdentityTtlBackfillResult = {
+  processed: number;
+  remaining: boolean;
+};
+
+function rawBotIdentityCacheKey(logicalKey: string): string {
+  return `${CHAT_SDK_CACHE_KEY_PREFIX}${logicalKey}`;
+}
+
+function isBotIdentityRawKey(rawKey: string): boolean {
+  return rawKey.startsWith(`${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}`);
+}
 
 type StateAdapterWithRedisClient = StateAdapter & {
   getClient(): RedisScanClient | Promise<RedisScanClient | undefined>;
@@ -71,7 +107,25 @@ export async function resolveKiloUserId(
   identity: PlatformIdentity
 ): Promise<string | null> {
   const { platform, teamId, userId } = identity;
-  return state.get<string>(botIdentityRedisKey(platform, teamId, userId));
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  const kiloUserId = await state.get<string>(key);
+  if (!kiloUserId) return null;
+
+  // Renew an active link's idle expiry without rewriting the value: a plain
+  // EXPIRE cannot resurrect a link deleted between the read and this call.
+  try {
+    if (hasRedisClient(state)) {
+      const client = await state.getClient();
+      if (client && typeof client.expire === 'function') {
+        await client.expire(rawBotIdentityCacheKey(key), BOT_IDENTITY_TTL_SECONDS);
+        return kiloUserId;
+      }
+    }
+    await state.set(key, kiloUserId, BOT_IDENTITY_TTL_MS);
+  } catch {
+    // Expiry renewal is best effort; the link remains usable for this request.
+  }
+  return kiloUserId;
 }
 
 /**
@@ -87,13 +141,22 @@ export async function linkKiloUser(
 }
 
 /**
- * Remove every chat-platform identity link that points at `kiloUserId`.
- * Scans only the chat SDK identity prefix and decodes each value through the
- * same state adapter path used by `resolveKiloUserId`, then batch-deletes only
- * the matching raw Redis keys.
+ * Remove every chat-platform identity link that points at one of the given
+ * Kilo users. Scans only the chat SDK identity prefix, decodes a batch of keys
+ * concurrently through the state adapter, then atomically deletes keys only
+ * when their raw value still matches the value observed before decoding. A
+ * concurrent re-link to another user therefore cannot be deleted.
+ *
+ * Callers with a handler deadline pass `signal` and/or `deadlineMs`; the scan
+ * stops at the budget and throws the fixed purge error so the caller can retry.
  */
-export async function purgeKiloUserLinks(state: StateAdapter, kiloUserId: string): Promise<number> {
-  if (!hasRedisClient(state)) {
+export async function purgeKiloUserLinksForUsers(
+  state: StateAdapter,
+  kiloUserIds: readonly string[],
+  options: BotIdentityPurgeOptions = {}
+): Promise<number> {
+  const targets = new Set(kiloUserIds.filter(userId => userId.length > 0));
+  if (targets.size === 0 || !hasRedisClient(state)) {
     return 0;
   }
 
@@ -101,43 +164,205 @@ export async function purgeKiloUserLinks(state: StateAdapter, kiloUserId: string
     const client = await state.getClient();
     if (!client) return 0;
 
-    const pattern = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
-    let pendingKeys: string[] = [];
-    let deletedKeys = 0;
-
-    const deletePendingKeys = async (): Promise<void> => {
-      if (pendingKeys.length === 0) return;
-      const keysToDelete = pendingKeys;
-      pendingKeys = [];
-      await client.del(keysToDelete);
-      deletedKeys += keysToDelete.length;
-    };
-
-    const inspectKey = async (rawKey: string): Promise<void> => {
-      if (!rawKey.startsWith(`${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}`)) return;
-      const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
-      const linkedUserId = await state.get<string>(logicalKey);
-      if (linkedUserId !== kiloUserId) return;
-      pendingKeys.push(rawKey);
-      if (pendingKeys.length >= REDIS_DELETE_BATCH_SIZE) {
-        await deletePendingKeys();
+    const assertWithinBudget = (): void => {
+      if (options.signal?.aborted) throw new BotIdentityPurgeError();
+      if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+        throw new BotIdentityPurgeError();
       }
     };
 
+    const readRawSnapshot = async (rawKeys: string[]): Promise<(string | null)[] | null> => {
+      if (typeof client.mGet === 'function') return client.mGet(rawKeys);
+      const get = client.get;
+      if (typeof get === 'function') {
+        return Promise.all(rawKeys.map(rawKey => get.call(client, rawKey)));
+      }
+      return null;
+    };
+
+    const compareAndDelete = async (keys: string[], expected: string[]): Promise<number> => {
+      if (typeof client.eval === 'function') {
+        const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+          keys,
+          arguments: expected,
+        });
+        return typeof deleted === 'number' ? deleted : Number(deleted) || 0;
+      }
+      const currentRaw = await readRawSnapshot(keys);
+      if (!currentRaw) {
+        await client.del(keys);
+        return keys.length;
+      }
+      const stillMatching = keys.filter((key, index) => currentRaw[index] === expected[index]);
+      if (stillMatching.length > 0) await client.del(stillMatching);
+      return stillMatching.length;
+    };
+
+    let deletedKeys = 0;
+    const processBatch = async (rawKeys: string[]): Promise<void> => {
+      const identityKeys = [...new Set(rawKeys.filter(isBotIdentityRawKey))];
+      if (identityKeys.length === 0) return;
+      assertWithinBudget();
+
+      const rawSnapshot = await readRawSnapshot(identityKeys);
+      if (!rawSnapshot) {
+        // Adapter without raw access: preserve the previous decode-then-delete behavior.
+        for (const rawKey of identityKeys) {
+          assertWithinBudget();
+          const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
+          const linkedUserId = await state.get<string>(logicalKey);
+          if (linkedUserId !== null && targets.has(linkedUserId)) {
+            await client.del([rawKey]);
+            deletedKeys += 1;
+          }
+        }
+        return;
+      }
+
+      const logicalKeys = identityKeys.map(rawKey =>
+        rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length)
+      );
+      const decodedValues = await Promise.all(
+        logicalKeys.map(logicalKey => state.get<string>(logicalKey))
+      );
+      assertWithinBudget();
+
+      const keysToCompare: string[] = [];
+      const expectedValues: string[] = [];
+      for (let index = 0; index < identityKeys.length; index += 1) {
+        const linkedUserId = decodedValues[index];
+        if (linkedUserId === null || linkedUserId === undefined || !targets.has(linkedUserId)) {
+          continue;
+        }
+        const identityKey = identityKeys[index];
+        const expected = rawSnapshot[index];
+        if (!identityKey || expected === null || expected === undefined) continue;
+        keysToCompare.push(identityKey);
+        expectedValues.push(expected);
+      }
+      if (keysToCompare.length === 0) return;
+      deletedKeys += await compareAndDelete(keysToCompare, expectedValues);
+    };
+
+    assertWithinBudget();
+    let pendingKeys: string[] = [];
     for await (const scannedKeys of client.scanIterator({
-      MATCH: pattern,
+      MATCH: BOT_IDENTITY_KEY_PATTERN,
       COUNT: REDIS_SCAN_BATCH_SIZE,
     })) {
+      assertWithinBudget();
       for (const rawKey of Array.isArray(scannedKeys) ? scannedKeys : [scannedKeys]) {
-        await inspectKey(rawKey);
+        pendingKeys.push(rawKey);
+        if (pendingKeys.length >= REDIS_DELETE_BATCH_SIZE) {
+          const batch = pendingKeys;
+          pendingKeys = [];
+          await processBatch(batch);
+        }
       }
     }
-
-    await deletePendingKeys();
+    if (pendingKeys.length > 0) {
+      await processBatch(pendingKeys);
+    }
     return deletedKeys;
   } catch {
     throw new BotIdentityPurgeError();
   }
+}
+
+/**
+ * Remove every chat-platform identity link that points at `kiloUserId`.
+ */
+export async function purgeKiloUserLinks(
+  state: StateAdapter,
+  kiloUserId: string,
+  options: BotIdentityPurgeOptions = {}
+): Promise<number> {
+  return purgeKiloUserLinksForUsers(state, [kiloUserId], options);
+}
+
+/**
+ * Backfills the idle TTL on bot identity links written before TTLs shipped.
+ * Existing keys with an expiry are left untouched.
+ */
+export async function backfillKiloUserLinkTtls(
+  state: StateAdapter,
+  options: BotIdentityPurgeOptions = {}
+): Promise<BotIdentityTtlBackfillResult> {
+  if (!hasRedisClient(state)) {
+    return { processed: 0, remaining: false };
+  }
+
+  const client = await state.getClient();
+  if (!client) return { processed: 0, remaining: false };
+
+  const withinBudget = (): boolean => {
+    if (options.signal?.aborted) return false;
+    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) return false;
+    return true;
+  };
+  if (!withinBudget()) return { processed: 0, remaining: true };
+
+  let processed = 0;
+  let remaining = false;
+
+  const processBatch = async (rawKeys: string[]): Promise<void> => {
+    const identityKeys = rawKeys.filter(isBotIdentityRawKey);
+    if (identityKeys.length === 0) return;
+    const expire = client.expire;
+    if (typeof expire === 'function') {
+      const ttl = client.ttl;
+      const keysToExpire =
+        typeof ttl === 'function'
+          ? await Promise.all(
+              identityKeys.map(async rawKey => {
+                const remainingTtl = await ttl.call(client, rawKey);
+                return remainingTtl === -1 ? rawKey : null;
+              })
+            ).then(results => results.filter((rawKey): rawKey is string => rawKey !== null))
+          : identityKeys;
+      await Promise.all(
+        keysToExpire.map(rawKey => expire.call(client, rawKey, BOT_IDENTITY_TTL_SECONDS))
+      );
+      processed += keysToExpire.length;
+      return;
+    }
+    for (const rawKey of identityKeys) {
+      const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
+      const kiloUserId = await state.get<string>(logicalKey);
+      if (!kiloUserId) continue;
+      await state.set(logicalKey, kiloUserId, BOT_IDENTITY_TTL_MS);
+      processed += 1;
+    }
+  };
+
+  let pendingKeys: string[] = [];
+  for await (const scannedKeys of client.scanIterator({
+    MATCH: BOT_IDENTITY_KEY_PATTERN,
+    COUNT: REDIS_SCAN_BATCH_SIZE,
+  })) {
+    if (!withinBudget()) {
+      remaining = true;
+      break;
+    }
+    for (const rawKey of Array.isArray(scannedKeys) ? scannedKeys : [scannedKeys]) {
+      pendingKeys.push(rawKey);
+      if (pendingKeys.length >= REDIS_SCAN_BATCH_SIZE) {
+        const batch = pendingKeys;
+        pendingKeys = [];
+        await processBatch(batch);
+      }
+    }
+  }
+
+  if (!remaining && pendingKeys.length > 0) {
+    if (!withinBudget()) {
+      remaining = true;
+    } else {
+      await processBatch(pendingKeys);
+    }
+  }
+
+  return { processed, remaining };
 }
 
 /**

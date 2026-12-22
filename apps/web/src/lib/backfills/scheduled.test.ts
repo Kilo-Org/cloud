@@ -6,6 +6,11 @@ import { generateVercelDownstreamSafetyIdentifier } from '@kilocode/web-shared/l
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { runScheduledBackfills } from './scheduled';
 
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+jest.mock('@/lib/bot-identity', () => ({
+  backfillKiloUserLinkTtls: jest.fn(async () => ({ processed: 0, remaining: false })),
+}));
+
 const originalOrg = process.env.OPENROUTER_ORG_ID;
 const blockedUpdatedAt = '2026-01-15T12:00:00.000Z';
 
@@ -15,6 +20,7 @@ const backfillOrder = [
   'block_blacklisted_domains',
   'blocked_at',
   'blocked_user_pepper',
+  'bot_identity_ttl',
   'safety_identifiers',
 ];
 
@@ -66,6 +72,7 @@ describe('runScheduledBackfills', () => {
       },
       { name: 'blocked_at', status: 'completed', processed: 1, remaining: false },
       { name: 'blocked_user_pepper', status: 'completed', processed: 1, remaining: false },
+      { name: 'bot_identity_ttl', status: 'completed', processed: 0, remaining: false },
       { name: 'safety_identifiers', status: 'completed', processed: 3, remaining: false },
     ]);
 

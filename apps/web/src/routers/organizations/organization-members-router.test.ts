@@ -3309,8 +3309,10 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
       expect(outboxRows).toHaveLength(1);
       expect(outboxRows[0].status).toBe('pending');
-      expect(outboxRows[0].payload.to).toBe(email);
-      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+      expect(outboxRows[0].payload).toMatchObject({ to: email });
+      expect((outboxRows[0].payload as { acceptInviteUrl: string }).acceptInviteUrl).toMatch(
+        /\/users\/accept-invite\/.+/
+      );
 
       // Phase 1 keeps the raw token beside the digest so a rolling-release
       // instance can still accept the invitation.
@@ -3411,7 +3413,9 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
-      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+      expect((outboxRows[0].payload as { acceptInviteUrl: string }).acceptInviteUrl).toMatch(
+        /\/users\/accept-invite\/.+/
+      );
 
       // A resend starts a fresh link: the invitation carries the new raw token
       // and its digest during the rolling release.

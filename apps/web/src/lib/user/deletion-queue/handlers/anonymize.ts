@@ -119,7 +119,10 @@ export const handleAnonymize: DeletionHandler = async ({ request, step, context 
       import('@/lib/bot-identity'),
       import('@/lib/bot/state'),
     ]);
-    await purgeKiloUserLinks(getBotState(), userId);
+    await purgeKiloUserLinks(getBotState(), userId, {
+      signal: context.signal,
+      deadlineMs: Date.now() + Math.max(1, remainingMs - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS),
+    });
   } catch {
     return {
       kind: 'retry',

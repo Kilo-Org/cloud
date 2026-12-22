@@ -1,8 +1,9 @@
 /**
  * Durable outbox for live side effects written atomically with the primary
- * write (P2-B-11). The only operation today is the organization invite email:
- * the invite mutation enqueues a row instead of sending inline, and the cron
- * drainer moves rows through the delivery states.
+ * write (P2-B-11). The invite-email operation enqueues mail instead of sending
+ * inline, and the cron drainer moves rows through the delivery states. The
+ * `purge_bot_identity_links` operation durably retries Redis chat-identity
+ * cleanup after account deletion; each operation has its own claim query.
  *
  * - `pending` → (claim) → `sending` → (delivered) → `delivered`
  * - `sending` → (send error) → backoff retry → `pending` with `next_attempt_at`
@@ -25,6 +26,7 @@
  * the fresh URL for the rotated token. A later contract phase redacts it once
  * delivery or revocation has finished with it.
  */
+import { createHash } from 'node:crypto';
 import { and, eq, exists, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
@@ -34,8 +36,9 @@ import type * as schema from './schema';
 import {
   external_side_effect_outbox,
   organization_invitations,
-  type ExternalSideEffectOutboxPayload,
+  type BotIdentityLinkPurgeOutboxPayload,
   type ExternalSideEffectOutboxRow,
+  type InviteEmailOutboxPayload,
 } from './schema';
 
 // ----- constants -----------------------------------------------------------
@@ -76,7 +79,7 @@ export type InviteEmailOutboxRetryResult =
  */
 export async function enqueueInviteEmail(
   database: SideEffectOutboxDatabase,
-  input: { invitationId: string; payload: ExternalSideEffectOutboxPayload }
+  input: { invitationId: string; payload: InviteEmailOutboxPayload }
 ): Promise<ExternalSideEffectOutboxRow> {
   const [row] = await database
     .insert(external_side_effect_outbox)
@@ -114,6 +117,7 @@ export async function claimDueInviteEmails(
       SELECT ${external_side_effect_outbox.id}
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
         AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
         AND ${exists(
           database
@@ -255,6 +259,7 @@ export async function reclaimStaleInviteEmails(
     .where(
       and(
         eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
         sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
       )
     )
@@ -299,6 +304,7 @@ export async function resetInviteEmailForResend(
     .where(
       and(
         eq(external_side_effect_outbox.invitation_id, invitationId),
+        eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
         inArray(external_side_effect_outbox.status, ['pending', 'delivered', 'failed']),
         inArray(
           external_side_effect_outbox.invitation_id,
@@ -316,4 +322,92 @@ export async function resetInviteEmailForResend(
     )
     .returning();
   return updated ?? null;
+}
+
+// ----- bot identity link purge ------------------------------------------------
+
+const BOT_IDENTITY_PURGE_OPERATION = 'purge_bot_identity_links' as const;
+
+/**
+ * Deterministic UUID stored in the unique `invitation_id` column for a bot
+ * identity purge row. The column name is legacy; uniqueness keeps a retried
+ * deletion from enqueueing a second cleanup row for the same user.
+ */
+export function botIdentityPurgeOutboxId(userId: string): string {
+  const hash = createHash('sha256').update(`bot-identity-purge:${userId}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+/** Enqueues a durable retry for a deleted user's Redis chat-identity cleanup. */
+export async function enqueueBotIdentityLinkPurge(
+  database: SideEffectOutboxDatabase,
+  userId: string
+): Promise<void> {
+  await database
+    .insert(external_side_effect_outbox)
+    .values({
+      operation: BOT_IDENTITY_PURGE_OPERATION,
+      invitation_id: botIdentityPurgeOutboxId(userId),
+      payload: { userId } satisfies BotIdentityLinkPurgeOutboxPayload,
+    })
+    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+}
+
+/** Removes a user's completed bot identity purge marker, if one exists. */
+export async function deleteBotIdentityLinkPurge(
+  database: SideEffectOutboxDatabase,
+  userId: string
+): Promise<void> {
+  await database
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
+        eq(external_side_effect_outbox.invitation_id, botIdentityPurgeOutboxId(userId))
+      )
+    );
+}
+
+/** Claims due pending bot identity purge rows with `FOR UPDATE SKIP LOCKED`. */
+export async function claimDueBotIdentityLinkPurges(
+  database: SideEffectOutboxDatabase,
+  limit: number
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'sending',
+      claimed_at: sql`now()`,
+    })
+    .where(sql`${external_side_effect_outbox.id} IN (
+      SELECT ${external_side_effect_outbox.id}
+      FROM ${external_side_effect_outbox}
+      WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = ${BOT_IDENTITY_PURGE_OPERATION}
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )`)
+    .returning();
+}
+
+/** Reclaims stale `sending` bot identity purge claims after a crashed drainer. */
+export async function reclaimStaleBotIdentityLinkPurges(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  const staleBefore = new Date(
+    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+  ).toISOString();
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
+        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+      )
+    )
+    .returning();
 }

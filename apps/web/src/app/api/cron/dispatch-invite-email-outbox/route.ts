@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -20,12 +21,16 @@ export async function GET(request: Request) {
     return refusal;
   }
 
-  const summary = await dispatchQueuedInviteEmails();
+  const [summary, botIdentityPurgeSummary] = await Promise.all([
+    dispatchQueuedInviteEmails(),
+    dispatchQueuedBotIdentityLinkPurges(),
+  ]);
 
   return NextResponse.json(
     {
       success: true,
       summary,
+      botIdentityPurgeSummary,
       timestamp: new Date().toISOString(),
     },
     { status: 200 }

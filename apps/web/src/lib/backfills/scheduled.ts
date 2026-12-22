@@ -29,6 +29,17 @@ const scheduledBackfills: ScheduledBackfill[] = [
   },
   { name: 'blocked_at', run: () => backfillBlockedAtBatch() },
   { name: 'blocked_user_pepper', run: () => backfillBlockedUserPepperBatch() },
+  {
+    name: 'bot_identity_ttl',
+    run: async deadlineAt => {
+      const [{ backfillKiloUserLinkTtls }, { getBotState }] = await Promise.all([
+        import('@/lib/bot-identity'),
+        import('@/lib/bot/state'),
+      ]);
+      const result = await backfillKiloUserLinkTtls(getBotState(), { deadlineMs: deadlineAt });
+      return { processed: result.processed, remaining: result.remaining };
+    },
+  },
   { name: 'safety_identifiers', run: () => backfillSafetyIdentifiersBatch() },
 ];
 

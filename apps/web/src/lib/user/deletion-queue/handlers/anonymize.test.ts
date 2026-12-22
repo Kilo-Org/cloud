@@ -35,7 +35,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as ClaudeProfileDeletion from '@/lib/claude-billing/delete';
 
 const mockGetBotState = jest.fn(() => ({}));
-const mockPurgeKiloUserLinks = jest.fn(async () => 0);
+const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
 
 jest.mock('@/lib/bot/state', () => ({
   getBotState: () => mockGetBotState(),
@@ -234,7 +234,14 @@ describe('handleAnonymize', () => {
       errorCode: 'bot_identity_purge_failed',
       httpStatusClass: 'error',
     });
-    expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(mockGetBotState(), user.id);
+    expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+      mockGetBotState(),
+      user.id,
+      expect.objectContaining({
+        signal: expect.anything(),
+        deadlineMs: expect.any(Number),
+      })
+    );
   });
 
   it('retries with anonymize_page_timeout when a page hits statement timeout', async () => {

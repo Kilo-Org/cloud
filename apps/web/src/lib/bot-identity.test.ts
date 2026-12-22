@@ -1,10 +1,13 @@
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
+  backfillKiloUserLinkTtls,
   BotIdentityPurgeError,
   consumeLinkAccountContext,
   createLinkAccountToken,
   linkKiloUser,
   purgeKiloUserLinks,
+  purgeKiloUserLinksForUsers,
+  resolveKiloUserId,
   verifyLinkToken,
 } from './bot-identity';
 
@@ -55,6 +58,23 @@ function createPurgeState(initialLinks: readonly (readonly [string, string])[]) 
             if (key.startsWith(prefix)) yield key;
           }
         },
+        async mGet(keys: string[]) {
+          return keys.map(key => rawKeys.get(key) ?? null);
+        },
+        async eval(
+          _script: string,
+          { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+        ) {
+          let deleted = 0;
+          for (let index = 0; index < keys.length; index += 1) {
+            const rawKey = keys[index]!;
+            if (rawKeys.get(rawKey) !== expected[index]) continue;
+            rawKeys.delete(rawKey);
+            values.delete(rawKey.slice(rawPrefix.length));
+            deleted += 1;
+          }
+          return deleted;
+        },
         async del(keys: string[]) {
           for (const key of keys) rawKeys.delete(key);
         },
@@ -97,6 +117,124 @@ test('purges only identity mappings for the deleted Kilo user', async () => {
   expect(state.get).toHaveBeenCalledWith(otherUserKey);
 });
 
+test('purges links for every user in a batch with one scan', async () => {
+  const firstKey = botIdentityRedisKey('slack', 'team-fixture', 'member-a');
+  const secondKey = botIdentityRedisKey('slack', 'team-fixture', 'member-b');
+  const untouchedKey = botIdentityRedisKey('slack', 'team-fixture', 'member-c');
+  const { rawKeys, state } = createPurgeState([
+    [firstKey, targetKiloUserId],
+    [secondKey, otherKiloUserId],
+    [untouchedKey, 'third-kilo-user-fixture'],
+  ]);
+
+  await expect(
+    purgeKiloUserLinksForUsers(state as never, [targetKiloUserId, otherKiloUserId])
+  ).resolves.toBe(2);
+  expect([...rawKeys.keys()]).toEqual([`chat-sdk:cache:${untouchedKey}`]);
+});
+
+test('renews the TTL when resolving an existing link', async () => {
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+  const expire = jest.fn(async () => true);
+  const state = {
+    get: jest.fn(async () => targetKiloUserId),
+    set: jest.fn(async () => {}),
+    getClient: async () => ({ expire }),
+  };
+
+  await expect(resolveKiloUserId(state as never, identity)).resolves.toBe(targetKiloUserId);
+  expect(expire).toHaveBeenCalledWith(`chat-sdk:cache:${key}`, 90 * 24 * 60 * 60);
+  expect(state.set).not.toHaveBeenCalled();
+});
+
+test('backfills TTL only for identity links missing an expiry', async () => {
+  const targetRawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  const otherRawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-b')}`;
+  const alreadyExpiringRawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-c')}`;
+  const expire = jest.fn(async () => true);
+  const state = {
+    get: jest.fn(),
+    set: jest.fn(),
+    getClient: async () => ({
+      async *scanIterator() {
+        yield [targetRawKey, otherRawKey, alreadyExpiringRawKey];
+      },
+      async ttl(rawKey: string) {
+        return rawKey === alreadyExpiringRawKey ? 120 : -1;
+      },
+      expire,
+    }),
+  };
+
+  await expect(backfillKiloUserLinkTtls(state as never)).resolves.toEqual({
+    processed: 2,
+    remaining: false,
+  });
+  expect(expire).toHaveBeenCalledWith(targetRawKey, 90 * 24 * 60 * 60);
+  expect(expire).toHaveBeenCalledWith(otherRawKey, 90 * 24 * 60 * 60);
+  expect(expire).not.toHaveBeenCalledWith(alreadyExpiringRawKey, expect.anything());
+});
+
+test('does not delete a link re-pointed to another user during purge', async () => {
+  const targetKey = botIdentityRedisKey('slack', 'team-fixture', 'member-a');
+  const rawKey = `chat-sdk:cache:${targetKey}`;
+  let currentRaw = 'raw-target';
+  const evaluated: Array<{ keys: string[]; arguments: string[] }> = [];
+  const state = {
+    get: jest.fn(async () => {
+      // Simulate a concurrent re-link after the raw snapshot was read.
+      currentRaw = 'raw-other-user';
+      return targetKiloUserId;
+    }),
+    getClient: async () => ({
+      async *scanIterator() {
+        yield rawKey;
+      },
+      async mGet() {
+        return ['raw-target'];
+      },
+      async eval(
+        _script: string,
+        { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+      ) {
+        evaluated.push({ keys, arguments: expected });
+        let deleted = 0;
+        for (let index = 0; index < keys.length; index += 1) {
+          if (currentRaw !== expected[index]) continue;
+          deleted += 1;
+        }
+        return deleted;
+      },
+    }),
+  };
+
+  await expect(purgeKiloUserLinks(state as never, targetKiloUserId)).resolves.toBe(0);
+  expect(evaluated).toEqual([{ keys: [rawKey], arguments: ['raw-target'] }]);
+  expect(currentRaw).toBe('raw-other-user');
+});
+
+test('stops scanning at the caller deadline', async () => {
+  const get = jest.fn(async () => targetKiloUserId);
+  const del = jest.fn(async (..._args: unknown[]) => 0);
+  const state = {
+    get,
+    getClient: async () => ({
+      async *scanIterator() {
+        yield `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+      },
+      async del(keys: string[]) {
+        return del(keys);
+      },
+    }),
+  };
+
+  await expect(
+    purgeKiloUserLinks(state as never, targetKiloUserId, { deadlineMs: Date.now() - 1 })
+  ).rejects.toBeInstanceOf(BotIdentityPurgeError);
+  expect(get).not.toHaveBeenCalled();
+  expect(del).not.toHaveBeenCalled();
+});
+
 test('returns zero when the state adapter has no Redis client', async () => {
   const state = {
     get: jest.fn(async () => null),
@@ -119,6 +257,12 @@ test('surfaces a fixed purge error without identity data', async () => {
           identity.teamId,
           identity.userId
         )}`;
+      },
+      async mGet() {
+        return ['synthetic-raw'];
+      },
+      async eval() {
+        throw new Error('unexpected eval');
       },
       async del() {},
     }),

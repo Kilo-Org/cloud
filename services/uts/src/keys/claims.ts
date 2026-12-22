@@ -116,34 +116,51 @@ const ClientAudienceSchema = z
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
  * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
  * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is 32 base64url-encoded octets: the left half of SHAKE256 (64-byte
- * output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token Hash Algorithms, table 1).
- * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
- * only IANA-registered RFC 8176 values and is absent when no registered value applies.
+ * `SignableClaimsSchema`. `email` and `email_verified` come only with the `email` scope, and always
+ * together. `amr` holds only IANA-registered RFC 8176 values and is absent when no registered
+ * value applies.
+ *
+ * The signer fills `at_hash` itself from the access token it signs in the same call, so the input
+ * schema refuses a caller-supplied `at_hash`. `at_hash` is 32 base64url-encoded octets: the left
+ * half of SHAKE256 (64-byte output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token
+ * Hash Algorithms, table 1).
  */
-export const SignableIdTokenClaimsSchema = z
-  .strictObject({
-    iss: z.url(),
-    sub: z.string().min(1).max(255),
-    aud: ClientAudienceSchema,
-    iat: IdTokenNumericDateSchema,
-    exp: IdTokenNumericDateSchema,
-    auth_time: IdTokenNumericDateSchema,
-    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
-    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
-    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
-    acr: UtsAcrSchema.optional(),
-    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
-    nonce: z
-      .string()
-      .min(1)
-      .max(512)
-      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
-      .optional(),
-    at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-    email: z.string().min(1).optional(),
-    email_verified: z.boolean().optional(),
-  })
+const SignableIdTokenClaimsObjectSchema = z.strictObject({
+  iss: z.url(),
+  sub: z.string().min(1).max(255),
+  aud: ClientAudienceSchema,
+  iat: IdTokenNumericDateSchema,
+  exp: IdTokenNumericDateSchema,
+  auth_time: IdTokenNumericDateSchema,
+  // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+  // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  acr: UtsAcrSchema.optional(),
+  // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+  nonce: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+    .optional(),
+  email: z.string().min(1).optional(),
+  email_verified: z.boolean().optional(),
+});
+
+/** ID-token input claims a signer fills `at_hash` for; a caller-supplied `at_hash` is refused. */
+export const SignableIdTokenInputClaimsSchema = SignableIdTokenClaimsObjectSchema.refine(
+  claims => claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+  'id_token lifetime must be 1..600s'
+).refine(
+  claims => (claims.email === undefined) === (claims.email_verified === undefined),
+  'email and email_verified come together'
+);
+export type SignableIdTokenInputClaims = z.infer<typeof SignableIdTokenInputClaimsSchema>;
+
+/** The complete ID-token claim set, with the signer-computed `at_hash`. */
+export const SignableIdTokenClaimsSchema = SignableIdTokenClaimsObjectSchema.extend({
+  at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+})
   .refine(
     claims =>
       claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,

@@ -20,6 +20,7 @@ import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
+import type { SignableIdTokenInputClaims } from '../keys/claims';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
@@ -42,9 +43,11 @@ import {
 } from '../token/credentials';
 import {
   type IdTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   accessTokenClaims,
   idTokenClaims,
+  idTokenInputClaims,
   signingAlgOfJwt,
   tokenResponseBody,
 } from '../token/mint';
@@ -139,6 +142,8 @@ export type TokenDeps = {
   sign: SignerAccess;
   /** Signs the OIDC ID Token of a code exchange that chose an OIDC scope; absent fails it closed. */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access-token batch and its OIDC ID token in one Signer DO RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
   recordMintCompletion?: RecordMintCompletion;
@@ -566,28 +571,22 @@ export function deviceContext(
 /** The signed tokens of one mint, in the order of the minted scopes. */
 export type SignedMint = { claims: UtsAccessTokenClaims[]; tokens: string[]; nowMs: number };
 
-/**
- * Signs the minted tokens with `grantId` as their `sid`, or answers the error. The statement
- * already refused a role outside a scope's roles without writing anything (migration 0005), and
- * `/authorize` stored only scopes the client may hold; this last check before signing keeps a
- * token from ever carrying a scope the registry does not allow the client, or an organization
- * scope without `org` or with another role, even if the registry changed after the grant was
- * created.
- */
-export async function signMinted(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+type BrowserSessionSigning = {
+  now: () => number;
+  issuedAtSeconds: number;
+  deadlineSeconds: number;
+  ended: () => Response;
+  cloudSession?: string;
+};
+
+function prepareMintClaims(
+  deps: Pick<TokenDeps, 'config' | 'scopes'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
-  browserSession?: {
-    now: () => number;
-    issuedAtSeconds: number;
-    deadlineSeconds: number;
-    ended: () => Response;
-    cloudSession?: string;
-  },
+  browserSession?: BrowserSessionSigning,
   dpopJkt?: Uint8Array
-): Promise<SignedMint | Response> {
+): { claims: UtsAccessTokenClaims[]; nowMs: number } | Response {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
     console.error(JSON.stringify({ event: 'uts.token.client_scope_refused', client: clientId }));
@@ -630,6 +629,28 @@ export async function signMinted(
   if (browserSession?.cloudSession !== undefined) {
     claims[0].cloud_session = browserSession.cloudSession;
   }
+  return { claims, nowMs };
+}
+
+/**
+ * Signs the minted tokens with `grantId` as their `sid`, or answers the error. The statement
+ * already refused a role outside a scope's roles without writing anything (migration 0005), and
+ * `/authorize` stored only scopes the client may hold; this last check before signing keeps a
+ * token from ever carrying a scope the registry does not allow the client, or an organization
+ * scope without `org` or with another role, even if the registry changed after the grant was
+ * created.
+ */
+export async function signMinted(
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  client: MintClient,
+  grantId: string,
+  minted: Minted,
+  browserSession?: BrowserSessionSigning,
+  dpopJkt?: Uint8Array
+): Promise<SignedMint | Response> {
+  const prepared = prepareMintClaims(deps, client, grantId, minted, browserSession, dpopJkt);
+  if (prepared instanceof Response) return prepared;
+  const { claims, nowMs } = prepared;
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') {
@@ -684,7 +705,13 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 export async function completeMint(
   deps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'signIdToken' | 'scopes' | 'recordMintCompletion' | 'releaseStore'
+    | 'config'
+    | 'sign'
+    | 'signIdToken'
+    | 'signWithIdToken'
+    | 'scopes'
+    | 'recordMintCompletion'
+    | 'releaseStore'
   >,
   client: MintClient,
   grantId: string,
@@ -715,12 +742,36 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
+  let signed: SignedMint | Response;
   let idToken: string | undefined;
-  if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
-    const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
-    if (idTokenSigned instanceof Response) signed = idTokenSigned;
-    else idToken = idTokenSigned;
+  if (flow === 'authorization_code' && oidcIndex !== -1 && deps.signWithIdToken !== undefined) {
+    const prepared = prepareMintClaims(deps, client, grantId, current, undefined, dpopJkt);
+    if (prepared instanceof Response) {
+      signed = prepared;
+    } else {
+      const nowSeconds = Math.floor(prepared.nowMs / 1000);
+      const idClaims = buildIdTokenInputClaims(deps.config, client.clientId, current, nowSeconds);
+      if (idClaims instanceof Response) {
+        signed = idClaims;
+      } else {
+        const result = await deps.signWithIdToken(grantId, prepared.claims, idClaims);
+        if (result.status === 'unavailable') {
+          signed = temporarilyUnavailable();
+        } else if (result.status === 'misconfigured') {
+          signed = oauthError('server_error', 500);
+        } else {
+          signed = { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs };
+          idToken = result.idToken;
+        }
+      }
+    }
+  } else {
+    signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
+    if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
+      const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
+      if (idTokenSigned instanceof Response) signed = idTokenSigned;
+      else idToken = idTokenSigned;
+    }
   }
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
@@ -755,6 +806,22 @@ export async function completeMint(
     });
   }
   return response;
+}
+
+function buildIdTokenInputClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  nowSeconds: number
+): SignableIdTokenInputClaims | Response {
+  try {
+    return idTokenInputClaims(config, clientId, minted, nowSeconds);
+  } catch (error) {
+    console.error(
+      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+    );
+    return oauthError('server_error', 500);
+  }
 }
 
 /**

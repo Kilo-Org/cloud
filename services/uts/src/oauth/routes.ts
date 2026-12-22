@@ -110,7 +110,11 @@ import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
-import { ssoAuthorityForConnection, type AuthorityPorts } from '../sso-authority/ports';
+import {
+  ssoAuthorityForConnection,
+  type AuthorityPorts,
+  type ServiceAccountCreator,
+} from '../sso-authority/ports';
 import {
   stsOrgsDirectory,
   stsServiceAccountCreator,
@@ -119,8 +123,10 @@ import {
 } from '../sso-authority/sts';
 import {
   type IdTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   idTokenSignerAccess,
+  signWithIdTokenAccess,
   signerAccess,
 } from '../token/mint';
 import {
@@ -185,6 +191,8 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access-token batch and its OIDC ID token in one Signer DO RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
   /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
   signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
@@ -221,8 +229,8 @@ export type OAuthDeps = {
    */
   signInStore: SignInAccess;
   /**
-   * Runs a POST /token grant handler in the request's identity-store reuse scope so consecutive
-   * statements share one pg.Client. Absent for standalone callers.
+   * Runs a grant handler or `/authorize` dispatch in the request's identity-store reuse scope so
+   * consecutive statements share one pg.Client. Absent for standalone callers.
    */
   withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
   /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
@@ -373,12 +381,20 @@ export function oauthService(
       },
     };
     const secret = userCodeSecret(read);
-    const createServiceAccount =
+    const createServiceAccountBackend: ServiceAccountCreator | undefined =
       env.STS !== undefined
         ? stsServiceAccountCreator(env.STS, config, ctx, () =>
             brokerProofFromEnv(env, 'uts', config.environment)
           )
         : undefined;
+    const createServiceAccount: ServiceAccountCreator | undefined =
+      createServiceAccountBackend === undefined
+        ? undefined
+        : async input => {
+            // The STS RPC leaves the Worker: release any held identity-store connection first.
+            session.release();
+            return await createServiceAccountBackend(input);
+          };
     const signInPages = signInHandoff(
       signIn,
       consentStep(
@@ -442,6 +458,7 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      signWithIdToken: signWithIdTokenAccess(env, config, ctx),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
@@ -754,12 +771,15 @@ async function handleOtherOAuthRequest(
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
-    case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, {
-        ...deps,
-        ...secret,
-        ...(sealKey === undefined ? {} : { sealKey }),
-      });
+    case UTS_AUTHORIZE_PATH: {
+      const work = () =>
+        handleAuthorize(request, {
+          ...deps,
+          ...secret,
+          ...(sealKey === undefined ? {} : { sealKey }),
+        });
+      return await (deps.withStoreScope === undefined ? work() : deps.withStoreScope(work));
+    }
     case UTS_PAR_PATH:
       return await handlePushedAuthorization(request, {
         ...deps,

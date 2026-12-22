@@ -21,15 +21,17 @@ import {
   signerRpcIdentity,
 } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
-import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
+import type { SignManyResult, SignManyWithIdTokenResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
-import { shake256 } from '../keys/shake256';
+import { type IdTokenSigningAlg, computeAtHash } from '../keys/at-hash';
 import {
   type SignableIdTokenClaims,
+  type SignableIdTokenInputClaims,
   type SignableLogoutTokenClaims,
   SignableIdTokenClaimsSchema,
+  SignableIdTokenInputClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
@@ -167,7 +169,8 @@ export function signerAccess(
   };
 }
 
-export type IdTokenSigningAlg = 'ML-DSA-87' | 'EdDSA';
+export type { IdTokenSigningAlg };
+export { computeAtHash };
 
 /** Reads the signing algorithm from a compact JWS header, falling back to `EdDSA` if unparsable. */
 export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
@@ -181,25 +184,40 @@ export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
 }
 
 /**
- * Computes OIDC `at_hash` per *OpenID Connect Token Hash Algorithms 1.0* Table 1:
- * - `ML-DSA-87`: left 32 octets of `SHAKE256(ASCII(accessToken), 64)` base64url-encoded (43 chars).
- * - `EdDSA` (Ed25519): left 32 octets of `SHA-512(ASCII(accessToken))` base64url-encoded (43 chars).
+ * The ID Token input claims of an authorization code exchange that chose an OIDC scope (OIDC
+ * Core's ID Token requirements), without `at_hash`: `aud` is the client; the signer computes
+ * `at_hash` from the access token it signs in the same call. `amr` carries the sign-in's RFC
+ * 8176 values, never the UTS method names access tokens carry.
  */
-export async function computeAtHash(accessToken: string, alg: IdTokenSigningAlg): Promise<string> {
-  const bytes = new TextEncoder().encode(accessToken);
-  if (alg === 'ML-DSA-87') {
-    return base64url(shake256(bytes, 64).subarray(0, 32));
-  }
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', bytes));
-  return base64url(digest.subarray(0, 32));
+export function idTokenInputClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  nowSeconds: number
+): SignableIdTokenInputClaims {
+  const oidc = minted.oidc;
+  const amr = rfc8176AmrOf(minted.amr);
+  return SignableIdTokenInputClaimsSchema.parse({
+    iss: config.endpoints.issuer,
+    sub: minted.subjectId,
+    aud: clientId,
+    iat: nowSeconds,
+    exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    auth_time: Math.floor(minted.authTime.getTime() / 1000),
+    ...(amr.length === 0 ? {} : { amr }),
+    acr: acrOfAmr(minted.amr),
+    ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
+    ...(oidc?.email == null
+      ? {}
+      : { email: oidc.email.address, email_verified: oidc.email.verified }),
+  });
 }
 
 /**
  * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
  * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token,
  * using the hash paired with the ID Token's signing algorithm (`ML-DSA-87` → SHAKE256, `EdDSA` →
- * SHA-512, per OpenID Connect Token Hash Algorithms Table 1). `amr` carries the sign-in's RFC 8176
- * values, never the UTS method names access tokens carry.
+ * SHA-512, per OpenID Connect Token Hash Algorithms Table 1).
  */
 export async function idTokenClaims(
   config: UtsConfig,
@@ -210,22 +228,10 @@ export async function idTokenClaims(
   alg: IdTokenSigningAlg
 ): Promise<SignableIdTokenClaims> {
   const atHash = await computeAtHash(accessToken, alg);
-  const oidc = minted.oidc;
-  const amr = rfc8176AmrOf(minted.amr);
+  const input = idTokenInputClaims(config, clientId, minted, nowSeconds);
   return SignableIdTokenClaimsSchema.parse({
-    iss: config.endpoints.issuer,
-    sub: minted.subjectId,
-    aud: clientId,
-    iat: nowSeconds,
-    exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
-    auth_time: Math.floor(minted.authTime.getTime() / 1000),
-    ...(amr.length === 0 ? {} : { amr }),
-    acr: acrOfAmr(minted.amr),
-    ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
+    ...input,
     at_hash: atHash,
-    ...(oidc?.email == null
-      ? {}
-      : { email: oidc.email.address, email_verified: oidc.email.verified }),
   });
 }
 
@@ -263,6 +269,69 @@ export type IdTokenSignerAccess = (
   grantId: string,
   claims: SignableIdTokenClaims
 ) => Promise<IdTokenSignOutcome>;
+
+export type SignWithIdTokenOutcome =
+  | { status: 'signed'; tokens: string[]; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
+/** Signs the access-token batch and its OIDC ID token in one Signer DO RPC. */
+export type SignWithIdTokenAccess = (
+  grantId: string,
+  claims: readonly UtsAccessTokenClaims[],
+  idTokenClaims: SignableIdTokenInputClaims
+) => Promise<SignWithIdTokenOutcome>;
+
+/** Signs an access-token batch and its ID token with the signer object the grant id picks. */
+export function signWithIdTokenAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): SignWithIdTokenAccess {
+  return async (grantId, claims, idClaims) => {
+    const signer = signerForGrant(grantId);
+    let result: SignManyWithIdTokenResult;
+    try {
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signManyWithIdToken',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).signManyWithIdToken(claims, idClaims, auth)
+        )
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.mint.sign_with_id_token_failed',
+          signer,
+          error: String(error),
+        })
+      );
+      return { status: 'unavailable' };
+    }
+    if (result.status === 'signed') {
+      return { status: 'signed', tokens: result.tokens, idToken: result.idToken };
+    }
+    if (result.status === 'unavailable') return result;
+    console.error(
+      JSON.stringify({
+        event: 'uts.mint.sign_with_id_token_refused',
+        signer,
+        reason: result.reason,
+      })
+    );
+    return { status: 'misconfigured', reason: result.reason };
+  };
+}
 
 /** Signs one Logout Token with the signer object its `sid` picks. */
 export type LogoutTokenSignerAccess = (

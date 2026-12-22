@@ -7,9 +7,11 @@ import { DurableObject } from 'cloudflare:workers';
 import { type JWTPayload, SignJWT } from 'jose';
 import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
+import { type IdTokenSigningAlg, computeAtHash } from '../keys/at-hash';
 import {
   SignableClaimsSchema,
   SignableIdTokenClaimsSchema,
+  SignableIdTokenInputClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_ID_TOKEN_TYPE,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
@@ -84,6 +86,13 @@ export type SignResult =
 /** `invalid_batch`: not a list of 1 to 8 claim sets. */
 export type SignManyResult =
   | { status: 'signed'; kid: string; tokens: string[] }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** One access-token batch and its OIDC ID token, signed with the same current key. */
+export type SignManyWithIdTokenResult =
+  | { status: 'signed'; kid: string; tokens: string[]; idToken: string }
   | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
   | SigningUnavailable
   | Misconfigured;
@@ -185,9 +194,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
- * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
- * RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signCommittedBatch`,
+ * `signIdToken`, `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is
+ * never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -292,6 +301,48 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
+   * Signs one mint's access-token batch and its OIDC ID token with the same current key in one RPC
+   * (design 5.7). Both claim sets are admitted before any signing; the ID-token input refuses a
+   * caller-supplied `at_hash`, which this call computes from the first access token under the
+   * active key's algorithm (`SHAKE256` for `ML-DSA-87`, `SHA-512` for `EdDSA`).
+   */
+  async signManyWithIdToken(
+    claims: unknown,
+    idTokenClaims: unknown,
+    auth?: string
+  ): Promise<SignManyWithIdTokenResult> {
+    const denied = await this.#authorize('signManyWithIdToken', auth);
+    if (denied !== null) return denied;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const admitted = this.#admitBatch(claims, nowSeconds);
+    if (!Array.isArray(admitted)) return admitted;
+    const idAdmission = this.#admitToken(idTokenClaims, nowSeconds, {
+      schema: SignableIdTokenInputClaimsSchema,
+      maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    });
+    if (idAdmission.status === 'refused') return idAdmission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const kid = phase.state.current.kid;
+    const alg = phase.state.current.publicJwk.alg;
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const atHash = await computeAtHash(tokens[0] ?? '', alg as IdTokenSigningAlg);
+    const idToken = await new SignJWT({ ...idAdmission.claims, at_hash: atHash })
+      .setProtectedHeader({ alg, typ: ID_TOKEN.typ, kid })
+      .sign(phase.signingKey);
+    return await this.#withPublishedKey(
+      kid,
+      () =>
+        ({
+          status: 'signed',
+          kid,
+          tokens,
+          idToken,
+        }) as const
+    );
+  }
+
+  /**
    * Signs one OIDC ID token with the current key: compact JWS, header `alg` (`ML-DSA-87` or
    * `EdDSA`), `typ: JWT`, `kid`. The claim set must name this environment's issuer, be issued now,
    * and expire within 10 minutes. Access-token claim sets never pass here, and ID-token claim sets
@@ -354,10 +405,12 @@ export class UtsSignerDO extends DurableObject<Env> {
     return await this.#continueIssuance(issuance.data, admitted, continuation);
   }
 
-  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
+  #admitBatch(
+    claims: unknown,
+    nowSeconds = Math.floor(Date.now() / 1000)
+  ): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
     const batch = ClaimBatchSchema.safeParse(claims);
     if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
-    const nowSeconds = Math.floor(Date.now() / 1000);
     const admitted: SignableClaims[] = [];
     for (const item of batch.data) {
       const admission = this.#admit(item, nowSeconds);

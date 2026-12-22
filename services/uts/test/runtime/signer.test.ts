@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import { computeAtHash } from '../../src/keys/at-hash';
 import {
   KID_REMOVAL_RECEIPT_MS,
   SignerStateSchema,
@@ -77,6 +78,13 @@ function idClaims(overrides: Record<string, unknown> = {}): Record<string, unkno
   };
 }
 
+/** The ID-token input claims `signManyWithIdToken` admits: no `at_hash` unless overridden. */
+function idInputClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const input = idClaims(overrides);
+  if (!('at_hash' in overrides)) delete input.at_hash;
+  return input;
+}
+
 async function verify(token: string) {
   return await jwtVerify(token, createLocalJWKSet(await keySet()), {
     issuer: config.endpoints.issuer,
@@ -135,6 +143,10 @@ describe('signer keys', () => {
       expect(await stub.sign(claims())).toEqual({ status: 'misconfigured', reason });
       expect(await stub.signMany([claims()])).toEqual({ status: 'misconfigured', reason });
       expect(await stub.signIdToken(idClaims())).toEqual({ status: 'misconfigured', reason });
+      expect(await stub.signManyWithIdToken([claims()], idInputClaims())).toEqual({
+        status: 'misconfigured',
+        reason,
+      });
       expect(await stub.removeKid('uts-token-01-unknown')).toEqual({
         status: 'misconfigured',
         reason,
@@ -426,6 +438,88 @@ describe('ID tokens', () => {
     expect(
       await signer().signIdToken(idClaims(), fixtureRpcAuth('signer', 'signMany', SIGNER))
     ).toEqual({ status: 'refused', reason: 'unauthorized' });
+  });
+
+  it('signs access tokens and their ID token under one key in one call', async () => {
+    const first = claims({ scope: 'gateway:models.read' });
+    const second = claims({ scope: 'gateway:chat.write' });
+    const input = idInputClaims();
+    const result = await signer().signManyWithIdToken(
+      [first, second],
+      input,
+      fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+    );
+    if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
+    const { current } = await storedState();
+    expect(result.kid).toBe(current.kid);
+    expect(result.tokens).toHaveLength(2);
+    expect(decodeProtectedHeader(result.idToken)).toEqual({
+      alg: current.publicJwk.alg,
+      typ: 'JWT',
+      kid: current.kid,
+    });
+    for (const [index, token] of result.tokens.entries()) {
+      expect(decodeProtectedHeader(token)).toEqual({
+        alg: current.publicJwk.alg,
+        typ: 'at+jwt',
+        kid: current.kid,
+      });
+      expect((await verify(token)).payload.scope).toBe(
+        index === 0 ? 'gateway:models.read' : 'gateway:chat.write'
+      );
+    }
+    const { payload } = await jwtVerify(result.idToken, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: [current.publicJwk.alg],
+    });
+    const atHash = await computeAtHash(result.tokens[0] ?? '', current.publicJwk.alg);
+    expect(payload).toEqual({
+      ...input,
+      iat: payload.iat,
+      exp: payload.exp,
+      auth_time: payload.auth_time,
+      at_hash: atHash,
+    });
+  });
+
+  it('binds the combined RPC to signManyWithIdToken and refuses invalid batches and ID inputs', async () => {
+    expect(
+      await signer().signManyWithIdToken(
+        [claims()],
+        idInputClaims(),
+        fixtureRpcAuth('signer', 'signMany', SIGNER)
+      )
+    ).toEqual({ status: 'refused', reason: 'unauthorized' });
+    expect(
+      await signer().signManyWithIdToken(
+        [claims({ iss: 'https://uts.kiloapps.io' })],
+        idInputClaims(),
+        fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+      )
+    ).toEqual({ status: 'refused', reason: 'issuer_mismatch' });
+    expect(
+      await signer().signManyWithIdToken(
+        [],
+        idInputClaims(),
+        fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+      )
+    ).toEqual({ status: 'refused', reason: 'invalid_batch' });
+    expect(
+      await signer().signManyWithIdToken(
+        [claims()],
+        idInputClaims({ at_hash: 'p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY' }),
+        fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+      )
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
+    expect(
+      await signer().signManyWithIdToken(
+        [claims()],
+        idInputClaims({ email: undefined, email_verified: true }),
+        fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+      )
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
   });
 });
 

@@ -335,6 +335,11 @@ export class BundleDO extends DurableObject<Env> {
    * and cleared when a fill fails or returns null so the next read reloads.
    */
   #cachedRow: BundleRow | null | undefined = undefined;
+  /**
+   * The `retained_since` KV sidecar, loaded lazily on first read and updated after committed
+   * writes: null when absent, empty, or malformed, and undefined before the first load.
+   */
+  #cachedRetainedSince: RetainedSinceMap | null | undefined = undefined;
   /** The decrypted row above, with its delivery precomputation; null until first opened. */
   #cachedOpened: CachedOpened | null = null;
   /** Bumped inside `#writeBundle`'s transaction whenever the stored row's content changes. */
@@ -557,7 +562,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
 
-    const retainedSince = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY));
+    const retainedSince = this.#readRetainedSince();
     const served = await this.#serve(row, policy, retainedSince);
     if (served === null) {
       return {
@@ -781,7 +786,24 @@ export class BundleDO extends DurableObject<Env> {
     });
     if (!updated) return { status: 'miss' };
     this.#cachedRow = refreshed;
+    this.#cacheRetainedSince(retainedSince);
     return { status: 'ok' };
+  }
+
+  /** Loads the retention sidecar once; a later read never touches KV. */
+  #readRetainedSince(): RetainedSinceMap | undefined {
+    if (this.#cachedRetainedSince !== undefined) return this.#cachedRetainedSince ?? undefined;
+    const parsed = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY));
+    this.#cachedRetainedSince =
+      parsed === undefined || Object.keys(parsed).length === 0 ? null : { ...parsed };
+    return this.#cachedRetainedSince ?? undefined;
+  }
+
+  /** Mirrors a committed sidecar write; undefined leaves both KV and the cache unchanged. */
+  #cacheRetainedSince(retainedSince: RetainedSinceMap | undefined): void {
+    if (retainedSince === undefined) return;
+    this.#cachedRetainedSince =
+      Object.keys(retainedSince).length === 0 ? null : { ...retainedSince };
   }
 
   /** Replaces the retention sidecar when the pusher supplied stamps; a no-op otherwise. */
@@ -962,6 +984,7 @@ export class BundleDO extends DurableObject<Env> {
       });
       if (fill === null) {
         this.#cachedRow = undefined;
+        this.#cachedRetainedSince = undefined;
         return this.#readBundle();
       }
       const bundle = VersionedWorkloadBundleSchema.parse(fill.bundle);
@@ -973,6 +996,7 @@ export class BundleDO extends DurableObject<Env> {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
       this.#cachedRow = undefined;
+      this.#cachedRetainedSince = undefined;
       const row = this.#readBundle();
       return row !== null && hasBundlePolicyPrefix(policy, row.policyHash) ? row : 'retry_soon';
     }
@@ -1263,6 +1287,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     );
     this.#cachedRow = committed.row;
+    if (committed.status === 'stored') this.#cacheRetainedSince(retainedSince);
     if (committed.contentChanged) {
       // The new ciphertext retires every earlier opened copy and revalidation stamp.
       this.#cachedOpened = null;

@@ -145,6 +145,17 @@ function isBundleSecretsMap(value: unknown): boolean {
   return false;
 }
 
+/** Counts KV reads of the `retained_since` sidecar on an object's storage. */
+function spyRetainedSidecarReads(state: DurableObjectState): { count: () => number } {
+  const originalGet = state.storage.kv.get.bind(state.storage.kv);
+  let count = 0;
+  vi.spyOn(state.storage.kv, 'get').mockImplementation((key: string) => {
+    if (key === 'retained_since') count += 1;
+    return originalGet(key);
+  });
+  return { count: () => count };
+}
+
 /** Counts `Object.keys` calls whose argument is a map of bundle secrets. */
 function spySecretKeyScans(): { count: () => number } {
   const original = Object.keys;
@@ -1748,8 +1759,11 @@ describe('retained last-good stamping and stale marking', () => {
         })
       ).toMatchObject({ status: 'stored' });
       state.storage.kv.put('retained_since', { O11Y_SLACK_WEBHOOK_PAGE: 'not-a-stamp' });
+      // A fresh instance proves cold-start parsing of the mutated sidecar, independent of the
+      // writer's in-memory cache.
+      const reader = new BundleDO(state, env);
       expect(
-        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+        await reader.getBundle('o11y', 'development', {}, null, workerBindingDigest)
       ).toMatchObject({
         status: 'ok',
         stale: false,
@@ -1783,10 +1797,12 @@ describe('retained last-good stamping and stale marking', () => {
         const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
         // Throttle the revalidation sample so the read reaches only the staleness check.
         state.storage.kv.put(`revalidation-audit:${etag}`, Date.now());
+        // The malformed sidecar was injected directly, so a fresh instance must parse it.
+        const reader = sidecar === 'malformed' ? new BundleDO(state, env) : object;
         const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
         const scans = spySecretKeyScans();
         expect(
-          await object.getBundle(
+          await reader.getBundle(
             'o11y',
             'development',
             { ifNoneMatch: etag },
@@ -1799,6 +1815,180 @@ describe('retained last-good stamping and stale marking', () => {
       });
     }
   );
+
+  it('reads the retained_since sidecar from KV only once across warm reads', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const writer = new BundleDO(state, env);
+      const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
+      expect(
+        await putBundle(writer, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - STALE_AFTER_MS - 1_000,
+        })
+      ).toMatchObject({ status: 'stored' });
+      const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
+      state.storage.kv.put(`revalidation-audit:${etag}`, Date.now());
+      const reader = new BundleDO(state, env);
+      const reads = spyRetainedSidecarReads(state);
+      const conditional = () =>
+        reader.getBundle('o11y', 'development', { ifNoneMatch: etag }, null, workerBindingDigest);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(1);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(1);
+    });
+  });
+
+  it.each(['absent', 'empty', 'malformed'] as const)(
+    'caches an %s retained_since sidecar as absent after the first cold read',
+    async sidecar => {
+      const stub = getBundleStub(env, config, 'o11y');
+      await runInDurableObject(stub, async (_instance, state) => {
+        const writer = new BundleDO(state, env);
+        const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
+        expect(await putBundle(writer, bundle)).toMatchObject({ status: 'stored' });
+        if (sidecar === 'empty') {
+          state.storage.kv.put('retained_since', {});
+        } else if (sidecar === 'malformed') {
+          state.storage.kv.put('retained_since', { O11Y_SLACK_WEBHOOK_PAGE: 'not-a-stamp' });
+        }
+        const reader = new BundleDO(state, env);
+        const reads = spyRetainedSidecarReads(state);
+        const readOnce = () =>
+          reader.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+        expect(await readOnce()).toMatchObject({ status: 'ok', stale: false });
+        expect(reads.count()).toBe(1);
+        expect(await readOnce()).toMatchObject({ status: 'ok', stale: false });
+        expect(reads.count()).toBe(1);
+      });
+    }
+  );
+
+  it('updates, preserves, and clears the cached retained_since sidecar on committed writes', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
+      const staleStamp = Date.now() - STALE_AFTER_MS - 1_000;
+      expect(
+        await object.putBundleV2(
+          { ...bundle, generation: 1 },
+          { O11Y_SLACK_WEBHOOK_PAGE: staleStamp }
+        )
+      ).toMatchObject({ status: 'stored' });
+      const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
+      const reads = spyRetainedSidecarReads(state);
+      const conditional = () =>
+        object.getBundle('o11y', 'development', { ifNoneMatch: etag }, null, workerBindingDigest);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(0);
+
+      // Omitting retainedSince preserves both the KV sidecar and the cache.
+      expect(await object.putBundleV2({ ...bundle, generation: 2 })).toMatchObject({
+        status: 'stored',
+      });
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(0);
+
+      // An empty map clears both.
+      expect(await object.putBundleV2({ ...bundle, generation: 3 }, {})).toMatchObject({
+        status: 'stored',
+      });
+      expect([...state.storage.kv.list({ prefix: 'retained_since' })]).toEqual([]);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+
+      const base = {
+        workload: 'o11y',
+        expectedPolicyHash: bundle.policyHash,
+        expectedEtag: etag,
+        fetchedAt: new Date().toISOString(),
+        stale: false,
+      };
+      expect(
+        await object.touchBundleV2(
+          { ...base, generation: 4 },
+          { O11Y_SLACK_WEBHOOK_PAGE: staleStamp }
+        )
+      ).toEqual({ status: 'ok' });
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(0);
+
+      expect(await object.touchBundleV2({ ...base, generation: 5 })).toEqual({ status: 'ok' });
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: true });
+      expect(reads.count()).toBe(0);
+
+      expect(await object.touchBundleV2({ ...base, generation: 6 }, {})).toEqual({ status: 'ok' });
+      expect([...state.storage.kv.list({ prefix: 'retained_since' })]).toEqual([]);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+    });
+  });
+
+  it('isolates the cached retained_since sidecar from rolled-back, superseded, and missed writes', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
+      const freshStamp = Date.now();
+      const staleStamp = Date.now() - STALE_AFTER_MS - 1_000;
+      expect(
+        await object.putBundleV2(
+          { ...bundle, generation: 1 },
+          { O11Y_SLACK_WEBHOOK_PAGE: freshStamp }
+        )
+      ).toMatchObject({ status: 'stored' });
+      const etag = state.storage.sql.exec<{ etag: string }>('SELECT etag FROM bundle').one().etag;
+      const reads = spyRetainedSidecarReads(state);
+      const conditional = () =>
+        object.getBundle('o11y', 'development', { ifNoneMatch: etag }, null, workerBindingDigest);
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+
+      // A superseded push cannot replace the sidecar or its cache.
+      expect(
+        await object.putBundleV2(
+          { ...bundle, generation: 0 },
+          { O11Y_SLACK_WEBHOOK_PAGE: staleStamp }
+        )
+      ).toEqual({ status: 'superseded' });
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+
+      // A missed touch cannot replace the sidecar or its cache.
+      expect(
+        await object.touchBundleV2(
+          {
+            workload: 'o11y',
+            expectedPolicyHash: bundle.policyHash,
+            expectedEtag: 'other-etag',
+            generation: 2,
+            fetchedAt: new Date().toISOString(),
+            stale: false,
+          },
+          { O11Y_SLACK_WEBHOOK_PAGE: staleStamp }
+        )
+      ).toEqual({ status: 'miss' });
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+
+      // A rolled-back transaction cannot publish the sidecar to the cache.
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key === 'retained_since') throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          object.putBundleV2({ ...bundle, generation: 2 }, { O11Y_SLACK_WEBHOOK_PAGE: staleStamp })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+      expect(await conditional()).toMatchObject({ status: 'not_modified', stale: false });
+      expect(reads.count()).toBe(0);
+    });
+  });
 
   it('marks a stored bundle stale without scanning all of its secret names', async () => {
     const stub = getBundleStub(env, config, 'o11y');

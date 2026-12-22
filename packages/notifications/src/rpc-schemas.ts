@@ -7,6 +7,7 @@ import {
   cloudAgentSessionRaiseShape,
   pushDataSchema,
 } from './push-data';
+import { securityFindingNotificationKindSchema } from '@kilocode/app-shared/security-agent';
 import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
@@ -430,7 +431,7 @@ export const internalDispatchSecurityFindingRequestSchema = z.object({
   recipientUserId: nonEmptyStringSchema,
   notificationId: nonEmptyStringSchema,
   ...securityFindingPayloadShape,
-  notificationKind: z.enum(['new_finding', 'sla_warning', 'sla_breach']),
+  notificationKind: securityFindingNotificationKindSchema,
   severity: nonEmptyStringSchema,
   repoFullName: nonEmptyStringSchema,
   title: nonEmptyStringSchema,

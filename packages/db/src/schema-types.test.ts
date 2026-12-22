@@ -1,5 +1,10 @@
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
 import {
+  SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
+  securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from '@kilocode/app-shared/security-agent';
+import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
@@ -39,6 +44,9 @@ import {
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
   ModelPricingSchema,
@@ -1803,6 +1811,26 @@ describe('AgentConfigSchema bounds', () => {
     };
     expect(StoredAgentConfigSchema.safeParse(stored).success).toBe(true);
     expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
+  });
+});
+
+describe('security finding notification kind contract', () => {
+  it('re-exports the canonical kind object, tuple, and schema from app-shared', () => {
+    expect(SecurityFindingNotificationKind).toBe(APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND);
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS
+    );
+    expect(securityFindingNotificationKindSchema).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+    expect(Object.values(SecurityFindingNotificationKind)).toEqual([
+      'new_finding',
+      'sla_warning',
+      'sla_breach',
+    ]);
+    expect(securityFindingNotificationKindSchema.options).toEqual([
+      ...SECURITY_FINDING_NOTIFICATION_KINDS,
+    ]);
   });
 });
 

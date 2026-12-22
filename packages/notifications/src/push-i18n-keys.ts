@@ -1,6 +1,6 @@
+import type { SecurityFindingNotificationKind } from '@kilocode/app-shared/security-agent';
 import type en from './locales/en.json';
 import { ACCOUNT_SECURITY_EVENTS, type AccountSecurityEvent } from './push-data';
-import { type InternalDispatchSecurityFindingRequest } from './rpc-schemas';
 
 /**
  * Every dotted leaf path the English push catalog defines, e.g. `'generic.title'`
@@ -39,9 +39,6 @@ export const SECURITY_LIFECYCLE_BODY_LEAF = 'securityUpdate';
 /** The one catalog entry the security-lifecycle push reads its body from. */
 const SECURITY_LIFECYCLE_BODY_KEY =
   `generic.body.${SECURITY_LIFECYCLE_BODY_LEAF}` satisfies PushCatalogKey;
-
-/** The security-finding kinds the internal dispatch producer can send. */
-type SecurityFindingNotificationKind = InternalDispatchSecurityFindingRequest['notificationKind'];
 
 /**
  * The catalog entry that carries each security-finding kind's title. A push

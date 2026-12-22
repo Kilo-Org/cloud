@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+} from '@kilocode/app-shared/security-agent';
+import {
   internalDispatchRequestSchema,
+  internalDispatchSecurityFindingRequestSchema,
   internalDispatchSpendAlertRequestSchema,
   perRecipientResultSchema,
   refreshGlanceableSessionsInputSchema,
@@ -89,6 +94,45 @@ describe('internalDispatchSpendAlertRequestSchema', () => {
     expect(internalDispatchSpendAlertRequestSchema.safeParse(withoutKey).success).toBe(false);
     expect(
       internalDispatchSpendAlertRequestSchema.safeParse({ ...personal, dedupeKey: '' }).success
+    ).toBe(false);
+  });
+});
+
+describe('internalDispatchSecurityFindingRequestSchema', () => {
+  const request = {
+    kind: 'security_finding',
+    recipientUserId: 'user-1',
+    notificationId: 'notification-1',
+    findingId: 'finding-1',
+    scope: 'personal',
+    severity: 'high',
+    repoFullName: 'acme/api',
+    title: 'Prototype pollution',
+  } as const;
+
+  it('validates exactly the canonical security finding notification kinds', () => {
+    expect(internalDispatchSecurityFindingRequestSchema.shape.notificationKind.options).toEqual(
+      Object.values(SecurityFindingNotificationKind)
+    );
+    expect([...SECURITY_FINDING_NOTIFICATION_KINDS]).toEqual(
+      Object.values(SecurityFindingNotificationKind)
+    );
+  });
+
+  it.each(SECURITY_FINDING_NOTIFICATION_KINDS)(
+    'accepts a canonical %s dispatch request',
+    notificationKind => {
+      const payload = { ...request, notificationKind };
+      expect(internalDispatchSecurityFindingRequestSchema.parse(payload)).toEqual(payload);
+    }
+  );
+
+  it('rejects an unknown notification kind', () => {
+    expect(
+      internalDispatchSecurityFindingRequestSchema.safeParse({
+        ...request,
+        notificationKind: 'finding_created',
+      }).success
     ).toBe(false);
   });
 });

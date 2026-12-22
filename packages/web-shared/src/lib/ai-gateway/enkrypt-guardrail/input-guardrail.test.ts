@@ -12,6 +12,7 @@ import {
   scanRequest,
   type EnkryptGuardrailScan,
   type EnkryptGuardrailScanResult,
+  type EnkryptGuardrailVerdict,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import {
   joinSegments,
@@ -638,7 +639,46 @@ describe('startEnkryptInputGuardrail', () => {
     write.resolve('OK');
     await afterTasks;
     expect(settled).toHaveBeenCalled();
+    expect(mockedRecordUsage.mock.calls).toEqual([[call()]]);
+    expect(mockedRecordUsageBatch).not.toHaveBeenCalled();
   });
+
+  it.each<[string, EnkryptGuardrailRequest['config'], EnkryptGuardrailVerdict, number[]]>([
+    ['blocking', scan.config, { action: 'unavailable', reason: 'failed' }, [1, 2]],
+    ['log-only', logOnlyScan.config, { action: 'skip' }, [1, 2]],
+    // The blocking scan's records follow the order of its parts, not of its calls.
+    ['log-only after blocking', mixedScan.config, { action: 'allow' }, [3, 2, 1, 4, 5]],
+  ])(
+    'records the completed calls of a %s scan once when a later call throws',
+    async (_name, requestConfig, verdict, recorded) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const throwingCall = recorded.length + 1;
+      let calls = 0;
+      mockedScanRequest.mockImplementation(async resolved => {
+        const index = ++calls;
+        if (index === throwingCall) throw new Error('unexpected');
+        return {
+          verdict: { action: 'allow' },
+          report: { ...scanReport, part: partOf(resolved) },
+          usageRecords: [call({ scannedCharacters: index })],
+        };
+      });
+
+      const guardrail = startEnkryptInputGuardrail(
+        Promise.resolve({ ...partsScan, config: requestConfig }),
+        signal
+      );
+      expect(await guardrail.awaitVerdict()).toEqual(verdict);
+      await runAfterTasks();
+
+      expect(calls).toBe(throwingCall);
+      expect(mockedRedisSet).toHaveBeenCalledTimes(recorded.length);
+      expect(mockedRecordUsageBatch.mock.calls).toEqual([
+        [recorded.map(index => call({ scannedCharacters: index }))],
+      ]);
+      expect(mockedRecordUsage).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not delay an allowed request for its cache write', async () => {
     mockedScanRequest.mockResolvedValue({

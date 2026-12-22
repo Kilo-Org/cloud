@@ -82,14 +82,10 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isRestricted]);
 
-  if (isRestricted) {
-    return <>{children}</>;
-  }
-
   return (
     <PHProvider client={posthog}>
-      <IdentifyUser />
-      <SuspendedPostHogPageView />
+      {!isRestricted && <IdentifyUser />}
+      {!isRestricted && <SuspendedPostHogPageView />}
       {children}
     </PHProvider>
   );

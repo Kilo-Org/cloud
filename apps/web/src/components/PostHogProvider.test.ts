@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import posthog from 'posthog-js';
+import { usePostHog } from 'posthog-js/react';
 import { PostHogProvider } from './PostHogProvider';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -24,10 +25,21 @@ jest.mock('posthog-js', () => {
   return { __esModule: true, default: client };
 });
 
-jest.mock('posthog-js/react', () => ({
-  PostHogProvider: ({ children }: { children: unknown }) => children,
-  usePostHog: () => jest.requireMock('posthog-js').default,
-}));
+jest.mock('posthog-js/react', () => {
+  const ReactModule = jest.requireActual<typeof React>('react');
+  const PostHogContext = ReactModule.createContext<unknown>(undefined);
+  return {
+    PostHogProvider: ({ children, client }: { children: React.ReactNode; client: unknown }) =>
+      ReactModule.createElement(PostHogContext.Provider, { value: client }, children),
+    usePostHog: () => {
+      const client = ReactModule.useContext(PostHogContext);
+      if (client === undefined) {
+        throw new Error('usePostHog was used before the PostHogProvider was initialized');
+      }
+      return client;
+    },
+  };
+});
 
 let mockPathname = '/pricing';
 let mockSearchParams = '';
@@ -137,7 +149,12 @@ function installDom(
   };
 }
 
-function mountProvider(pathname: string, cookie?: string, locationPathname = pathname) {
+function mountProvider(
+  pathname: string,
+  cookie?: string,
+  locationPathname = pathname,
+  child: React.ReactNode = createElement('div', null, 'child')
+) {
   mockPathname = pathname;
   const dom = installDom(pathname, cookie, locationPathname);
   const entry: Mounted = {
@@ -151,9 +168,18 @@ function mountProvider(pathname: string, cookie?: string, locationPathname = pat
   mounted = entry;
   act(() => {
     entry.root = createRoot(dom.container);
-    entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    entry.root.render(createElement(PostHogProvider, null, child));
   });
   return entry;
+}
+
+function PostHogConsumer() {
+  const client = usePostHog();
+  return createElement(
+    'div',
+    null,
+    (client as unknown) === mockPostHog ? 'has-client' : 'unexpected-client'
+  );
 }
 
 function initOptions(): Record<string, any> {
@@ -196,6 +222,21 @@ describe('PostHogProvider', () => {
     expect(mockPostHog.init).not.toHaveBeenCalled();
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
     expect(mockPostHog.capture).not.toHaveBeenCalled();
+  });
+
+  it('keeps PostHog context on restricted routes while omitting identify and pageviews', () => {
+    const entry = mountProvider(
+      '/app-shell/organizations/acme/sso',
+      undefined,
+      '/app-shell/organizations/acme/sso',
+      createElement(PostHogConsumer)
+    );
+
+    expect(entry.container.textContent).toBe('has-client');
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+    expect(mockPostHog.capture).not.toHaveBeenCalled();
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
+    expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 
   it('does not initialize when window.location.pathname is restricted', () => {

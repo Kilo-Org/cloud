@@ -172,6 +172,23 @@ function readPinnedManagerSnapshots() {
   });
 }
 
+/**
+ * Records SELECT statements against `manager_folder` (the SQL text and bound values) while a
+ * stored-view lookup runs inside the object.
+ */
+function captureManagerFolderSelects(state: DurableObjectState) {
+  const selects: Array<{ query: string; bindings: unknown[] }> = [];
+  const sql = state.storage.sql;
+  const original = sql.exec.bind(sql);
+  const spy = vi.spyOn(sql, 'exec').mockImplementation(((query: string, ...bindings: unknown[]) => {
+    if (/^\s*select\b/i.test(query) && query.includes('manager_folder')) {
+      selects.push({ query, bindings });
+    }
+    return original(query, ...bindings);
+  }) as typeof sql.exec);
+  return { selects, stop: () => spy.mockRestore() };
+}
+
 describe('manager login', () => {
   it('logs in through JWT Auth with an ES256 JWT carrying the exact issuer, audience and subject', async () => {
     const manager = installManager({ secrets: MANAGER });
@@ -527,6 +544,73 @@ describe('manager reads', () => {
     if (built.status !== 'built') throw new Error('expected a built bundle');
     expect(built.bundle.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
     expect(built.bundle.stale).toBe(false);
+  });
+
+  it('projects only metadata on warm stored-view cache hits without selecting ciphertext', async () => {
+    installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    await buildBundle(refresher, 'o11y');
+
+    const selects = await runInDurableObject(refresher, async (instance, state) => {
+      const capture = captureManagerFolderSelects(state);
+      try {
+        const built = await buildBundle(instance, 'o11y');
+        expect(built.status).toBe('built');
+      } finally {
+        capture.stop();
+      }
+      return capture.selects;
+    });
+
+    expect(selects).toHaveLength(1);
+    const query = selects[0]?.query ?? '';
+    expect(query).not.toContain('ciphertext');
+    for (const column of ['folder', 'etag', 'fetched_at', 'iv']) {
+      expect(query).toContain(column);
+    }
+  });
+
+  it('loads ciphertext only for stored-view cache misses', async () => {
+    installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('test cold cache')
+    ).catch(() => undefined);
+    const restarted = getRefresherStub(env, config);
+
+    const cold = await runInDurableObject(restarted, async (instance, state) => {
+      const capture = captureManagerFolderSelects(state);
+      try {
+        const built = await buildBundle(instance, 'o11y');
+        return { built, selects: capture.selects };
+      } finally {
+        capture.stop();
+      }
+    });
+    expect(cold.built.status).toBe('built');
+    const coldCiphertext = cold.selects.filter(entry => entry.query.includes('ciphertext'));
+    expect(coldCiphertext).toHaveLength(1);
+    expect([...(coldCiphertext[0]?.bindings ?? [])].sort()).toEqual(['/shared', '/workloads']);
+
+    const partial = await runInDurableObject(restarted, async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE manager_folder SET fetched_at = ? WHERE folder = '/workloads'",
+        Date.now()
+      );
+      const capture = captureManagerFolderSelects(state);
+      try {
+        const built = await buildBundle(instance, 'o11y');
+        return { built, selects: capture.selects };
+      } finally {
+        capture.stop();
+      }
+    });
+    expect(partial.built.status).toBe('built');
+    const partialCiphertext = partial.selects.filter(entry => entry.query.includes('ciphertext'));
+    expect(partialCiphertext).toHaveLength(1);
+    expect(partialCiphertext[0]?.bindings).toEqual(['/workloads']);
   });
 
   it('fills a cold single-workload bundle without enumerating the policy index', async () => {

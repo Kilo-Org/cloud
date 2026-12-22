@@ -1819,6 +1819,19 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await cursorUntouched();
   });
 
+  it('fails closed in an unrecognized environment without OIDC configuration', async () => {
+    await resetCursor();
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'staging' as unknown as Env['AUDIT_ENVIRONMENT'] },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
   it('fails closed when the OIDC token is unavailable', async () => {
     await resetCursor();
     const mock = oidcSink(() =>

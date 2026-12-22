@@ -5,7 +5,7 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { OidcTokenBinding } from '../env';
+import type { AuditEnvironment, OidcTokenBinding } from '../env';
 import { readBoundedResponse } from './bounded-response';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
@@ -181,7 +181,7 @@ export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
  */
 export function infisicalAuditEvent(
   log: SanitizedInfisicalAuditLog,
-  environment: 'development' | 'production'
+  environment: AuditEnvironment
 ): AuditEvent {
   const outcome = log.eventType.includes('failed') ? 'failure' : 'success';
   const attributes: Record<string, string | number> = {};

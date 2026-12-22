@@ -8,6 +8,15 @@ import type { SecretsEnv } from './secrets';
 export const AUDIT_ENVIRONMENTS = ['production', 'development'] as const;
 export type AuditEnvironment = (typeof AUDIT_ENVIRONMENTS)[number];
 
+/**
+ * Resolves the runtime `AUDIT_ENVIRONMENT` to the environment STS serves. Only an explicit
+ * `development` selects development; absent, production, and unrecognized values resolve to
+ * production so a typo fails closed.
+ */
+export function resolveAuditEnvironment(value: string | undefined): AuditEnvironment {
+  return value === 'development' ? 'development' : 'production';
+}
+
 /** Workers native `oidc_tokens` binding. */
 export type OidcTokenBinding = { getToken(): Promise<string> };
 

@@ -8483,6 +8483,16 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports workspace folder session moves, which link ungrouped descendant
+    // sessions by owner and `cloud_agent_session_scope_id` while holding row
+    // locks. Without this partial index those updates scan every ungrouped
+    // session for the user. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_session_scope_ungrouped')
+      .on(table.kilo_user_id, table.cloud_agent_session_scope_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
+      )
+      .concurrently(),
     // Supports the active-sessions cloud-agent candidate query
     // (`listActiveSessions`), which filters top-level cloud-agent rows for one
     // user and orders by `created_at DESC` with a limit of 500. The existing
@@ -14090,6 +14100,15 @@ export const operation_ledgers = pgTable(
       .concurrently()
       .where(
         sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
+      ),
+    // Partial expression: worktree runtime-location lookups read `create_cloud`
+    // session ledgers by owner and canonical result session id. Without this
+    // index they scan historical session rows and extract the JSONB field.
+    index('IDX_operation_ledgers_create_cloud_session_id')
+      .on(table.kilo_user_id, sql`(${table.canonical_result}->>'cloudAgentSessionId')`)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'create_cloud' AND ${table.resource_key} IS NULL AND ${table.canonical_result}->>'cloudAgentSessionId' IS NOT NULL`
       ),
   ]
 );

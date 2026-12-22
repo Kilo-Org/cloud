@@ -337,7 +337,6 @@ export const workspaceFoldersRouter = createTRPCRouter({
         .select({
           ...folderFields,
           worktreeId: cloud_agent_worktrees.worktree_id,
-          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
         })
         .from(cloud_agent_workspace_folders)
         .leftJoin(
@@ -346,15 +345,15 @@ export const workspaceFoldersRouter = createTRPCRouter({
             eq(cloud_agent_worktrees.folder_id, cloud_agent_workspace_folders.id),
             ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),
             isNull(cloud_agent_worktrees.deletion_started_at),
-            isNull(cloud_agent_worktrees.deletion_completed_at)
-          )
-        )
-        .leftJoin(
-          cli_sessions_v2,
-          and(
-            eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
-            ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
-            isNull(cli_sessions_v2.parent_session_id)
+            isNull(cloud_agent_worktrees.deletion_completed_at),
+            sql`exists (
+              select 1
+              from ${cli_sessions_v2}
+              where ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+                and ${ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope)}
+                and ${isNull(cli_sessions_v2.parent_session_id)}
+                and ${cli_sessions_v2.cloud_agent_session_id} ~* '^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            )`
           )
         )
         .where(ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope))
@@ -384,10 +383,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
           folders.set(row.id, folder);
         }
         const worktreeId = cloudAgentWorktreeIdSchema.safeParse(row.worktreeId);
-        if (
-          worktreeId.success &&
-          workspaceSessionIdSchema.safeParse(row.cloudAgentSessionId).success
-        ) {
+        if (worktreeId.success) {
           folder.worktreeIds.add(worktreeId.data);
         }
       }

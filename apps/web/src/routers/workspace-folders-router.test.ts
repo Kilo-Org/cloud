@@ -1200,6 +1200,54 @@ describe('workspaceFolders worktree membership', () => {
     ).toEqual(stored);
   });
 
+  it('uses a correlated exists semi-join with workspace id validation for folder membership', async () => {
+    const folder = await createFolder();
+    await insertWorktree({ folder_id: folder.id });
+    await insertSession({
+      cloud_agent_worktree_id: WORKTREE_ID,
+      cloud_agent_session_id: 'agent_hidden_legacy',
+    });
+    const statements: string[] = [];
+    const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+      from: (...fromArgs: unknown[]) => {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => { sql: string };
+      };
+    };
+    const select = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = actualSelect(...args);
+      const originalFrom = builder.from.bind(builder);
+      builder.from = (...fromArgs: unknown[]) => {
+        const query = originalFrom(...fromArgs);
+        const originalThen = query.then?.bind(query);
+        if (originalThen) {
+          query.then = (...thenArgs: unknown[]) => {
+            if (typeof query.toSQL === 'function') statements.push(query.toSQL().sql);
+            return originalThen(...thenArgs);
+          };
+        }
+        return query;
+      };
+      return builder;
+    }) as unknown as typeof db.select);
+    try {
+      await expect(callerFor().list({ organizationId: null })).resolves.toEqual({
+        folders: [{ ...folder, worktreeIds: [WORKTREE_ID] }],
+      });
+      const listQuery = statements.find(
+        statement =>
+          /"cloud_agent_workspace_folders"/.test(statement) &&
+          /"cloud_agent_worktrees"/.test(statement)
+      );
+      expect(listQuery).toBeDefined();
+      expect(listQuery).toMatch(/exists\s*\(\s*select\s+1\s+from\s+"cli_sessions_v2"/i);
+      expect(listQuery).toMatch(/~[*]?\s*'\^workspace_/i);
+      expect(listQuery).not.toMatch(/left\s+join\s+"cli_sessions_v2"/i);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
   it.each([false, true])('rejects moves on deletion fences with completed=%p', async completed => {
     const folder = await createFolder();
     await insertWorktree({

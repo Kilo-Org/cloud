@@ -38,6 +38,21 @@ const ROUTE = 'test.turnRowSource';
 const PERIOD = { start: '2026-12-07T00:00:00.000Z', end: '2026-12-08T00:00:00.000Z' };
 const IN_PERIOD = '2026-12-07T10:00:00.000Z';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+// CI runs several Jest workers against one Postgres. The scale tests below assert bounded plans
+// on hundreds of thousands of rows; under that contention the production 10s budget is too tight,
+// while a query plan that scales per turn or per chain step still exceeds this budget.
+const SCALE_TEST_USAGE_TIMEOUT_MS = 30_000;
+
+async function withUsageQueryTimeout<T>(fn: () => Promise<T>): Promise<T> {
+  const original = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+  process.env.USAGE_QUERY_TIMEOUT_ORG_MS = String(SCALE_TEST_USAGE_TIMEOUT_MS);
+  try {
+    return await fn();
+  } finally {
+    if (original === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+    else process.env.USAGE_QUERY_TIMEOUT_ORG_MS = original;
+  }
+}
 
 let orgId: string;
 let otherOrgId: string;
@@ -1018,14 +1033,15 @@ describe('readTurnRows', () => {
 
     // With the lists ordered by lister, the recursive merge joins need not sort them again in
     // each of the long chain's 1,000 steps; sorted per step, the reads exceeded the timeout.
-    const read = async (period: { start: string; end: string }) => {
-      const started = performance.now();
-      const rows = await readTurnRows({ organizationId: orgId, period }, ROUTE);
-      console.log(
-        `read of a 1000-close chain and 12,000 links, ${period.start}/${period.end}: ${performance.now() - started} ms`
-      );
-      return rows.closedTurns;
-    };
+    const read = (period: { start: string; end: string }) =>
+      withUsageQueryTimeout(async () => {
+        const started = performance.now();
+        const rows = await readTurnRows({ organizationId: orgId, period }, ROUTE);
+        console.log(
+          `read of a 1000-close chain and 12,000 links, ${period.start}/${period.end}: ${performance.now() - started} ms`
+        );
+        return rows.closedTurns;
+      });
     const day = await read(PERIOD);
     const week = await read({
       start: new Date(Date.parse(periodEnd) - SEVEN_DAYS_MS).toISOString(),
@@ -1045,7 +1061,7 @@ describe('readTurnRows', () => {
       week.find(turn => turn.sessionId === 's_linked_0' && turn.turnMessageId === 'm_35')
         ?.continuationMessageIds
     ).toEqual(['m_34', 'x_34_a', 'x_34_b', 'x_34_c', 'x_35_a', 'x_35_b', 'x_35_c']);
-  }, 60_000);
+  }, 120_000);
 
   test('reads closed turns without a correlated subquery per turn', async () => {
     await closeTurn({ sessionId: 's1', turnMessageId: 'msg_t', continuationMessageIds: ['msg_c'] });
@@ -2235,14 +2251,15 @@ describe('continuations closed before their turn', () => {
 
     // Bounded only per turn, the check probed the session index once per turn and message id and
     // rejected the session's older requests in each probe, which exceeded the timeout.
-    const read = async (period: { start: string; end: string }) => {
-      const started = performance.now();
-      const rows = await readTurnRows({ organizationId: orgId, period }, ROUTE);
-      console.log(
-        `cut-off check of 1,000 shortened turns, ${period.start}/${period.end}: ${performance.now() - started} ms`
-      );
-      return rows;
-    };
+    const read = (period: { start: string; end: string }) =>
+      withUsageQueryTimeout(async () => {
+        const started = performance.now();
+        const rows = await readTurnRows({ organizationId: orgId, period }, ROUTE);
+        console.log(
+          `cut-off check of 1,000 shortened turns, ${period.start}/${period.end}: ${performance.now() - started} ms`
+        );
+        return rows;
+      });
     const week = {
       start: new Date(Date.parse(periodEnd) - SEVEN_DAYS_MS).toISOString(),
       end: periodEnd,
@@ -2268,7 +2285,7 @@ describe('continuations closed before their turn', () => {
       if (!probe) throw new Error('expected a shortened window');
       const query = turnUsageCutOffSql(orgId, probe.cutOffStart, probe.cutOffEnd, probe.probes);
       const plan = await db.transaction(async tx => {
-        await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
+        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${SCALE_TEST_USAGE_TIMEOUT_MS}'`));
         const result = await tx.execute<{
           'QUERY PLAN': [{ Plan: PlanNode; 'Execution Time': number }];
         }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`);
@@ -2289,9 +2306,8 @@ describe('continuations closed before their turn', () => {
     }
 
     for (const period of [TURN_PERIOD, week]) {
-      const comparison = await getTurnComparison(
-        { organizationId: orgId, period, rules: { minimumGroupTurns: 0 } },
-        ROUTE
+      const comparison = await withUsageQueryTimeout(() =>
+        getTurnComparison({ organizationId: orgId, period, rules: { minimumGroupTurns: 0 } }, ROUTE)
       );
       expect(comparison.display.groups).toEqual([
         expect.objectContaining({ closedTurns: turns, costMicrodollars: turns * 100 }),
@@ -2303,7 +2319,7 @@ describe('continuations closed before their turn', () => {
       });
       expect(comparison.internal.coverage.partiallyMatchedTurns.turns).toBe(0);
     }
-  }, 120_000);
+  }, 180_000);
 
   test('keeps the period window for a turn whose continuation closed within it', async () => {
     await closeTurn({

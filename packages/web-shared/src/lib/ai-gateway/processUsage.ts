@@ -524,7 +524,7 @@ async function logMicrodollarUsageWithTransport(
   if (transport === 'queue') {
     const outcome = await enqueueUsageWithinLifetime(payload);
     if (outcome.kind === 'accepted') {
-      console.info('usage accounting queued', {
+      console.debug('usage accounting queued', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
       });

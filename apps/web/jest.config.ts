@@ -5,7 +5,7 @@ import type { Config } from 'jest';
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.(t|j|mj)sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -53,6 +53,7 @@ const config: Config = {
   ],
   testMatch: [
     '**/src/**/*.test.ts',
+    '<rootDir>/../ai-gateway/**/*.test.mjs',
     '<rootDir>/../../packages/db/src/**/*.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
   ],

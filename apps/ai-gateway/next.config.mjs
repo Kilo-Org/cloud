@@ -18,7 +18,9 @@ const nextConfig = {
     ignoreBuildErrors: process.env.VERCEL === '1',
   },
 
-  // Strip console.debug from production builds; keep error, warn, info, and log.
+  // Strip console.debug from production builds; keep error, warn, info, and log. Production info
+  // lines carry documented operational signals (Bouncer STS token counts, usage publication
+  // failures, legacy org-header use), so per-request traces use debug.
   compiler: {
     removeConsole:
       process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn', 'info', 'log'] } : false,

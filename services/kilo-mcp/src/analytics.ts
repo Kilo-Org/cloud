@@ -16,7 +16,7 @@
  * credential is ever emitted.
  */
 import { tokenize } from './search';
-import { JsonRpcFailure } from './types';
+import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from './types';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
 const POSTHOG_TIMEOUT_MS = 5_000;
@@ -340,8 +340,8 @@ export function queryShape(query: string): QueryShape {
   return { queryTokenCount, queryCharBucket };
 }
 
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 /**
  * Classify a tool failure into an allowlisted error class. Message content is

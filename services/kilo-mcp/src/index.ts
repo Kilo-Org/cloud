@@ -174,6 +174,7 @@ import {
 import { DelegationRefused } from './uts/delegation';
 import {
   InsufficientScopeError,
+  JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   UnknownToolFailure,
@@ -217,16 +218,13 @@ for (const [path, row] of Object.entries(catalog)) {
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
-const PARSE_ERROR = -32700;
-const INVALID_REQUEST = -32600;
-const METHOD_NOT_FOUND = -32601;
-const INVALID_PARAMS = -32602;
-/** A local or upstream failure that is not the caller's fault (retryable when marked so). */
-const INTERNAL_ERROR = -32000;
-/** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
-const UNAUTHORIZED = -32001;
-/** Legacy (2025-11-25 and earlier) resource-not-found code; 2026-07-28 uses INVALID_PARAMS (-32602). */
-const LEGACY_RESOURCE_NOT_FOUND = -32002;
+const PARSE_ERROR = JSON_RPC_ERROR_CODES.PARSE_ERROR;
+const INVALID_REQUEST = JSON_RPC_ERROR_CODES.INVALID_REQUEST;
+const METHOD_NOT_FOUND = JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND;
+const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
+const UNAUTHORIZED = JSON_RPC_ERROR_CODES.UNAUTHORIZED;
+const LEGACY_RESOURCE_NOT_FOUND = JSON_RPC_ERROR_CODES.LEGACY_RESOURCE_NOT_FOUND;
 
 const LEGACY_PROTOCOL_VERSIONS_ORDERED = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
 const LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS_ORDERED[0];

@@ -15,7 +15,7 @@ const nextConfig = {
   // builds only run after that gate and would otherwise repeat the same
   // single-threaded tsc pass in the deployment build.
   typescript: {
-    ignoreBuildErrors: process.env.VERCEL === '1',
+    ignoreBuildErrors: process.env.VERCEL === '1' || process.env.CI_SKIP_NEXT_TYPECHECK === '1',
   },
 
   // Strip console.debug from production builds; keep error, warn, info, and log. Production info
@@ -116,6 +116,8 @@ const sentryConfig = {
   telemetry: false,
 };
 
-export default process.env.NODE_ENV === 'development'
+const skipSentry = process.env.CI_SKIP_SENTRY === '1' && !process.env.SENTRY_AUTH_TOKEN;
+
+export default process.env.NODE_ENV === 'development' || skipSentry
   ? nextConfig
   : withSentryConfig(nextConfig, sentryConfig);

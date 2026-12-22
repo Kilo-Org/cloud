@@ -488,6 +488,56 @@ test('partial group targets intersect explicit dirs with the group shard', t => 
   assert.notEqual(p2After.key, p2Before.key, 'packages-2 partial key changes on packages-2 edits');
 });
 
+test('build targets produce deterministic keys invalidated by workspace source changes', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('apps/ai-gateway/package.json', JSON.stringify({ name: 'ai-gateway' }) + '\n');
+  repo.write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+  repo.write('apps/web/.env', 'ENV=v1\n');
+  repo.write('apps/web/.env.test', 'TEST=v1\n');
+  repo.commit('initial');
+
+  const webArgs = argsFor('apps/web', 'build');
+  const gatewayArgs = argsFor('apps/ai-gateway', 'build');
+  const webFirst = run(repo.root, webArgs);
+  const webSecond = run(repo.root, webArgs);
+  const gatewayFirst = run(repo.root, gatewayArgs);
+  const gatewaySecond = run(repo.root, gatewayArgs);
+  assert.equal(webFirst.cacheable, 'true');
+  assert.equal(gatewayFirst.cacheable, 'true');
+  assert.equal(webFirst.key, webSecond.key);
+  assert.equal(gatewayFirst.key, gatewaySecond.key);
+  assert.match(webFirst.key, /^ci-check-v1-build-apps-web-[0-9a-f]{32}$/);
+  assert.match(gatewayFirst.key, /^ci-check-v1-build-apps-ai-gateway-[0-9a-f]{32}$/);
+  assert.notEqual(webFirst.key, gatewayFirst.key);
+
+  repo.write('apps/web/src/index.ts', 'export const web = 2;\n');
+  repo.commit('web source');
+  assert.notEqual(run(repo.root, webArgs).key, webFirst.key, 'web source changes the web key');
+  assert.equal(
+    run(repo.root, gatewayArgs).key,
+    gatewayFirst.key,
+    'web source changes leave the gateway key alone'
+  );
+
+  repo.write('apps/web/.env', 'ENV=v2\n');
+  repo.commit('web env');
+  const gatewayAfterEnv = run(repo.root, gatewayArgs).key;
+  assert.notEqual(
+    gatewayAfterEnv,
+    gatewayFirst.key,
+    'the web env files copied into the gateway build change its key'
+  );
+
+  repo.write('apps/ai-gateway/src/index.ts', 'export const gateway = 2;\n');
+  repo.commit('gateway source');
+  assert.notEqual(
+    run(repo.root, gatewayArgs).key,
+    gatewayAfterEnv,
+    'gateway source changes the gateway key'
+  );
+});
+
 test('every required ROOT_FILES entry exists in the live repository', () => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
   const optional = new Set(['tsconfig.json', 'tsconfig.base.json']);

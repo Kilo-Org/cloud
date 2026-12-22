@@ -1,6 +1,6 @@
 import { withSentryConfig } from '@sentry/nextjs/config';
 import createMDX from '@next/mdx';
-import { statSync } from 'fs';
+import { readFileSync, statSync } from 'fs';
 import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
@@ -9,14 +9,23 @@ const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
 });
 
+const GIT_LFS_POINTER =
+  /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize (\d+)\s*$/;
+
 function validateGitLfs() {
   // Resolve relative to this config file so the check works regardless of CWD
   // (e.g. when Storybook loads this config from apps/storybook/)
   const anLfsPath = resolve(import.meta.dirname, 'public/kilo-anim.mp4');
   const stats = statSync(anLfsPath, { throwIfNoEntry: false });
 
-  if (!stats || stats.size < 1024)
+  if (!stats || (stats.size < 1024 && process.env.CI_VERIFY_LFS_POINTER !== '1'))
     throw new Error(`${anLfsPath} was not found in LFS (size: ${stats?.size ?? '-'} bytes).`);
+
+  if (stats.size < 1024) {
+    const pointer = readFileSync(anLfsPath, 'utf8').match(GIT_LFS_POINTER);
+    if (!pointer || Number(pointer[1]) < 1024)
+      throw new Error(`${anLfsPath} is not a valid Git LFS pointer (size: ${stats.size} bytes).`);
+  }
 
   console.log(`✓ LFS file ${anLfsPath} is properly resolved (size: ${stats.size} bytes)`);
 }
@@ -60,7 +69,7 @@ const nextConfig = {
   // builds only run after that gate and would otherwise repeat the same
   // single-threaded tsc pass in the deployment build.
   typescript: {
-    ignoreBuildErrors: process.env.VERCEL === '1',
+    ignoreBuildErrors: process.env.VERCEL === '1' || process.env.CI_SKIP_NEXT_TYPECHECK === '1',
   },
 
   // Both values MUST be set to the monorepo root and kept in sync.
@@ -342,8 +351,10 @@ const sentryConfig = {
   telemetry: false,
 };
 
+const skipSentry = process.env.CI_SKIP_SENTRY === '1' && !process.env.SENTRY_AUTH_TOKEN;
+
 export default withBundleAnalyzer(
-  process.env.NODE_ENV === 'development'
+  process.env.NODE_ENV === 'development' || skipSentry
     ? withMDX(nextConfig)
     : withSentryConfig(withMDX(nextConfig), sentryConfig)
 );

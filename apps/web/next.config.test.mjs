@@ -5,8 +5,14 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const stubs = {
-  fs: 'data:text/javascript,export function statSync(){return {size:2048}}',
-  '@sentry/nextjs/config': 'data:text/javascript,export function withSentryConfig(c){return c}',
+  fs: [
+    'data:text/javascript,',
+    'const lfs=()=>globalThis.__nextConfigLfs??{stats:{size:2048},text:""};',
+    'export function statSync(){return lfs().stats}',
+    'export function readFileSync(){return lfs().text}',
+  ].join(''),
+  '@sentry/nextjs/config':
+    'data:text/javascript,export function withSentryConfig(c){return {...c,__sentryWrapped:true}}',
   '@next/mdx': 'data:text/javascript,export default function createMDX(){return c=>c}',
   '@next/bundle-analyzer': 'data:text/javascript,export default function analyze(){return c=>c}',
 };
@@ -18,27 +24,43 @@ registerHooks({
   },
 });
 
-const ENV_KEYS = ['NODE_ENV', 'VERCEL', 'VERCEL_ENV', 'ANALYZE', 'APP_URL_OVERRIDE'];
+const ENV_KEYS = [
+  'NODE_ENV',
+  'VERCEL',
+  'VERCEL_ENV',
+  'ANALYZE',
+  'APP_URL_OVERRIDE',
+  'CI_SKIP_NEXT_TYPECHECK',
+  'CI_SKIP_SENTRY',
+  'SENTRY_AUTH_TOKEN',
+  'CI_VERIFY_LFS_POINTER',
+];
 const configURL = pathToFileURL(join(import.meta.dirname, 'next.config.mjs')).href;
 
 let caseIndex = 0;
 
-async function loadIgnoreBuildErrors(env) {
+async function loadConfig(env, lfs) {
   const saved = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
+  const hadLfs = Object.hasOwn(globalThis, '__nextConfigLfs');
+  const savedLfs = globalThis.__nextConfigLfs;
   for (const key of ENV_KEYS) delete process.env[key];
   Object.assign(process.env, env);
+  if (lfs === undefined) delete globalThis.__nextConfigLfs;
+  else globalThis.__nextConfigLfs = lfs;
   try {
     const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
-    return nextConfig.typescript?.ignoreBuildErrors;
+    return nextConfig;
   } finally {
     for (const key of ENV_KEYS) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
+    if (hadLfs) globalThis.__nextConfigLfs = savedLfs;
+    else delete globalThis.__nextConfigLfs;
   }
 }
 
-const cases = [
+const buildErrorCases = [
   [
     'hosted Vercel production',
     { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'production' },
@@ -46,13 +68,79 @@ const cases = [
   ],
   ['hosted Vercel preview', { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'preview' }, true],
   ['GitHub Actions CI production', { NODE_ENV: 'production', VERCEL_ENV: 'production' }, false],
+  ['GitHub Actions CI build skip', { NODE_ENV: 'production', CI_SKIP_NEXT_TYPECHECK: '1' }, true],
+  ['non-1 CI_SKIP_NEXT_TYPECHECK', { NODE_ENV: 'production', CI_SKIP_NEXT_TYPECHECK: '0' }, false],
   ['local production', { NODE_ENV: 'production' }, false],
   ['non-1 VERCEL', { NODE_ENV: 'production', VERCEL: '0', VERCEL_ENV: 'production' }, false],
   ['local development', { NODE_ENV: 'development' }, false],
 ];
 
-for (const [name, env, expected] of cases) {
+for (const [name, env, expected] of buildErrorCases) {
   test(`${name} sets typescript.ignoreBuildErrors to ${expected}`, async () => {
-    assert.equal(await loadIgnoreBuildErrors(env), expected);
+    const config = await loadConfig(env);
+    assert.equal(config.typescript?.ignoreBuildErrors, expected);
   });
 }
+
+const sentryCases = [
+  ['production wraps Sentry', { NODE_ENV: 'production' }, true],
+  ['development leaves Sentry unwrapped', { NODE_ENV: 'development' }, false],
+  [
+    'CI_SKIP_SENTRY without a token skips Sentry',
+    { NODE_ENV: 'production', CI_SKIP_SENTRY: '1' },
+    false,
+  ],
+  [
+    'CI_SKIP_SENTRY with a token keeps Sentry',
+    { NODE_ENV: 'production', CI_SKIP_SENTRY: '1', SENTRY_AUTH_TOKEN: 'token' },
+    true,
+  ],
+  ['non-1 CI_SKIP_SENTRY keeps Sentry', { NODE_ENV: 'production', CI_SKIP_SENTRY: '0' }, true],
+];
+
+for (const [name, env, expected] of sentryCases) {
+  test(`${name}`, async () => {
+    const config = await loadConfig(env);
+    assert.equal(config.__sentryWrapped === true, expected);
+  });
+}
+
+const validPointer = [
+  'version https://git-lfs.github.com/spec/v1',
+  `oid sha256:${'a'.repeat(64)}`,
+  'size 2048',
+  '',
+].join('\n');
+const pointerFile = { stats: { size: 130 }, text: validPointer };
+
+test('CI_VERIFY_LFS_POINTER accepts a valid Git LFS pointer', async () => {
+  await loadConfig({ NODE_ENV: 'production', CI_VERIFY_LFS_POINTER: '1' }, pointerFile);
+});
+
+test('CI_VERIFY_LFS_POINTER rejects corrupt, small, or missing LFS pointers', async () => {
+  await assert.rejects(
+    loadConfig(
+      { NODE_ENV: 'production', CI_VERIFY_LFS_POINTER: '1' },
+      { stats: { size: 130 }, text: 'not an lfs pointer\n' }
+    ),
+    /not a valid Git LFS pointer/
+  );
+  await assert.rejects(
+    loadConfig(
+      { NODE_ENV: 'production', CI_VERIFY_LFS_POINTER: '1' },
+      { stats: { size: 130 }, text: validPointer.replace('size 2048', 'size 512') }
+    ),
+    /not a valid Git LFS pointer/
+  );
+  await assert.rejects(
+    loadConfig(
+      { NODE_ENV: 'production', CI_VERIFY_LFS_POINTER: '1' },
+      { stats: undefined, text: '' }
+    ),
+    /was not found in LFS/
+  );
+});
+
+test('without CI_VERIFY_LFS_POINTER a small pointer file still throws', async () => {
+  await assert.rejects(loadConfig({ NODE_ENV: 'production' }, pointerFile), /was not found in LFS/);
+});

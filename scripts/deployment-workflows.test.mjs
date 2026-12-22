@@ -2104,12 +2104,13 @@ test('one direct database gate: production holds the credential only', () => {
     'production has no proxy path'
   );
 
-  // Counterweight to the skipped LFS above: the web build itself keeps its
-  // objects, because next.config.mjs fails on the kilo-anim pointer file.
+  // Counterweight to the skipped LFS above: the web build validates the
+  // kilo-anim LFS pointer with CI_VERIFY_LFS_POINTER instead of downloading it.
   const buildCheckout = ci.jobs['build'].steps.find(step =>
     step.uses?.startsWith('useblacksmith/checkout@')
   );
-  assert.equal(buildCheckout.with.lfs, true, 'the web build checkout must keep LFS');
+  assert.equal(buildCheckout.with.lfs, false, 'the web build checkout skips LFS objects');
+  assert.equal(ci.jobs['build'].env.CI_VERIFY_LFS_POINTER, '1');
 
   for (const job of ['promote-app', 'promote-ai-gateway', 'deploy-workers', 'record-deployment']) {
     assert.ok(production.jobs[job].needs.includes('db-gate'), `${job} must wait for db-gate`);

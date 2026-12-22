@@ -71,6 +71,48 @@ test('PR web source change selects related web test mode while merge_group selec
   assert.equal(dbOut.web_test_mode, 'full');
 });
 
+test('browser ACL and firewall rule filters match their inputs and not docs', () => {
+  const cases = [
+    [
+      'browser_acl',
+      [
+        'packages/db/src/migrations/0001.sql',
+        'services/sts/sql/browser-acl/check-browser-acl.sh',
+        '.github/workflows/ci.yml',
+      ],
+      ['apps/web/src/page.tsx', 'docs/notes.md'],
+    ],
+    [
+      'vercel_firewall_rules',
+      [
+        'packages/web-shared/src/lib/vercel-firewall-rules.json',
+        'scripts/vercel-firewall-rules.mjs',
+        '.github/workflows/check-vercel-firewall-rules.yml',
+        '.github/workflows/ci.yml',
+      ],
+      ['apps/web/src/page.tsx', 'docs/notes.md'],
+    ],
+  ];
+  for (const [name, hits, misses] of cases) {
+    assert.equal(
+      evaluateFilters({ changedFiles: hits, baseValid: true, eventName: 'merge_group' })[name],
+      'true',
+      name
+    );
+    for (const miss of misses) {
+      assert.equal(
+        evaluateFilters({
+          changedFiles: [miss],
+          baseValid: true,
+          eventName: 'merge_group',
+        })[name],
+        'false',
+        `${name}: ${miss}`
+      );
+    }
+  }
+});
+
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);

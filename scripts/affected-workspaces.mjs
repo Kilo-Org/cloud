@@ -52,7 +52,7 @@
 // changed test file is not the data it reads.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Root paths that change how every workspace is checked. A dependency patch is
@@ -203,21 +203,69 @@ const MODULE_CALLS = new Set([
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
+function parseWorkspacePatterns(text) {
+  const patterns = [];
+  let inPackages = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^packages:\s*(?:#.*)?$/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (!inPackages) continue;
+    if (/^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
+    if (item) patterns.push(item[1]);
+  }
+  return patterns;
+}
+
+function expandWorkspacePattern(root, pattern) {
+  if (pattern.startsWith('!')) return [];
+  const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
+  let current = [''];
+  for (const segment of segments) {
+    const next = [];
+    if (!segment.includes('*')) {
+      for (const base of current) next.push(base ? `${base}/${segment}` : segment);
+    } else {
+      const escaped = segment
+        .split('*')
+        .map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*');
+      const matcher = new RegExp(`^${escaped}$`);
+      for (const base of current) {
+        let entries;
+        try {
+          entries = readdirSync(join(root, base), { withFileTypes: true });
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue;
+          throw error;
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.'))
+            continue;
+          if (matcher.test(entry.name)) next.push(base ? `${base}/${entry.name}` : entry.name);
+        }
+      }
+    }
+    current = next;
+  }
+  return current.filter(relative => existsSync(join(root, relative, 'package.json')));
+}
+
 function workspaces() {
-  const list = JSON.parse(
-    execFileSync('pnpm', ['ls', '-r', '--depth', '-1', '--json'], {
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    })
-  );
   const root = process.cwd();
-  return list
-    .map(item => {
-      const dir = posix.relative(root, item.path);
-      const manifest = dir ? JSON.parse(readFileSync(`${dir}/package.json`, 'utf8')) : {};
-      return { name: item.name, dir, manifest };
-    })
-    .filter(item => item.dir !== '');
+  const dirs = new Set();
+  for (const pattern of parseWorkspacePatterns(
+    readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')
+  )) {
+    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
+  }
+  return [...dirs].sort().map(dir => {
+    const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+    return { name: manifest.name, dir, manifest };
+  });
 }
 
 function owner(dirs, file) {

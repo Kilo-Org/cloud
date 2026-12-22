@@ -1,5 +1,16 @@
 {
   "resources": ["pnpm-lock.yaml", "pnpm-workspace.yaml", "patches/**"],
+  "browser_acl": [
+    "packages/db/src/migrations/**",
+    "services/sts/sql/browser-acl/**",
+    ".github/workflows/ci.yml"
+  ],
+  "vercel_firewall_rules": [
+    "packages/web-shared/src/lib/vercel-firewall-rules.json",
+    "scripts/vercel-firewall-rules.mjs",
+    ".github/workflows/check-vercel-firewall-rules.yml",
+    ".github/workflows/ci.yml"
+  ],
   "kilocode_backend": [
     "apps/web/src/**",
     "apps/web/.env",

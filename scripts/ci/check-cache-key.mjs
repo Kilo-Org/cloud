@@ -2,7 +2,7 @@
 // Compute the content-addressed key for a CI check cache entry.
 //
 // Usage:
-//   node scripts/ci/check-cache-key.mjs --kind <test|typecheck|lint> \
+//   node scripts/ci/check-cache-key.mjs --kind <test|typecheck|lint|build> \
 //     --target <workspace-or-group> --os <os> --arch <arch> \
 //     [--shard <shard>] [--dirs <json-array>]
 //
@@ -83,7 +83,7 @@ function parseArgs(argv) {
   for (const required of ['kind', 'target', 'os', 'arch']) {
     if (!args[required]) throw new Error(`missing --${required}`);
   }
-  if (!['test', 'typecheck', 'lint'].includes(args.kind)) {
+  if (!['test', 'typecheck', 'lint', 'build'].includes(args.kind)) {
     throw new Error(`unsupported kind: ${args.kind}`);
   }
   if (args.dirs !== undefined) {
@@ -531,6 +531,12 @@ export function computeCheckCacheKey({
     }
     workspacePaths.sort();
     for (const dir of workspacePaths) paths.add(dir);
+    // build-ai-gateway copies these web app env files into the gateway before building.
+    if (kind === 'build' && resolved.roots.includes('apps/ai-gateway')) {
+      for (const path of ['apps/web/.env', 'apps/web/.env.test']) {
+        if (existsSync(join(cwd, path))) readPaths.add(path);
+      }
+    }
     if (kind === 'test' && (target === 'cloudflare-sts' || target === 'cloudflare-uts')) {
       for (const configPath of repoWranglerConfigs(cwd)) readPaths.add(configPath);
     }

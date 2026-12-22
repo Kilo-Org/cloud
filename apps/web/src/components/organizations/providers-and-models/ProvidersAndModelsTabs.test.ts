@@ -389,20 +389,39 @@ describe('providers and models tabs', () => {
     expect(container.textContent).not.toContain('Enabled provider');
   });
 
-  it('filters provider defaults by reported protections, independently of each other', () => {
+  it('filters by protections shared by every offering, even when models are disabled', () => {
+    const model = defaultProviders[0].models[0];
+    const safetyOnly = {
+      ...model,
+      endpoint: { data_policy: { training: false, retainsPrompts: false, safetyRetention: true } },
+    };
     mockProviders = [
-      ...defaultProviders,
+      {
+        ...defaultProviders[0],
+        dataPolicy: { training: true, retainsPrompts: true },
+        models: [safetyOnly],
+      },
       {
         ...defaultProviders[0],
         slug: 'mixed',
         displayName: 'Mixed provider',
-        dataPolicy: { training: false, retainsPrompts: true },
+        models: [
+          model,
+          {
+            ...model,
+            slug: 'vendor/retained',
+            endpoint: { data_policy: { retainsPrompts: true } },
+          },
+        ],
       },
       {
         ...defaultProviders[0],
         slug: 'unknown',
         displayName: 'Unknown provider',
-        dataPolicy: { training: true, retainsPrompts: true },
+        models: [
+          safetyOnly,
+          { ...model, slug: 'vendor/training', endpoint: { data_policy: { training: true } } },
+        ],
       },
     ];
     const container = mount(

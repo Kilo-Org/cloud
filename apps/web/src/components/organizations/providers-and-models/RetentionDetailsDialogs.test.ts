@@ -59,20 +59,23 @@ function renderDialog(node: ReactNode) {
 function expectPrivacyStates(document: Document) {
   const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
   expect(headers.slice(4, 6)).toEqual(['No training', 'ZDR']);
-  const statuses = (column: number) =>
-    [...document.querySelectorAll(`tbody tr td:nth-child(${column})`)].map(
-      cell => cell.querySelector('span')?.textContent
-    );
-  expect(statuses(5)).toEqual(['Reported', 'Not guaranteed', 'Reported']);
-  expect(statuses(6)).toEqual(['Safety only', 'Not guaranteed', 'Reported']);
-  expect(document.body.textContent).toContain('zero data retention (ZDR)');
+  // BYOK combines the two price cells, so count from the end of the row.
+  const statuses = (header: string) =>
+    [
+      ...document.querySelectorAll(
+        `tbody tr td:nth-last-child(${headers.length - headers.indexOf(header)})`
+      ),
+    ].map(cell => cell.querySelector('span')?.textContent);
+  expect(statuses('No training')).toEqual(['Reported', 'Not guaranteed', 'Reported']);
+  expect(statuses('ZDR')).toEqual(['Safety only', 'Not guaranteed', 'Reported']);
+  expect(document.body.textContent).toContain('ZDR means zero data retention');
   expect(document.body.textContent).toContain('unknown or not guaranteed');
   expect(document.body.textContent).toContain('Based on public sources. Not verified by Anaconda.');
 }
 
 function openRouterLabels(document: Document) {
   return [...document.querySelectorAll('tbody tr td:nth-child(2)')].map(cell =>
-    cell.textContent?.includes('OpenRouter required')
+    Boolean(cell.querySelector('[aria-label="OpenRouter required"]'))
   );
 }
 
@@ -80,7 +83,8 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
   const { ProviderLogo } = await import('./ProviderLogo');
   const icons = [
     { url: '/images/mono.svg', treatment: 'mono' },
-    { url: '/images/color.svg', treatment: 'color' },
+    { url: '/images/color.svg', treatment: 'color', darkUrl: 'https://untrusted.invalid/dark.svg' },
+    { url: '/images/light.svg', treatment: 'light-dark', darkUrl: '/images/dark.svg' },
     { url: 'https://untrusted.invalid/logo.svg', treatment: 'mono' },
   ];
   const document = renderDialog(
@@ -88,7 +92,10 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
       const parsed = OpenRouterProvider.shape.icon.parse(icon);
       return createElement(ProviderLogo, {
         key: icon.url,
-        icon: NormalizedProvider.shape.icon.parse(parsed),
+        provider: {
+          providerSlug: 'example',
+          providerIcon: NormalizedProvider.shape.icon.parse(parsed),
+        },
         className: 'size-4',
       });
     })
@@ -97,9 +104,27 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
   expect(logos.map(logo => logo.getAttribute('src'))).toEqual([
     'https://openrouter.ai/images/mono.svg',
     'https://openrouter.ai/images/color.svg',
+    'https://openrouter.ai/images/dark.svg',
   ]);
   expect(logos[0].classList.contains('invert')).toBe(true);
   expect(logos[1].classList.contains('invert')).toBe(false);
+});
+
+it('uses verified Vercel assets only for known providers with placeholder icons', async () => {
+  const { ProviderLogo } = await import('./ProviderLogo');
+  const placeholder = 'https://placehold.co/100?text=SC&font=roboto';
+  const logo = (providerSlug: string, url: string) =>
+    renderDialog(
+      createElement(ProviderLogo, {
+        provider: { providerSlug, providerIcon: { url } },
+        className: 'size-4',
+      })
+    )
+      .querySelector('img')
+      ?.getAttribute('src');
+  expect(logo('scx-ai', placeholder)).toMatch(/\/ai-gateway\/logos\/scx\.png$/);
+  expect(logo('unknown', placeholder)).toBe(placeholder);
+  expect(logo('scx-ai', '/images/custom.svg')).toBe('https://openrouter.ai/images/custom.svg');
 });
 
 it('shows retention and OpenRouter requirements per provider in model details', () => {
@@ -121,6 +146,7 @@ it('shows retention and OpenRouter requirements per provider in model details', 
         providerSlug: `provider-${index}`,
         providerDisplayName: `Provider ${index}`,
         openRouterRequired: index === 1,
+        byokOnly: index === 1,
         inferenceRegions: [],
       })),
     })
@@ -128,6 +154,12 @@ it('shows retention and OpenRouter requirements per provider in model details', 
 
   expectPrivacyStates(document);
   expect(openRouterLabels(document)).toEqual([false, true, false]);
+  expect(
+    document.querySelector('tbody tr:nth-child(2) [aria-label="BYOK required"]')
+  ).not.toBeNull();
+  expect(document.querySelector('tbody tr:nth-child(2) td:nth-child(3)')?.textContent).toBe(
+    'Billed by provider'
+  );
 });
 
 it.each([
@@ -160,7 +192,7 @@ it.each([
           preferredIndex: undefined,
           sourceIndex: index,
         })),
-        isKiloByokOnlyOffering: () => false,
+        isKiloByokOnlyOffering: id => id === 'vendor/model-1',
         onSetModelsAllowed: jest.fn(),
       })
     );
@@ -173,12 +205,14 @@ it.each([
       expect(document.body.textContent).not.toContain('Datacenters:');
     }
     expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
-    expect(document.body.textContent).toContain('Provider default:No training');
-    expect(document.body.textContent).not.toContain('Provider default:No trainingZDR');
+    expect(
+      document.querySelector('tbody tr:nth-child(2) [aria-label="BYOK required"]')
+    ).not.toBeNull();
+    expect(document.body.textContent).toContain('All models:No training');
+    expect(document.body.textContent).not.toContain('All models:No trainingZDR');
     const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
     expect(headers.includes('Regions')).toBe(showGatewayAvailability);
-    const regions = [...document.querySelectorAll('tbody tr td:nth-child(7)')];
-    expect(regions).toHaveLength(showGatewayAvailability ? policies.length : 0);
+    const regions = [...document.querySelectorAll('tbody tr td:last-child')];
     if (showGatewayAvailability) {
       expect([...regions[0].querySelectorAll('li')].map(flag => flag.title)).toEqual([
         'United States',

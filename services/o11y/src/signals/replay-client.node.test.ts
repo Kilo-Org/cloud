@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
@@ -19,17 +19,20 @@ import {
   createPacedTransport,
   createReplayAxiomClient,
   createReplaySignalState,
+  isWithinDir,
   onTickGrid,
   parseKiloReadResult,
+  queryShape,
   ReplayCutoffError,
   ReplayTransportError,
+  replayCacheKey,
   replayWindowSettled,
+  resolveRealAncestorPath,
   runReplayTick,
   type ReplaySignalState,
   type ReplayTransport,
   type ReplayTransportResult,
 } from './replay-client';
-import type { SignalStateSnapshot } from './state-types';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -371,16 +374,21 @@ const brokenRow = {
   failingActors: 5,
 };
 
-function baselineCompleteSnapshot(): SignalStateSnapshot {
-  return {
+/** A state whose baseline is complete and where `brokenRow`'s route worked a day ago. */
+function baselineCompleteState(): ReplaySignalState {
+  const state = createReplaySignalState();
+  state.commit({
+    nowMs: T0 - DAY,
     baseline: { startedAtMs: T0 - 30 * DAY, backfilledFromMs: T0 - 60 * DAY, backfillFailures: 0 },
     episodes: [],
-    servedRoutes: [
-      { routeKey: routeAggregateKey(brokenRow), firstSeenAtMs: T0 - 2 * DAY, lastOkAtMs: T0 - DAY },
+    servedSightings: [
+      { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },
+      { routeKey: routeAggregateKey(brokenRow), atMs: T0 - DAY, ok: true },
     ],
-    refusalKeys: [],
+    refusalSightings: [],
     deployments: [],
-  };
+  });
+  return state;
 }
 
 describe('replay tick', () => {
@@ -392,7 +400,7 @@ describe('replay tick', () => {
   }
 
   it('emits the open payload once and the close after three clean ticks', async () => {
-    const state = createReplaySignalState(baselineCompleteSnapshot());
+    const state = baselineCompleteState();
     const broken = tickClient([brokenRow]);
     const clean = tickClient([]);
 
@@ -423,7 +431,7 @@ describe('replay tick', () => {
       isPartial: false,
     });
     const client = createReplayAxiomClient({ cutoffMs: () => T0, transport });
-    const state = createReplaySignalState(baselineCompleteSnapshot());
+    const state = baselineCompleteState();
     const tick = await runReplayTick({ client, state, nowMs: T0 });
     expect(tick.complete).toBe(false);
     expect(tick.detectorStatus.zero_success).toBe('unavailable:row_limit_exceeded');
@@ -456,14 +464,14 @@ describe('replay tick', () => {
 
     const first = await runReplayTick({
       client,
-      state: createReplaySignalState(baselineCompleteSnapshot()),
+      state: baselineCompleteState(),
       nowMs: T0,
     });
     const callsAfterFirst = calls;
     expect(first.payloads).toHaveLength(1);
     const second = await runReplayTick({
       client,
-      state: createReplaySignalState(baselineCompleteSnapshot()),
+      state: baselineCompleteState(),
       nowMs: T0,
     });
     expect(second.payloads).toEqual(first.payloads);
@@ -595,7 +603,7 @@ describe('actor identity through proxy redaction', () => {
     });
     const tick = await runReplayTick({
       client,
-      state: createReplaySignalState(baselineCompleteSnapshot()),
+      state: baselineCompleteState(),
       nowMs: T0,
     });
     expect(tick.complete).toBe(true);
@@ -814,5 +822,198 @@ describe('parseKiloReadResult', () => {
     expect(caught).toBeInstanceOf(ReplayTransportError);
     expect(caught).toMatchObject({ retryAfterSeconds: 9 });
     expect(() => parseKiloReadResult('not json')).toThrow(ReplayTransportError);
+  });
+});
+
+describe('cache file permissions', () => {
+  const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
+
+  it('creates the cache dir at 0700 and entries at 0600, and hardens pre-existing ones', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'o11y-replay-modes-'));
+    tempDirs.push(root);
+    const cacheDir = join(root, 'cache');
+    await mkdir(cacheDir);
+    await chmod(cacheDir, 0o755);
+    const key = replayCacheKey('apl', 1, 2);
+    const existing = join(cacheDir, `${key}.json`);
+    await writeFile(existing, JSON.stringify(okResult([['/api/a', 1]])), { mode: 0o644 });
+    await chmod(existing, 0o644);
+    expect(await modeOf(cacheDir)).toBe(0o755);
+    expect(await modeOf(existing)).toBe(0o644);
+
+    const cache = createDiskResponseCache(cacheDir);
+    // The pre-existing entry stays readable (cache format unchanged) and is hardened.
+    expect(await cache.get(key)).toEqual(okResult([['/api/a', 1]]));
+    expect(await modeOf(cacheDir)).toBe(0o700);
+    expect(await modeOf(existing)).toBe(0o600);
+
+    const freshKey = replayCacheKey('other', 1, 2);
+    await cache.set(freshKey, okResult([]));
+    expect(await modeOf(join(cacheDir, `${freshKey}.json`))).toBe(0o600);
+  });
+});
+
+describe('paced transport concurrency', () => {
+  function fakeClock() {
+    let now = 0;
+    return {
+      nowMs: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it('paces starts and allows at most 4 queries in flight', async () => {
+    const clock = fakeClock();
+    const starts: number[] = [];
+    let concurrent = 0;
+    let maxConcurrent = 0;
+    const gate = Promise.withResolvers<void>();
+    const inner: ReplayTransport = async () => {
+      starts.push(clock.nowMs());
+      concurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      await gate.promise;
+      concurrent -= 1;
+      return okResult([]);
+    };
+    const paced = createPacedTransport(inner, {
+      minIntervalMs: 1_000,
+      maxInFlight: 4,
+      sleep: clock.sleep,
+      nowMs: clock.nowMs,
+    });
+    const request = { apl: 'q', startMs: 0, endMs: 1, maxRows: 1 };
+    const running = Promise.all(Array.from({ length: 8 }, () => paced.transport(request)));
+    // Four start and block on the gate; the in-flight cap holds the rest back.
+    await vi.waitFor(() => expect(starts).toHaveLength(4));
+    expect(maxConcurrent).toBe(4);
+    gate.resolve();
+    await running;
+    expect(paced.callCount()).toBe(8);
+    expect(maxConcurrent).toBeLessThanOrEqual(4);
+    const sorted = [...starts].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) {
+      expect((sorted[i] ?? 0) - (sorted[i - 1] ?? 0)).toBeGreaterThanOrEqual(1_000);
+    }
+  });
+
+  it('pauses new starts while a rate-limited attempt backs off', async () => {
+    const clock = fakeClock();
+    const starts: number[] = [];
+    let attempts = 0;
+    const inner: ReplayTransport = async () => {
+      starts.push(clock.nowMs());
+      attempts += 1;
+      if (attempts === 1) {
+        const error = new ReplayTransportError('kilo-read apl status rate_limited');
+        error.retryAfterSeconds = 3;
+        throw error;
+      }
+      return okResult([]);
+    };
+    const paced = createPacedTransport(inner, {
+      minIntervalMs: 1_000,
+      maxInFlight: 4,
+      sleep: clock.sleep,
+      nowMs: clock.nowMs,
+    });
+    const request = { apl: 'q', startMs: 0, endMs: 1, maxRows: 1 };
+    await Promise.all([
+      paced.transport(request),
+      paced.transport(request),
+      paced.transport(request),
+    ]);
+    expect(attempts).toBe(4);
+    expect(starts[0]).toBe(0);
+    for (const start of starts.slice(1)) expect(start).toBeGreaterThanOrEqual(3_000);
+  });
+});
+
+describe('bucket count memory', () => {
+  const all = Array.from({ length: 8 }, (_, i) => [`/api/r${i}`, i]);
+  function splittingTransport(sent: string[]): ReplayTransport {
+    return async request => {
+      sent.push(request.apl);
+      const bucket = /% 4\) == (\d+)/.exec(request.apl);
+      if (bucket === null) {
+        return { columns: ['route', 'n'], rows: [], truncated: true, isPartial: false };
+      }
+      return okResult(all.filter((_, i) => i % 4 === Number(bucket[1])));
+    };
+  }
+  const laterApl = [
+    `['vercel']`,
+    `| where _time >= datetime(2026-01-01T02:00:00.000Z) and _time < datetime(2026-01-01T03:00:00.000Z)`,
+    '| summarize n = count() by route',
+  ].join('\n');
+
+  it('blanks literals out of the shape, so one shape covers every tick window', () => {
+    expect(queryShape(laterApl)).toBe(queryShape(SUMMARIZE_APL));
+  });
+
+  it('starts at the remembered bucket count and returns the same rows as a cold run', async () => {
+    let cutoff = T0;
+    const sent: string[] = [];
+    const client = createReplayAxiomClient({
+      cutoffMs: () => cutoff,
+      transport: splittingTransport(sent),
+    });
+    const cold = await client({
+      apl: SUMMARIZE_APL,
+      startMs: T0 - HOUR,
+      endMs: T0,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(cold.status).toBe('ok');
+    expect(sent).toHaveLength(5);
+
+    sent.length = 0;
+    cutoff = T0 + 2 * HOUR;
+    const warm = await client({
+      apl: laterApl,
+      startMs: T0 + HOUR,
+      endMs: T0 + 2 * HOUR,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(warm).toEqual(cold);
+    expect(sent).toHaveLength(4);
+    expect(sent.every(apl => apl.includes('% 4) =='))).toBe(true);
+
+    const freshSent: string[] = [];
+    const fresh = createReplayAxiomClient({
+      cutoffMs: () => T0 + 2 * HOUR,
+      transport: splittingTransport(freshSent),
+    });
+    const coldAgain = await fresh({
+      apl: laterApl,
+      startMs: T0 + HOUR,
+      endMs: T0 + 2 * HOUR,
+      rowSchema: RowSchema,
+      maxRows: 100,
+    });
+    expect(coldAgain).toEqual(cold);
+    expect(freshSent).toHaveLength(5);
+  });
+});
+
+describe('real ancestor path resolution', () => {
+  it('sees through a symlink into the repo', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'o11y-replay-paths-'));
+    tempDirs.push(root);
+    const repo = join(root, 'repo');
+    await mkdir(join(repo, 'sub'), { recursive: true });
+    const link = join(root, 'link');
+    await symlink(repo, link, 'dir');
+
+    const realRepo = resolveRealAncestorPath(repo);
+    expect(realRepo).toBe(await realpath(repo));
+    const throughLink = resolveRealAncestorPath(join(link, 'sub', 'new-cache'));
+    expect(throughLink).toBe(join(realRepo, 'sub', 'new-cache'));
+    expect(isWithinDir(throughLink, realRepo)).toBe(true);
+    expect(isWithinDir(resolveRealAncestorPath(join(root, 'elsewhere')), realRepo)).toBe(false);
   });
 });

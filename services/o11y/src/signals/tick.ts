@@ -79,7 +79,8 @@ export const BACKFILL_MAX_ATTEMPTS = 3;
  * after the deployment started; a never-served route that appears later is not new code.
  */
 export const FIRST_SEEN_IN_DEPLOYMENT_MS = RELEASE_DELTA_WINDOW_MINUTES * MINUTE_MS;
-const DETECTORS: readonly DetectorId[] = [
+/** Every detector the tick runs; the offline replay shares this list instead of copying it. */
+export const DETECTORS: readonly DetectorId[] = [
   'zero_success',
   'repetition_loop',
   'new_refusal_reason',

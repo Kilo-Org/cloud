@@ -51,9 +51,9 @@
  */
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { chmod, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,10 +69,12 @@ import {
   createReplayAxiomClient,
   createReplaySignalState,
   INGESTION_MARGIN_MS,
+  isWithinDir,
   onTickGrid,
   parseKiloReadResult,
   ReplayTransportError,
   replayWindowSettled,
+  resolveRealAncestorPath,
   runReplayTick,
   type ReplayTransport,
 } from '../src/signals/replay-client';
@@ -82,6 +84,7 @@ import { SIGNAL_RUN_INTERVAL_MINUTES } from '../src/signals/tick';
 const execFileAsync = promisify(execFile);
 const MINUTE_MS = 60 * 1000;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const REAL_REPO_ROOT = resolveRealAncestorPath(REPO_ROOT);
 
 const USAGE = `Usage:
   tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--pace-ms N] [--kilo-read PATH]
@@ -101,8 +104,10 @@ function parseTimeArg(value: string | undefined, flag: string): number {
 
 function outsideRepo(path: string | undefined, flag: string): string {
   if (path === undefined) usageError(`missing ${flag}`);
-  const resolved = resolve(path);
-  if (resolved === REPO_ROOT || resolved.startsWith(`${REPO_ROOT}${sep}`)) {
+  // Compare real paths (nearest existing ancestor resolved through symlinks), so a
+  // symlinked prefix into the repo cannot pass as outside it.
+  const resolved = resolveRealAncestorPath(path);
+  if (isWithinDir(resolved, REAL_REPO_ROOT)) {
     usageError(`${flag} must be outside the repo: ${path}`);
   }
   return resolved;
@@ -223,7 +228,10 @@ async function main(): Promise<number> {
   const leadIn = checkBaselineLeadIn({ startMs, emitFromMs, stepMs });
   if (!leadIn.ok) usageError(leadIn.reason);
   await mkdir(dirname(outputPath), { recursive: true });
-  const out = createWriteStream(outputPath, { flags: 'w' });
+  const out = createWriteStream(outputPath, { flags: 'w', mode: 0o600 });
+  await once(out, 'open');
+  // `w` keeps a pre-existing file's wider mode; payloads derive from production telemetry.
+  await chmod(outputPath, 0o600);
   const writeLine = async (record: Record<string, unknown>) => {
     if (!out.write(`${JSON.stringify(record)}\n`)) await once(out, 'drain');
   };

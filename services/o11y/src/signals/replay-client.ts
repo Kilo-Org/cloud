@@ -38,14 +38,14 @@
  * truncated and a cached complete one stays complete.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { chmod, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { z } from 'zod';
 
 import {
   SignalEpisodeWebhookPayloadSchema,
-  type DetectorId,
   type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
 import { InternalReadProxyAxiomAplResultSchema } from '@kilocode/sts-contracts';
@@ -73,6 +73,7 @@ import {
   BACKFILL_SLICE_MS,
   BASELINE_MIN_MS,
   deliverableRefusalSightings,
+  DETECTORS,
   evaluateSignals,
   isBaselineComplete,
   SIGNAL_RUN_INTERVAL_MINUTES,
@@ -84,13 +85,30 @@ export const REPLAY_PROXY_MAX_ROWS = 1_000;
 export const REPLAY_BUCKET_COUNTS = [1, 4, 16, 64, 256] as const;
 /** The proxy rejects an Axiom window longer than this. */
 const PROXY_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
-/** Must match the detector list the production tick runs (`DETECTORS` in `tick.ts`). */
-const DETECTORS: readonly DetectorId[] = [
-  'zero_success',
-  'repetition_loop',
-  'new_refusal_reason',
-  'release_delta',
-];
+
+/**
+ * `path` absolute, with its nearest existing ancestor resolved through
+ * symlinks: a symlinked prefix cannot disguise where the path really
+ * points (the script compares cache/output paths against the repo root
+ * this way, so a symlink into the repo is still inside it).
+ */
+export function resolveRealAncestorPath(path: string): string {
+  const absolute = resolve(path);
+  let existing = absolute;
+  while (!existsSync(existing)) {
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  const realExisting = realpathSync(existing);
+  const rest = relative(existing, absolute);
+  return rest === '' ? realExisting : join(realExisting, rest);
+}
+
+/** True when `path` is `dir` or under it. Both must be absolute and real-resolved. */
+export function isWithinDir(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(`${dir}${sep}`);
+}
 
 /** A query reached past the replay time. A programming error: it aborts the replay. */
 export class ReplayCutoffError extends Error {}
@@ -318,21 +336,27 @@ export type PacedTransport = {
 const RATE_LIMITED = /rate_limited|\b429\b|too many/i;
 
 /**
- * Serialize a transport, keep at least `minIntervalMs` between request
- * starts (the read proxy admits 60 requests per minute per token) and
- * retry rate-limited attempts with backoff, honouring `retryAfterSeconds`
- * when the proxy sends it. Any other failure propagates at once.
+ * Pace a transport's request starts at least `minIntervalMs` apart (the
+ * read proxy admits 60 starts per minute per token) while allowing up to
+ * `maxInFlight` queries to run at once — a query takes seconds, so serial
+ * pacing would waste most of the start budget. The proxy also bounds
+ * in-flight requests per subject, so a surplus attempt can still come back
+ * rate-limited: rate-limited attempts retry with backoff (honouring
+ * `retryAfterSeconds`), and new starts pause while any attempt backs off.
+ * Any other failure propagates at once.
  */
 export function createPacedTransport(
   inner: ReplayTransport,
   options: {
     minIntervalMs?: number;
+    maxInFlight?: number;
     maxRetries?: number;
     sleep?: (ms: number) => Promise<void>;
     nowMs?: () => number;
   } = {}
 ): PacedTransport {
   const minIntervalMs = options.minIntervalMs ?? 1_050;
+  const maxInFlight = options.maxInFlight ?? 4;
   const maxRetries = options.maxRetries ?? 3;
   const sleep =
     options.sleep ??
@@ -342,19 +366,52 @@ export function createPacedTransport(
       return promise;
     });
   const nowMs = options.nowMs ?? Date.now;
-  let tail: Promise<unknown> = Promise.resolve();
+  let startChain: Promise<unknown> = Promise.resolve();
   let lastStartMs = Number.NEGATIVE_INFINITY;
+  let pausedUntilMs = Number.NEGATIVE_INFINITY;
+  let inFlight = 0;
   let calls = 0;
+  const slotWaiters: Array<() => void> = [];
+
+  function releaseSlot(): void {
+    inFlight -= 1;
+    slotWaiters.shift()?.();
+  }
+
+  /** Reserve one start, in request order: pacing, the 429 pause and the in-flight cap all gate it. */
+  function acquireStart(): Promise<void> {
+    const grant = startChain.then(async () => {
+      for (;;) {
+        const waitMs = Math.max(lastStartMs + minIntervalMs, pausedUntilMs) - nowMs();
+        if (waitMs > 0) {
+          await sleep(waitMs);
+          continue;
+        }
+        if (inFlight >= maxInFlight) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          slotWaiters.push(resolve);
+          await promise;
+          continue;
+        }
+        break;
+      }
+      inFlight += 1;
+      lastStartMs = nowMs();
+      calls += 1;
+    });
+    startChain = grant.catch(() => undefined);
+    return grant;
+  }
 
   async function run(request: Parameters<ReplayTransport>[0]): Promise<ReplayTransportResult> {
     for (let attempt = 0; ; attempt += 1) {
-      const waitMs = lastStartMs + minIntervalMs - nowMs();
-      if (waitMs > 0) await sleep(waitMs);
-      lastStartMs = nowMs();
-      calls += 1;
+      await acquireStart();
       try {
-        return await inner(request);
+        const result = await inner(request);
+        releaseSlot();
+        return result;
       } catch (error) {
+        releaseSlot();
         const retryAfterSeconds =
           error instanceof ReplayTransportError ? error.retryAfterSeconds : undefined;
         const rateLimited =
@@ -362,17 +419,16 @@ export function createPacedTransport(
           RATE_LIMITED.test(error instanceof Error ? error.message : '');
         if (!rateLimited || attempt >= maxRetries) throw error;
         const backoffMs = Math.min(30_000, 2_000 * 2 ** attempt);
-        await sleep(Math.max(backoffMs, (retryAfterSeconds ?? 0) * 1000));
+        pausedUntilMs = Math.max(
+          pausedUntilMs,
+          nowMs() + Math.max(backoffMs, (retryAfterSeconds ?? 0) * 1000)
+        );
       }
     }
   }
 
   return {
-    transport: request => {
-      const result = tail.then(() => run(request));
-      tail = result.catch(() => undefined);
-      return result;
-    },
+    transport: request => run(request),
     callCount: () => calls,
   };
 }
@@ -396,12 +452,29 @@ export function replayCacheKey(sentApl: string, startMs: number, endMs: number):
 
 /**
  * On-disk response cache under `dir` (the script requires a path outside
- * the repo: cached rows are production-derived aggregates). A corrupt or
- * unreadable entry is a miss, never a crash; writes are atomic renames.
+ * the repo: cached rows are production-derived aggregates). The directory
+ * is created and held at `0o700` and entries at `0o600`, including ones
+ * that already exist with wider modes. A corrupt or unreadable entry is a
+ * miss, never a crash; writes are atomic renames. File names and contents
+ * are the cache format: mode changes never alter them.
  */
 export function createDiskResponseCache(dir: string): ReplayResponseCache {
+  let hardened: Promise<void> | null = null;
+  const hardenDir = (): Promise<void> => {
+    hardened ??= (async () => {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      // mkdir does not chmod an existing directory or the entries inside it.
+      await chmod(dir, 0o700);
+      const entries = await readdir(dir).catch(() => [] as string[]);
+      await Promise.all(
+        entries.map(entry => chmod(join(dir, entry), 0o600).catch(() => undefined))
+      );
+    })();
+    return hardened;
+  };
   return {
     async get(key) {
+      await hardenDir().catch(() => undefined);
       let text: string;
       try {
         text = await readFile(join(dir, `${key}.json`), 'utf8');
@@ -416,12 +489,30 @@ export function createDiskResponseCache(dir: string): ReplayResponseCache {
       }
     },
     async set(key, value) {
-      await mkdir(dir, { recursive: true });
+      await hardenDir();
       const tmp = join(dir, `${key}.${process.pid}.tmp`);
-      await writeFile(tmp, JSON.stringify(value));
+      await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
       await rename(tmp, join(dir, `${key}.json`));
+      await chmod(join(dir, `${key}.json`), 0o600);
     },
   };
+}
+
+/**
+ * A query's shape: the APL with every literal (quoted strings and numbers,
+ * which covers window datetimes and deployment ids) blanked. Queries of
+ * one shape recur every tick with new literals, and their result sizes
+ * move slowly, so the bucket count that last read one whole is the right
+ * place to start the next.
+ */
+export function queryShape(apl: string): string {
+  return apl
+    .replace(/\b(?:to)?datetime\s*\([^)]*\)/g, 'datetime(?)')
+    .replace(/'(?:[^'\\]|\\.)*'/g, '?')
+    .replace(/"(?:[^"\\]|\\.)*"/g, '?')
+    .replace(/\b\d+(?:\.\d+)?(?!\d)/g, '?')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function createReplayAxiomClient(deps: {
@@ -430,6 +521,8 @@ export function createReplayAxiomClient(deps: {
   transport: ReplayTransport;
   cache?: ReplayResponseCache;
 }): AxiomClient {
+  /** Bucket count that last read each query shape whole; see `queryShape`. */
+  const bucketsByShape = new Map<string, number>();
   return async <Row>(query: {
     apl: string;
     startMs: number;
@@ -442,16 +535,20 @@ export function createReplayAxiomClient(deps: {
       guardReplayQuery(query.apl, query.startMs, query.endMs, deps.cutoffMs())
     );
     const keys = groupKeysOf(guarded);
-    for (const buckets of REPLAY_BUCKET_COUNTS) {
+    const shape = queryShape(guarded);
+    const remembered = bucketsByShape.get(shape) ?? REPLAY_BUCKET_COUNTS[0];
+    const counts = REPLAY_BUCKET_COUNTS.filter(count => count >= remembered);
+    for (const buckets of counts) {
       if (buckets > 1 && keys === null) break;
-      const rawRows: Array<Record<string, unknown>> = [];
-      let columns: string[] | null = null;
-      let truncated = false;
-      for (let bucket = 0; bucket < buckets; bucket += 1) {
-        const sentApl = bucketApl(guarded, keys ?? [], buckets, bucket);
-        const cacheKey = replayCacheKey(sentApl, query.startMs, query.endMs);
-        let result = deps.cache === undefined ? null : await deps.cache.get(cacheKey);
-        if (result === null) {
+      // Buckets are fetched concurrently (the transport paces and caps them) and merged
+      // in bucket order, so row order — and therefore replay output — is deterministic.
+      const perBucket: Array<ReplayTransportResult | 'fetch_failed'> = await Promise.all(
+        Array.from({ length: buckets }, async (_unused, bucket) => {
+          const sentApl = bucketApl(guarded, keys ?? [], buckets, bucket);
+          const cacheKey = replayCacheKey(sentApl, query.startMs, query.endMs);
+          const cached = deps.cache === undefined ? null : await deps.cache.get(cacheKey);
+          if (cached !== null) return cached;
+          let result: ReplayTransportResult;
           try {
             result = await deps.transport({
               apl: sentApl,
@@ -460,10 +557,17 @@ export function createReplayAxiomClient(deps: {
               maxRows: REPLAY_PROXY_MAX_ROWS,
             });
           } catch {
-            return { status: 'unavailable', reason: 'fetch_failed' };
+            return 'fetch_failed' as const;
           }
           if (!result.isPartial) await deps.cache?.set(cacheKey, result);
-        }
+          return result;
+        })
+      );
+      const rawRows: Array<Record<string, unknown>> = [];
+      let columns: string[] | null = null;
+      let truncated = false;
+      for (const result of perBucket) {
+        if (result === 'fetch_failed') return { status: 'unavailable', reason: 'fetch_failed' };
         if (result.isPartial) return { status: 'unavailable', reason: 'partial' };
         if (columns === null) columns = result.columns;
         else if (JSON.stringify(columns) !== JSON.stringify(result.columns)) {
@@ -500,6 +604,7 @@ export function createReplayAxiomClient(deps: {
         if (!row.success) return { status: 'unavailable', reason: 'invalid_response' };
         rows.push(row.data);
       }
+      bucketsByShape.set(shape, buckets);
       return { status: 'ok', rows };
     }
     // Every split still truncated (or unsplittable): incomplete, never partial.
@@ -535,35 +640,15 @@ function isStale(stored: number | null, next: number): boolean {
  * baseline until `evaluateSignals` has walked 14 days of key sightings in
  * 90-minute slices and a day has elapsed).
  */
-export function createReplaySignalState(initial?: SignalStateSnapshot): ReplaySignalState {
-  let baseline: SignalBaselineRecord | null =
-    initial?.baseline === null || initial?.baseline === undefined ? null : { ...initial.baseline };
+export function createReplaySignalState(): ReplaySignalState {
+  let baseline: SignalBaselineRecord | null = null;
   const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
-  // `lastSeenAtMs` is not part of a snapshot; a resumed snapshot seeds it from the newest known
-  // timestamp. The replay script starts empty, where every value below is exact.
   const served = new Map<
     string,
     { firstSeenAtMs: number; lastSeenAtMs: number; lastOkAtMs: number | null }
   >();
   const refusals = new Map<string, { firstSeenAtMs: number; lastSeenAtMs: number }>();
   const deployments = new Map<string, DeploymentRecord>();
-  for (const record of initial?.episodes ?? []) {
-    episodes.set(record.fingerprint, { record: structuredClone(record), updatedAtMs: 0 });
-  }
-  for (const record of initial?.servedRoutes ?? []) {
-    served.set(record.routeKey, {
-      firstSeenAtMs: record.firstSeenAtMs,
-      lastSeenAtMs: Math.max(record.firstSeenAtMs, record.lastOkAtMs ?? 0),
-      lastOkAtMs: record.lastOkAtMs,
-    });
-  }
-  for (const record of initial?.refusalKeys ?? []) {
-    refusals.set(record.refusalKey, {
-      firstSeenAtMs: record.firstSeenAtMs,
-      lastSeenAtMs: record.firstSeenAtMs,
-    });
-  }
-  for (const record of initial?.deployments ?? []) deployments.set(record.project, { ...record });
 
   function applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
     const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();

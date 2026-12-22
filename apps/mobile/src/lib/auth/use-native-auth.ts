@@ -408,6 +408,21 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
             deadEnd: true,
           };
         }
+        if (
+          error instanceof MobileUtsError &&
+          (error.code === 'email_unverified' || error.code === 'method_in_use')
+        ) {
+          // The code step already consumed the OTP, so another code cannot clear this refusal:
+          // the account's existing sign-in method, under the methods control, is the way on.
+          // `authErrors.differentOauth` names that control; keep `authErrors.emailUnverified`
+          // for the OAuth sign-in path where email sign-in is still the next step.
+          return {
+            ok: false,
+            message: i18n.t('authErrors.differentOauth'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
         const refusal = { ok: false as const, message: refusalMessage(error) };
         // `authErrors.invalidCode` names the resend and the other sign-in methods, so the step
         // offers the methods control that copy promises.

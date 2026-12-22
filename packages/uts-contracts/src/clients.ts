@@ -48,6 +48,44 @@ export function isDynamicThirdPartyClientId(clientId: string): boolean {
 }
 
 /**
+ * Why `clientId` is not the canonical URL shape of a Client ID Metadata Document, or null when it
+ * is: an HTTPS URL in canonical form with a non-root path and no credentials, port, query or
+ * fragment. Max-length and public-host anti-SSRF guards belong to the issuer that fetches it.
+ */
+export type ClientIdMetadataDocumentUrlProblem =
+  | 'not a URL'
+  | 'not HTTPS'
+  | 'not in canonical form'
+  | 'carries credentials'
+  | 'names a port'
+  | 'has a query or fragment'
+  | 'has no path';
+
+export function clientIdMetadataDocumentUrlProblem(
+  clientId: string
+): ClientIdMetadataDocumentUrlProblem | null {
+  let url: URL;
+  try {
+    url = new URL(clientId);
+  } catch {
+    return 'not a URL';
+  }
+  if (url.protocol !== 'https:') return 'not HTTPS';
+  if (url.href !== clientId) return 'not in canonical form';
+  if (url.username !== '' || url.password !== '') return 'carries credentials';
+  if (url.port !== '') return 'names a port';
+  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
+  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
+  if (url.pathname === '/' || url.pathname === '') return 'has no path';
+  return null;
+}
+
+/** True when `clientId` has the canonical URL shape of a Client ID Metadata Document. */
+export function isClientIdMetadataDocumentUrl(clientId: string): boolean {
+  return clientIdMetadataDocumentUrlProblem(clientId) === null;
+}
+
+/**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback
  * address (desktop), a private-use-scheme URI (mobile), or a browser-owned HTTPS URI (extension).

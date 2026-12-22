@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { KILO_MOBILE_CLIENT_ID } from './clients';
+import { isClientIdMetadataDocumentUrl, KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -50,22 +50,7 @@ export function orgPendingInteractionsGrant(
         req !== UTS_TOKEN_EXCHANGE_ACTOR
       )
         return null;
-      let client: URL;
-      try {
-        client = new URL(clientId);
-      } catch {
-        return null;
-      }
-      if (
-        client.protocol !== 'https:' ||
-        client.href !== clientId ||
-        client.pathname === '/' ||
-        client.username !== '' ||
-        client.password !== '' ||
-        client.search !== '' ||
-        client.hash !== ''
-      )
-        return null;
+      if (!isClientIdMetadataDocumentUrl(clientId)) return null;
       break;
     }
     default:

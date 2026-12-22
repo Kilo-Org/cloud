@@ -5,16 +5,15 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   KILO_PI_CLIENT_ID,
+  isDynamicThirdPartyClientId,
   isKiloExtensionReleaseRedirect,
   isKiloWebLoopbackRedirect,
+  isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
-import {
-  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
-  THIRD_PARTY_CLIENT_ID_PATTERN,
-} from '../third-party/metadata';
+import { clientIdUrlProblem } from '../third-party/metadata';
 import { oauthError } from './errors';
 import type { Param, Params } from './params';
 
@@ -94,8 +93,9 @@ export function identifyClient(clientId: string): ClientIdentity {
   const client = FIRST_PARTY_CLIENTS.get(clientId);
   if (client !== undefined) return { kind: 'first_party', client };
   if (
-    clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH &&
-    THIRD_PARTY_CLIENT_ID_PATTERN.test(clientId)
+    isPreregisteredThirdPartyClientId(clientId) ||
+    isDynamicThirdPartyClientId(clientId) ||
+    clientIdUrlProblem(clientId) === null
   ) {
     return { kind: 'third_party', clientId };
   }

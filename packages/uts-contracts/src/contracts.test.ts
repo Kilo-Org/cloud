@@ -55,6 +55,8 @@ import {
   type UtsPublicJwk,
 } from './jwks';
 import {
+  clientIdMetadataDocumentUrlProblem,
+  isClientIdMetadataDocumentUrl,
   isDynamicThirdPartyClientId,
   isPreregisteredThirdPartyClientId,
   UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
@@ -3391,6 +3393,40 @@ describe('ticket scope mapping grants', () => {
       scope: 'cloud-agent-next:terminal',
       audience: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
     });
+  });
+});
+
+describe('client id metadata document URL shape', () => {
+  it('accepts a canonical HTTPS URL with a non-root path', () => {
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com/client.json')).toBeNull();
+    expect(isClientIdMetadataDocumentUrl('https://client.example.com/oauth/client.json')).toBe(
+      true
+    );
+  });
+
+  it.each([
+    ['not a url', 'not a URL'],
+    ['http://client.example.com/client.json', 'not HTTPS'],
+    ['https://CLIENT.example.com/client.json', 'not in canonical form'],
+    ['https://user:pw@client.example.com/client.json', 'carries credentials'],
+    ['https://client.example.com:8443/client.json', 'names a port'],
+    ['https://client.example.com/client.json?x=1', 'has a query or fragment'],
+    ['https://client.example.com/client.json?', 'has a query or fragment'],
+    ['https://client.example.com/client.json#x', 'has a query or fragment'],
+    ['https://client.example.com/client.json#', 'has a query or fragment'],
+    ['https://client.example.com', 'not in canonical form'],
+    ['https://client.example.com/', 'has no path'],
+  ])('refuses %s: %s', (clientId, problem) => {
+    expect(clientIdMetadataDocumentUrlProblem(clientId)).toBe(problem);
+    expect(isClientIdMetadataDocumentUrl(clientId)).toBe(false);
+  });
+
+  it('leaves length and public-host guards to the issuer', () => {
+    expect(isClientIdMetadataDocumentUrl(`https://client.example.com/${'a'.repeat(2048)}`)).toBe(
+      true
+    );
+    expect(isClientIdMetadataDocumentUrl('https://single-label/client.json')).toBe(true);
+    expect(isClientIdMetadataDocumentUrl('https://127.0.0.1/client.json')).toBe(true);
   });
 });
 

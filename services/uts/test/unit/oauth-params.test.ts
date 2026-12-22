@@ -529,6 +529,18 @@ describe('clients', () => {
     });
     expect(identifyClient('https://client.example.com')).toEqual({ kind: 'unknown' });
     expect(identifyClient('http://client.example.com/metadata')).toEqual({ kind: 'unknown' });
+    expect(identifyClient('https://client.example.com:8443/metadata.json')).toEqual({
+      kind: 'unknown',
+    });
+    expect(identifyClient('https://client.example.com/metadata.json?')).toEqual({
+      kind: 'unknown',
+    });
+    expect(identifyClient('https://client.example.com/metadata.json#')).toEqual({
+      kind: 'unknown',
+    });
+    expect(identifyClient('https://user:pw@client.example.com/metadata.json')).toEqual({
+      kind: 'unknown',
+    });
     expect(identifyClient('__proto__')).toEqual({ kind: 'unknown' });
   });
 

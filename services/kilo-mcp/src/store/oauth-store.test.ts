@@ -246,7 +246,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       ]);
     });
 
-    it('adds the nullable role column and backfills legacy rows on store startup', async () => {
+    it('adds the nullable role column in the additive migration and backfills legacy rows once', async () => {
       const legacy = new DatabaseSync(':memory:');
       try {
         legacy.exec(`
@@ -271,6 +271,8 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
         legacy.exec(refreshTokenRoleSql);
 
+        // The migration is expand-only: it adds the nullable column, leaving
+        // data convergence to store startup.
         const expandedRows = legacy
           .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
           .all() as Array<{ token_hash: string; role: string | null }>;
@@ -299,10 +301,17 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         insert.run('legacy-superseded', 'u', 'g', 0, 0, null, LATER);
         insert.run('already-canonical', 'u', 'g', 1, 1, 'superseded', LATER);
 
-        const reopenedState = createFakeDoState(upgraded);
-        const reopened = new KiloMcpOAuthStore(reopenedState as never, {} as never);
-        await reopenedState.whenReady();
+        // Shared DO storage persists across cold starts, as it does in production.
+        const storage = new Map<string, unknown>();
+        const startupRecorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+        const startupState = createFakeDoState(upgraded, startupRecorder, storage);
+        const started = new KiloMcpOAuthStore(startupState as never, {} as never);
+        await startupState.whenReady();
 
+        // The first startup fills only null roles and records the one-time guard.
+        expect(
+          startupRecorder.statements.some(statement => /^\s*update\b/i.test(statement.query))
+        ).toBe(true);
         const rows = upgraded
           .prepare('SELECT token_hash, role FROM oauth_refresh_token_history ORDER BY token_hash')
           .all() as Array<{ token_hash: string; role: string | null }>;
@@ -313,31 +322,66 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
           { token_hash: 'legacy-previous', role: 'previous' },
           { token_hash: 'legacy-superseded', role: 'superseded' },
         ]);
-        expect(await reopened.getRefreshToken('legacy-both', NOW)).toEqual({
+        expect(await started.getRefreshToken('legacy-both', NOW)).toEqual({
           userId: 'u',
           grantId: 'g',
           current: true,
           previous: false,
         });
-        expect(await reopened.getRefreshToken('already-canonical', NOW)).toEqual({
+        expect(await started.getRefreshToken('already-canonical', NOW)).toEqual({
           userId: 'u',
           grantId: 'g',
           current: false,
           previous: false,
+        });
+
+        // A later cold start must not scan the table again. Rows a pre-role
+        // writer leaves with a null role still read from the legacy flags.
+        insert.run('post-guard-legacy', 'u', 'g', 0, 1, null, LATER);
+        const reopenRecorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+        const reopenedState = createFakeDoState(upgraded, reopenRecorder, storage);
+        const reopened = new KiloMcpOAuthStore(reopenedState as never, {} as never);
+        await reopenedState.whenReady();
+
+        expect(
+          reopenRecorder.statements.some(statement => /^\s*update\b/i.test(statement.query))
+        ).toBe(false);
+        expect(
+          upgraded
+            .prepare('SELECT role FROM oauth_refresh_token_history WHERE token_hash = ?')
+            .get('post-guard-legacy')
+        ).toEqual({ role: null });
+        expect(await reopened.getRefreshToken('post-guard-legacy', NOW)).toEqual({
+          userId: 'u',
+          grantId: 'g',
+          current: false,
+          previous: true,
         });
       } finally {
         upgraded.close();
       }
     });
 
-    it('reads the canonical role and falls back to legacy flags only when it is null', async () => {
+    it('lets non-contradictory legacy flags override a stale role after a mixed-version write', async () => {
       const insert = db.prepare(
         'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       );
       const seeded: Array<[string, number, number, string | null]> = [
-        ['role-current-diverges', 0, 1, 'current'],
-        ['role-previous-diverges', 1, 0, 'previous'],
-        ['role-superseded-diverges', 1, 1, 'superseded'],
+        // A pre-role writer superseded this row's flags without clearing its
+        // stale `current` role: it must read as superseded so a replay revokes.
+        ['stale-current-superseded', 0, 0, 'current'],
+        // A pre-role writer made this row the previous token without changing
+        // its stale `current` role: the provider still accepts it.
+        ['stale-current-previous', 0, 1, 'current'],
+        // A pre-role writer made this row current again without clearing its
+        // stale `previous` role: it must not be treated as only previous.
+        ['stale-previous-current', 1, 0, 'previous'],
+        ['stale-previous-superseded', 0, 0, 'previous'],
+        ['stale-superseded-previous', 0, 1, 'superseded'],
+        ['stale-superseded-current', 1, 0, 'superseded'],
+        // Contradictory legacy flags cannot come from a single role; the
+        // stored role keeps its precedence.
+        ['contradictory-role', 1, 1, 'superseded'],
         ['legacy-current-row', 1, 0, null],
         ['legacy-both-row', 1, 1, null],
         ['legacy-previous-row', 0, 1, null],
@@ -351,9 +395,13 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         const row = await store.getRefreshToken(hash, NOW);
         return row ? { current: row.current, previous: row.previous } : null;
       };
-      expect(await read('role-current-diverges')).toEqual({ current: true, previous: false });
-      expect(await read('role-previous-diverges')).toEqual({ current: false, previous: true });
-      expect(await read('role-superseded-diverges')).toEqual({ current: false, previous: false });
+      expect(await read('stale-current-superseded')).toEqual({ current: false, previous: false });
+      expect(await read('stale-current-previous')).toEqual({ current: false, previous: true });
+      expect(await read('stale-previous-current')).toEqual({ current: true, previous: false });
+      expect(await read('stale-previous-superseded')).toEqual({ current: false, previous: false });
+      expect(await read('stale-superseded-previous')).toEqual({ current: false, previous: true });
+      expect(await read('stale-superseded-current')).toEqual({ current: true, previous: false });
+      expect(await read('contradictory-role')).toEqual({ current: false, previous: false });
       expect(await read('legacy-current-row')).toEqual({ current: true, previous: false });
       expect(await read('legacy-both-row')).toEqual({ current: true, previous: false });
       expect(await read('legacy-previous-row')).toEqual({ current: false, previous: true });

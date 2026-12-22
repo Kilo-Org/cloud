@@ -34,6 +34,9 @@ import type { OtpSubmitOutcome, ProtectedRequestKind, ProtectedRequestsApi } fro
 /** Fixed instance name for the single global registry. */
 const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
 
+/** One-time Durable Object storage marker for the refresh-token role backfill. */
+const REFRESH_TOKEN_ROLE_BACKFILL_KEY = 'refresh_token_role_backfilled';
+
 /**
  * Early interval for a housekeeping run that hit an error. When a run finds no
  * row left, it clears the alarm; the next write arms it for that row's expiry,
@@ -91,6 +94,22 @@ function legacyRefreshTokenRole(current: boolean, previous: boolean): RefreshTok
   return 'superseded';
 }
 
+/**
+ * Resolve the effective role against the dual-written legacy flags. A pre-role
+ * writer (rolling deploy or rollback) updates `current`/`previous` without
+ * touching `role`, so non-contradictory flags are fresher than a non-null
+ * `role` column. Both flags set is contradictory and only exists on legacy
+ * rows; there the stored role, or legacy precedence, decides.
+ */
+function resolveRefreshTokenRole(
+  current: boolean,
+  previous: boolean,
+  role: RefreshTokenRole | null
+): RefreshTokenRole {
+  if (current && previous) return role ?? 'current';
+  return legacyRefreshTokenRole(current, previous);
+}
+
 export class KiloMcpOAuthStore
   extends DurableObject<Env>
   implements RefreshReuseStore, ProtectedRequestsApi
@@ -113,7 +132,7 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
-      this.backfillRefreshTokenRoles();
+      await this.backfillRefreshTokenRoles(ctx);
       const next = this.earliestExpiryMs();
       if (next !== null && shouldReplaceAlarm(await ctx.storage.getAlarm(), next)) {
         await ctx.storage.setAlarm(next);
@@ -123,11 +142,13 @@ export class KiloMcpOAuthStore
 
   /**
    * Populate canonical `role` on legacy rows whose column is still null after
-   * the additive 0016 migration. Keeps the SQL migration purely expand-only
-   * while converging stored rows with the same precedence as
-   * `legacyRefreshTokenRole`.
+   * the additive 0016 migration. A storage flag makes this a one-time pass, so
+   * cold starts do not rescan the history table as it grows. Rows a pre-role
+   * writer inserts during a rolling deploy or rollback are still read
+   * correctly because `resolveRefreshTokenRole` reconciles the legacy flags.
    */
-  private backfillRefreshTokenRoles(): void {
+  private async backfillRefreshTokenRoles(ctx: DurableObjectState): Promise<void> {
+    if (await ctx.storage.get<boolean>(REFRESH_TOKEN_ROLE_BACKFILL_KEY)) return;
     this.db
       .update(oauthRefreshTokenHistory)
       .set({
@@ -135,6 +156,7 @@ export class KiloMcpOAuthStore
       })
       .where(isNull(oauthRefreshTokenHistory.role))
       .run();
+    await ctx.storage.put(REFRESH_TOKEN_ROLE_BACKFILL_KEY, true);
   }
 
   /**
@@ -468,7 +490,7 @@ export class KiloMcpOAuthStore
       )
       .get();
     if (!row) return null;
-    const role = row.role ?? legacyRefreshTokenRole(row.current, row.previous);
+    const role = resolveRefreshTokenRole(row.current, row.previous, row.role);
     return {
       userId: row.user_id,
       grantId: row.grant_id,

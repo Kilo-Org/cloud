@@ -58,9 +58,10 @@ Strip Gemini server tools and `web_search_options` only for free models. BYOK
 does not make a model free. On non-free routes, account for non-inference costs
 such as search fees even when the caller pays for inference directly.
 
-Do not impose arbitrary response size limits that cut off usage accounting.
-Bound diagnostic capture separately, mark truncation explicitly and keep
-reading for billing data, which may arrive at the end of a stream.
+Providers may report usage only at the end of a response. Stopping the
+accounting read at a size limit can leave Kilo paying for unrecorded usage.
+Bound diagnostic capture separately and mark truncation explicitly, but keep
+reading for billing ([#19439](https://github.com/Kilo-Org/cloud/pull/19439)).
 
 ## AI gateway database and Redis access
 

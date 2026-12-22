@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
+import { productBotUserId } from './bot-identities';
 import {
   BFF_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -126,10 +127,8 @@ export const BitbucketCodeReviewGrantRevokeRequestSchema = z.strictObject({
   org: z.uuid(),
 });
 
-export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
-
 export function bitbucketCodeReviewerSubject(organizationId: string): string {
-  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationId}`;
+  return productBotUserId(organizationId, 'code-review');
 }
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */

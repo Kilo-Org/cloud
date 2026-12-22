@@ -20,6 +20,8 @@ import type * as creditsModule from '@kilocode/web-shared/lib/credits';
 import type * as organizationBillingModule from '@/lib/organizations/organization-billing';
 import type * as bouncerClientModule from '@kilocode/web-shared/lib/bouncer/client';
 
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
+
 // Allow spying on processTopUp / processTopupForOrganization inside stripe.ts.
 // The mock delegates to the real implementation by default so existing tests are unaffected.
 // We use global `jest` (not the @jest/globals import) because SWC only hoists bare

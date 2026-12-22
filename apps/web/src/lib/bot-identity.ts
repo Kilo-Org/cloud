@@ -7,7 +7,9 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 
 const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
+const BOT_IDENTITY_KEY_PREFIX = 'identity:';
 const LINK_ACCOUNT_CONTEXT_KEY_PREFIX = 'link-account-context:';
+const BOT_IDENTITY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
 
@@ -22,6 +24,15 @@ type StateAdapterWithRedisClient = StateAdapter & {
 
 function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClient {
   return 'getClient' in state && typeof state.getClient === 'function';
+}
+
+/** Fixed failure for Redis identity cleanup; carries no keys, platform IDs, or user IDs. */
+export class BotIdentityPurgeError extends Error {
+  readonly code = 'bot_identity_purge_failed';
+  constructor() {
+    super('Bot identity purge failed');
+    this.name = 'BotIdentityPurgeError';
+  }
 }
 
 /**
@@ -72,7 +83,61 @@ export async function linkKiloUser(
   kiloUserId: string
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId);
+  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId, BOT_IDENTITY_TTL_MS);
+}
+
+/**
+ * Remove every chat-platform identity link that points at `kiloUserId`.
+ * Scans only the chat SDK identity prefix and decodes each value through the
+ * same state adapter path used by `resolveKiloUserId`, then batch-deletes only
+ * the matching raw Redis keys.
+ */
+export async function purgeKiloUserLinks(state: StateAdapter, kiloUserId: string): Promise<number> {
+  if (!hasRedisClient(state)) {
+    return 0;
+  }
+
+  try {
+    const client = await state.getClient();
+    if (!client) return 0;
+
+    const pattern = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
+    let pendingKeys: string[] = [];
+    let deletedKeys = 0;
+
+    const deletePendingKeys = async (): Promise<void> => {
+      if (pendingKeys.length === 0) return;
+      const keysToDelete = pendingKeys;
+      pendingKeys = [];
+      await client.del(keysToDelete);
+      deletedKeys += keysToDelete.length;
+    };
+
+    const inspectKey = async (rawKey: string): Promise<void> => {
+      if (!rawKey.startsWith(`${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}`)) return;
+      const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
+      const linkedUserId = await state.get<string>(logicalKey);
+      if (linkedUserId !== kiloUserId) return;
+      pendingKeys.push(rawKey);
+      if (pendingKeys.length >= REDIS_DELETE_BATCH_SIZE) {
+        await deletePendingKeys();
+      }
+    };
+
+    for await (const scannedKeys of client.scanIterator({
+      MATCH: pattern,
+      COUNT: REDIS_SCAN_BATCH_SIZE,
+    })) {
+      for (const rawKey of Array.isArray(scannedKeys) ? scannedKeys : [scannedKeys]) {
+        await inspectKey(rawKey);
+      }
+    }
+
+    await deletePendingKeys();
+    return deletedKeys;
+  } catch {
+    throw new BotIdentityPurgeError();
+  }
 }
 
 /**

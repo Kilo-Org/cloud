@@ -9,6 +9,7 @@ jest.mock('@/lib/auth/apple-jwks', () => ({
   ...jest.requireActual('@/lib/auth/apple-jwks'),
   verifyAppleJwtWithJwks: jest.fn(),
 }));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {

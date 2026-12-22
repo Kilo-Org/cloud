@@ -360,6 +360,15 @@ const mockSendNewSignInMethodEmail = jest.mocked(
   jest.requireMock<typeof EmailModule>('@kilocode/web-shared/lib/email').sendNewSignInMethodEmail
 );
 
+const mockGetBotState = jest.fn(() => ({}));
+const mockPurgeKiloUserLinks = jest.fn(async () => 0);
+jest.mock('@/lib/bot/state', () => ({
+  getBotState: () => mockGetBotState(),
+}));
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: (...args: unknown[]) => mockPurgeKiloUserLinks(...args),
+}));
+
 // Account deletion purges the deleted user's pending cloud-agent objects from
 // R2 before it drops the ledger rows; keep that off the network in tests.
 const mockR2Send = jest.fn(
@@ -5090,6 +5099,16 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('purges bot-identity links during direct deletion', async () => {
+      const user = await insertTestUser();
+      mockGetBotState.mockClear();
+      mockPurgeKiloUserLinks.mockClear().mockResolvedValueOnce(0);
+
+      await softDeleteUser(user.id);
+
+      expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(mockGetBotState(), user.id);
+    });
+
     it('invalidates the connector cache after a successful soft delete', async () => {
       const user = await insertTestUser();
       resetOpenAiChatGptConnectorCacheForTest();

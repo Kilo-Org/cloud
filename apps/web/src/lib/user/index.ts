@@ -3492,6 +3492,16 @@ async function releaseErasedDeviceSessions(userId: string, sessionIds: string[])
   await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId }, { persist: false });
 }
 
+async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
+  // Loaded lazily so the broad user module graph does not eagerly require the
+  // ESM-only chat state adapters outside deletion paths.
+  const [{ purgeKiloUserLinks }, { getBotState }] = await Promise.all([
+    import('@/lib/bot-identity'),
+    import('@/lib/bot/state'),
+  ]);
+  await purgeKiloUserLinks(getBotState(), userId);
+}
+
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
@@ -3537,6 +3547,7 @@ export async function softDeleteUser(userId: string) {
     invalidateOpenAiChatGptConnectorCache(userId);
     evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
+    await purgeDeletedUserBotLinks(userId);
     return;
   }
 
@@ -3549,6 +3560,7 @@ export async function softDeleteUser(userId: string) {
   invalidateOpenAiChatGptConnectorCache(userId);
   evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
+  await purgeDeletedUserBotLinks(userId);
 }
 
 // We always stytch approve users who accept organization invites

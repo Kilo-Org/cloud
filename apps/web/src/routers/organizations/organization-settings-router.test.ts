@@ -2790,9 +2790,79 @@ describe('organizations settings trpc router', () => {
       expect(stored?.settings.provider_allow_list).toEqual(['anthropic']);
     });
 
+    it('rejects data collection policy changes by billing managers and members', async () => {
+      await resetSettings(testOrganization.id, { data_collection: 'allow' });
+
+      for (const user of [billingManager, member]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.settings.updateDataCollection({
+            organizationId: testOrganization.id,
+            dataCollection: 'deny',
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+
+      expect((await getOrganizationById(testOrganization.id))?.settings.data_collection).toBe(
+        'allow'
+      );
+      const auditLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, testOrganization.id));
+      expect(auditLogs).toEqual([]);
+    });
+
+    it('rejects projects UI flag changes by billing managers and members', async () => {
+      const privilegedOrganizationId = KILO_ORGANIZATION_ID;
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, privilegedOrganizationId));
+      await db.delete(organizations).where(eq(organizations.id, privilegedOrganizationId));
+      await db.insert(organizations).values({
+        id: privilegedOrganizationId,
+        name: 'Privileged Settings Organization',
+        created_by_kilo_user_id: owner.id,
+        plan: 'enterprise',
+        require_seats: false,
+        settings: {},
+      });
+      await addUserToOrganization(privilegedOrganizationId, owner.id, 'owner');
+      await addUserToOrganization(privilegedOrganizationId, member.id, 'member');
+      await addUserToOrganization(privilegedOrganizationId, billingManager.id, 'billing_manager');
+      await db
+        .delete(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, privilegedOrganizationId));
+
+      for (const user of [billingManager, member]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.settings.updateProjectsUIEnabled({
+            organizationId: privilegedOrganizationId,
+            projects_ui_enabled: true,
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+
+      expect(
+        (await getOrganizationById(privilegedOrganizationId))?.settings.projects_ui_enabled
+      ).toBeUndefined();
+      const auditLogs = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, privilegedOrganizationId));
+      expect(auditLogs).toEqual([]);
+    });
+
     it('records a data collection policy change in the audit log', async () => {
       await resetSettings(testOrganization.id, {});
-      const caller = await createCallerForUser(billingManager.id);
+      const admin = await insertTestUser({
+        google_user_email: 'admin-settings@example.com',
+        google_user_name: 'Admin Settings User',
+        is_admin: false,
+      });
+      await addUserToOrganization(testOrganization.id, admin.id, 'admin');
+      const caller = await createCallerForUser(admin.id);
 
       const save = (dataCollection: 'allow' | 'deny' | null) =>
         caller.organizations.settings.updateDataCollection({
@@ -2817,8 +2887,8 @@ describe('organizations settings trpc router', () => {
       ]);
       for (const log of auditLogs) {
         expect(log.action).toBe('organization.settings.change');
-        expect(log.actor_id).toBe(billingManager.id);
-        expect(log.actor_email).toBe('billing-settings@example.com');
+        expect(log.actor_id).toBe(admin.id);
+        expect(log.actor_email).toBe('admin-settings@example.com');
       }
     });
   });

@@ -11,7 +11,7 @@ import {
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { Shield } from 'lucide-react';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useUserOrganizationRole } from './OrganizationContext';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
@@ -74,7 +74,7 @@ export function OrganizationDataCollectionCard({
   const currentDataCollection = organizationData.settings?.data_collection ?? null;
   const displayValue = currentDataCollection === null ? 'extension' : currentDataCollection;
 
-  const canEdit = canManageOrganizationBilling(currentUserRole) && !isReadOnly;
+  const canEdit = canManageOrganization(currentUserRole) && !isReadOnly;
 
   return (
     <Card>
@@ -135,7 +135,7 @@ export function OrganizationDataCollectionCard({
 
         {!canEdit && (
           <p className="text-muted-foreground text-xs">
-            Only organization owners and billing managers can modify data collection settings.
+            Only organization owners and admins can modify data collection settings.
           </p>
         )}
       </CardContent>

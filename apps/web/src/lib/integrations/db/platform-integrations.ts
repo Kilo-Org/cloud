@@ -103,10 +103,7 @@ function installationLookupConditions(
   if (platform === PLATFORM.GITHUB) {
     conditions.push(
       options?.includeEligibleRolelessOrganizationWorkflow
-        ? or(
-            eq(platform_integrations.github_connection_role, 'workflow'),
-            organizationWorkflowGitHubConnectionSql()
-          )!
+        ? sql`(${platform_integrations.github_connection_role} = 'workflow' OR ${organizationWorkflowGitHubConnectionSql()})`
         : eq(platform_integrations.github_connection_role, 'workflow')
     );
   }

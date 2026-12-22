@@ -43,7 +43,6 @@ import {
   createCodeReviewAttempt,
   updateCodeReviewStatus,
 } from '@/lib/code-reviews/db/code-reviews';
-import { findIntegrationByInstallationId } from './platform-integrations';
 import {
   bindGitHubIntegrationToCanonicalInstallation,
   claimGitHubInstallationDelivery,

@@ -6,6 +6,7 @@ import {
   quarantineAccountStorage,
 } from './account-storage';
 import type { AccountStorageArea } from './account-storage';
+import { ACCOUNT_STORE_KEYS } from './account-scope';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
 const createLocalStorage = (
@@ -160,6 +161,56 @@ describe('account storage on sign-out', () => {
       events: ['legacy'],
     });
     expect(local.has('kiloAgentConversationItem::conv-1')).toBe(false);
+  });
+
+  it('attributes every registered account store to only its own account', async () => {
+    const itemBase = ACCOUNT_STORE_KEYS.agentConversationItem.slice('local:'.length);
+    const keyFor = (name: string, subject: string) =>
+      name === itemBase ? `${name}:${encodeURIComponent(subject)}::conv-1` : `${name}:${subject}`;
+    const entries = Object.values(ACCOUNT_STORE_KEYS).flatMap(base =>
+      (['user-1', 'user-2'] as const).map(
+        subject => [keyFor(base.slice('local:'.length), subject), { base, owner: subject }] as const
+      )
+    );
+    const initial = Object.fromEntries(entries);
+    const { local, storage } = createLocalStorage(initial);
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(Object.fromEntries(local)).toStrictEqual(
+      Object.fromEntries(
+        Object.values(ACCOUNT_STORE_KEYS).map(
+          base =>
+            [keyFor(base.slice('local:'.length), 'user-2'), { base, owner: 'user-2' }] as const
+        )
+      )
+    );
+  });
+
+  it('migrates unkeyed data for every registered account store', async () => {
+    const itemBase = ACCOUNT_STORE_KEYS.agentConversationItem.slice('local:'.length);
+    const sourceName = (name: string) => (name === itemBase ? `${name}::conv-1` : name);
+    const { local, storage } = createLocalStorage(
+      Object.fromEntries(
+        Object.values(ACCOUNT_STORE_KEYS).map(
+          base => [sourceName(base.slice('local:'.length)), { base }] as const
+        )
+      )
+    );
+
+    await migrateAccountStorage(storage, 'user-1');
+
+    expect(Object.fromEntries(local)).toStrictEqual(
+      Object.fromEntries(
+        Object.values(ACCOUNT_STORE_KEYS).map(base => {
+          const name = base.slice('local:'.length);
+          return [
+            name === itemBase ? `${name}:user-1::conv-1` : `${name}:user-1`,
+            { base },
+          ] as const;
+        })
+      )
+    );
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {

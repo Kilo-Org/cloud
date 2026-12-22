@@ -3,6 +3,11 @@ import { canManageOrganizationBilling, type OrganizationRole } from '../organiza
 
 export const PERSONAL_SECURITY_SCOPE = 'personal';
 
+/** Canonical minimum severity values for automatic analysis and remediation. */
+export const SECURITY_AUTOMATION_MIN_SEVERITIES = ['critical', 'high', 'medium', 'all'] as const;
+export const SecurityAutomationMinSeveritySchema = z.enum(SECURITY_AUTOMATION_MIN_SEVERITIES);
+export type SecurityAutomationMinSeverity = z.infer<typeof SecurityAutomationMinSeveritySchema>;
+
 export function isPersonalSecurityScope(scope: string): boolean {
   return scope === PERSONAL_SECURITY_SCOPE;
 }

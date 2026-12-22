@@ -116,6 +116,29 @@ describe('parseSecurityAgentConfig', () => {
     const parsed = SecurityAgentConfigSchema.parse({ custom_flag: true });
     expect((parsed as Record<string, unknown>).custom_flag).toBe(true);
   });
+
+  it.each(['critical', 'high', 'medium', 'all'])(
+    'accepts automation minimum severity %s for analysis and remediation',
+    severity => {
+      expect(
+        parseSecurityAgentConfig({
+          auto_analysis_min_severity: severity,
+          auto_remediation_min_severity: severity,
+        })
+      ).toMatchObject({
+        auto_analysis_min_severity: severity,
+        auto_remediation_min_severity: severity,
+      });
+    }
+  );
+
+  it.each(['low', 'unknown'])(
+    'rejects unsupported automation minimum severity %s for analysis and remediation',
+    severity => {
+      expect(() => parseSecurityAgentConfig({ auto_analysis_min_severity: severity })).toThrow();
+      expect(() => parseSecurityAgentConfig({ auto_remediation_min_severity: severity })).toThrow();
+    }
+  );
 });
 
 describe('safeParseSecurityAgentConfig', () => {

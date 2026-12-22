@@ -9,8 +9,21 @@ import {
   isSecurityConfigPatchDirty,
   isValidDayCount,
   parseDayCount,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+  SecurityAutomationMinSeveritySchema,
   SlaDayCountSchema,
 } from './settings';
+
+describe('canonical automation minimum severity', () => {
+  it('defines the exact accepted severity values once', () => {
+    expect([...SECURITY_AUTOMATION_MIN_SEVERITIES]).toEqual(['critical', 'high', 'medium', 'all']);
+    for (const severity of ['critical', 'high', 'medium', 'all']) {
+      expect(SecurityAutomationMinSeveritySchema.safeParse(severity).success).toBe(true);
+    }
+    expect(SecurityAutomationMinSeveritySchema.safeParse('low').success).toBe(false);
+    expect(SecurityAutomationMinSeveritySchema.safeParse('unknown').success).toBe(false);
+  });
+});
 
 describe('Security Agent helpers', () => {
   it('builds owner-aware web audit URLs', () => {

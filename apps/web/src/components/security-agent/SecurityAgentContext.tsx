@@ -23,7 +23,11 @@ import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/typ
 import { isGitHubIntegrationError } from '@/lib/security-agent/core/error-display';
 import type { DismissReason } from './DismissFindingDialog';
 import { getRemediationUnavailableCopy } from './remediation-unavailable-copy';
-import type { SlaConfig } from './security-config-types';
+import type {
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  SlaConfig,
+} from './security-config-types';
 import {
   getSecurityAgentCommandFailureTitle,
   getSecurityAgentDismissalTerminalTitle,
@@ -76,10 +80,10 @@ type SecurityAgentContextValue = {
         autoDismissEnabled: boolean;
         autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
         autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
         autoAnalysisIncludeExisting: boolean;
         autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoRemediationMinSeverity: AutoRemediationMinSeverity;
         autoRemediationIncludeExisting: boolean;
         autoRemediationRequireApproval: boolean;
         autoRemediationEnabledAt: string | null;
@@ -130,10 +134,10 @@ type SecurityAgentContextValue = {
       autoDismissEnabled: boolean;
       autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
       autoAnalysisEnabled: boolean;
-      autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+      autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
       autoAnalysisIncludeExisting: boolean;
       autoRemediationEnabled: boolean;
-      autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+      autoRemediationMinSeverity: AutoRemediationMinSeverity;
       autoRemediationIncludeExisting: boolean;
       autoRemediationRequireApproval: boolean;
       remediationModelSlug: string;
@@ -1277,10 +1281,10 @@ function useSecurityAgentProviderValue(
         autoDismissEnabled: boolean;
         autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
         autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
         autoAnalysisIncludeExisting: boolean;
         autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoRemediationMinSeverity: AutoRemediationMinSeverity;
         autoRemediationIncludeExisting: boolean;
         autoRemediationRequireApproval: boolean;
         remediationModelSlug: string;

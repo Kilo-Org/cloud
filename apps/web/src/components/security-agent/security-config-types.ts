@@ -5,6 +5,7 @@ import {
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
 } from '@/lib/security-agent/core/constants';
 import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/types';
+import type { SecurityAutomationMinSeverity } from '@kilocode/app-shared/security-agent';
 
 export type SlaConfig = {
   critical: number;
@@ -15,8 +16,8 @@ export type SlaConfig = {
 
 export type AnalysisMode = 'auto' | 'shallow' | 'deep';
 export type AutoDismissConfidenceThreshold = 'high' | 'medium' | 'low';
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
+export type AutoAnalysisMinSeverity = SecurityAutomationMinSeverity;
+export type AutoRemediationMinSeverity = SecurityAutomationMinSeverity;
 export type NotificationMinSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type RepositorySelectionMode = 'all' | 'selected';
 

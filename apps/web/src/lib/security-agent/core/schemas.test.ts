@@ -1,5 +1,7 @@
 import { parseSecurityAgentConfig } from './constants';
 import {
+  AutoAnalysisMinSeveritySchema,
+  AutoRemediationMinSeveritySchema,
   ListFindingsInputSchema,
   SaveSecurityConfigInputSchema,
   SetEnabledInputSchema,
@@ -76,6 +78,42 @@ describe('SaveSecurityConfigInputSchema SLA days', () => {
     ).toBe(false);
     expect(() => parseSecurityAgentConfig({ [STORED_SLA_FIELDS[field]]: 366 })).toThrow();
   });
+});
+
+describe('SaveSecurityConfigInputSchema automation minimum severity', () => {
+  it.each(['critical', 'high', 'medium', 'all'])(
+    'accepts the shared %s severity for both automation fields',
+    severity => {
+      expect(AutoAnalysisMinSeveritySchema.safeParse(severity).success).toBe(true);
+      expect(AutoRemediationMinSeveritySchema.safeParse(severity).success).toBe(true);
+      const parsed = SaveSecurityConfigInputSchema.safeParse({
+        expectedRevision: 1,
+        autoAnalysisMinSeverity: severity,
+        autoRemediationMinSeverity: severity,
+      });
+      expect(parsed.success).toBe(true);
+    }
+  );
+
+  it.each(['low', 'unknown'])(
+    'rejects unsupported severity %s for both automation fields',
+    severity => {
+      expect(AutoAnalysisMinSeveritySchema.safeParse(severity).success).toBe(false);
+      expect(AutoRemediationMinSeveritySchema.safeParse(severity).success).toBe(false);
+      expect(
+        SaveSecurityConfigInputSchema.safeParse({
+          expectedRevision: 1,
+          autoAnalysisMinSeverity: severity,
+        }).success
+      ).toBe(false);
+      expect(
+        SaveSecurityConfigInputSchema.safeParse({
+          expectedRevision: 1,
+          autoRemediationMinSeverity: severity,
+        }).success
+      ).toBe(false);
+    }
+  );
 });
 
 describe('SaveSecurityConfigInputSchema repository selection', () => {

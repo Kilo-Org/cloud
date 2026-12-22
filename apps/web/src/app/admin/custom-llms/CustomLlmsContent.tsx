@@ -690,11 +690,11 @@ export function CustomLlmsContent() {
                     rejected.
                   </li>
                   <li>
-                    Custom LLMs forward paid plugins, server tools, and{' '}
-                    <code>web_search_options</code> by default, even on free models. The upstream
-                    may charge the configured account. Use <code>remove_from_body</code> to block
-                    fields or <code>extra_body</code> to override them. Removing <code>tools</code>{' '}
-                    also removes client functions.
+                    Free models strip client-supplied paid plugins, server tools, and{' '}
+                    <code>web_search_options</code> before applying <code>extra_body</code>. Other
+                    models forward these by default. Use <code>remove_from_body</code> to block
+                    fields. Removing <code>tools</code> also removes client functions. The upstream
+                    may charge the configured account for enabled features.
                   </li>
                   <li>
                     <code>reasoning_effort_map</code> replaces requested reasoning efforts before

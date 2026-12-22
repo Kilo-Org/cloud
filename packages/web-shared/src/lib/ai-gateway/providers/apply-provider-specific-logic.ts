@@ -89,10 +89,7 @@ import {
   addReflectionReasoningPlaceholders,
   isReflectionModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reflection';
-import {
-  isGatewayBackend,
-  isPromotionalModelProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 
 /**
  * The providers in `only` that `ignoredProviders` leaves, or null when `only` does not restrict
@@ -297,10 +294,9 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Custom LLMs use their admin-defined request settings. A direct BYOK route is
-  // never free, even if the owner's model ID ends in -free (see directByokRoute).
-  const isCustomLlm = isPromotionalModelProvider(provider.type) || provider.type === 'partner';
-  if (isFree && !isCustomLlm && provider.type !== 'direct-byok') {
+  // Filter free models before a custom LLM applies its own extra_body. Direct BYOK
+  // is never free, even if the owner's model ID ends in -free (see directByokRoute).
+  if (isFree && provider.type !== 'direct-byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   } else if (payer === 'user_byok') {
     // An inference key doesn't cover gateway plugins or typed server tools.

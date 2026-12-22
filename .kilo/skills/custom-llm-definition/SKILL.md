@@ -129,10 +129,11 @@ they become 502 errors.
 - **`remove_from_body`** takes dotted paths where `*` matches every array element or object value,
   for example `messages.*.content.*.cache_control`. **`extra_body`** is shallowly merged after it.
   Neither can express a per-request choice such as a reasoning toggle.
-- **Paid server features** are the admin's choice. Custom LLMs bypass the gateway's paid-feature
-  filter, even for free IDs. The upstream can bill the configured account for client-supplied
-  plugins, server tools (including Gemini built-ins), and `web_search_options`. Token counts alone
-  do not itemize tool charges. To block plugins and web search options, for example, use
+- **Paid server features:** Free custom LLMs strip client-supplied paid plugins, server tools
+  (including Gemini built-ins), and `web_search_options` before applying the definition's
+  `extra_body`. Non-free models forward these fields by default. The upstream can bill the
+  configured account for enabled features, and token counts alone do not itemize tool charges.
+  To block plugins and web search options on a non-free model, for example, use
   `"remove_from_body": ["plugins", "web_search_options"]`. Removing `tools` also removes client
   function declarations; if disabling all tools, remove `tool_choice` or `toolConfig` as applicable.
 - **`extra_headers`** are set after the auth header, so they can override it.

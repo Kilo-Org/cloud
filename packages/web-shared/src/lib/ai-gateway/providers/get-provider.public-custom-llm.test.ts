@@ -61,7 +61,6 @@ describe('getProvider with public custom LLMs', () => {
     await insertCustomLlmForTest(
       'acme/public-web-model-free',
       publicCustomLlmDefinition(['acme'], {
-        remove_from_body: ['web_search_options'],
         extra_body: { plugins: [{ id: 'web', max_results: 3 }] },
       }),
       encryptedApiKey
@@ -341,6 +340,7 @@ describe('getProvider with public custom LLMs', () => {
     const result = await onlyRoute(
       await getProvider(getProviderInput({ requestedModel, user: caller, organizationId, request }))
     );
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     await applyProviderSpecificLogic({
       provider: result.provider,
       requestedModel,
@@ -378,11 +378,25 @@ describe('getProvider with public custom LLMs', () => {
 
   test.each([
     ['acme/public-model-free', createAnonymousContext('127.0.0.1'), undefined],
+    ['acme/private-model-free', user, ORG_ID],
+  ])(
+    'strips paid features but keeps client functions on %s',
+    async (model, caller, organizationId) => {
+      const body = await upstreamBody(model, caller, organizationId);
+
+      expect(body).not.toHaveProperty('web_search_options');
+      expect(body).not.toHaveProperty('plugins');
+      expect(body.tools).toEqual([
+        { type: 'function', function: { name: 'read_file', parameters: {} } },
+      ]);
+    }
+  );
+
+  test.each([
     ['acme/priced-public-model', user, undefined],
     ['acme/unpriced-public-model', user, undefined],
-    ['acme/private-model-free', user, ORG_ID],
     ['acme/unpriced-private-model', user, ORG_ID],
-  ])('keeps client server features on %s by default', async (model, caller, organizationId) => {
+  ])('keeps paid features on non-free %s by default', async (model, caller, organizationId) => {
     const body = await upstreamBody(model, caller, organizationId);
 
     expect(body).toHaveProperty('web_search_options', {});
@@ -393,9 +407,12 @@ describe('getProvider with public custom LLMs', () => {
     ]);
   });
 
-  test.each(['acme/public-model-free', 'acme/priced-public-model'])(
-    'keeps Gemini built-ins and client declarations on %s',
-    async model => {
+  test.each([
+    { model: 'acme/public-model-free', keepSearch: false },
+    { model: 'acme/priced-public-model', keepSearch: true },
+  ])(
+    'filters Gemini built-ins only on free models and keeps client declarations on $model',
+    async ({ model, keepSearch }) => {
       const clientTool = { functionDeclarations: [{ name: 'lookup' }] };
       const tools = [{ googleSearch: {} }, clientTool];
       const request: GatewayRequest = {
@@ -405,11 +422,11 @@ describe('getProvider with public custom LLMs', () => {
 
       await transform(request, user, undefined);
 
-      expect(request.body.tools).toEqual(tools);
+      expect(request.body.tools).toEqual(keepSearch ? tools : [clientTool]);
     }
   );
 
-  test('applies the admin-defined removals and overrides on a free public model', async () => {
+  test('applies admin-defined plugins after filtering a free public model', async () => {
     const body = await upstreamBody(
       'acme/public-web-model-free',
       createAnonymousContext('127.0.0.1'),
@@ -418,6 +435,6 @@ describe('getProvider with public custom LLMs', () => {
 
     expect(body).not.toHaveProperty('web_search_options');
     expect(body.plugins).toEqual([{ id: 'web', max_results: 3 }]);
-    expect(body.tools).toHaveLength(2);
+    expect(body.tools).toHaveLength(1);
   });
 });

@@ -111,7 +111,7 @@ export type SharedGatewayRequestProperties = {
   // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#server-side-fallback
   fallbacks?: unknown;
 
-  // Paid plugins are stripped for free models and inference BYOK, except on admin-defined custom LLMs.
+  // Client-supplied paid plugins are stripped for free models and inference BYOK.
   plugins?: OpenRouterPlugin[];
 
   // Non-standard reasoning configuration

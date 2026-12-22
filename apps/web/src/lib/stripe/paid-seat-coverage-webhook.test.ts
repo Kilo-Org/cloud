@@ -40,6 +40,7 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
 jest.mock('@/lib/kilo-pass/stripe-handlers', () => ({
   handleKiloPassInvoicePaid: jest.fn(async () => undefined),
   handleKiloPassSubscriptionEvent: jest.fn(async () => undefined),
+  handleKiloPassVoidedScheduledChangeInvoice: jest.fn(async () => ({ released: false })),
 }));
 jest.mock('@/lib/kiloclaw/stripe-handlers', () => ({
   handleKiloClawSubscriptionCreated: jest.fn(async () => undefined),

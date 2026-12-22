@@ -89,6 +89,7 @@ import {
 import {
   handleKiloPassInvoicePaid,
   handleKiloPassSubscriptionEvent,
+  handleKiloPassVoidedScheduledChangeInvoice,
 } from '@/lib/kilo-pass/stripe-handlers';
 import {
   KiloPassAuditLogAction,
@@ -1450,6 +1451,12 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const invoice = event.data.object;
       if (invoiceLooksLikeOrganizationKiloPass(invoice)) {
         await endPendingOrganizationKiloPassForTerminalInvoice(invoice);
+      }
+      if (event.type === 'invoice.voided') {
+        await handleKiloPassVoidedScheduledChangeInvoice({
+          eventId: event.id,
+          invoice,
+        });
       }
       await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;

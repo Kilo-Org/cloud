@@ -8,7 +8,10 @@ import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
 import { computeDatabaseUrl } from './database-url';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassTier,
   UserDeletionCloudSubjectResolution,
@@ -3902,6 +3905,195 @@ describe('manual request label partitions', () => {
           { usage_id: retry.id, first_usage_id: first.id, request_claim: firstClaim },
           { usage_id: other.id, first_usage_id: null, request_claim: null },
         ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('migration 0556 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0556_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      'utf-8'
+    );
+    const rollback = new Error('rollback migration 0556 execution test');
+
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const userId = `kp-m0555-${crypto.randomUUID()}`;
+        await tx.insert(schema.kilocode_users).values({
+          id: userId,
+          google_user_email: `${userId}@example.com`,
+          google_user_name: 'Migration 0555 test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        });
+
+        const subId1 = `sub_m0555_1_${crypto.randomUUID()}`;
+        const subId2 = `sub_m0555_2_${crypto.randomUUID()}`;
+        const [sub1, sub2] = await tx
+          .insert(schema.kilo_pass_subscriptions)
+          .values([
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId1,
+              stripe_subscription_id: subId1,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+            {
+              kilo_user_id: userId,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: subId2,
+              stripe_subscription_id: subId2,
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Yearly,
+              status: 'active',
+            },
+          ])
+          .returning({ id: schema.kilo_pass_subscriptions.id });
+
+        const alreadyBoundInvoice = `in_m0553_existing_${crypto.randomUUID()}`;
+        const racedInvoiceEarly = `in_m0553_raced_${crypto.randomUUID()}`;
+        const racedInvoiceLater = `in_m0553_raced_dup_${crypto.randomUUID()}`;
+        const failedInvoice = `in_m0553_failed_${crypto.randomUUID()}`;
+
+        const [
+          racedIssuance,
+          normalCronIssuance,
+          failedAuditIssuance,
+          conflictingIssuance,
+          existingInvoiceIssuance,
+        ] = await tx
+          .insert(schema.kilo_pass_issuances)
+          .values([
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-12-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub1!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-11-01',
+              source: KiloPassIssuanceSource.Cron,
+              stripe_invoice_id: null,
+            },
+            {
+              kilo_pass_subscription_id: sub2!.id,
+              issue_month: '2026-10-01',
+              source: KiloPassIssuanceSource.StripeInvoice,
+              stripe_invoice_id: alreadyBoundInvoice,
+            },
+          ])
+          .returning({ id: schema.kilo_pass_issuances.id });
+
+        await tx.insert(schema.kilo_pass_audit_log).values([
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceEarly,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: racedInvoiceLater,
+            related_monthly_issuance_id: racedIssuance!.id,
+            created_at: '2026-11-17T09:55:00.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Failed,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub1!.id,
+            stripe_invoice_id: failedInvoice,
+            related_monthly_issuance_id: failedAuditIssuance!.id,
+            created_at: '2026-10-17T09:51:34.000Z',
+          },
+          {
+            action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+            result: KiloPassAuditLogResult.Success,
+            kilo_user_id: userId,
+            kilo_pass_subscription_id: sub2!.id,
+            stripe_invoice_id: alreadyBoundInvoice,
+            related_monthly_issuance_id: conflictingIssuance!.id,
+            created_at: '2026-11-17T09:51:34.000Z',
+          },
+        ]);
+
+        const runBackfill = async () => {
+          for (const stmt of migration.split('--> statement-breakpoint')) {
+            const trimmed = stmt.trim();
+            if (trimmed) await tx.execute(sql.raw(trimmed));
+          }
+        };
+
+        await runBackfill();
+        await runBackfill();
+
+        const rows = await tx
+          .select({
+            id: schema.kilo_pass_issuances.id,
+            source: schema.kilo_pass_issuances.source,
+            stripeInvoiceId: schema.kilo_pass_issuances.stripe_invoice_id,
+          })
+          .from(schema.kilo_pass_issuances)
+          .where(
+            inArray(schema.kilo_pass_issuances.id, [
+              racedIssuance!.id,
+              normalCronIssuance!.id,
+              failedAuditIssuance!.id,
+              conflictingIssuance!.id,
+              existingInvoiceIssuance!.id,
+            ])
+          );
+
+        const byId = new Map(rows.map(r => [r.id, r]));
+        expect(byId.get(racedIssuance!.id)).toEqual({
+          id: racedIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: racedInvoiceEarly,
+        });
+        expect(byId.get(normalCronIssuance!.id)).toEqual({
+          id: normalCronIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(failedAuditIssuance!.id)).toEqual({
+          id: failedAuditIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(conflictingIssuance!.id)).toEqual({
+          id: conflictingIssuance!.id,
+          source: 'cron',
+          stripeInvoiceId: null,
+        });
+        expect(byId.get(existingInvoiceIssuance!.id)).toEqual({
+          id: existingInvoiceIssuance!.id,
+          source: 'stripe_invoice',
+          stripeInvoiceId: alreadyBoundInvoice,
+        });
+
         throw rollback;
       })
     ).rejects.toBe(rollback);

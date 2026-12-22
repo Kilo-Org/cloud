@@ -50,6 +50,7 @@ import {
   exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
@@ -64,6 +65,7 @@ import {
   KiloPassCadence,
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
+  KiloPassIssuanceSource,
   KiloPassScheduledChangeStatus,
   KiloPassTier,
   KiloPassPaymentProvider,
@@ -83,10 +85,14 @@ import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
 import { createOrReuseKiloPassCheckoutSession } from '@/lib/kilo-pass/checkout-session';
 import {
+  hasPaidScheduledChangeInvoice,
+  invoiceMatchesScheduledChangeId,
   isTerminalKiloPassScheduleStatus,
+  listAllStripeSubscriptionInvoicesByStatus,
   maybeMapStripeScheduleStatusToDb,
   reconcileKiloPassScheduledChangeTerminalStatus,
   releaseScheduledChangeForSubscription,
@@ -551,25 +557,60 @@ async function getLatestBaseCreditsForSubscription(subscriptionId: string): Prom
 async function getKiloPassIssuanceCreditHistoryRows(
   subscriptionId: string
 ): Promise<KiloPassCreditHistoryRow[]> {
-  return db
-    .select({
-      id: kilo_pass_issuance_items.id,
-      kind: kilo_pass_issuance_items.kind,
-      amountUsd: kilo_pass_issuance_items.amount_usd,
-      createdAt: credit_transactions.created_at,
-      description: credit_transactions.description,
-      expiryDate: credit_transactions.expiry_date,
-    })
-    .from(kilo_pass_issuance_items)
-    .innerJoin(
-      kilo_pass_issuances,
-      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
-    )
-    .innerJoin(
-      credit_transactions,
-      eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
-    )
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId));
+  const [issuanceItemRows, upgradeTopUpRows] = await Promise.all([
+    db
+      .select({
+        id: kilo_pass_issuance_items.id,
+        kind: kilo_pass_issuance_items.kind,
+        amountUsd: kilo_pass_issuance_items.amount_usd,
+        createdAt: credit_transactions.created_at,
+        description: credit_transactions.description,
+        expiryDate: credit_transactions.expiry_date,
+      })
+      .from(kilo_pass_issuance_items)
+      .innerJoin(
+        kilo_pass_issuances,
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+      )
+      .innerJoin(
+        credit_transactions,
+        eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
+      )
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId)),
+    db
+      .select({
+        id: credit_transactions.id,
+        amountMicrodollars: credit_transactions.amount_microdollars,
+        createdAt: credit_transactions.created_at,
+        description: credit_transactions.description,
+        expiryDate: credit_transactions.expiry_date,
+      })
+      .from(kilo_pass_audit_log)
+      .innerJoin(
+        credit_transactions,
+        eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+      )
+      .where(
+        and(
+          eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+          eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+          eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+          sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+        )
+      ),
+  ]);
+
+  return [
+    ...issuanceItemRows,
+    ...upgradeTopUpRows.map(row => ({
+      id: row.id,
+      kind: KiloPassIssuanceItemKind.Base,
+      amountUsd: roundToCents(fromMicrodollars(row.amountMicrodollars)),
+      createdAt: row.createdAt,
+      description: row.description,
+      expiryDate: row.expiryDate,
+    })),
+  ];
 }
 
 async function getStoreUpgradeCreditHistoryRows(params: {
@@ -1315,6 +1356,92 @@ export async function createPersonalKiloPassCheckoutSession(params: {
 }
 
 export type CreatePersonalKiloPassCheckoutSession = typeof createPersonalKiloPassCheckoutSession;
+
+async function guardAndAbandonEffectiveScheduledChangeInvoices(params: {
+  stripe: Stripe;
+  subscriptionId: string;
+  stripeSubscriptionId: string;
+  scheduledChange: { id: string; effective_at: string };
+  alreadyPaidMessage: string;
+}): Promise<void> {
+  const { stripe, subscriptionId, stripeSubscriptionId, scheduledChange, alreadyPaidMessage } =
+    params;
+  const effectiveUtc = dayjs(scheduledChange.effective_at).utc();
+  if (effectiveUtc.valueOf() > dayjs().utc().valueOf()) {
+    return;
+  }
+
+  const effectiveMonth = computeIssueMonth(effectiveUtc);
+  const [paidIssuance] = await db
+    .select({ id: kilo_pass_issuances.id })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        gte(kilo_pass_issuances.issue_month, effectiveMonth)
+      )
+    )
+    .limit(1);
+  if (paidIssuance) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+
+  if (
+    await hasPaidScheduledChangeInvoice({
+      stripe,
+      stripeSubscriptionId,
+      scheduledChangeId: scheduledChange.id,
+    })
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+
+  // Abandon collectible draft/open invoices and void any matching uncollectible
+  // invoice (Stripe still allows uncollectible invoices to be paid later) before
+  // releasing the schedule so Stripe cannot collect after the row is soft-deleted.
+  await abandonCollectibleInvoicesForStripeSubscription({
+    stripe,
+    stripeSubscriptionId,
+  });
+
+  const uncollectibleInvoices = await listAllStripeSubscriptionInvoicesByStatus({
+    stripe,
+    stripeSubscriptionId,
+    status: 'uncollectible',
+  });
+  for (const inv of uncollectibleInvoices) {
+    if (!invoiceMatchesScheduledChangeId(inv, scheduledChange.id)) continue;
+    try {
+      await stripe.invoices.voidInvoice(inv.id);
+    } catch (error) {
+      const current = await stripe.invoices.retrieve(inv.id);
+      if (current.status === 'void' || current.status === 'paid') continue;
+      throw error;
+    }
+  }
+
+  // Re-check paid invoices after abandoning to close the window where Stripe
+  // settled an open/uncollectible invoice between the initial check and voidInvoice.
+  if (
+    await hasPaidScheduledChangeInvoice({
+      stripe,
+      stripeSubscriptionId,
+      scheduledChangeId: scheduledChange.id,
+    })
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+}
 
 export const kiloPassRouter = createTRPCRouter({
   getPurchasePresentation: baseProcedure
@@ -2438,7 +2565,7 @@ export const kiloPassRouter = createTRPCRouter({
           });
         }
 
-        const parsed = dayjs(nextYearlyIssueAt).utc();
+        let parsed = dayjs(nextYearlyIssueAt).utc();
         if (!parsed.isValid()) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -2446,8 +2573,34 @@ export const kiloPassRouter = createTRPCRouter({
           });
         }
 
+        // If the yearly cron deferred an already-effective unpaid change, `next_yearly_issue_at`
+        // can sit at or before `now`. Advance by whole months to the next future refill boundary
+        // so the replacement Stripe schedule phase always starts in the future.
+        const nowUtcMs = dayjs().utc().valueOf();
+        while (parsed.valueOf() <= nowUtcMs) {
+          parsed = parsed.add(1, 'month');
+        }
+
         effectiveAtIso = parsed.toISOString();
         effectiveAtUnix = parsed.unix();
+      }
+
+      const existingScheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
+        columns: { id: true, effective_at: true },
+        where: and(
+          eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
+          isNull(kilo_pass_scheduled_changes.deleted_at)
+        ),
+      });
+      if (existingScheduledChange) {
+        await guardAndAbandonEffectiveScheduledChangeInvoices({
+          stripe,
+          subscriptionId: subscription.subscriptionId,
+          stripeSubscriptionId: subscription.stripeSubscriptionId,
+          scheduledChange: existingScheduledChange,
+          alreadyPaidMessage:
+            'Scheduled change has already been paid and cannot be replaced until processed.',
+        });
       }
 
       // If there is already an active (non-deleted) schedule for this subscription, release it first.
@@ -2592,7 +2745,7 @@ export const kiloPassRouter = createTRPCRouter({
       assertStripeManagedSubscription(subscription);
 
       const scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
-        columns: { id: true, stripe_schedule_id: true },
+        columns: { id: true, stripe_schedule_id: true, effective_at: true },
         where: and(
           eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
           isNull(kilo_pass_scheduled_changes.deleted_at)
@@ -2606,10 +2759,19 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
+      const stripe = await getStripeClient();
+      await guardAndAbandonEffectiveScheduledChangeInvoices({
+        stripe,
+        subscriptionId: subscription.subscriptionId,
+        stripeSubscriptionId: subscription.stripeSubscriptionId,
+        scheduledChange,
+        alreadyPaidMessage: 'Scheduled change has already been paid and cannot be canceled.',
+      });
+
       const scheduleId = scheduledChange.stripe_schedule_id;
       await releaseScheduledChangeForSubscription({
         dbOrTx: db,
-        stripe: await getStripeClient(),
+        stripe,
         stripeSubscriptionId: subscription.stripeSubscriptionId,
         stripeScheduleIdIfMissingRow: scheduleId,
         kiloUserIdIfMissingRow: ctx.user.id,

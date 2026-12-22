@@ -742,6 +742,17 @@ const CASE_RESULT_COLUMNS = [
 ] as const satisfies readonly (keyof CaseResultRow)[];
 
 /**
+ * Copy SELECT list for every CASE_RESULT_COLUMNS field, replacing the destination
+ * run_id expression while preserving the canonical column order.
+ */
+function caseResultCopySelectSql(runIdExpression: string, sourceAlias?: string): string {
+  const sourcePrefix = sourceAlias ? `${sourceAlias}.` : '';
+  return CASE_RESULT_COLUMNS.map(column =>
+    column === 'run_id' ? runIdExpression : `${sourcePrefix}${column}`
+  ).join(', ');
+}
+
+/**
  * Raw upsert so its statements can join a settlement batch. A paid case settles its
  * payer split in the same D1 transaction as the graded result
  * (`settlePaidCaseStatements`, src/paid-case-store.ts); `orm.batch` cannot take those
@@ -834,18 +845,8 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
         minimumRevisionsSql: '?',
       })}
   )
-  INSERT INTO case_results (
-    run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
-  )
-  SELECT ?, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
+  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+  SELECT ${caseResultCopySelectSql('?')}
   FROM ranked WHERE reuse_rank = 1
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
@@ -965,21 +966,8 @@ export async function reuseDeciderCaseResults(
  * minimum revision, and not preceded by the profile's invalidation.
  */
 export const ADOPT_CASE_RESULT_SQL = `
-  INSERT INTO case_results (
-    run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-    input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-    error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-    event_count, last_event_types, tool_calls, tool_names, step_count,
-    final_finish_reason, rep, timed_out, prompt_revision
-  )
-  SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.route_key,
-    candidate.score, candidate.latency_ms, candidate.cost_usd, candidate.input_tokens,
-    candidate.cached_input_tokens, candidate.output_tokens, candidate.reasoning_tokens,
-    candidate.error, candidate.fallback_reason, candidate.route_hit, candidate.retried,
-    candidate.exit_code, candidate.output_prefix, candidate.event_count,
-    candidate.last_event_types, candidate.tool_calls, candidate.tool_names,
-    candidate.step_count, candidate.final_finish_reason, candidate.rep, candidate.timed_out,
-    candidate.prompt_revision
+  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+  SELECT ${caseResultCopySelectSql('?1', 'candidate')}
   FROM (
     SELECT source.*
     -- Slot-keyed source seek, then run primary-key probe. The uncorrelated
@@ -3302,21 +3290,8 @@ export async function copyRemeasureBaselines(
 ): Promise<number> {
   const result = await db
     .prepare(`
-      INSERT INTO case_results (
-        run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
-        input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-        error, fallback_reason, route_hit, retried, exit_code, output_prefix,
-        event_count, last_event_types, tool_calls, tool_names, step_count,
-        final_finish_reason, rep, timed_out, prompt_revision
-      )
-      SELECT r.run_id, source.model, source.variant, source.case_id, source.route_key,
-        source.score, source.latency_ms, source.cost_usd, source.input_tokens,
-        source.cached_input_tokens, source.output_tokens, source.reasoning_tokens,
-        source.error, source.fallback_reason,
-        source.route_hit, source.retried, source.exit_code, source.output_prefix,
-        source.event_count, source.last_event_types, source.tool_calls, source.tool_names,
-        source.step_count, source.final_finish_reason, source.rep, source.timed_out,
-        source.prompt_revision
+      INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+      SELECT ${caseResultCopySelectSql('r.run_id', 'source')}
       FROM profile_remeasures AS r
       JOIN benchmark_profiles AS p ON p.router = r.router AND p.model = r.model
         AND p.variant = r.variant AND p.engine_identity = r.engine_identity

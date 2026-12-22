@@ -1,11 +1,14 @@
+import {
+  REVIEW_SUMMARY_HISTORY_END,
+  REVIEW_SUMMARY_HISTORY_ENTRY,
+  REVIEW_SUMMARY_HISTORY_START,
+  REVIEW_SUMMARY_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { stripReviewSummaryFooter } from './usage-footer';
 import { stripGitLabPublicationMarker } from './gitlab-publication-marker';
 
-export const REVIEW_SUMMARY_HISTORY_START = '<!-- kilo-review-history -->';
-export const REVIEW_SUMMARY_HISTORY_END = '<!-- /kilo-review-history -->';
-export const REVIEW_SUMMARY_HISTORY_ENTRY = '<!-- kilo-review-history-entry -->';
+export { REVIEW_SUMMARY_HISTORY_END, REVIEW_SUMMARY_HISTORY_ENTRY, REVIEW_SUMMARY_HISTORY_START };
 
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 const DEFAULT_HISTORY_MAX_CHARACTERS = 24_000;
 const MIN_TRUNCATED_ENTRY_BODY_CHARACTERS = 300;
 
@@ -372,7 +375,7 @@ function formatShortSha(sha: string): string {
 function stripLeadingKiloReviewMarker(body: string): string {
   return body
     .trimStart()
-    .replace(new RegExp(`^${escapeRegExp(KILO_REVIEW_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
+    .replace(new RegExp(`^${escapeRegExp(REVIEW_SUMMARY_MARKER)}[ \\t]*(?:\\r?\\n)?`), '')
     .trimStart();
 }
 

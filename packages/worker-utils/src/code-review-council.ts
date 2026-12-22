@@ -20,6 +20,9 @@ import * as z from 'zod';
 import { utf8ByteLengthExceeds } from './utf8-bytes';
 import {
   COUNCIL_MIN_SPECIALISTS,
+  COUNCIL_VERDICT_BLOCK_END,
+  COUNCIL_VERDICT_BLOCK_START,
+  REVIEW_SUMMARY_MARKER,
   type CouncilSpecialistPreset,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -500,12 +503,7 @@ export function formatAggregationStrategy(strategy: string | null | undefined): 
 // PR summary Council Review section (code-owned, injected into the review comment)
 // ============================================================================
 
-/** Delimiters for the code-owned Council Review section injected into the PR summary comment. */
-export const COUNCIL_VERDICT_BLOCK_START = '<!-- kilo-council-verdict:start -->';
-export const COUNCIL_VERDICT_BLOCK_END = '<!-- kilo-council-verdict:end -->';
-
-/** Leading marker every Kilo review summary comment carries; the section is inserted after it. */
-const KILO_REVIEW_COMMENT_MARKER = '<!-- kilo-review -->';
+export { COUNCIL_VERDICT_BLOCK_START, COUNCIL_VERDICT_BLOCK_END };
 
 /** One-line explanation of what each governance mode does, shown as an info line in the section. */
 const GOVERNANCE_EXPLANATIONS: Record<CouncilAggregationStrategy, string> = {
@@ -629,7 +627,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
     // Start marker without a matching end (corrupted) — fall through and insert fresh.
   }
 
-  const markerIdx = body.indexOf(KILO_REVIEW_COMMENT_MARKER);
+  const markerIdx = body.indexOf(REVIEW_SUMMARY_MARKER);
   if (markerIdx !== -1) {
     const lineEnd = body.indexOf('\n', markerIdx);
     const insertAt = lineEnd === -1 ? body.length : lineEnd;

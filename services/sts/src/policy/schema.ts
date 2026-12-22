@@ -2120,6 +2120,19 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (policy.audiences.length > 0 && identity.environment === undefined) {
     problems.push('a github-oidc policy that grants tokens must bind identity.environment');
   }
+  if (identity.environment === 'preview') {
+    const localOnly = new Set(policy.localOnlySecrets ?? []);
+    for (const name of policy.secrets) {
+      if (!localOnly.has(name)) {
+        problems.push(
+          `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
+        );
+      }
+    }
+    if (Object.keys(policy.aliases ?? {}).length > 0) {
+      problems.push('a preview github-oidc policy cannot declare aliases into /shared');
+    }
+  }
   return problems;
 }
 

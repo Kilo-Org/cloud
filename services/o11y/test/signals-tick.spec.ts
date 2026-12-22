@@ -12,6 +12,7 @@ import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
 
 import Worker from '../src/index';
 import { AXIOM_QUERY_URL } from '../src/signals/axiom';
+import { MONITORED_JOBS } from '../src/signals/invariants';
 import { getSignalStateDOStub } from '../src/signals/SignalStateDO';
 import { stsBundle } from './sts-bundle-fixture';
 
@@ -79,7 +80,8 @@ const REFUSAL_MECHANISM = `new_refusal:route:${REFUSAL_ROUTE}|status:403|code:`;
 
 /**
  * Stands in for both upstreams: Axiom answers the repetition and refusal queries with
- * `telemetry.loopRows` and `telemetry.refusalRows` and every other query with no rows; the KWF
+ * `telemetry.loopRows` and `telemetry.refusalRows`, the stuck-job query with a fresh
+ * completion for every monitored job, and every other query with no rows; the KWF
  * intake records each POST and answers 202. Anything else is an unexpected network call.
  */
 function installUpstreams(intakeUrl: string) {
@@ -96,7 +98,13 @@ function installUpstreams(intakeUrl: string) {
     const request = new Request(input, init);
     if (request.url === AXIOM_QUERY_URL) {
       telemetry.axiomAuthorizations.add(request.headers.get('authorization'));
-      const { apl } = AplRequestSchema.parse(await request.json());
+      const { apl, endTime } = AplRequestSchema.parse(await request.json());
+      if (apl.includes('scheduled_job.completed')) {
+        return tabular(
+          ['jobName', 'lastCompletedMs'],
+          MONITORED_JOBS.map(job => [job.jobName, Date.parse(endTime) - MINUTE])
+        );
+      }
       if (apl.includes('by project, surface, method, route, actorId')) {
         return tabular(LOOP_FIELDS, telemetry.loopRows);
       }

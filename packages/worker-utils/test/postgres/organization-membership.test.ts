@@ -1,11 +1,17 @@
 import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import {
   findEffectiveOrganizationMemberRole,
   hasEffectiveOrganizationAccess,
+  hasOrganizationAccess,
 } from '../../src/organization-membership';
 
 let client: DrizzleClient;
@@ -25,6 +31,9 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!client) return;
   if (createdOrganizationIds.length > 0) {
+    await client.db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.organization_id, createdOrganizationIds));
     await client.db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
@@ -83,6 +92,23 @@ async function insertMembership(
 async function softDeleteOrganization(organizationId: string): Promise<void> {
   await client.db.execute(sql`
     UPDATE organizations SET deleted_at = now() WHERE id = ${organizationId}
+  `);
+}
+
+async function insertServiceAccount(
+  organizationId: string,
+  kiloUserId: string,
+  options: { status?: 'active' | 'suspended'; deleted?: boolean } = {}
+): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO organization_service_accounts (organization_id, kilo_user_id, name, status, deleted_at)
+    VALUES (
+      ${organizationId},
+      ${kiloUserId},
+      'Organization Membership Service Account',
+      ${options.status ?? 'active'},
+      ${options.deleted ? sql`now()` : null}
+    )
   `);
 }
 
@@ -172,5 +198,72 @@ describe('findEffectiveOrganizationMemberRole', () => {
     const organizationId = await insertOrganization();
 
     await expectEffectiveRole({ kiloUserId, organizationId }, null);
+  });
+
+  it('keeps access for an active service account', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'member');
+    await insertServiceAccount(organizationId, kiloUserId);
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, 'member');
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      true
+    );
+  });
+
+  it('denies a suspended service account', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'owner');
+    await insertServiceAccount(organizationId, kiloUserId, { status: 'suspended' });
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, null);
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      false
+    );
+  });
+
+  it('denies a soft-deleted service account', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'admin');
+    await insertServiceAccount(organizationId, kiloUserId, { deleted: true });
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, null);
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      false
+    );
+  });
+
+  it('keeps inherited parent access for an active service account', async () => {
+    const kiloUserId = await insertUser();
+    const parentOrganizationId = await insertOrganization();
+    const childOrganizationId = await insertOrganization(parentOrganizationId);
+    await insertMembership(parentOrganizationId, kiloUserId, 'owner');
+    await insertServiceAccount(parentOrganizationId, kiloUserId);
+
+    await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, 'owner');
+  });
+
+  it('denies inherited parent access for a suspended or soft-deleted service account', async () => {
+    const suspendedUserId = await insertUser();
+    const suspendedParentId = await insertOrganization();
+    const suspendedChildId = await insertOrganization(suspendedParentId);
+    await insertMembership(suspendedParentId, suspendedUserId, 'owner');
+    await insertServiceAccount(suspendedParentId, suspendedUserId, { status: 'suspended' });
+
+    await expectEffectiveRole(
+      { kiloUserId: suspendedUserId, organizationId: suspendedChildId },
+      null
+    );
+
+    const deletedUserId = await insertUser();
+    const deletedParentId = await insertOrganization();
+    const deletedChildId = await insertOrganization(deletedParentId);
+    await insertMembership(deletedParentId, deletedUserId, 'owner');
+    await insertServiceAccount(deletedParentId, deletedUserId, { deleted: true });
+
+    await expectEffectiveRole({ kiloUserId: deletedUserId, organizationId: deletedChildId }, null);
   });
 });

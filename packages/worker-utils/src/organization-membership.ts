@@ -3,7 +3,11 @@ import {
   ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -48,6 +52,14 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * Organization service accounts are denied membership while suspended or
+ * soft-deleted. Human users have no row here, so the predicate passes them.
+ */
+function activeServiceAccountMembershipCondition(membership: OrganizationMembershipColumns): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM ${organization_service_accounts} WHERE ${organization_service_accounts.kilo_user_id} = ${membership.kilo_user_id} AND ${organization_service_accounts.organization_id} = ${membership.organization_id} AND (${organization_service_accounts.status} <> 'active' OR ${organization_service_accounts.deleted_at} IS NOT NULL))`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -57,7 +69,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -83,7 +96,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }

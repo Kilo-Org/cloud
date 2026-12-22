@@ -1,9 +1,14 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  parentOrganizationMembershipJoinCondition,
 } from './organization-membership.js';
+
+const sqlDialect = new PgDialect();
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
 
@@ -43,6 +48,37 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('service account membership exclusions', () => {
+  it('direct memberships exclude suspended and soft-deleted service accounts', () => {
+    const { sql: rendered } = sqlDialect.sqlToQuery(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'usr_1',
+      })
+    );
+
+    expect(rendered).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(rendered).toContain(
+      '("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL)'
+    );
+  });
+
+  it('inherited parent memberships exclude suspended and soft-deleted service accounts', () => {
+    const { sql: rendered } = sqlDialect.sqlToQuery(
+      parentOrganizationMembershipJoinCondition('usr_1')
+    );
+
+    expect(rendered).toContain(
+      'NOT EXISTS (SELECT 1 FROM "organization_service_accounts" WHERE "organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id"'
+    );
+    expect(rendered).toContain(
+      '("organization_service_accounts"."status" <> \'active\' OR "organization_service_accounts"."deleted_at" IS NOT NULL)'
+    );
   });
 });
 

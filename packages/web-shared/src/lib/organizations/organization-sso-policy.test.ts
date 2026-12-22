@@ -178,6 +178,22 @@ describe('organization SSO policy', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('does not reuse browser session metadata for a UTS context without interactive metadata', async () => {
+    const organization = await createOrganization({ name: 'UTS Browser Precedence Organization' }, [
+      'uts-browser-precedence.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso(
+        {
+          userBearerFamily: 'uts',
+          browserSso: { ssoOrganizationId: organization.id },
+        },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   test('keeps grant-based admission for non-UTS workload, bot, and service credentials', async () => {
     const organization = await createOrganization({ name: 'Workload SSO Organization' }, [
       'workload.example',

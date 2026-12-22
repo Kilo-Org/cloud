@@ -16,7 +16,10 @@ import type {
   StaffAdmission,
   StaffAuthorization,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
-import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  isBrowserSessionCredential,
+  type StepUpRequirementPayload,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -187,6 +190,15 @@ export function organizationRestAccessContext(
   userBearerFamily?: 'uts';
   organizationId?: string;
 } {
+  const hasBrowserSession =
+    isBrowserSessionCredential(auth.credential) ||
+    (auth.credential === undefined &&
+      auth.userBearerFamily !== 'uts' &&
+      (auth.webSessionId !== undefined ||
+        auth.browserSessionFamily === 'uts' ||
+        auth.ssoSourceOrganizationId !== undefined ||
+        auth.browserSessionSsoOrganization !== undefined));
+
   return {
     user: auth.user,
     tokenSource: auth.tokenSource,
@@ -207,7 +219,7 @@ export function organizationRestAccessContext(
         utsInteractiveSso: auth.utsInteractiveSso,
       }),
     }),
-    ...(auth.webSessionId !== undefined &&
+    ...(hasBrowserSession &&
       auth.userBearerFamily !== 'uts' && {
         browserSso: {
           ...(auth.ssoSourceOrganizationId !== undefined && {

@@ -11,6 +11,7 @@ jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
+  assertOrganizationSso,
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -24,6 +25,7 @@ import {
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
   organizationMemberProcedure,
+  organizationRestAccessContext,
   requireLiveOrganizationForPlatformAdmin,
   resolveOrganizationAccess,
   StaffRequestRefusal,
@@ -2236,6 +2238,44 @@ describe('organization credential binding', () => {
       domain: `sso-${crypto.randomUUID()}.example.test`,
     });
   }
+
+  test('organizationRestAccessContext carries browser provenance without a web session id', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const request = { headers: new Headers() };
+
+    const matching = organizationRestAccessContext(
+      {
+        user,
+        credential: 'session',
+        ssoSourceOrganizationId: organization.id,
+      } as unknown as Parameters<typeof organizationRestAccessContext>[0],
+      request
+    );
+    await expect(assertOrganizationSso(matching, organization.id)).resolves.toBeUndefined();
+
+    const provenanceOnly = organizationRestAccessContext(
+      {
+        user,
+        ssoSourceOrganizationId: organization.id,
+      } as unknown as Parameters<typeof organizationRestAccessContext>[0],
+      request
+    );
+    await expect(assertOrganizationSso(provenanceOnly, organization.id)).resolves.toBeUndefined();
+
+    const refused = organizationRestAccessContext(
+      {
+        user,
+        credential: 'session',
+        ssoSourceOrganizationId: crypto.randomUUID(),
+      } as unknown as Parameters<typeof organizationRestAccessContext>[0],
+      request
+    );
+    await expect(assertOrganizationSso(refused, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
 
   test('refuses a personal bearer without SSO on an SSO-required organization', async () => {
     const user = await insertTestUser({ is_admin: false });

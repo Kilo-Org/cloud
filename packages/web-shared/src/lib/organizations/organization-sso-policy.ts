@@ -441,8 +441,9 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
 export function organizationSsoProofForContext(
   ctx: InteractiveOrganizationSsoContext
 ): SsoProof | null {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+  if (ctx.userBearerFamily === 'uts') {
+    const sso = ctx.utsInteractiveSso;
+    if (sso === undefined) return null;
     return interactiveSsoProof({
       amr: sso.amr,
       tokenOrganizationId: ctx.signedOrganizationId,

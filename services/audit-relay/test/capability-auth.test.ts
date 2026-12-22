@@ -218,14 +218,20 @@ describe('audit-relay DO capability auth', () => {
     ).toBe('verified');
   });
 
-  it('fails closed when secret is missing in production or malformed in any environment', async () => {
+  it('stays zero-downtime when secret is unset and fails closed when malformed in any environment', async () => {
     const prodUnset: DoCapabilityEnv = { AUDIT_ENVIRONMENT: 'production' };
-    await expect(
-      mintDoCapability(prodUnset, 'RegistryDO', 'listCustodyStreams', REGISTRY_DO_NAME)
-    ).rejects.toThrow(/missing or malformed/);
-    await expect(
-      assertDoCapability(prodUnset, 'RegistryDO', 'listCustodyStreams', REGISTRY_DO_NAME, undefined)
-    ).rejects.toThrow(/capability refused/);
+    expect(
+      await mintDoCapability(prodUnset, 'RegistryDO', 'listCustodyStreams', REGISTRY_DO_NAME)
+    ).toBeUndefined();
+    expect(
+      await verifyDoCapability(
+        prodUnset,
+        'RegistryDO',
+        'listCustodyStreams',
+        REGISTRY_DO_NAME,
+        undefined
+      )
+    ).toEqual({ mode: 'legacy', reason: 'unconfigured' });
 
     const devMalformed: DoCapabilityEnv = {
       AUDIT_ENVIRONMENT: 'development',

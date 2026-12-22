@@ -123,9 +123,7 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
     if (index === 0) current = parsed.data;
   }
   if (secrets.length === 0) {
-    return env.AUDIT_ENVIRONMENT === 'development'
-      ? { kind: 'unconfigured' }
-      : { kind: 'malformed' };
+    return { kind: 'unconfigured' };
   }
   return { kind: 'configured', current, secrets };
 }

@@ -225,6 +225,7 @@ import {
   SERVICE_ACCOUNT_USER_ID_PATTERN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   ServiceAccountUserIdSchema,
+  StoredServiceAccountUserIdSchema,
   UTS_BOT_ACCOUNT_PATTERN,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
@@ -2737,6 +2738,16 @@ describe('the canonical bot identity contract', () => {
       expect(isServiceAccountUserId(malformed)).toBe(false);
       expect(ServiceAccountUserIdSchema.safeParse(malformed).success).toBe(false);
     }
+  });
+
+  it('tolerates legacy stored bot user ids on read boundaries but keeps them bounded', () => {
+    expect(StoredServiceAccountUserIdSchema.parse('bot-user-1')).toBe('bot-user-1');
+    const canonical = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(StoredServiceAccountUserIdSchema.parse(canonical)).toBe(canonical);
+    expect(StoredServiceAccountUserIdSchema.parse('x'.repeat(128))).toHaveLength(128);
+    expect(StoredServiceAccountUserIdSchema.safeParse('').success).toBe(false);
+    expect(StoredServiceAccountUserIdSchema.safeParse('x'.repeat(129)).success).toBe(false);
+    expect(ServiceAccountUserIdSchema.safeParse('bot-user-1').success).toBe(false);
   });
 
   it('derives internal bot ids, emails and patterns from one identity contract', () => {

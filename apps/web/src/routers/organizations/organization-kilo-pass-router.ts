@@ -1,4 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
@@ -33,7 +34,7 @@ import {
   organizationBillingMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 
-const TierSchema = z.enum(['tier_19', 'tier_49', 'tier_199']);
+const TierSchema = z.enum([KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199]);
 const AllocationSchema = z.object({
   childOrganizationId: z.uuid(),
   passCount: z.number().int().nonnegative(),

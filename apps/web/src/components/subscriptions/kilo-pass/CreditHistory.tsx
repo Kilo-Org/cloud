@@ -10,11 +10,12 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 
 const TIER_DISPLAY_NAMES: Record<string, string> = {
-  tier_19: 'Starter',
-  tier_49: 'Pro',
-  tier_199: 'Expert',
+  [KiloPassTier.Tier19]: 'Starter',
+  [KiloPassTier.Tier49]: 'Pro',
+  [KiloPassTier.Tier199]: 'Expert',
 };
 
 function humanizeCreditDescription(description: string): string {

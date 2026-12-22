@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { STRIPE_PUBLISHABLE_KEY } from '@kilocode/web-shared/lib/constants';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { formatOrgPassMoney } from './formatters';
@@ -83,7 +84,7 @@ export function OrgKiloPassSetup({
   );
   const savedSelection =
     typeof window === 'undefined' ? null : loadOrgKiloPassSelection(organizationId);
-  const [tier, setTier] = useState<OrgKiloPassTier>(savedSelection?.tier ?? 'tier_19');
+  const [tier, setTier] = useState<OrgKiloPassTier>(savedSelection?.tier ?? KiloPassTier.Tier19);
   const [allocations, setAllocations] = useState<OrgKiloPassAllocation[] | null>(
     savedSelection?.allocations ?? null
   );

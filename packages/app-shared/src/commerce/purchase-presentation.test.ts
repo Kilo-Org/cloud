@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  KiloPassTier,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
   isKiloPassSubscriptionEndedStatus,
@@ -172,6 +173,14 @@ describe('mapKiloPassStatusToClass', () => {
 });
 
 describe('canonical commerce literals', () => {
+  it('keeps the canonical Kilo Pass tier literals', () => {
+    expect(KiloPassTier).toEqual({
+      Tier19: 'tier_19',
+      Tier49: 'tier_49',
+      Tier199: 'tier_199',
+    });
+  });
+
   it('keeps the ended statuses exactly canceled, unpaid, and incomplete_expired', () => {
     expect(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES).toEqual([
       'canceled',

@@ -12,6 +12,14 @@ export const KILO_PASS_TITLE = 'Kilo Pass';
 /** Label for the web-management CTA. Consumed by mobile and E2E; keep exact. */
 export const KILO_PASS_MANAGE_CTA_LABEL = 'Manage';
 
+/** Canonical Kilo Pass subscription tiers. Runtime-neutral shared source of truth. */
+export const KiloPassTier = {
+  Tier19: 'tier_19',
+  Tier49: 'tier_49',
+  Tier199: 'tier_199',
+} as const;
+export type KiloPassTier = (typeof KiloPassTier)[keyof typeof KiloPassTier];
+
 export const PURCHASE_PLATFORMS = ['ios', 'android'] as const;
 export type PurchasePlatform = (typeof PURCHASE_PLATFORMS)[number];
 

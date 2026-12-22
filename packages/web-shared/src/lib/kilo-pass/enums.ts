@@ -1,7 +1,8 @@
-import { KiloPassCadence, KiloPassTier } from '@kilocode/db/schema-types';
+import { KiloPassCadence } from '@kilocode/db/schema-types';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 
+export { KiloPassTier } from '@kilocode/app-shared/commerce';
 export {
-  KiloPassTier,
   KiloPassCadence,
   KiloPassPaymentProvider,
   KiloPassIssuanceSource,

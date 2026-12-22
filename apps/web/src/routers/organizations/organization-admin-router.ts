@@ -1,4 +1,5 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
@@ -256,7 +257,7 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
         'failed',
         'suspended_for_review',
       ]),
-      tier: z.enum(['tier_19', 'tier_49', 'tier_199']),
+      tier: z.enum([KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199]),
       tierName: z.string().min(1),
       cadence: z.enum(['monthly', 'yearly']),
       purchasedPassCapacity: z.number().int().nonnegative(),
@@ -1113,9 +1114,9 @@ export const organizationAdminRouter = createTRPCRouter({
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
               tierName:
-                agreementRow.tier === 'tier_19'
+                agreementRow.tier === KiloPassTier.Tier19
                   ? 'Starter'
-                  : agreementRow.tier === 'tier_49'
+                  : agreementRow.tier === KiloPassTier.Tier49
                     ? 'Pro'
                     : 'Expert',
               cadence: agreementRow.agreement.cadence,

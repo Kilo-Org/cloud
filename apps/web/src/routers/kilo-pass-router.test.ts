@@ -3991,10 +3991,11 @@ describe('kiloPassRouter', () => {
         pause_collection: '',
       });
       const updated = await db.query.kilo_pass_subscriptions.findFirst({
-        columns: { cancel_at_period_end: true },
+        columns: { cancel_at_period_end: true, status: true },
         where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_test_cancel_paused'),
       });
       expect(updated?.cancel_at_period_end).toBe(true);
+      expect(updated?.status).toBe('active');
       const openPauseEvents = await db
         .select()
         .from(kilo_pass_pause_events)

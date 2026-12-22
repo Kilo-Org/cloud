@@ -1015,6 +1015,41 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(createSession).not.toHaveBeenCalled();
   });
 
+  it.each(['past_due', 'incomplete'] as const)(
+    'uses the unpaid invoice message when the live Stripe subscription is %s',
+    async status => {
+      const user = await insertOwner();
+      mockListSessions.mockResolvedValue({ data: [], has_more: false });
+      mockListSubscriptions.mockResolvedValue({
+        data: [
+          {
+            id: `sub_live_${status}`,
+            status,
+            metadata: { type: 'kilo-pass', kiloUserId: user.id },
+          } as unknown as Stripe.Subscription,
+        ],
+        has_more: false,
+      });
+      const createSession = jest.fn<CreateSessionMock>();
+
+      await expect(
+        createOrReuseKiloPassCheckoutSession({
+          userId: user.id,
+          stripeCustomerId: 'cus_test',
+          metadata: METADATA,
+          createSession,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message:
+          status === 'incomplete'
+            ? 'Your existing Kilo Pass subscription has an unpaid invoice. Finish payment in Stripe before starting a new subscription.'
+            : 'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.',
+      });
+      expect(createSession).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps the active subscription error when expiring a reusable session fails', async () => {
     const user = await insertOwner();
     const reusableSession = stripeSession('cs_reuse_expire_failed', {
@@ -1150,7 +1185,9 @@ describe('createOrReuseKiloPassCheckoutSession existing subscription guard', () 
       ).rejects.toMatchObject({
         code: 'BAD_REQUEST',
         message:
-          'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.',
+          status === 'incomplete'
+            ? 'Your existing Kilo Pass subscription has an unpaid invoice. Finish payment in Stripe before starting a new subscription.'
+            : 'Your existing Kilo Pass subscription has an unpaid invoice. Update your payment method or cancel it before starting a new subscription.',
       });
       expect(createSession).not.toHaveBeenCalled();
       expect(mockListSessions).not.toHaveBeenCalled();

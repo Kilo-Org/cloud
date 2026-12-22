@@ -84,7 +84,8 @@ export function MainPanel(props: MainPanelProps) {
         >
           {resumeAction.label}
         </Button>
-      ) : cancelAction ? (
+      ) : null}
+      {cancelAction ? (
         <Button
           variant="destructive"
           className="w-full justify-center gap-2"

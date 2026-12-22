@@ -2346,6 +2346,57 @@ describe('processStripePaymentEventHook', () => {
     }
   });
 
+  test('charge.dispute.closed warning_closed restores the personal Kilo Pass threshold from the base issuance baseline', async () => {
+    await cleanupDbForTest();
+    testUser = await insertTestUser({
+      kilo_pass_threshold: null,
+      microdollars_used: 15_000_000,
+      total_microdollars_acquired: 100_000_000,
+    });
+    const invoiceId = 'in_personal_kilo_pass_warning_closed_threshold_restore';
+    const stripeSubscriptionId = `sub_${crypto.randomUUID()}`;
+    const chargeId = `ch_${crypto.randomUUID()}`;
+    await seedPersonalKiloPassBaseIssuance({
+      userId: testUser.id,
+      invoiceId,
+      stripeSubscriptionId,
+      baselineMicrodollarsUsed: 5_000_000,
+      amountUsd: 19,
+    });
+    const invoice = personalKiloPassWebhookInvoice({
+      invoiceId,
+      stripeSubscriptionId,
+      userId: testUser.id,
+    });
+    const provider = mockChargeInvoice(invoice, {
+      customer: testUser.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+    });
+    const event: Stripe.Event = {
+      ...baseStripeEvent(),
+      id: 'evt_personal_kilo_pass_warning_closed_threshold_restore',
+      type: 'charge.dispute.closed',
+      data: {
+        object: sampleStripeDispute({
+          id: 'dp_personal_kilo_pass_warning_closed_threshold_restore',
+          charge: chargeId,
+          status: 'warning_closed',
+        }),
+        previous_attributes: {},
+      },
+    };
+    try {
+      await processStripePaymentEventHook(event);
+
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBe(24_000_000);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
   test('charge.dispute.closed won does not restore the threshold after bonus-like credits were issued', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser({

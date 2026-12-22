@@ -345,12 +345,13 @@ async function restorePersonalKiloPassThresholdAfterWonDispute(
     .limit(1);
   if (bonusItemRows.length > 0) return;
 
+  const restoredThreshold =
+    baseItem.originalBaselineMicrodollarsUsed + toMicrodollars(baseItem.amountUsd);
+
   await db
     .update(kilocode_users)
     .set({
-      kilo_pass_threshold: sql`LEAST(${baseItem.originalBaselineMicrodollarsUsed} + ${toMicrodollars(
-        baseItem.amountUsd
-      )}, ${kilocode_users.total_microdollars_acquired})`,
+      kilo_pass_threshold: sql`LEAST(${restoredThreshold}::bigint, ${kilocode_users.total_microdollars_acquired})`,
     })
     .where(
       and(
@@ -1920,12 +1921,18 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         eventCreated: event.created,
       });
 
+      if (
+        event.type === 'charge.dispute.closed' &&
+        (dispute.status === 'won' || dispute.status === 'warning_closed')
+      ) {
+        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
+      }
+
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the
       // canonical terminal event (Stripe also emits `charge.dispute.updated` for the same status
       // change), so reporting only on `closed` keeps one win to one event. Reuse the disputed
       // charge so the win repeats the same payer and card as `charge.disputed`.
       if (event.type === 'charge.dispute.closed' && dispute.status === 'won') {
-        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
         await reportWebhookCreditEvent(
           { customer: disputeCharge?.customer },
           {

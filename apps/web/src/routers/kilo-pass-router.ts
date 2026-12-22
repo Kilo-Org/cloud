@@ -2129,7 +2129,11 @@ export const kiloPassRouter = createTRPCRouter({
       const updated = await db.transaction(async tx => {
         const rows = await tx
           .update(kilo_pass_subscriptions)
-          .set({ cancel_at_period_end: true })
+          .set(
+            subscription.status === 'paused'
+              ? { cancel_at_period_end: true, status: 'active' }
+              : { cancel_at_period_end: true }
+          )
           .where(
             eq(kilo_pass_subscriptions.stripe_subscription_id, subscription.stripeSubscriptionId)
           )

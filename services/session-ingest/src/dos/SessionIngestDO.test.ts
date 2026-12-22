@@ -904,6 +904,8 @@ describe('SessionIngestDO live activity + cost persist', () => {
     }>;
     /** If set, Postgres update awaits this gate before resolving. */
     persistGate?: Promise<void>;
+    /** If set, runs right after each Postgres transaction callback finishes (before COMMIT resolves). */
+    afterTransaction?: () => Promise<void>;
     /** If set, Postgres update rejects with this error. */
     persistError?: Error;
     r2Objects?: Record<string, string>;
@@ -1331,7 +1333,13 @@ describe('SessionIngestDO live activity + cost persist', () => {
     };
     dbClientMocks.getWorkerDb.mockReturnValue({
       ...pg,
-      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
+      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => {
+        const result = await operation(pg);
+        if (options.afterTransaction) {
+          await options.afterTransaction();
+        }
+        return result;
+      },
     });
 
     const ingestSessionMetrics = vi.fn(async (_params: unknown) => undefined);
@@ -3606,6 +3614,104 @@ describe('SessionIngestDO live activity + cost persist', () => {
       expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
     } finally {
       releasePersist();
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log session_ingest_activity_missing when a concurrent batch interleaves during scoped Postgres commit', async () => {
+    const { promise: commitGate, resolve: releaseCommit } = Promise.withResolvers<void>();
+    const { promise: rowsCommitted, resolve: markRowsCommitted } = Promise.withResolvers<void>();
+    let paused = false;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        // Hold the live-write-lock transaction right after applyLiveRows
+        // committed the assistant message into SQLite, before ingestScoped
+        // reaches decideLivePersist / ctx.waitUntil.
+        if (!paused && harness.itemRows.size > 0) {
+          paused = true;
+          markRowsCommitted();
+          await commitGate;
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const scopedPromise = harness.durableObject.ingestScoped(
+        [assistantItem('m_scoped', 0.05)],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        10_000,
+        crypto.randomUUID()
+      );
+      await rowsCommitted;
+      expect(harness.itemRows.size).toBe(1);
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBeUndefined();
+
+      // Concurrent status-only batch arrives while scoped COMMIT is still pending.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_scoped_interleave',
+        1,
+        11_000
+      );
+      expect(missingActivityLogs(warn)).toEqual([]);
+
+      releaseCommit();
+      const scopedResult = await scopedPromise;
+      expect(scopedResult).toMatchObject({ accepted: true });
+      await harness.settle();
+      expect(harness.meta.get('lastActivityPersistedValueMs')).toBe('10000');
+    } finally {
+      releaseCommit();
+      warn.mockRestore();
+    }
+  });
+
+  it('releases the in-flight activity claim if a scoped commit throws before waitUntil', async () => {
+    let shouldFailCommit = true;
+    const harness = makeLiveHarness({
+      seedMeta: { status: 'busy' },
+      afterTransaction: async () => {
+        if (shouldFailCommit && harness.itemRows.size > 0) {
+          shouldFailCommit = false;
+          throw new Error('simulated commit failure');
+        }
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        harness.durableObject.ingestScoped(
+          [assistantItem('m_fail', 0.05)],
+          'usr_live',
+          'ses_commit_fail',
+          1,
+          10_000,
+          crypto.randomUUID()
+        )
+      ).rejects.toThrow('simulated commit failure');
+
+      // Because the claim was released in finally, a later idle batch sees
+      // the stored message with no persisted or in-flight activity and warns.
+      await harness.durableObject.ingest(
+        [{ type: 'session_status', data: { status: 'idle' } }],
+        'usr_live',
+        'ses_commit_fail',
+        1,
+        11_000
+      );
+      await harness.settle();
+      expect(missingActivityLogs(warn)).toEqual([
+        {
+          event: 'session_ingest_activity_missing',
+          reason: 'cost_without_activity',
+          sessionId: 'ses_commit_fail',
+        },
+      ]);
+    } finally {
       warn.mockRestore();
     }
   });

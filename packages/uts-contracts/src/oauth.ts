@@ -1,3 +1,4 @@
+import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
@@ -127,7 +128,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://ai-attribution.kiloapps.io': 'ai-attribution',
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
-    'https://events.kiloapps.io': 'event-service',
+    [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
     'https://latency.kiloapps.io': 'latency-ingest',
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',

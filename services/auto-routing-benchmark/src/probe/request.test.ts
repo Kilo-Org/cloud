@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
 import { probeEndpoint, probeFamily, probePromptId } from './family';
@@ -75,6 +76,10 @@ function transcriptOf(capture: z.infer<typeof CaptureSchema>): ProbeTranscript {
 }
 
 describe('probe request builder', () => {
+  it('derives the probe effort vocabulary from the canonical reasoning efforts', () => {
+    expect(ProbeEffortSchema.options).toEqual(REASONING_EFFORTS);
+  });
+
   it('captured at least the prompt families the pool needs', () => {
     expect(captures.length).toBeGreaterThan(0);
     for (const capture of captures) {

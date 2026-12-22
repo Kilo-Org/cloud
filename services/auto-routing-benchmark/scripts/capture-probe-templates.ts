@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
 import { startCaptureContainers } from '../src/probe/capture-containers';
@@ -38,8 +39,6 @@ import {
 const CAPTURE_TASK = 'Run one command that prints two lines, then report what it printed.';
 const CAPTURE_SYSTEM_PROMPT =
   'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified.';
-
-const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),
@@ -126,17 +125,24 @@ function servedByCli(model: CatalogModel): boolean {
 
 type VariantChoice = { variant: string | null; effort: string | null; rank: number };
 
+// Capture prefers "high"; otherwise it uses the highest canonical effort. Lower ranks win.
+function effortRank(effort: string): number {
+  const index = (REASONING_EFFORTS as readonly string[]).indexOf(effort);
+  if (effort === 'high') return 0;
+  if (index === -1) return REASONING_EFFORTS.length;
+  return REASONING_EFFORTS.length - index;
+}
+
 // The variant the capture drives: "high" when the model has it, else its highest effort.
 function variantChoice(model: CatalogModel): VariantChoice {
   const variants = model.opencode?.variants ?? {};
   const rated = Object.entries(variants).flatMap(([variant, value]) => {
     const effort = value.reasoning?.effort;
     if (!effort) return [];
-    const rank = (EFFORT_ORDER as readonly string[]).indexOf(effort);
-    return [{ variant, effort, rank: rank === -1 ? EFFORT_ORDER.length : rank }];
+    return [{ variant, effort, rank: effortRank(effort) }];
   });
   const best = rated.toSorted((a, b) => a.rank - b.rank || a.variant.localeCompare(b.variant))[0];
-  return best ?? { variant: null, effort: null, rank: EFFORT_ORDER.length };
+  return best ?? { variant: null, effort: null, rank: REASONING_EFFORTS.length + 1 };
 }
 
 type FamilySelection = {

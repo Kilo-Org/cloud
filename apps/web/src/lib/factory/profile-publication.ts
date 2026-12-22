@@ -633,6 +633,7 @@ export async function publishFactoryConfigurationProfile(input: {
       continue;
     }
     prepared = { binding, plan: planned.plan, managedItems };
+    break;
   }
 
   if (!prepared) {

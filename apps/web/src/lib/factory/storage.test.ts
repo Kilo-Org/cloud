@@ -2762,16 +2762,25 @@ describe('Factory storage with real PostgreSQL', () => {
         revisionId: delayedRevision.currentRevisionId,
       });
       await delayedSnapshotCaptured;
+      let concurrentInstructionReads = 0;
+      const concurrentProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async listInstructions(profileId) {
+          concurrentInstructionReads += 1;
+          return realProfileStore.listInstructions(profileId);
+        },
+      };
       const concurrentPublish = await publishFactoryConfigurationProfile({
         db,
         store,
-        profileStore: realProfileStore,
+        profileStore: concurrentProfileStore,
         ownerId: owner.id,
         configurationId: config.id,
         idempotencyKey: 'stale-publish-concurrent',
         revisionId: concurrentRevision.currentRevisionId,
       });
       expect(concurrentPublish.status).toBe('applied');
+      expect(concurrentInstructionReads).toBe(2);
       releaseDelayed();
       const delayedResult = await delayedPublish;
       expect(delayedResult.status).toBe('applied');
@@ -3002,6 +3011,80 @@ describe('Factory storage with real PostgreSQL', () => {
           )
       ).toHaveLength(1);
 
+      const distinctConfig = await createConfig('distinct-duplicate-config');
+      const distinctName = `Distinct Duplicate ${randomUUID()}`;
+      let distinctArrivals = 0;
+      let releaseDistinct!: () => void;
+      const distinctGate = new Promise<void>(resolve => {
+        releaseDistinct = resolve;
+      });
+      const distinctStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async findPersonalProfileByName(name) {
+          const result = await realProfileStore.findPersonalProfileByName(name);
+          distinctArrivals += 1;
+          if (distinctArrivals === 2) releaseDistinct();
+          await distinctGate;
+          return result;
+        },
+      });
+      const distinctResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: distinctStore(),
+          ownerId: owner.id,
+          configurationId: distinctConfig.id,
+          idempotencyKey: 'distinct-create-key-a',
+          choice: { create: { name: distinctName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: distinctStore(),
+          ownerId: owner.id,
+          configurationId: distinctConfig.id,
+          idempotencyKey: 'distinct-create-key-b',
+          choice: { create: { name: distinctName } },
+        }),
+      ]);
+      const distinctWinners = distinctResults.filter(
+        result => result.status === 'applied' || result.status === 'replayed'
+      );
+      const distinctErrors = distinctResults.filter(result => result.status === 'error');
+      expect(distinctWinners).toHaveLength(1);
+      expect(distinctErrors).toEqual([{ status: 'error', error: 'configuration_already_bound' }]);
+      const distinctWinner = distinctWinners[0];
+      if (!distinctWinner || distinctWinner.status === 'error') {
+        throw new Error('Expected distinct winner');
+      }
+      const distinctProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, distinctName)
+          )
+        );
+      expect(distinctProfiles).toHaveLength(1);
+      expect(distinctProfiles[0]?.id).toBe(distinctWinner.response.profile.id);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileBindings)
+          .where(eq(configurationProfileBindings.configurationId, distinctConfig.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, distinctConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+
       const staleConfig = await createConfig('stale-replace-config');
       const oldProfileId = randomUUID();
       const oldInstructionId = randomUUID();
@@ -3103,6 +3186,79 @@ describe('Factory storage with real PostgreSQL', () => {
           )
         );
       expect(winnerProfiles).toHaveLength(1);
+      const staleSameConfig = await createConfig('stale-same-key-config');
+      const staleSameOldProfileId = randomUUID();
+      await db.insert(configurationProfileBindings).values({
+        configurationId: staleSameConfig.id,
+        ownerId: owner.id,
+        profileId: staleSameOldProfileId,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      const staleSameName = `Stale Same Key ${randomUUID()}`;
+      let staleSameArrivals = 0;
+      let releaseStaleSame!: () => void;
+      const staleSameGate = new Promise<void>(resolve => {
+        releaseStaleSame = resolve;
+      });
+      const staleSameStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async lookupPersonalProfile(profileId) {
+          const result = await realProfileStore.lookupPersonalProfile(profileId);
+          if (profileId === staleSameOldProfileId) {
+            staleSameArrivals += 1;
+            if (staleSameArrivals === 2) releaseStaleSame();
+            await staleSameGate;
+          }
+          return result;
+        },
+      });
+      const staleSameResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleSameStore(),
+          ownerId: owner.id,
+          configurationId: staleSameConfig.id,
+          idempotencyKey: 'stale-same-key',
+          choice: { create: { name: staleSameName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleSameStore(),
+          ownerId: owner.id,
+          configurationId: staleSameConfig.id,
+          idempotencyKey: 'stale-same-key',
+          choice: { create: { name: staleSameName } },
+        }),
+      ]);
+      expect(staleSameResults.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+      const staleSameResponses = staleSameResults.map(result => {
+        if (result.status === 'error') throw new Error(`Unexpected ${result.error}`);
+        return result.response;
+      });
+      expect(staleSameResponses[0]).toEqual(staleSameResponses[1]);
+      const staleSameProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, staleSameName)
+          )
+        );
+      expect(staleSameProfiles).toHaveLength(1);
+      expect(staleSameProfiles[0]?.id).toBe(staleSameResponses[0]?.profile.id);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, staleSameConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
     } finally {
       env.restore();
     }

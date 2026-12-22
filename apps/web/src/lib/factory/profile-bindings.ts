@@ -85,6 +85,7 @@ function toBindingResponse(input: {
 }
 
 class StaleBindingConflictError extends Error {}
+class BindingAlreadyFinalizedError extends Error {}
 
 async function replaceObservedStaleBindingState(
   tx: FactoryTransaction,
@@ -181,7 +182,21 @@ async function finalizePendingCreate(input: {
             createdAt: configurationProfileBindings.createdAt,
             updatedAt: configurationProfileBindings.updatedAt,
           });
-        if (!updated) throw new Error('Factory profile binding is unavailable');
+        if (!updated) {
+          const [current] = await tx
+            .select({ status: configurationProfileBindings.status })
+            .from(configurationProfileBindings)
+            .where(
+              and(
+                eq(configurationProfileBindings.configurationId, input.configuration.id),
+                eq(configurationProfileBindings.ownerId, input.ownerId),
+                eq(configurationProfileBindings.profileId, input.profileId)
+              )
+            )
+            .limit(1);
+          if (current?.status === 'connected') throw new BindingAlreadyFinalizedError();
+          throw new Error('Factory profile binding is unavailable');
+        }
 
         await appendFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
@@ -207,6 +222,9 @@ async function finalizePendingCreate(input: {
       ? { status: 'error', error: 'idempotency_conflict' }
       : result;
   } catch (error) {
+    if (error instanceof BindingAlreadyFinalizedError) {
+      return { status: 'error', error: 'configuration_already_bound' };
+    }
     const bindingError = bindingInsertError(error);
     if (bindingError) return { status: 'error', error: bindingError };
     throw error;
@@ -430,6 +448,11 @@ export async function bindFactoryConfigurationProfile(input: {
         : result;
     } catch (error) {
       if (error instanceof StaleBindingConflictError) {
+        const replay = await checkFactoryIdempotentWrite(idempotency);
+        if (replay.status === 'replayed') return replay;
+        if (replay.status === 'conflict') {
+          return { status: 'error', error: 'idempotency_conflict' };
+        }
         return { status: 'error', error: 'configuration_already_bound' };
       }
       const bindingError = bindingInsertError(error);
@@ -461,10 +484,10 @@ export async function bindFactoryConfigurationProfile(input: {
       });
     });
   } catch (error) {
-    if (error instanceof StaleBindingConflictError) {
-      return { status: 'error', error: 'configuration_already_bound' };
-    }
-    const bindingError = bindingInsertError(error);
+    const bindingError =
+      error instanceof StaleBindingConflictError
+        ? 'configuration_already_bound'
+        : bindingInsertError(error);
     if (bindingError === 'configuration_already_bound') {
       const replay = await checkFactoryIdempotentWrite(idempotency);
       if (replay.status === 'replayed') return replay;

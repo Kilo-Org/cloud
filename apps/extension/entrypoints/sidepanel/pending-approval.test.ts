@@ -913,7 +913,13 @@ describe(requestApproval, () => {
       throw new Error('Settings read failed.');
     };
 
-    const promise = requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+    const promise = requestApproval(
+      storage,
+      'workflow',
+      workflowDraft(),
+      abortSignal(),
+      dangerousMode
+    );
 
     await new Promise(resolve => {
       setTimeout(resolve, 0);

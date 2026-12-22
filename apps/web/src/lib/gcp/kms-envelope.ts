@@ -3,6 +3,7 @@ import {
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
   createVercelWifAccessTokenSource,
+  KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
   type GcpKmsEncrypter,
@@ -25,15 +26,7 @@ import { mintVercelWifAccessToken } from './vercel-wif-auth';
 
 export const KILO_KMS_WEB_SERVICE_ACCOUNT = 'kilo-kms-web@kilocode.iam.gserviceaccount.com';
 
-const KEY_RING = 'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes';
-
-export const WEB_KMS_KEY_NAMES = {
-  'scm-oauth': `${KEY_RING}/cryptoKeys/scm-oauth`,
-  'slack-oauth': `${KEY_RING}/cryptoKeys/slack-oauth`,
-  'byoc-credentials': `${KEY_RING}/cryptoKeys/byoc-credentials`,
-  'cloud-agent-env': `${KEY_RING}/cryptoKeys/cloud-agent-env`,
-  'kiloclaw-env': `${KEY_RING}/cryptoKeys/kiloclaw-env`,
-} as const;
+export const WEB_KMS_KEY_NAMES = KILO_KMS_KEY_NAMES;
 
 export type WebKmsKeyName = keyof typeof WEB_KMS_KEY_NAMES;
 

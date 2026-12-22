@@ -10,6 +10,7 @@ import {
   EncryptionFormatError,
   GcpKmsConfigurationError,
   GcpKmsFormatError,
+  KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type EncryptedEnvelope,
   type GcpKmsDecrypter,
@@ -19,10 +20,8 @@ import { readLegacyBinding, SecretUnavailableError } from '@kilocode/secrets-cli
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { Env } from './types.js';
 
-export const CLOUD_AGENT_KMS_BYOC_KEY_NAME =
-  'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/byoc-credentials';
-export const CLOUD_AGENT_KMS_ENV_KEY_NAME =
-  'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env';
+export const CLOUD_AGENT_KMS_BYOC_KEY_NAME = KILO_KMS_KEY_NAMES['byoc-credentials'];
+export const CLOUD_AGENT_KMS_ENV_KEY_NAME = KILO_KMS_KEY_NAMES['cloud-agent-env'];
 
 export type CloudAgentKmsKey = 'byoc-credentials' | 'cloud-agent-env';
 

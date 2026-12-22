@@ -3,6 +3,7 @@ import {
   createGcpKmsEncrypter,
   GcpKmsError,
   GcpKmsIntegrityError,
+  KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
   type GcpKmsEncrypter,
@@ -10,8 +11,7 @@ import {
   type PreparedGcpKmsSeal,
 } from '@kilocode/encryption';
 
-export const GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME =
-  'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/scm-oauth';
+export const GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME = KILO_KMS_KEY_NAMES['scm-oauth'];
 
 type KmsEnv = Pick<CloudflareEnv, 'KMS_GCP'>;
 

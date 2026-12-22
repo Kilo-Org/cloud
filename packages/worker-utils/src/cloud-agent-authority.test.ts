@@ -56,12 +56,19 @@ import {
 import { verifyKiloToken } from './kilo-token';
 import {
   AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
   CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   getPromptMimeForExtension,
   getPromptMimeForFilename,
 } from './cloud-agent-attachments';
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS as SHARED_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME as SHARED_MIME_BY_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT as SHARED_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES as SHARED_MAX_SIZE_BYTES,
+} from '@kilocode/app-shared/cloud-agent';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -1516,6 +1523,13 @@ describe('cloud agent attachment policy', () => {
     expect(getPromptMimeForFilename(filename('svg'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
     expect(getPromptMimeForFilename(filename('bin'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
     expect(getPromptMimeForFilename(filename('zip'))).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+  });
+
+  it('reuses the shared attachment contract instead of maintaining a local copy', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS).toBe(SHARED_DENIED_EXTENSIONS);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME).toBe(SHARED_MIME_BY_EXTENSION);
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_COUNT).toBe(SHARED_MAX_COUNT);
+    expect(SHARED_MAX_SIZE_BYTES).toBe(20 * 1024 * 1024);
   });
 
   it('enforces the per-message count limit', () => {

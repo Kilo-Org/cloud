@@ -11,7 +11,12 @@ import {
   workspaceAnchorSessionId,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
-import { AttachmentsSchema } from './cloud-agent-attachments';
+import {
+  AttachmentsSchema,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+} from './cloud-agent-attachments';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from './kilo-token-version';
 import {
@@ -331,21 +336,21 @@ const scopedChildOperations = {
         messageUuid: z.uuid(),
         attachmentId: z.uuid(),
         contentType: z.string().min(1).max(128),
-        contentLength: z
-          .number()
-          .int()
-          .positive()
-          .max(20 * 1024 * 1024),
-        extension: z
-          .string()
-          .regex(/^[a-z0-9]{1,16}$/)
-          .optional(),
+        contentLength: z.number().int().positive().max(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES),
+        extension: z.string().regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX).optional(),
       })
       .strict(),
   },
   releasePendingUploads: {
     kind: 'mutation',
-    schema: z.object({ objectKeys: z.array(z.string().min(1).max(1024)).min(1).max(5) }).strict(),
+    schema: z
+      .object({
+        objectKeys: z
+          .array(z.string().min(1).max(1024))
+          .min(1)
+          .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
+      })
+      .strict(),
   },
   sendMessage: {
     kind: 'mutation',

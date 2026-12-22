@@ -1,4 +1,31 @@
 import { z } from 'zod';
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME as SHARED_CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+  type CloudAgentAttachmentDeniedExtension,
+} from '@kilocode/app-shared/cloud-agent';
+
+export {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+  type CloudAgentAttachmentDeniedExtension,
+};
+
+/**
+ * Keep the historical string-indexed export type while sharing the exact same
+ * canonical table object with the other surfaces.
+ */
+export const CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME: Record<string, string> =
+  SHARED_CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
 
 export const CLOUD_AGENT_IMAGE_ALLOWED_TYPES = [
   'image/png',
@@ -36,30 +63,6 @@ export const CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION: Record<
   'text/markdown': 'md',
   'text/csv': 'csv',
 };
-
-export const CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS = [
-  'exe',
-  'dll',
-  'msi',
-  'com',
-  'scr',
-  'apk',
-  'ipa',
-  'dmg',
-  'pkg',
-] as const;
-
-export type CloudAgentAttachmentDeniedExtension =
-  (typeof CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS)[number];
-
-export const CLOUD_AGENT_ATTACHMENT_MAX_COUNT = 5;
-
-/**
- * Wire-format pattern for a caller-supplied extension on the upload-presign
- * input. The extension is lowercased, alpha-numeric, and at most 16 chars.
- * The deny-list is checked separately so this regex stays a pure shape rule.
- */
-export const CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
 
 /**
  * Server-stored filename regex: a UUID with a 1-16 character lowercase
@@ -143,56 +146,6 @@ export function isActiveAttachmentContentType(contentType: string): boolean {
 }
 
 /**
- * Canonical extension → MIME map. The STORED extension is the single source
- * of MIME truth for the worker (which derives the prompt MIME from the
- * filename suffix). A new extension without a mapping falls back to
- * `application/octet-stream`; the `bin` no-extension fallback also resolves
- * to `application/octet-stream`.
- */
-export const CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME: Record<string, string> = {
-  // images
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  // pdf
-  pdf: 'application/pdf',
-  // text-y formats — surfaced as `text/plain` for the prompt; the worker's
-  // prompt-shape rule still routes these through the file part path.
-  txt: 'text/plain',
-  md: 'text/plain',
-  csv: 'text/plain',
-  log: 'text/plain',
-  json: 'text/plain',
-  xml: 'text/plain',
-  yaml: 'text/plain',
-  yml: 'text/plain',
-  toml: 'text/plain',
-  ini: 'text/plain',
-  html: 'text/plain',
-  css: 'text/plain',
-  js: 'text/plain',
-  jsx: 'text/plain',
-  ts: 'text/plain',
-  tsx: 'text/plain',
-  py: 'text/plain',
-  rb: 'text/plain',
-  go: 'text/plain',
-  rs: 'text/plain',
-  java: 'text/plain',
-  c: 'text/plain',
-  h: 'text/plain',
-  cpp: 'text/plain',
-  hpp: 'text/plain',
-  sh: 'text/plain',
-  sql: 'text/plain',
-};
-
-export const CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME = 'application/octet-stream';
-export const CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION = 'bin';
-
-/**
  * Resolve the canonical MIME for a stored extension. Returns the fallback
  * for unknown / missing / invalid extensions; the worker relies on this as
  * the single source of truth so `getPromptMime` cannot diverge.
@@ -200,9 +153,9 @@ export const CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION = 'bin';
 export function getPromptMimeForExtension(extension: string | undefined | null): string {
   if (!extension) return CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
   const normalized = extension.toLowerCase();
-  return (
-    CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME[normalized] ?? CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME
-  );
+  const mimeByExtension: Readonly<Record<string, string | undefined>> =
+    CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
+  return mimeByExtension[normalized] ?? CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
 }
 
 /**

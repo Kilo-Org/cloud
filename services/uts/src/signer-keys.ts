@@ -646,9 +646,7 @@ export async function readKeySetShard(
   const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const result = await withCallScope({ deadlineAt }, () =>
-    plainRpcResult(
-      getKeySetShardStub(env, config, shard, { retry }).signerKeys({ oidcAlgs: true })
-    )
+    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys({ oidcAlgs: true }))
   );
   if (result.status === 'misconfigured') {
     console.error(

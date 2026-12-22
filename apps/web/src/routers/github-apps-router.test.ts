@@ -3,7 +3,11 @@ import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
-import { admin_action_audit_logs, organizations } from '@kilocode/db/schema';
+import {
+  admin_action_audit_logs,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
@@ -341,7 +345,11 @@ jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
   };
 });
 
-let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
+let createCaller: (ctx: {
+  user: User;
+  signedOrganizationId?: string;
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+}) => {
   provideUserToken: (input: unknown) => Promise<unknown>;
   connectUserAuthorization: () => Promise<{ authorizationUrl: string }>;
   getUserAuthorization: () => Promise<unknown>;
@@ -717,6 +725,14 @@ describe('githubAppsRouter organization install capability', () => {
 
   afterEach(async () => {
     await db
+      .delete(organization_sso_domains)
+      .where(
+        inArray(organization_sso_domains.organization_id, [
+          organizationId,
+          multiInstallationOrganizationId,
+        ])
+      );
+    await db
       .delete(organizations)
       .where(inArray(organizations.id, [organizationId, multiInstallationOrganizationId]));
   });
@@ -916,6 +932,37 @@ describe('githubAppsRouter organization install capability', () => {
       allowed: false,
       reason: 'multiple_installations_not_approved',
     });
+  });
+
+  it('requires an SSO session on an SSO-required organization before minting install state', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `github-install-sso-${crypto.randomUUID()}.example.test`,
+    });
+
+    const proofLess = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+    await expect(proofLess.mintInstallState({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
+      organizationId,
+      organizationManageRoles
+    );
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+
+    const ssoCaller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      browserSso: { ssoOrganizationId: organizationId },
+    });
+    await expect(ssoCaller.mintInstallState({ organizationId })).resolves.toEqual({
+      token: 'install-token',
+    });
+    expect(mockCreateInstallState).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerType: 'org', ownerId: organizationId })
+    );
   });
 
   it('refuses to mint another install state while the live workflow connection holds the slot', async () => {

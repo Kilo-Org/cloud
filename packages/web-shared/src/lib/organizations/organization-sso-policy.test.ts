@@ -5,7 +5,9 @@ import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
+  assertLiveOrganizationSso,
   assertOrganizationSso,
+  checkOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
@@ -196,6 +198,74 @@ describe('organization SSO policy', () => {
     await expect(assertOrganizationSso({}, organization.id, failingClient)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
+    await expect(
+      assertLiveOrganizationSso({}, organization.id, failingClient)
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  test('keeps the live-organization guard from reading policy for a grant-based credential', async () => {
+    const organization = await createOrganization({ name: 'Live Grant Organization' }, [
+      'live-grant.example',
+    ]);
+    const failingClient = {
+      select: () => {
+        throw new Error('policy read failed');
+      },
+    } as unknown as typeof db;
+
+    await expect(
+      assertLiveOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id,
+        failingClient
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('treats a missing or soft-deleted organization as having no live policy for scoped reads', async () => {
+    await expect(assertLiveOrganizationSso({}, crypto.randomUUID())).resolves.toBeUndefined();
+
+    const deleted = await createOrganization(
+      { name: 'Soft-deleted Live Policy Organization', deleted_at: new Date().toISOString() },
+      ['deleted-live.example']
+    );
+    await expect(assertLiveOrganizationSso({}, deleted.id)).resolves.toBeUndefined();
+    await expect(assertOrganizationSso({}, deleted.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('reports a misconfigured policy separately from a sign-in requirement', async () => {
+    const parent = await createOrganization({ name: 'Check Parent Organization' }, [
+      'check-parent.example',
+    ]);
+    const child = await createOrganization(
+      {
+        name: 'Check Child Organization',
+        parent_organization_id: parent.id,
+      },
+      ['check-child.example']
+    );
+    const required = await createOrganization({ name: 'Check Required Organization' }, [
+      'check-required.example',
+    ]);
+
+    await expect(checkOrganizationSso({}, child.id)).resolves.toEqual({
+      admitted: false,
+      reason: 'misconfigured',
+    });
+    await expect(checkOrganizationSso({}, required.id)).resolves.toEqual({
+      admitted: false,
+      reason: 'sso_required',
+    });
+    await expect(
+      checkOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: required.id },
+        required.id
+      )
+    ).resolves.toEqual({ admitted: true });
   });
 
   test('resolves policy for an organization id in either UUID case', async () => {

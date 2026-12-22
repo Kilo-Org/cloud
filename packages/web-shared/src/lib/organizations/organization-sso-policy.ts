@@ -21,6 +21,7 @@ import {
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
+  type SsoPolicyMisconfigurationReason,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
@@ -501,6 +502,60 @@ export function organizationSsoAdmissionForOrganization(
   return { kind: 'proof', proof: NO_SSO_PROOF };
 }
 
+type OrganizationSsoEvaluation =
+  | { status: 'grant' }
+  | { status: 'admitted' }
+  | { status: 'sso_required' }
+  | { status: 'misconfigured'; reason: SsoPolicyMisconfigurationReason };
+
+async function evaluateOrganizationSso(
+  ctx: InteractiveOrganizationSsoContext,
+  organizationId: string,
+  fromDb: DrizzleConnection
+): Promise<OrganizationSsoEvaluation> {
+  const admission = organizationSsoAdmissionForOrganization(ctx, organizationId);
+  if (admission.kind === 'grant') return { status: 'grant' };
+  let policy: EffectiveOrganizationSsoPolicy;
+  try {
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  if (policy.status === 'misconfigured') {
+    return { status: 'misconfigured', reason: policy.reason };
+  }
+  return admitsSsoPolicy(policy, admission.proof)
+    ? { status: 'admitted' }
+    : { status: 'sso_required' };
+}
+
+export type OrganizationSsoCheck =
+  | { admitted: true }
+  | { admitted: false; reason: 'sso_required' | 'misconfigured' };
+
+/**
+ * Evaluates the organization's live SSO policy without throwing on a refusal, so a caller can
+ * distinguish a credential that must sign in through SSO from a server-side policy configuration
+ * problem. A failed policy read stays retryable (`SERVICE_UNAVAILABLE`).
+ */
+export async function checkOrganizationSso(
+  ctx: InteractiveOrganizationSsoContext,
+  organizationId: string,
+  fromDb: DrizzleConnection = db
+): Promise<OrganizationSsoCheck> {
+  const evaluation = await evaluateOrganizationSso(ctx, organizationId, fromDb);
+  if (evaluation.status === 'grant' || evaluation.status === 'admitted') {
+    return { admitted: true };
+  }
+  return {
+    admitted: false,
+    reason: evaluation.status === 'misconfigured' ? 'misconfigured' : 'sso_required',
+  };
+}
+
 /**
  * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
  * the procedure or route names it: a personal bearer carries no route organization, so the bearer
@@ -514,23 +569,34 @@ export async function assertOrganizationSso(
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
-  const admission = organizationSsoAdmissionForOrganization(ctx, organizationId);
-  if (admission.kind === 'grant') return;
-  let policy: EffectiveOrganizationSsoPolicy;
-  try {
-    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
+  const evaluation = await evaluateOrganizationSso(ctx, organizationId, fromDb);
+  if (evaluation.status === 'grant' || evaluation.status === 'admitted') return;
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'This organization requires SSO sign-in',
+  });
+}
+
+/**
+ * Enforces the live SSO policy for a scoped read whose organization may be missing or soft-deleted.
+ * Those organizations resolve as absent in the caller's own query, so they carry no live policy to
+ * enforce. Every other credential and policy decision matches {@link assertOrganizationSso}, and
+ * grant-based callers keep their short-circuit without an extra organization read.
+ */
+export async function assertLiveOrganizationSso(
+  ctx: InteractiveOrganizationSsoContext,
+  organizationId: string,
+  fromDb: DrizzleConnection = db
+): Promise<void> {
+  const evaluation = await evaluateOrganizationSso(ctx, organizationId, fromDb);
+  if (evaluation.status === 'grant' || evaluation.status === 'admitted') return;
+  if (evaluation.status === 'misconfigured' && evaluation.reason === 'organization_not_found') {
+    return;
   }
-  if (!admitsSsoPolicy(policy, admission.proof)) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'This organization requires SSO sign-in',
-    });
-  }
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'This organization requires SSO sign-in',
+  });
 }
 
 export function formatOrganizationSsoDomainMismatchMessage(domains: readonly string[]): string {

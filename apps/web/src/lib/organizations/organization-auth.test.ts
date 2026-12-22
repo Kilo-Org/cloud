@@ -57,6 +57,15 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
       mockSsoUnavailable
         ? Promise.reject(new Error('database unavailable'))
         : actual.resolveEffectiveOrganizationSsoPolicy(...args),
+    checkOrganizationSso: (...args: Parameters<typeof actual.checkOrganizationSso>) =>
+      mockSsoUnavailable
+        ? Promise.reject(
+            new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Organization SSO policy is unavailable',
+            })
+          )
+        : actual.checkOrganizationSso(...args),
     assertOrganizationSso: (...args: Parameters<typeof actual.assertOrganizationSso>) =>
       mockSsoUnavailable
         ? Promise.reject(
@@ -634,6 +643,54 @@ describe('getAuthorizedOrgContext', () => {
         }
       } finally {
         mockSsoUnavailable = false;
+      }
+    });
+
+    test('returns the retryable unavailable contract for a misconfigured organization policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      const [parent] = await db
+        .insert(organizations)
+        .values({ name: 'Misconfigured Parent Organization' })
+        .returning();
+      const [child] = await db
+        .insert(organizations)
+        .values({
+          name: 'Misconfigured Child Organization',
+          parent_organization_id: parent.id,
+        })
+        .returning();
+      await db.insert(organization_memberships).values({
+        organization_id: child.id,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: 'sso-misconfigured-parent.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, parent.id));
+
+      const result = await getAuthorizedOrgContext(child.id, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user,
+          authFailedResponse: null,
+          credential: 'session',
+          webSessionId: 'test-web-session',
+          ssoSourceOrganizationId: parent.id,
+        }),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(503);
+        expect(result.nextResponse.headers.get('retry-after')).toBe('5');
+        await expect(result.nextResponse.json()).resolves.toEqual({
+          error: 'sso_policy_unavailable',
+        });
       }
     });
 

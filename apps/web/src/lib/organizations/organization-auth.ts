@@ -8,9 +8,10 @@ import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
-  assertOrganizationSso,
+  checkOrganizationSso,
   resolveEffectiveOrganizationSsoPolicy,
   type InteractiveOrganizationSsoContext,
+  type OrganizationSsoCheck,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
@@ -314,32 +315,31 @@ export async function getAuthorizedOrgContext(
   // legacy or personal credential without evidence answers the policy with no proof. A failed
   // policy read is retryable, never open.
   const ssoRefusal = async (): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
+    const policyUnavailable = (): DataOrNextError<AuthorizedOrgData> => ({
+      success: false,
+      nextResponse: NextResponse.json(
+        { error: 'sso_policy_unavailable' },
+        { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+      ),
+    });
+    let check: OrganizationSsoCheck;
     try {
-      await assertOrganizationSso(organizationSsoContext(auth), organizationId);
-      return null;
+      check = await checkOrganizationSso(organizationSsoContext(auth), organizationId);
     } catch (error) {
-      if (error instanceof TRPCError) {
-        if (error.code === 'SERVICE_UNAVAILABLE') {
-          return {
-            success: false,
-            nextResponse: NextResponse.json(
-              { error: 'sso_policy_unavailable' },
-              { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
-            ),
-          };
-        }
-        if (error.code === 'FORBIDDEN') {
-          return {
-            success: false,
-            nextResponse: NextResponse.json(
-              { error: 'sso_required' },
-              { status: 403, headers: { 'cache-control': 'no-store' } }
-            ),
-          };
-        }
+      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+        return policyUnavailable();
       }
       throw error;
     }
+    if (check.admitted) return null;
+    if (check.reason === 'misconfigured') return policyUnavailable();
+    return {
+      success: false,
+      nextResponse: NextResponse.json(
+        { error: 'sso_required' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      ),
+    };
   };
 
   // A qualifying membership authorizes on its own, staff included, and never

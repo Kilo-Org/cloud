@@ -368,6 +368,12 @@ export type {
 
 export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
 
+export {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from './callback-capability.js';
+
 export { serveFavicon } from './serve-favicon.js';
 
 export * from './audit-outbox.js';

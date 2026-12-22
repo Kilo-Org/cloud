@@ -1604,6 +1604,21 @@ describe('handleGitHubWebhook', () => {
     expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
   });
 
+  it('deduplicates repository.renamed redeliveries before mutating cached repository names', async () => {
+    mockLogWebhookEvent.mockResolvedValueOnce({ webhookEvent: null, isDuplicate: true });
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', {
+        action: 'renamed',
+        installation: { id: 98765 },
+        repository: { id: 1250230415, name: 'old-name', full_name: 'acme/old-name', private: true },
+      }),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandleRepositoryRenamed).not.toHaveBeenCalled();
+  });
+
   it('handleGitHubWebhookWithContext reads the body once and reports the synchronous runtime authorization', async () => {
     const payload = pullRequestPayload();
     const rawBody = JSON.stringify(payload);

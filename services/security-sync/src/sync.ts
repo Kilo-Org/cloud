@@ -1260,18 +1260,16 @@ async function probeDependabotAlertStatus(
       }
     );
 
-    if (response.status === 410) {
+    const status = response.status;
+    await response.body?.cancel().catch(() => undefined);
+
+    if (status === 410) {
       return { status: 'withdrawn' };
     }
-    if (
-      response.status === 401 ||
-      response.status === 403 ||
-      response.status === 429 ||
-      response.status >= 500
-    ) {
-      return { status: 'stop', httpStatus: response.status };
+    if (status === 401 || status === 403 || status === 429 || status >= 500) {
+      return { status: 'stop', httpStatus: status };
     }
-    return { status: 'present_or_unknown', httpStatus: response.status };
+    return { status: 'present_or_unknown', httpStatus: status };
   } catch {
     return { status: 'stop', httpStatus: null };
   }

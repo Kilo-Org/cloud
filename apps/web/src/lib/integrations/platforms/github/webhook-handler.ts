@@ -696,13 +696,23 @@ async function processGitHubWebhook(
         return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
       }
 
-      // Repository rename updates are idempotent and run before delivery deduplication so
-      // redelivery after a transient database failure can still update cached names.
-      const result = await handleRepositoryRenamed(parseResult.data, appType);
-
       const logResult = await logWebhook(integration, action);
       if (logResult.isDuplicate) {
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+      }
+
+      let result: NextResponse;
+      try {
+        result = await handleRepositoryRenamed(parseResult.data, appType);
+      } catch (error) {
+        if (logResult.webhookEvent) {
+          try {
+            await releaseWebhookEvent(logResult.webhookEvent, eventSignature);
+          } catch (releaseError) {
+            logExceptInTest(`Error releasing webhook event${logSuffix}:`, releaseError);
+          }
+        }
+        throw error;
       }
 
       if (logResult.webhookEvent) {

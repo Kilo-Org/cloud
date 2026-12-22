@@ -554,4 +554,19 @@ describe('audit report event presentation', () => {
       { label: 'Validation checks', value: '1' },
     ]);
   });
+
+  it('renders the withdrawn reason label on security.finding.status_change events', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: 'security.finding.status_change',
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'withdrawn' },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Open → Dismissed' },
+      { label: 'Reason', value: 'Advisory withdrawn on GitHub' },
+    ]);
+  });
 });

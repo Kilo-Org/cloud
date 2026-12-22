@@ -1108,6 +1108,7 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
     case 'security.finding.status_change':
       return presentEventDetails([
         eventDetail('State', after.status, 'status', before.status),
+        eventDetail('Reason', after.reason_code, 'reason_code'),
         eventDetail('Fixed', after.fixed_at, 'fixed_at'),
       ]);
     case 'security.finding.dismissed':

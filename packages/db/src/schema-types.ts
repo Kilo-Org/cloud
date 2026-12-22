@@ -29,9 +29,15 @@ import {
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
-import type { STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/app-shared/commerce';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type STRIPE_SUBSCRIPTION_STATUSES,
+} from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,
@@ -196,28 +202,6 @@ export enum KiloPassScheduledChangeStatus {
 }
 
 // --- Kilo Pass for Organizations enums ---
-
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
 
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',

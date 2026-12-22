@@ -142,6 +142,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
     repository_owner_id: OWNER_ID,
     environment: c.environment,
     ref: MAIN,
+    ref_protected: 'true',
     event_name: event,
     job_workflow_ref: ref,
     workflow_ref: ref,
@@ -201,6 +202,9 @@ describe.each(CASES)('$workload', c => {
       events: c.events,
       directWorkflow: true,
     });
+    expect(identity.requireRefProtected).toBe(
+      c.repository === 'Kilo-Org/kilo-bench' ? true : undefined
+    );
     expect(identity.legacySubject).toBe(c.legacySubject === true ? true : undefined);
     expect(identity.jobWorkflowEvents).toBeUndefined();
     expect(identity.repoContextRef).toBeUndefined();
@@ -237,6 +241,22 @@ describe.each(CASES)('$workload', c => {
       const outcome = await verify(production, { ...base, ...change });
       expect(outcome, JSON.stringify(change)).toMatchObject({ status: 'denied' });
       expect(outcome).not.toMatchObject({ workload: c.workload });
+    }
+  });
+
+  it('requires a protected ref', async () => {
+    const { identity } = policyOf(c);
+    if (identity.repository !== 'Kilo-Org/kilo-bench' || !identity.refs.includes(MAIN)) return;
+    expect(identity.requireRefProtected).toBe(true);
+    for (const refProtection of [undefined, 'false']) {
+      const body: Record<string, string> = claims(c);
+      if (refProtection === undefined) delete body.ref_protected;
+      else body.ref_protected = refProtection;
+      expect(await verify(production, body), String(refProtection)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: c.workload },
+      });
     }
   });
 

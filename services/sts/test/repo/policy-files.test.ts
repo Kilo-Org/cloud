@@ -94,6 +94,33 @@ describe('policy files', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
   });
 
+  it('requires a protected main ref for production Kilo-Org/kilo-bench policies', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const benchPolicies = policies
+      .all()
+      .filter(
+        policy =>
+          policy.environments.includes('production') &&
+          policy.identity.kind === 'github-oidc' &&
+          policy.identity.repository === 'Kilo-Org/kilo-bench' &&
+          policy.identity.refs.includes('refs/heads/main')
+      );
+    expect(benchPolicies.map(policy => policy.workload).sort()).toEqual(
+      [
+        'ci-deploy-kilo-bench',
+        'ci-kilo-bench-deepswe',
+        'ci-kilo-bench-eval',
+        'ci-kilo-bench-frontier',
+        'ci-kilo-bench-smoke',
+      ].sort()
+    );
+    for (const policy of benchPolicies) {
+      expect(policy.identity.kind, policy.workload).toBe('github-oidc');
+      if (policy.identity.kind !== 'github-oidc') continue;
+      expect(policy.identity.requireRefProtected, policy.workload).toBe(true);
+    }
+  });
+
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
     const sources = shippedPolicySources();
     const source = sources['ci-deploy-sts.yaml'];

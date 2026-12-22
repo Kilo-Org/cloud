@@ -940,6 +940,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main"
       ],
@@ -1630,6 +1631,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/deepswe.yml@refs/heads/main"
       ],
@@ -1659,6 +1661,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/eval.yml@refs/heads/main"
       ],
@@ -1688,6 +1691,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/frontier-bench.yml@refs/heads/main"
       ],
@@ -1717,6 +1721,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-bench/.github/workflows/smoke-test.yml@refs/heads/main"
       ],

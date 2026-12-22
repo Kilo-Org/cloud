@@ -11,6 +11,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main]
   events: [push, workflow_dispatch]
   directWorkflow: true

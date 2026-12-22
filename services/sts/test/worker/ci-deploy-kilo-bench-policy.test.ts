@@ -26,6 +26,7 @@ function claims(overrides: { environment?: string; event?: string; ref?: string 
     repository_owner: 'Kilo-Org',
     environment,
     ref,
+    ref_protected: 'true',
     event_name: overrides.event ?? 'push',
     job_workflow_ref: WORKFLOW,
     workflow_ref: WORKFLOW,
@@ -65,6 +66,7 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
         jobWorkflowRefs: [WORKFLOW],
         events: ['push', 'workflow_dispatch'],
         directWorkflow: true,
+        requireRefProtected: true,
       },
       dynamic: [
         {
@@ -127,6 +129,23 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
       provider: 'github',
       run: { jobWorkflowRef: WORKFLOW, runId: '4242' },
     });
+  });
+
+  it('requires a protected ref', async () => {
+    const { verify } = await fixture('production');
+    expect(policyIndex.get('production', WORKLOAD)).toMatchObject({
+      identity: { requireRefProtected: true },
+    });
+    for (const refProtection of [undefined, 'false']) {
+      const body: Record<string, string> = claims();
+      if (refProtection === undefined) delete body.ref_protected;
+      else body.ref_protected = refProtection;
+      expect(await verify(body), String(refProtection)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: WORKLOAD },
+      });
+    }
   });
 
   it('refuses every other ref, event, environment and repository', async () => {

@@ -630,176 +630,330 @@ describe('subscription overview of an organization', () => {
   });
 });
 
-describe('billing history of an organization', () => {
-  describe('seat count updates', () => {
-    function caller() {
-      return organizationsSubscriptionRouter.createCaller({ user, headersList: new Headers() });
-    }
+describe('seat count updates', () => {
+  function caller() {
+    return organizationsSubscriptionRouter.createCaller({ user, headersList: new Headers() });
+  }
 
-    function subscriptionWithItems(items: Stripe.SubscriptionItem[]) {
-      return { ...subscription, items: { ...subscription.items, data: items } };
-    }
+  function subscriptionWithItems(items: Stripe.SubscriptionItem[]) {
+    return { ...subscription, items: { ...subscription.items, data: items } };
+  }
 
-    function seatItem(overrides: {
-      id: string;
-      priceId: string;
-      productId: string;
-      quantity: number;
-    }): Stripe.SubscriptionItem {
-      return {
-        ...subscription.items.data[0],
-        id: overrides.id,
-        quantity: overrides.quantity,
-        price: {
-          ...subscription.items.data[0].price,
-          id: overrides.priceId,
-          product: overrides.productId,
-        },
-      };
-    }
+  function seatItem(overrides: {
+    id: string;
+    priceId: string;
+    productId: string;
+    quantity: number;
+  }): Stripe.SubscriptionItem {
+    return {
+      ...subscription.items.data[0],
+      id: overrides.id,
+      quantity: overrides.quantity,
+      price: {
+        ...subscription.items.data[0].price,
+        id: overrides.priceId,
+        product: overrides.productId,
+      },
+    };
+  }
 
-    it('requires the charge gate when stale seat_count exceeds the live Stripe quantity', async () => {
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
-      jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
-      jest.mocked(retrieveSubscription).mockReset();
-      jest.mocked(retrieveSubscription).mockResolvedValueOnce(
-        subscriptionWithItems([
-          seatItem({
-            id: 'si_paid',
-            priceId: 'price_teams_monthly',
-            productId: 'prod_teams',
-            quantity: 2,
-          }),
-        ])
-      );
-      jest
-        .mocked(assertChargeAllowed)
-        .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'blocked' }));
+  it('requires the charge gate when stale seat_count exceeds the live Stripe quantity', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: 'prod_teams',
+          quantity: 2,
+        }),
+      ])
+    );
+    jest
+      .mocked(assertChargeAllowed)
+      .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'blocked' }));
 
-      await expect(
-        caller().updateSeatCount({ organizationId, newSeatCount: 4 })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 4 })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-      expect(assertChargeAllowed).toHaveBeenCalledTimes(1);
-      expect(handleUpdateSeatCount).not.toHaveBeenCalled();
-    });
-
-    it('counts free seat items and excludes non-seat add-ons when gating increases', async () => {
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 5 });
-      jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
-      jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
-      jest.mocked(retrieveSubscription).mockReset();
-      jest.mocked(retrieveSubscription).mockResolvedValueOnce(
-        subscriptionWithItems([
-          seatItem({
-            id: 'si_paid',
-            priceId: 'price_teams_monthly',
-            productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
-            quantity: 3,
-          }),
-          seatItem({
-            id: 'si_free',
-            priceId: 'price_free_seats',
-            productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
-            quantity: 2,
-          }),
-          seatItem({
-            id: 'si_kilo_pass',
-            priceId: 'price_kilo_pass',
-            productId: 'prod_kilo_pass_not_seats',
-            quantity: 50,
-          }),
-        ])
-      );
-
-      await expect(caller().updateSeatCount({ organizationId, newSeatCount: 5 })).resolves.toEqual({
-        success: true,
-        message: 'ok',
-      });
-
-      expect(assertChargeAllowed).not.toHaveBeenCalled();
-      expect(handleUpdateSeatCount).toHaveBeenCalledWith(
-        subscriptionId,
-        5,
-        5,
-        {},
-        expect.objectContaining({ userId: user.id })
-      );
-      expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
-    });
-
-    it('passes live Stripe seats to updates and skips the charge gate on a decrease', async () => {
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 1 });
-      jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
-      jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
-      jest.mocked(retrieveSubscription).mockReset();
-      jest.mocked(retrieveSubscription).mockResolvedValueOnce(
-        subscriptionWithItems([
-          seatItem({
-            id: 'si_paid',
-            priceId: 'price_teams_monthly',
-            productId: 'prod_teams',
-            quantity: 5,
-          }),
-        ])
-      );
-
-      await caller().updateSeatCount({ organizationId, newSeatCount: 4 });
-
-      expect(assertChargeAllowed).not.toHaveBeenCalled();
-      expect(handleUpdateSeatCount).toHaveBeenCalledWith(
-        subscriptionId,
-        4,
-        5,
-        {},
-        expect.objectContaining({ userId: user.id })
-      );
-      expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
+    expect(assertChargeAllowed).toHaveBeenCalledTimes(1);
+    expect(assertChargeAllowed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: user.id,
         organizationId,
-        paidSeatCount: 4,
-      });
+        flow: 'seats',
+      })
+    );
+    expect(handleUpdateSeatCount).not.toHaveBeenCalled();
+  });
+
+  it('counts free seat items and excludes non-seat add-ons when gating increases', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 5 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 3,
+        }),
+        seatItem({
+          id: 'si_free',
+          priceId: 'price_free_seats',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 2,
+        }),
+        seatItem({
+          id: 'si_kilo_pass',
+          priceId: 'price_kilo_pass',
+          productId: 'prod_kilo_pass_not_seats',
+          quantity: 50,
+        }),
+      ])
+    );
+
+    await expect(caller().updateSeatCount({ organizationId, newSeatCount: 5 })).resolves.toEqual({
+      success: true,
+      message: 'ok',
     });
 
-    it('fails closed when the live subscription has no recognized paid seat item', async () => {
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
-      jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
-      jest.mocked(retrieveSubscription).mockReset();
-      jest.mocked(retrieveSubscription).mockResolvedValueOnce(
-        subscriptionWithItems([
-          seatItem({
-            id: 'si_free',
-            priceId: 'price_free_seats',
-            productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
-            quantity: 2,
-          }),
-        ])
-      );
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(handleUpdateSeatCount).toHaveBeenCalledWith(
+      subscriptionId,
+      5,
+      5,
+      {},
+      expect.objectContaining({ userId: user.id })
+    );
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
 
-      await expect(
-        caller().updateSeatCount({ organizationId, newSeatCount: 3 })
-      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  it('passes live Stripe seats to updates and skips the charge gate on a decrease', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 1 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: 'prod_teams',
+          quantity: 5,
+        }),
+      ])
+    );
 
-      expect(assertChargeAllowed).not.toHaveBeenCalled();
-      expect(handleUpdateSeatCount).not.toHaveBeenCalled();
-    });
+    await caller().updateSeatCount({ organizationId, newSeatCount: 4 });
 
-    it('runs seat usage and purchase preconditions before reading Stripe', async () => {
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
-
-      await expect(
-        caller().updateSeatCount({ organizationId, newSeatCount: 3 })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-      expect(retrieveSubscription).not.toHaveBeenCalled();
-
-      jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
-      jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(null);
-
-      await expect(
-        caller().updateSeatCount({ organizationId, newSeatCount: 3 })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      expect(retrieveSubscription).not.toHaveBeenCalled();
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(handleUpdateSeatCount).toHaveBeenCalledWith(
+      subscriptionId,
+      4,
+      5,
+      {},
+      expect.objectContaining({ userId: user.id })
+    );
+    expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
+      organizationId,
+      paidSeatCount: 4,
     });
   });
+
+  it('gates an increase using the live paid and free seat items without scheduling capacity', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
+    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_free',
+          priceId: 'price_free_seats',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 2,
+        }),
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: 'prod_teams',
+          quantity: 3,
+        }),
+        seatItem({
+          id: 'si_kilo_pass',
+          priceId: 'price_kilo_pass',
+          productId: 'prod_kilo_pass_not_seats',
+          quantity: 50,
+        }),
+      ])
+    );
+
+    await expect(caller().updateSeatCount({ organizationId, newSeatCount: 6 })).resolves.toEqual({
+      success: true,
+      message: 'ok',
+    });
+
+    expect(assertChargeAllowed).toHaveBeenCalledTimes(1);
+    expect(assertChargeAllowed).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: user.id, organizationId, flow: 'seats' })
+    );
+    expect(handleUpdateSeatCount).toHaveBeenCalledWith(
+      subscriptionId,
+      6,
+      5,
+      {},
+      expect.objectContaining({ userId: user.id })
+    );
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule capacity when the seat decrease is refused', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 5 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest
+      .mocked(handleUpdateSeatCount)
+      .mockResolvedValueOnce({ success: false, message: 'refused' });
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: 'prod_teams',
+          quantity: 5,
+        }),
+      ])
+    );
+
+    await expect(caller().updateSeatCount({ organizationId, newSeatCount: 4 })).resolves.toEqual({
+      success: false,
+      message: 'refused',
+    });
+
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
+
+  it('rejects seat updates when the live subscription has no recognized paid seat item', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_free',
+          priceId: 'price_free_seats',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 2,
+        }),
+      ])
+    );
+
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 3 })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: expect.stringContaining(
+        `No recognized paid seat item found in subscription ${subscriptionId}`
+      ),
+    });
+
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(handleUpdateSeatCount).not.toHaveBeenCalled();
+  });
+
+  it('rejects seat updates when the live paid seat item quantity is invalid', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: -1,
+        }),
+      ])
+    );
+
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 3 })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: expect.stringContaining(
+        `Invalid paid seat quantity in subscription ${subscriptionId}`
+      ),
+    });
+
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(handleUpdateSeatCount).not.toHaveBeenCalled();
+  });
+
+  it('allows seat updates when the paid seat item has zero quantity and free seats exist', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
+    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 0,
+        }),
+        seatItem({
+          id: 'si_free',
+          priceId: 'price_free_seats',
+          productId: STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID,
+          quantity: 2,
+        }),
+      ])
+    );
+
+    await expect(caller().updateSeatCount({ organizationId, newSeatCount: 3 })).resolves.toEqual({
+      success: true,
+      message: 'ok',
+    });
+
+    expect(assertChargeAllowed).toHaveBeenCalledTimes(1);
+    expect(handleUpdateSeatCount).toHaveBeenCalledWith(
+      subscriptionId,
+      3,
+      2,
+      {},
+      expect.objectContaining({ userId: user.id })
+    );
+  });
+
+  it('runs seat usage and purchase preconditions before reading Stripe', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
+
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 3 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(retrieveSubscription).not.toHaveBeenCalled();
+
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(null);
+
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 3 })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(retrieveSubscription).not.toHaveBeenCalled();
+  });
+});
+
+describe('billing history of an organization', () => {
   it('reads an empty history without creating a Stripe customer', async () => {
     await db.insert(organization_seats_purchases).values({
       organization_id: organizationWithoutCustomerId,

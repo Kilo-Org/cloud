@@ -222,7 +222,7 @@ async function main(args, env) {
   }
   const target = deployTarget(file, config, environment);
   if (target.bindings.length === 0) {
-    process.stdout.write(`${file}: no Secrets Store bindings for ${environment}; unchanged\n`);
+    process.stdout.write(`${file}: no inherited bindings for ${environment}; unchanged\n`);
     return;
   }
   if (!env.CLOUDFLARE_API_TOKEN) throw new Error('CLOUDFLARE_API_TOKEN is not set');
@@ -230,7 +230,7 @@ async function main(args, env) {
   const problems = differences(file, target.bindings, latest.bindings);
   if (problems.length > 0) {
     throw new Error(
-      `${file}: the Secrets Store bindings differ from ${latest.where}; deploy this change with a token that may write the Secrets Store:\n${problems.join('\n')}`
+      `${file}: the inherited bindings differ from ${latest.where}; deploy this change with a token that may write those bindings:\n${problems.join('\n')}`
     );
   }
   writeFileSync(

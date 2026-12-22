@@ -16,6 +16,7 @@ import {
   assertTurns,
   asStoredSession,
   byTurn,
+  inlineForIn,
   toolsIn,
 } from './rows.js';
 import { parts, sessions, turns } from './schema.js';
@@ -137,7 +138,11 @@ const storeOn = (connection: Connection): SessionStoreService => {
     create: session =>
       attempt('create', () =>
         connection.write(async () => {
-          await db.insert(sessions).values({ ...session, tools: toolsIn(session.tools) });
+          await db.insert(sessions).values({
+            ...session,
+            inlineFor: inlineForIn(session.inlineFor),
+            tools: toolsIn(session.tools),
+          });
         })
       ),
 

@@ -102,6 +102,7 @@ import {
   isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,
   reviewCloneBase,
+  withGitLfsDisabledEnv,
   type RunSetupCommand,
 } from './repository-preparation.js';
 import { createStepBudget, type StepBudget } from './step-budget.js';
@@ -923,6 +924,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
+    const gitEnv = withGitLfsDisabledEnv(env);
     emitProgress(
       spec.sessionId,
       'checkout',
@@ -933,7 +935,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       runGit([...managedGitHubPreparationGitArgs(spec, args[0]), ...args], {
         ...options,
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -959,7 +961,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const refreshed = await runWorkspaceNetworkGit(
           root,
           ['remote', 'set-head', 'origin', '--auto'],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal,
           runBoundedFetch,
@@ -993,7 +995,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             ? runWorkspaceNetworkGit(
                 root,
                 args,
-                { ...options, cwd: directory, env, inheritEnv: false, signal },
+                { ...options, cwd: directory, env: gitEnv, inheritEnv: false, signal },
                 redact,
                 signal,
                 runBoundedFetch,
@@ -1047,7 +1049,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const fetched = await runWorkspaceNetworkGit(
           root,
           ['fetch', '--no-tags', 'origin', baseBranch],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal,
           runBoundedFetch,
@@ -1161,7 +1163,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             const fetchedBranch = await runWorkspaceNetworkGit(
               root,
               ['fetch', '--no-tags', 'origin', branch],
-              { cwd: directory, env, inheritEnv: false, signal },
+              { cwd: directory, env: gitEnv, inheritEnv: false, signal },
               redact,
               signal,
               runBoundedFetch,
@@ -1265,7 +1267,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
     await configureGitAuthor(
       directory,
-      (args, options) => runGit(args, { ...options, cwd: directory, env, inheritEnv: false }),
+      (args, options) =>
+        runGit(args, { ...options, cwd: directory, env: gitEnv, inheritEnv: false }),
       spec.git?.author,
       signal
     );
@@ -1551,10 +1554,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
-    const reconcileEnv =
+    const reconcileEnv = withGitLfsDisabledEnv(
       reconcileHome === undefined
         ? env
-        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV };
+        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV }
+    );
     const writeRootCredential = !multiRootCredentials;
     let reconciled: Awaited<ReturnType<typeof reconcileRoots>>;
     // Other roots can finish while one fails; the failing operation's step wins

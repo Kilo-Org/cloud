@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   SETUP_OUTPUT_COMMAND_MAX_EVENTS,
   SETUP_OUTPUT_EVENT_LIMIT,
   SETUP_OUTPUT_FLUSH_INTERVAL_MS,
+  withGitLfsDisabledEnv,
 } from './repository-preparation.js';
 
 function result(exitCode: number): ExecResult {
@@ -556,6 +558,169 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       ).toBe(0);
       await run(target, ['fetch', 'origin', '--tags']);
       expect(await run(target, ['tag'])).toBe('v1.0.0');
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('withGitLfsDisabledEnv', () => {
+  it('disables system/global git config and LFS filters while preserving existing slots', () => {
+    const input = {
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+      PATH: '/bin',
+    };
+    const output = withGitLfsDisabledEnv(input);
+
+    expect(output).toMatchObject({
+      PATH: '/bin',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_LFS_SKIP_SMUDGE: '1',
+      GIT_CONFIG_COUNT: '6',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'filter.lfs.smudge',
+      GIT_CONFIG_VALUE_2: '',
+      GIT_CONFIG_KEY_3: 'filter.lfs.clean',
+      GIT_CONFIG_VALUE_3: '',
+      GIT_CONFIG_KEY_4: 'filter.lfs.process',
+      GIT_CONFIG_VALUE_4: '',
+      GIT_CONFIG_KEY_5: 'filter.lfs.required',
+      GIT_CONFIG_VALUE_5: 'false',
+    });
+    expect(input).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+      PATH: '/bin',
+    });
+    expect(withGitLfsDisabledEnv(output)).toEqual(output);
+  });
+
+  it('appends after personal signing slots without overwriting them', () => {
+    const output = withGitLfsDisabledEnv({
+      GIT_CONFIG_COUNT: '6',
+      GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+      GIT_CONFIG_VALUE_5: '/opt/signing-helper',
+    });
+    expect(output).toMatchObject({
+      GIT_CONFIG_COUNT: '10',
+      GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+      GIT_CONFIG_VALUE_5: '/opt/signing-helper',
+      GIT_CONFIG_KEY_6: 'filter.lfs.smudge',
+      GIT_CONFIG_VALUE_6: '',
+      GIT_CONFIG_KEY_9: 'filter.lfs.required',
+      GIT_CONFIG_VALUE_9: 'false',
+    });
+  });
+
+  it('reuses inactive tail slots instead of leaving gaps or resurrecting them', () => {
+    const output = withGitLfsDisabledEnv({
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/helper',
+      GIT_CONFIG_KEY_2: 'gpg.ssh.program',
+      GIT_CONFIG_VALUE_2: '/opt/signing-helper',
+      GIT_CONFIG_KEY_3: 'filter.lfs.smudge',
+      GIT_CONFIG_VALUE_3: '/opt/stale-lfs',
+    });
+    expect(output).toMatchObject({
+      GIT_CONFIG_COUNT: '5',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/helper',
+      GIT_CONFIG_KEY_1: 'filter.lfs.smudge',
+      GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'filter.lfs.clean',
+      GIT_CONFIG_VALUE_2: '',
+      GIT_CONFIG_KEY_3: 'filter.lfs.process',
+      GIT_CONFIG_VALUE_3: '',
+      GIT_CONFIG_KEY_4: 'filter.lfs.required',
+      GIT_CONFIG_VALUE_4: 'false',
+    });
+  });
+});
+
+describe('createRepositoryPreparation real-git LFS filter disablement', () => {
+  const LFS_POINTER = [
+    'version https://git-lfs.github.com/spec/v1',
+    'oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393',
+    'size 12345',
+    '',
+  ].join('\n');
+
+  it('clones an untrusted LFS repository without executing system filters', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repo-prep-lfs-'));
+    const marker = path.join(tmp, 'filter-ran');
+    const gitEnv = {
+      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+      GIT_AUTHOR_NAME: 'Fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_NAME: 'Fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.com',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    };
+    const seed = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
+    const repository = createRepositoryPreparation({
+      runGit: (args, options) => git(args, options),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: dir => fs.mkdir(dir, { recursive: true }).then(() => undefined),
+      hasGit: async () => false,
+      log: () => undefined,
+    });
+    try {
+      const script = path.join(tmp, 'lfs-filter.sh');
+      await fs.writeFile(script, `#!/bin/sh\nprintf ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+      const systemConfig = path.join(tmp, 'system.gitconfig');
+      await fs.writeFile(
+        systemConfig,
+        `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
+      );
+      const origin = path.join(tmp, 'origin.git');
+      const author = path.join(tmp, 'author');
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env: gitEnv });
+      execFileSync('git', ['clone', '-q', origin, author], { env: gitEnv });
+      seed(author, 'checkout', '-q', '-b', 'main');
+      await fs.writeFile(path.join(author, '.gitattributes'), '*.bin filter=lfs\n');
+      await fs.writeFile(
+        path.join(author, '.lfsconfig'),
+        '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
+      );
+      await fs.writeFile(path.join(author, 'asset.bin'), LFS_POINTER);
+      seed(author, 'add', '.gitattributes', '.lfsconfig', 'asset.bin');
+      seed(author, 'commit', '-q', '-m', 'add lfs pointer');
+      seed(author, 'push', '-q', 'origin', 'main');
+
+      const directory = path.join(tmp, 'clone');
+      await repository.cloneRepository({
+        git: { url: pathToFileURL(origin).href, platform: 'github' },
+        sessionId: 'ses_lfs_regression',
+        createdOnPlatform: 'webhook',
+        directory,
+        cloneCwd: tmp,
+        env: {
+          PATH: gitEnv.PATH,
+          GIT_CONFIG_SYSTEM: systemConfig,
+          GIT_CONFIG_GLOBAL: path.join(tmp, 'missing-global.gitconfig'),
+        },
+        redact: text => text,
+        signal: new AbortController().signal,
+        onProgress: () => undefined,
+      });
+
+      expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+      expect(await fs.stat(marker).catch(() => undefined)).toBeUndefined();
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

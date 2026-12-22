@@ -7033,3 +7033,113 @@ describe('workspace-first preparation reuse', () => {
     }
   });
 });
+
+describe('runPrepare LFS filter disablement', () => {
+  const LFS_POINTER = [
+    'version https://git-lfs.github.com/spec/v1',
+    'oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393',
+    'size 12345',
+    '',
+  ].join('\n');
+  const SAFE_GIT_ENV = {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    GIT_AUTHOR_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.com',
+    GIT_COMMITTER_NAME: 'Fixture',
+    GIT_COMMITTER_EMAIL: 'fixture@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+
+  async function createPoisonedOrigin(options: { lfsFileOnMain?: boolean } = {}) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-lfs-'));
+    const marker = path.join(root, 'filter-ran');
+    const script = path.join(root, 'lfs-filter.sh');
+    await fs.writeFile(script, `#!/bin/sh\nprintf ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const systemConfig = path.join(root, 'system.gitconfig');
+    await fs.writeFile(
+      systemConfig,
+      `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
+    );
+    const origin = path.join(root, 'origin');
+    await fs.mkdir(origin, { recursive: true });
+    const seed = (...args: string[]) =>
+      execFileSync('git', args, { cwd: origin, env: SAFE_GIT_ENV, encoding: 'utf8' }).trim();
+    seed('init', '-q', '-b', 'main');
+    seed('config', 'uploadpack.allowFilter', 'true');
+    await fs.writeFile(path.join(origin, '.gitattributes'), '*.bin filter=lfs\n');
+    await fs.writeFile(
+      path.join(origin, '.lfsconfig'),
+      '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
+    );
+    seed('add', '.gitattributes', '.lfsconfig');
+    seed('commit', '-q', '-m', 'add lfs configuration');
+    await fs.writeFile(path.join(origin, 'asset.bin'), LFS_POINTER);
+    seed('add', 'asset.bin');
+    seed('commit', '-q', '-m', 'add lfs pointer');
+    seed('update-ref', 'refs/pull/12/head', 'HEAD');
+    if (options.lfsFileOnMain === false) {
+      // Keep the LFS-tracked file only on the review ref so the smudge filter
+      // runs during review checkout, not during the initial clone.
+      seed('reset', '--hard', 'HEAD~1');
+    }
+    return { root, marker, systemConfig, origin };
+  }
+
+  function poisonedRunGit(systemConfig: string) {
+    return (args: string[], options?: ProcessOptions) =>
+      processUtils.git(args, {
+        ...options,
+        env: {
+          PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          ...options?.env,
+          GIT_CONFIG_SYSTEM: systemConfig,
+        },
+        inheritEnv: false,
+      });
+  }
+
+  it('clones and checks out an untrusted repository without running system LFS filters', async () => {
+    const fixture = await createPoisonedOrigin();
+    try {
+      const directory = path.join(fixture.root, 'workspace');
+      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      harness.setGit(poisonedRunGit(fixture.systemConfig));
+      await harness.manager.prepare(
+        routeSpec({
+          directory,
+          git: { url: `file://${fixture.origin}`, platform: 'github' },
+        })
+      );
+
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+      expect(await fs.stat(fixture.marker).catch(() => undefined)).toBeUndefined();
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks out a synthetic review ref without running system LFS filters', async () => {
+    const fixture = await createPoisonedOrigin({ lfsFileOnMain: false });
+    try {
+      const directory = path.join(fixture.root, 'review-workspace');
+      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      harness.setGit(poisonedRunGit(fixture.systemConfig));
+      await harness.manager.prepare(
+        routeSpec({
+          directory,
+          createdOnPlatform: 'code-review',
+          branch: 'refs/pull/12/head',
+          git: { url: `file://${fixture.origin}`, platform: 'github' },
+        })
+      );
+
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+      expect(await fs.stat(fixture.marker).catch(() => undefined)).toBeUndefined();
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+});

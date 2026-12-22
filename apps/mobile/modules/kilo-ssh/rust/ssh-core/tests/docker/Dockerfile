@@ -16,7 +16,7 @@ RUN apt-get update \
 
 COPY docker/pam_two_factor.c /usr/src/pam_two_factor.c
 RUN gcc -shared -fPIC -O2 -Wall -Wextra -o \
-      "/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/security/pam_two_factor.so" \
+      "/usr/lib/$(gcc -print-multiarch)/security/pam_two_factor.so" \
       /usr/src/pam_two_factor.c -lpam
 
 RUN useradd --create-home --shell /bin/bash user \

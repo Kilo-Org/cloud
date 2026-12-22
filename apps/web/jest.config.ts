@@ -50,12 +50,14 @@ const config: Config = {
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
+    '<rootDir>/../../dev/seed/lib',
   ],
   testMatch: [
     '**/src/**/*.test.ts',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
     '<rootDir>/../../packages/db/src/**/*.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
+    '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
   ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',

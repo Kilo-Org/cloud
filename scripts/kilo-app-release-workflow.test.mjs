@@ -2225,6 +2225,7 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
   assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
   assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
   assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);

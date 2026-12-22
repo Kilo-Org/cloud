@@ -9,6 +9,7 @@ import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import {
   TERMINAL_ERROR_CODES,
   classifyTerminalLegacyError,
+  isTerminalErrorCode,
   terminalErrorCause,
   terminalErrorMetadata,
 } from '../../shared/terminal-errors.js';
@@ -21,10 +22,12 @@ import {
   ResizeTerminalOutput,
 } from '../schemas.js';
 
+const DEFAULT_TERMINAL_ERROR_MESSAGE = 'Terminal is unavailable';
+
 function throwTerminalError(result: OperationResult<unknown>): never {
-  const message = result.error ?? 'Terminal is unavailable';
+  const message = result.error ?? DEFAULT_TERMINAL_ERROR_MESSAGE;
   const errorCode =
-    result.errorCode ??
+    (isTerminalErrorCode(result.errorCode) ? result.errorCode : undefined) ??
     classifyTerminalLegacyError({ message, answeredByServer: true }) ??
     TERMINAL_ERROR_CODES.REQUEST_FAILED;
 

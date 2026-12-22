@@ -577,7 +577,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // ---------- Capability-aware routing helpers ----------
 
+// Canonical input-modality vocabulary shared by the web pool-coverage helper
+// and the auto-routing worker. Order is significant: coverage diagnostics list
+// gaps in this order.
+export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
+
+export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
+
 export type MediaPartModality = 'image' | 'file';
+
+// Folds provider capability tokens onto the canonical enforced modalities:
+// `image` and `image_url` become `image`, `file` stays `file`, and unknown
+// values are dropped. Both the worker's capability cache and web-side image
+// support checks rely on this same mapping.
+const MODALITY_SYNONYMS: Readonly<Record<string, MediaPartModality>> = {
+  image: 'image',
+  image_url: 'image',
+  file: 'file',
+};
+
+export function foldInputModalities(
+  raw: ReadonlyArray<string> | null | undefined
+): Set<MediaPartModality> {
+  const out = new Set<MediaPartModality>();
+  if (!raw) return out;
+  for (const value of raw) {
+    const folded = MODALITY_SYNONYMS[value];
+    if (folded !== undefined) {
+      out.add(folded);
+    }
+  }
+  return out;
+}
 
 // Modalities the routing worker actively enforces against
 // `model_stats.input_modalities`. Required modalities outside this set are

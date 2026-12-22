@@ -2,14 +2,26 @@ import { describe, expect, it } from '@jest/globals';
 import {
   computePoolModalityCoverage,
   formatModalityList,
+  INPUT_MODALITY_VOCABULARY,
   poolModalityUnknownMessage,
   poolModalityWarningMessage,
   type ModalityCatalogModel,
 } from './auto-routing-pool-modality';
+import {
+  INPUT_MODALITY_VOCABULARY as CONTRACT_INPUT_MODALITY_VOCABULARY,
+  foldInputModalities,
+} from '@kilocode/auto-routing-contracts';
 
 function model(id: string, inputModalities?: readonly string[] | null): ModalityCatalogModel {
   return { id, inputModalities };
 }
+
+describe('input modality vocabulary', () => {
+  it('re-exports the single contract vocabulary used by routing and coverage', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toBe(CONTRACT_INPUT_MODALITY_VOCABULARY);
+    expect([...foldInputModalities(['image_url', 'file', 'audio'])]).toEqual(['image', 'file']);
+  });
+});
 
 describe('computePoolModalityCoverage', () => {
   it('reports covered when every catalog modality is accepted by the pool', () => {

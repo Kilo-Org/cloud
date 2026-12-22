@@ -401,9 +401,12 @@ export {
   redactProviderHints,
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_VOCABULARY,
+  foldInputModalities,
   estimateRoutingTokens,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
+  type InputModality,
   type MediaPartModality,
   type NormalizeOverrides,
 } from './normalize';

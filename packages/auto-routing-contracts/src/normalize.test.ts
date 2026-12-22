@@ -3,6 +3,8 @@ import {
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
+  foldInputModalities,
+  INPUT_MODALITY_VOCABULARY,
   normalizeClassifierInput,
   redactProviderHints,
 } from './normalize';
@@ -1063,5 +1065,21 @@ describe('estimateRoutingTokens', () => {
 describe('ENFORCED_INPUT_MODALITIES', () => {
   it('is the canonical enforced modality vocabulary shared with the worker', () => {
     expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
+  });
+});
+
+describe('INPUT_MODALITY_VOCABULARY', () => {
+  it('keeps the canonical modality vocabulary and order shared with web coverage', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toEqual(['text', 'image', 'file', 'audio', 'video']);
+  });
+});
+
+describe('foldInputModalities', () => {
+  it('folds capability synonyms and drops values outside the canonical set', () => {
+    expect([
+      ...foldInputModalities(['image_url', 'image', 'file', 'text', 'audio', 'unknown']),
+    ]).toEqual(['image', 'file']);
+    expect(foldInputModalities(null).size).toBe(0);
+    expect(foldInputModalities(undefined).size).toBe(0);
   });
 });

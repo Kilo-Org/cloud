@@ -6,6 +6,7 @@ import { kvReadThrough, type KvReadThroughMetadata } from './kv-read-through';
 import { getRoutingTable } from './routing-table';
 import {
   DEFAULT_AUTO_ROUTER,
+  foldInputModalities,
   MODEL_CAPABILITIES_KV_KEY,
   ModelCapabilitiesCacheRowSchema,
   type AutoRouter,
@@ -30,30 +31,9 @@ export type ModelCapabilities = {
 // carries the same meaning for that model.
 export type ModelCapabilitiesMap = ReadonlyMap<string, ModelCapabilities>;
 
-// Modalities the worker actively enforces against `model_stats.input_modalities`.
-// Vocabulary evidence: `image` / `image_url` folding mirrors
-// `apps/web/src/lib/providers/model-capabilities.ts:34`; `file` is a
-// confirmed OpenRouter `architecture.input_modalities` value (documented enum:
-// `text | image | file | audio | video`), and `model_stats.inputModalities` copies
-// that field verbatim from the OpenRouter API
-// (`apps/web/src/lib/model-stats/sync-openrouter.ts:77,95,124`).
-const MODALITY_SYNONYMS: Readonly<Record<string, string>> = {
-  image: 'image',
-  image_url: 'image',
-  file: 'file',
-};
-
-function foldModalities(raw: ReadonlyArray<string> | null | undefined): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  for (const value of raw) {
-    const folded = MODALITY_SYNONYMS[value];
-    if (folded !== undefined) {
-      out.add(folded);
-    }
-  }
-  return out;
-}
+// Modalities are folded with the shared canonical table in
+// `@kilocode/auto-routing-contracts` so the worker's capability cache and the
+// web pool-coverage helper cannot drift on synonyms such as `image_url`.
 
 // CACHE LAYOUT
 //
@@ -201,7 +181,7 @@ function markTableVerified(entry: ModelCapabilitiesCacheEntry, table: RoutingTab
 // exactly as they see an unknown one (`caps === undefined`), which fails
 // required modalities closed and leaves context length unproven.
 function materializeRow(row: ModelCapabilitiesCacheRow): ModelCapabilities {
-  const inputModalities = foldModalities(row.inputModalities);
+  const inputModalities = foldInputModalities(row.inputModalities);
   Object.freeze(inputModalities);
   const capabilities: ModelCapabilities = {
     inputModalities,

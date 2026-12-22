@@ -26,7 +26,8 @@ async function lockOwnerRepoAllocationWrites(
   db: ProfileTransaction,
   owner: ProfileOwner
 ): Promise<void> {
-  const key = `cloud-agent-sandbox-allocation:${owner.type}:${owner.id}`;
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `cloud-agent-sandbox-allocation:${owner.type}:${ownerId}`;
   await db.execute(
     sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
   );

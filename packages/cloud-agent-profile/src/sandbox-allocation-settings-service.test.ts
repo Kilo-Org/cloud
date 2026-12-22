@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { SQL } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   MAX_OWNER_REPO_SANDBOX_ALLOCATIONS,
@@ -292,6 +292,32 @@ describe('sandbox allocation settings service', () => {
     expect(state.executeCalls[0].params).toContain(
       `cloud-agent-sandbox-allocation:user:${OWNER.id}`
     );
+  });
+
+  test('uses one owner lock key for organization IDs regardless of letter case', async () => {
+    const upper = createAllocationTestDb([]);
+    const lower = createAllocationTestDb([]);
+    const organizationId = '123e4567-e89b-12d3-a456-426614174000';
+
+    await setRepoSandboxAllocation(
+      upper.db,
+      { type: 'organization', id: organizationId.toUpperCase() },
+      'acme/web',
+      'github',
+      'cloudflare-shared'
+    );
+    await setRepoSandboxAllocation(
+      lower.db,
+      { type: 'organization', id: organizationId },
+      'acme/web',
+      'github',
+      'cloudflare-shared'
+    );
+
+    expect(upper.state.executeCalls[0].params).toContain(
+      `cloud-agent-sandbox-allocation:organization:${organizationId}`
+    );
+    expect(lower.state.executeCalls[0].params).toEqual(upper.state.executeCalls[0].params);
   });
 
   test('getRepoSandboxAllocation reads only the matching repository row', async () => {

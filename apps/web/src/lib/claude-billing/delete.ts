@@ -5,6 +5,11 @@ import { claude_billing_connection_grants, claude_billing_connections } from '@k
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  claudeBillingPayerStateOwnerKey,
+  invalidateAllClaudeBillingPayerState,
+  invalidateClaudeBillingPayerState,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
+import {
   getClaudeOperatorToken,
   isClaudeOperatorConfigured,
   unlinkClaudeUserProfile,
@@ -118,6 +123,7 @@ export async function retireUnreferencedClaudeBillingPayer(
       )
     )
   );
+  invalidateAllClaudeBillingPayerState();
 }
 
 export type ClaudeBillingRemoval = {
@@ -146,7 +152,9 @@ export async function unlinkAndRemoveClaudeBillingGrant(
   timeoutMs = 15_000
 ): Promise<ClaudeBillingRemoval> {
   if (!operatorConfigured()) {
-    return { unlink: NO_UNLINK, unreferencedPayer: await removeClaudeBillingGrant(owner) };
+    const unreferencedPayer = await removeClaudeBillingGrant(owner);
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+    return { unlink: NO_UNLINK, unreferencedPayer };
   }
 
   let unlink: ClaudeUserProfileUnlinkResult = NO_UNLINK;
@@ -223,6 +231,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
     });
 
     if (locked.kind === 'removed') {
+      invalidateAllClaudeBillingPayerState();
       return { unlink, unreferencedPayer: locked.unreferencedPayer };
     }
     if (unlinkAttempts >= MAX_CLAUDE_UNLINK_ATTEMPTS) {
@@ -370,6 +379,7 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         .update(claude_billing_connections)
         .set({ status: 'billing_unavailable' })
         .where(eq(claude_billing_connections.id, row.id));
+      invalidateAllClaudeBillingPayerState();
     }
   }
 }

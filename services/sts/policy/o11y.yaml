@@ -1,5 +1,8 @@
 # The admin routes became STS-only (#13678), so the Worker reads no gateway client secret. The
 # binding stays a retired production binding until Layer-3 cleanup.
+# The product-signal tick reads O11Y_AXIOM_QUERY_TOKEN (its own folder) to query the `vercel`
+# dataset and KWF_O11Y_INTAKE_TOKEN (root /shared, the one value kwf-webhook also reads) to
+# authenticate its POSTs to kwf-webhook /intake/o11y.
 workload: o11y
 environments:
   - production
@@ -9,6 +12,8 @@ secrets:
   - O11Y_SLACK_WEBHOOK_PAGE
   - O11Y_SLACK_WEBHOOK_TICKET
   - O11Y_CF_CONTAINERS_API_TOKEN
+  - O11Y_AXIOM_QUERY_TOKEN
+  - KWF_O11Y_INTAKE_TOKEN
 environmentGrants:
   production:
     secrets:

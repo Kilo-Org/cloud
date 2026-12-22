@@ -731,9 +731,9 @@ describe('refusal limit of forged tokens', () => {
 
     // Another sender keeps its own budget, and a valid token still gets through.
     const genuine = await signLogoutToken();
-    expect(
-      (await handleOpenAiBackchannelLogout(post(genuine, '203.0.113.8'), deps)).status
-    ).toBe(200);
+    expect((await handleOpenAiBackchannelLogout(post(genuine, '203.0.113.8'), deps)).status).toBe(
+      200
+    );
   });
 
   it('never charges a real JWKS outage', async () => {

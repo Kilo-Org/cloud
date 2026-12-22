@@ -20,7 +20,7 @@ import { AuthorityFixture } from './sso-stub';
 
 const ISSUER = 'https://auth.openai.com';
 const CLIENT_ID = 'oaiapp_test_client';
-const environment = 'development';
+const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const network: NetworkContext = {
   userAgent: 'Mozilla/5.0',

@@ -1642,7 +1642,9 @@ export const argumentStringOf = (
  * or missing, and malformed siblings are skipped rather than hiding the rest.
  */
 const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] =>
-  Array.isArray(value) ? value.filter(isRecord) : [];
+  Array.isArray(value)
+    ? value.filter((field): field is Record<string, unknown> => isRecord(field))
+    : [];
 
 /**
  * The element references a call carries under `keys`, plus each

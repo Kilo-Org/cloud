@@ -8,6 +8,7 @@ import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-sch
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -207,9 +208,16 @@ function reportedReason(
     : next;
 }
 
-function isOpenAiChatGptModel(requestedModel: string): boolean {
+export function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
   return OPENAI_MODEL_PREFIX.test(model) && !isGptOssModel(model);
+}
+
+function hasOpenAiChatGptCandidate(candidateModelIds: readonly string[]): boolean {
+  return candidateModelIds.some(modelId => {
+    const model = modelId.trim();
+    return isLatestAliasId(model) || isOpenAiChatGptModel(model);
+  });
 }
 
 /**
@@ -497,6 +505,7 @@ export async function getOpenAiChatGptByokModelIds(
   owner: OpenAiChatGptOwner,
   candidateModelIds: readonly string[]
 ): Promise<Set<string> | null> {
+  if (!hasOpenAiChatGptCandidate(candidateModelIds)) return new Set();
   const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
   return eligibility.kind === 'active' ? eligibility.servedModelIds(candidateModelIds) : null;
 }

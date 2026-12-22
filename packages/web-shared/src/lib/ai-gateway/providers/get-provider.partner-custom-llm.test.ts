@@ -891,6 +891,7 @@ describe('getProvider skips the partner', () => {
   test.each<[string, Record<string, unknown>]>([
     ['a paid plugin', { plugins: [{ id: 'web' }] }],
     ['a server tool', { tools: [{ type: 'openrouter:web_search' }] }],
+    ['web search options', { web_search_options: {} }],
   ])('when the request asks for %s', async (_name, extra) => {
     await insertPartner();
 

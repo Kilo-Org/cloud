@@ -312,6 +312,32 @@ describe('a catalog key that cannot serve', () => {
     ]);
   });
 
+  test('logs the credential-failure event before rethrowing when a BYOK key throws with falling back off', async () => {
+    const warn = jest.mocked(console.warn);
+    warn.mockClear();
+    await expect(
+      run({
+        fallback: false,
+        keys: [{ providerId: 'anthropic', priority: 1, throws: true }],
+      })
+    ).rejects.toThrow('BYOK key has no encryption envelope');
+
+    const events = warn.mock.calls
+      .map(([line]) => line)
+      .filter(
+        (line): line is string =>
+          typeof line === 'string' && line.includes('gateway_byok_credential_failed')
+      )
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+    expect(events).toEqual([
+      {
+        event: 'gateway_byok_credential_failed',
+        route: 'byok-key',
+        reason: 'unusable-credential',
+      },
+    ]);
+  });
+
   test('logs no credential-failure event when falling back is on or an auto model picked the model', async () => {
     const warn = jest.mocked(console.warn);
     warn.mockClear();

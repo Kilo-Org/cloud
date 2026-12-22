@@ -793,6 +793,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   private cleanupOperation: Promise<void> | undefined;
   /** The excerpt a scheduled live persist carries, so an identical batch adds no column. */
   private briefingExcerptInFlight: BriefingExcerptIdentity | null = null;
+  /** Count of live activity persists currently awaiting Postgres, so concurrent batches see them. */
+  private activityPersistInFlightCount = 0;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
@@ -1686,17 +1688,44 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
     // A session that did work but never wrote an activity time drops out of
     // the live list with no error anywhere: name it where persistence is
-    // decided, once per offending batch, until activity lands.
+    // decided, once per offending batch, until activity lands. Guard against
+    // in-flight activity writes, cloned sessions, and empty busy->idle turns.
+    const activityPersistInFlight = this.activityPersistInFlightCount > 0;
+    const mayNeedMissingCheck =
+      !decision.persistActivity && lastActivityPersistedValueMs === null && !activityPersistInFlight;
+    const isClonedSession =
+      mayNeedMissingCheck &&
+      (readCloneMeta(this.db, 'cloneSourceSessionId') !== null ||
+        readCloneMeta(this.db, 'cloneCompleteSourceId') !== null);
+    const hasStoredActivityItem =
+      mayNeedMissingCheck &&
+      !isClonedSession &&
+      idleTransition &&
+      hadPriorStatus &&
+      (wroteActivityItem ||
+        this.db
+          .select({ id: ingestItems.id })
+          .from(ingestItems)
+          .where(inArray(ingestItems.item_type, ['message', 'part']))
+          .limit(1)
+          .get() !== undefined);
     const missingActivity = missingActivityReason({
       decision,
       currentCostMicrodollars,
       lastActivityPersistedValueMs,
+      activityPersistInFlight,
+      isClonedSession,
+      hasStoredActivityItem,
       idleTransition,
       hadPriorStatus,
     });
     if (missingActivity !== null) {
       console.warn(
-        JSON.stringify({ event: 'session_ingest_activity_missing', reason: missingActivity })
+        JSON.stringify({
+          event: 'session_ingest_activity_missing',
+          reason: missingActivity,
+          sessionId,
+        })
       );
     }
 
@@ -1764,6 +1793,9 @@ export class SessionIngestDO extends DurableObject<Env> {
         }
       }
       const connectionString = this.env.HYPERDRIVE.connectionString;
+      if (activityValueMs !== undefined) {
+        this.activityPersistInFlightCount += 1;
+      }
       this.ctx.waitUntil(
         (async () => {
           try {
@@ -1859,6 +1891,13 @@ export class SessionIngestDO extends DurableObject<Env> {
               error: error instanceof Error ? error.message : String(error),
               stack: error instanceof Error ? error.stack : undefined,
             });
+          } finally {
+            if (activityValueMs !== undefined) {
+              this.activityPersistInFlightCount = Math.max(
+                0,
+                this.activityPersistInFlightCount - 1
+              );
+            }
           }
         })()
       );

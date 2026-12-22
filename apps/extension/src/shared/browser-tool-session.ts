@@ -10,6 +10,7 @@ import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
   dropTargetSchema,
+  maskSensitiveValues,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -19,7 +20,11 @@ import {
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
-import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-probe';
+import {
+  MAIN_FRAME_ID,
+  readIsolatedFrames,
+  readIsolatedSnapshotProbes,
+} from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
@@ -2955,6 +2960,26 @@ export const createBrowserToolSession = ({
     }
   };
 
+  /** The accessible name or text leaf a rendered scripting snapshot line prints. */
+  const scriptingSnapshotLineName = (line: string): string => {
+    const content = line.trimStart();
+
+    if (content.startsWith('- text: ')) {
+      return content.slice('- text: '.length).trim();
+    }
+
+    const quoteStart = content.indexOf(' "');
+
+    if (quoteStart === -1) {
+      return '';
+    }
+
+    const open = content.indexOf('"', quoteStart);
+    const close = open === -1 ? -1 : content.indexOf('"', open + 1);
+
+    return close === -1 ? '' : content.slice(open + 1, close).trim();
+  };
+
   /** The refs of a snapshot that its returned, possibly truncated, text names. */
   const shownRefEntries = (
     entries: readonly BrowserToolRefEntry[],
@@ -3189,18 +3214,36 @@ export const createBrowserToolSession = ({
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
     });
+    const candidates = [
+      ...new Set(
+        spliced.lines.map(line => scriptingSnapshotLineName(line)).filter(name => name !== '')
+      ),
+    ];
+    const probes =
+      isolatedProbe === undefined
+        ? { hiddenText: new Set<string>(), sensitiveValues: [] }
+        : await readIsolatedSnapshotProbes(isolatedProbe, spliced.readableFrameIds, candidates);
+    const kept = spliced.lines.filter(line => {
+      const name = scriptingSnapshotLineName(line);
+
+      return name === '' || !probes.hiddenText.has(name);
+    });
+    const lines =
+      kept.length === 0
+        ? []
+        : maskSensitiveValues(kept.join('\n'), probes.sensitiveValues).split('\n');
     const dropped = new Set(spliced.readableFrameRefs);
 
     registerRefs(
       call.refs,
       shownRefEntries(
         [...rootRefs.filter(entry => !dropped.has(entry.ref)), ...spliced.refs],
-        spliced.lines
+        lines
       ),
       { merge }
     );
 
-    return { lines: spliced.lines, ok: true };
+    return { lines, ok: true };
   };
 
   const resolveTargetArg = (

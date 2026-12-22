@@ -74,6 +74,8 @@ export interface ScriptingSplice {
   readonly readableFrameRefs: readonly string[];
   /** The refs of every spliced child frame, without its readable frame lines' refs; the root document's own refs are the caller's. */
   readonly refs: readonly ScriptingFrameRef[];
+  /** The root frame and every child frame accepted into the snapshot, in document order. */
+  readonly readableFrameIds: readonly number[];
 }
 
 const INDENT = '  ';
@@ -168,6 +170,7 @@ export const spliceScriptingFrames = async (
   const { allocateRef } = scope;
   const deadline = Date.now() + SCRIPTING_FRAME_READS_DEADLINE_MS;
   const readableFrameRefs: string[] = [];
+  const readableFrameIds: number[] = [scope.rootFrameId];
   const refs: ScriptingFrameRef[] = [];
   const slotWaiters: (() => void)[] = [];
   let reads = 0;
@@ -376,12 +379,17 @@ export const spliceScriptingFrames = async (
       }
 
       const accepted = allocateRef === undefined ? inner : renumberPart(inner, allocateRef);
+      const childFrameId = Number(target.child.id);
+
+      if (!readableFrameIds.includes(childFrameId)) {
+        readableFrameIds.push(childFrameId);
+      }
 
       if (placeholder.ref !== undefined) {
         readableFrameRefs.push(placeholder.ref);
       }
 
-      refs.push(...accepted.refs.map(ref => ({ ...ref, frameId: Number(target.child.id) })));
+      refs.push(...accepted.refs.map(ref => ({ ...ref, frameId: childFrameId })));
 
       // eslint-disable-next-line no-await-in-loop -- child documents follow their frame line in document order
       const nested = await render(accepted, target.child.id, base + placeholder.depth + 1);
@@ -408,6 +416,7 @@ export const spliceScriptingFrames = async (
             `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`,
           ]
         : lines,
+    readableFrameIds,
     readableFrameRefs,
     refs: refs.filter(ref => !dropped.has(ref.ref)),
   };

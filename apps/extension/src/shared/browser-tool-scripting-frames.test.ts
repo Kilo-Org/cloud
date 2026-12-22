@@ -111,6 +111,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
       ],
       // A click on a spliced frame's line would only reach the owner element; the withheld one keeps its ref for a read request.
+      readableFrameIds: [0, 4],
       readableFrameRefs: ['e1'],
       refs: [{ frameId: 4, ref: 'e3', selector: 'body > input' }],
     });
@@ -182,6 +183,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe [ref=e1] [origin withheld: unknown]',
         '  - iframe [ref=e2] [origin withheld: unknown]',
       ],
+      readableFrameIds: [0],
       readableFrameRefs: [],
       refs: [],
     });
@@ -207,6 +209,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe',
         '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
       ],
+      readableFrameIds: [0],
       readableFrameRefs: ['e1'],
       refs: [],
     });
@@ -226,6 +229,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe [ref=e1] [origin withheld: https://pay.example.com]',
         '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
       ],
+      readableFrameIds: [0],
       readableFrameRefs: [],
       refs: [],
     });
@@ -397,6 +401,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe [ref=e1] [origin withheld: https://pay.example.com]',
         '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
       ],
+      readableFrameIds: [0],
       readableFrameRefs: [],
       refs: [],
     });
@@ -424,6 +429,7 @@ describe('scripting snapshot frame splice', () => {
         '  - iframe [ref=e1] [origin withheld: https://pay.example.com]',
         '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
       ],
+      readableFrameIds: [0],
       readableFrameRefs: [],
       refs: [],
     });
@@ -457,6 +463,7 @@ describe('scripting snapshot frame splice', () => {
         '  - textbox "Card" [ref=e3]',
         '  - text: PAY-MARKER',
       ],
+      readableFrameIds: [4, 6],
       readableFrameRefs: ['e9'],
       refs: [{ frameId: 6, ref: 'e3', selector: 'body > input' }],
     });

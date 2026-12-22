@@ -1,6 +1,19 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
+-- The revocation feed entries a recovery-committing hold wrote, kept on the hold so a retried
+-- status or commit can republish them and answer the recovery refusal again if the first publish
+-- did not finish.
+ALTER TABLE uts.authority_holds ADD COLUMN recovery_feed_entries jsonb;
+--> statement-breakpoint
+ALTER TABLE uts.authority_holds ADD CONSTRAINT authority_holds_recovery_feed_entries_check
+  CHECK (recovery_feed_entries IS NULL OR jsonb_typeof(recovery_feed_entries) = 'array');
+--> statement-breakpoint
+
+GRANT SELECT (recovery_feed_entries), UPDATE (recovery_feed_entries)
+  ON uts.authority_holds TO uts_app;
+--> statement-breakpoint
+
 -- A hold commit that leaves an active account with no way back in quarantines the account and
 -- commits the hold in the same transaction. The account update carries no subject_operations
 -- receipt, so admit it only with the committed recovery hold, its audit event, the revocation
@@ -197,6 +210,17 @@ BEGIN
     OR ((NEW.saved_status, NEW.saved_blocked_at) IS DISTINCT FROM (OLD.saved_status, OLD.saved_blocked_at)
       AND NOT EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
         AND (account.status, account.blocked_at) IS NOT DISTINCT FROM (NEW.saved_status, NEW.saved_blocked_at)))
+  ))
+  OR (NEW.recovery_feed_entries IS NOT NULL AND NOT (
+    NEW.state = 'committed' AND OLD.state = 'prepared' AND OLD.saved_status = 'active'
+    AND EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
+      AND account.status = 'blocked' AND account.blocked_at IS NOT NULL
+      AND account.credential_recovery_required
+      AND account.credential_import_version IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM uts.authority_hold_effects WHERE intent_id = NEW.intent_id
+      AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
+    AND NOT EXISTS (SELECT 1 FROM uts.sign_in_methods WHERE account_id = NEW.subject
+      UNION ALL SELECT 1 FROM uts.passkey_credentials WHERE account_id = NEW.subject)
   )) THEN
     RAISE EXCEPTION 'invalid authority hold transition' USING ERRCODE = '23514';
   END IF;

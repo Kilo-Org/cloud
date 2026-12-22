@@ -248,6 +248,34 @@ describe('Web authority holds', () => {
     ).toMatchObject({ status: 503, retryAfter: '2' });
   });
 
+  it('publishes the recovery quarantine when a retried status reproduces the refusal', async () => {
+    const path = '/internal/authority/hold/status';
+    const body = {
+      intent_id: randomUUID(),
+      subject: 'user-1',
+      batch_digest: 'a'.repeat(64),
+    };
+    const authorityHold = {
+      outcome: 'refused' as const,
+      error: 'credential_recovery_required' as const,
+      feedEntries: [entry],
+    };
+    const unpublished = deps({ authorityHold, publish: 'unpublished' });
+    expect(
+      await call(
+        post('/internal/authority/hold/commit', body, 'web uts:authority.sync'),
+        unpublished
+      )
+    ).toMatchObject({ status: 503, retryAfter: '2' });
+    const retried = deps({ authorityHold });
+    expect(await call(post(path, body, 'web uts:authority.sync'), retried)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'credential_recovery_required' },
+    });
+    expect(retried.published).toEqual([[entry]]);
+  });
+
   it('routes Web’s cancel of an unprepared intent, which answered 404 before', async () => {
     const path = '/internal/authority/hold/cancel';
     const bearer = 'web uts:authority.sync';

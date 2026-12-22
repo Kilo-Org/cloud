@@ -619,6 +619,13 @@ export async function drainWebAuthorityHold(
       const removed = await db.delete(uts_web_authority_intents).where(owns);
       return removed.rowCount === 1 ? terminal : 'lost_lease';
     }
+    if (status?.outcome === 'refused' && status.error === 'credential_recovery_required') {
+      const settled = await db
+        .update(uts_web_authority_intents)
+        .set({ recovery_required: true })
+        .where(owns);
+      return settled.rowCount === 1 ? 'recovery_required' : 'lost_lease';
+    }
     if (
       status?.outcome === 'prepared' &&
       status.intent_id === reference.intent_id &&

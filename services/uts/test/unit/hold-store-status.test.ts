@@ -17,6 +17,7 @@ type HeldRow = {
   status?: string | null;
   lastVersion?: string;
   predecessorVersion?: string;
+  recoveryFeedEntries?: unknown;
 };
 
 function reference(): AuthorityHoldReference {
@@ -131,7 +132,7 @@ function fixture(options: { statusHeld?: HeldRow; txHeld?: HeldRow } = {}) {
   };
 }
 
-function recoveryFixture() {
+function recoveryFixture(held: Partial<HeldRow> = {}) {
   const updates: { table: unknown; values: Record<string, unknown> }[] = [];
   const executed: { sql: string; params: unknown[] }[] = [];
   const txHeld: HeldRow = {
@@ -140,6 +141,7 @@ function recoveryFixture() {
     status: 'active',
     lastVersion: '101',
     predecessorVersion: '100',
+    ...held,
   };
   const feedRows = [
     {
@@ -305,6 +307,9 @@ describe('authority hold status', () => {
           state: 'committed',
           savedStatus: null,
           savedBlockedAt: null,
+          recoveryFeedEntries: expect.arrayContaining([
+            expect.objectContaining({ kind: 'subject', id: SUBJECT }),
+          ]),
         }),
       })
     );
@@ -319,6 +324,63 @@ describe('authority hold status', () => {
         )
     );
     expect(audit).toBeDefined();
+  });
+
+  it('reproduces the recovery refusal and republishes live entries on a retry', async () => {
+    const stored = [
+      {
+        kind: 'subject',
+        id: SUBJECT,
+        revoked_before: 1_800_000_000_000,
+        revoked_at: 1_800_000_000_100,
+        expires_at: 1_800_000_060_000,
+      },
+      {
+        kind: 'blocked_account',
+        id: SUBJECT,
+        revoked_before: null,
+        revoked_at: 1_800_000_000_100,
+        expires_at: 1_800_000_060_000,
+      },
+    ];
+    const expected = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [
+        {
+          kind: 'subject',
+          id: SUBJECT,
+          revokedBefore: 1_800_000_000_000,
+          revokedAt: 1_800_000_000_100,
+          expiresAt: 1_800_000_060_000,
+        },
+        {
+          kind: 'blocked_account',
+          id: SUBJECT,
+          revokedBefore: null,
+          revokedAt: 1_800_000_000_100,
+          expiresAt: 1_800_000_060_000,
+        },
+      ],
+    };
+    const retry = recoveryFixture({
+      state: 'committed',
+      status: null,
+      recoveryFeedEntries: stored,
+    });
+    await expect(status(retry.store)).resolves.toEqual(expected);
+    await expect(
+      authorityHold(
+        retry.store,
+        {
+          environment: 'development',
+          workload: 'web',
+          action: 'commit',
+          request: reference(),
+        },
+        false
+      )
+    ).resolves.toEqual(expected);
   });
 
   it('reads the hold with a single read-only query and no transaction or advisory lock', async () => {

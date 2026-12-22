@@ -20,6 +20,8 @@ import {
   subjectOperations,
   webAuthorityReadiness,
 } from '../db/schema';
+import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { verifiedFeedEntries } from '../revocation/store';
 import { lockSubject } from './authority-locks';
 import { containCredentialRecovery } from './credential-authority';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
@@ -32,6 +34,23 @@ const e = authorityHoldEffects;
 
 function refuse(error: Extract<AuthorityHoldAnswer, { outcome: 'refused' }>['error']) {
   return { outcome: 'refused', error } as const;
+}
+
+function storedFeedEntries(entries: readonly FeedEntry[]) {
+  return entries.map(entry => ({
+    kind: entry.kind,
+    id: entry.id,
+    revoked_before: entry.revokedBefore,
+    revoked_at: entry.revokedAt,
+    expires_at: entry.expiresAt,
+  }));
+}
+
+async function recoveryRefusal(tx: UtsDb, stored: unknown): Promise<AuthorityHoldStoreAnswer> {
+  return {
+    ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
+    feedEntries: await verifiedFeedEntries(tx, StatementFeedEntriesSchema.parse(stored)),
+  };
 }
 
 function holdAudit(
@@ -206,15 +225,28 @@ export async function authorityHold(
       eq(h.subject, subject),
       eq(h.batchDigest, Buffer.from(input.request.batch_digest, 'hex'))
     );
-    const [held] = await store.drizzle(db =>
-      db.select({ state: h.state, count: h.appliedCount }).from(h).where(target)
-    );
-    if (!held) return refuse('intent_unknown');
-    return AuthorityHoldStateSchema.parse({
-      outcome: held.state,
-      intent_id: intentId,
-      batch_digest: input.request.batch_digest,
-      applied_count: held.count,
+    return await store.drizzle(async db => {
+      const [held] = await db
+        .select({
+          state: h.state,
+          count: h.appliedCount,
+          recoveryFeedEntries: h.recoveryFeedEntries,
+        })
+        .from(h)
+        .where(target);
+      if (!held) return refuse('intent_unknown');
+      if (
+        held.state === 'committed' &&
+        held.recoveryFeedEntries !== null &&
+        held.recoveryFeedEntries !== undefined
+      )
+        return await recoveryRefusal(db, held.recoveryFeedEntries);
+      return AuthorityHoldStateSchema.parse({
+        outcome: held.state,
+        intent_id: intentId,
+        batch_digest: input.request.batch_digest,
+        applied_count: held.count,
+      });
     });
   }
   try {
@@ -233,6 +265,7 @@ export async function authorityHold(
           status: h.savedStatus,
           lastVersion: h.lastVersion,
           predecessorVersion: h.predecessorVersion,
+          recoveryFeedEntries: h.recoveryFeedEntries,
         })
         .from(h)
         .where(target);
@@ -241,6 +274,8 @@ export async function authorityHold(
       if (held.state !== 'prepared') {
         if ((held.state === 'committed') !== (action === 'commit'))
           return refuse('already_resolved');
+        if (held.recoveryFeedEntries !== null && held.recoveryFeedEntries !== undefined)
+          return await recoveryRefusal(tx, held.recoveryFeedEntries);
       } else {
         if (action === 'commit') {
           if (held.count !== Number(held.lastVersion) - Number(held.predecessorVersion))
@@ -273,6 +308,7 @@ export async function authorityHold(
                   resolvedAt: sql`now()`,
                   savedStatus: null,
                   savedBlockedAt: null,
+                  recoveryFeedEntries: storedFeedEntries(feedEntries),
                 })
                 .where(target);
               await tx

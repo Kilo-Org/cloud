@@ -333,7 +333,13 @@ const AUTHORITY_COLUMN_GRANTS = {
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
   },
   authority_holds: {
-    SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
+    SELECT: [
+      'predecessor_version',
+      'last_version',
+      'saved_status',
+      'saved_blocked_at',
+      'recovery_feed_entries',
+    ],
     INSERT: [
       'intent_id',
       'subject',
@@ -342,7 +348,14 @@ const AUTHORITY_COLUMN_GRANTS = {
       'batch_digest',
       'state',
     ],
-    UPDATE: ['state', 'resolved_at', 'applied_count', 'saved_status', 'saved_blocked_at'],
+    UPDATE: [
+      'state',
+      'resolved_at',
+      'applied_count',
+      'saved_status',
+      'saved_blocked_at',
+      'recovery_feed_entries',
+    ],
   },
   authority_hold_effects: {
     SELECT: [

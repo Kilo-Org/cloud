@@ -254,6 +254,46 @@ describe('durable Web authority hold', () => {
     ]);
   });
 
+  it('records recovery custody when a retried status reproduces the recovery refusal', async () => {
+    const subject = await setup();
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare') {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        if (action === 'status') {
+          return { outcome: 'refused', error: 'credential_recovery_required' };
+        }
+        throw new Error('a recovery refusal must stop the drain before effects or commit');
+      },
+      async effect() {
+        throw new Error('a recovery refusal must stop the drain before effects');
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('recovery_required');
+    await expect(
+      db
+        .select({
+          phase: uts_web_authority_intents.phase,
+          recoveryRequired: uts_web_authority_intents.recovery_required,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([{ phase: 'committed', recoveryRequired: true }]);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('recovery_required');
+  });
+
   it('aborts a possibly prepared intent only after revoking the foreground lease', async () => {
     const subject = await setup();
     const transport: WebAuthorityHoldTransport = {

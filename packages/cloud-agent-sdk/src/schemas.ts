@@ -23,6 +23,7 @@ import {
   SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH,
   activeSessionCapabilitiesSchema,
   activeSessionWireFields,
+  autoCommitRecordSchema,
   type ActiveSessionCapabilities,
 } from '@kilocode/app-shared/cloud-agent';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
@@ -1101,28 +1102,13 @@ export const autocommitStartedDataSchema = z.object({
 });
 export type AutocommitStartedData = z.infer<typeof autocommitStartedDataSchema>;
 
-const commitPushStatusSchema = z.enum(['pushed', 'failed', 'not_attempted', 'unknown']);
-const maxCommitMessageBytes = 16 * 1024;
-
 /**
- * The commit record, declared once. `sessionCommitDataSchema` is the strict
- * record the SDK stores; `autocommitCompletedDataSchema` carries the same
- * fields on the wire, so a new field reaches both paths instead of needing two
- * synchronized declarations.
+ * The commit record, declared once in `@kilocode/app-shared/cloud-agent`.
+ * `sessionCommitDataSchema` is the strict record the SDK stores;
+ * `autocommitCompletedDataSchema` carries the same fields on the wire, so a new
+ * field reaches both paths instead of needing two synchronized declarations.
  */
-const commitRecordShape = {
-  repository: z.string().min(1).max(500).optional(),
-  commitHash: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
-  commitMessage: z
-    .string()
-    .max(maxCommitMessageBytes)
-    .refine(value => new TextEncoder().encode(value).byteLength <= maxCommitMessageBytes),
-  messageId: z.string().min(1).max(256),
-  userMessageId: z.string().min(1).max(256),
-  committedAt: z.iso.datetime({ offset: true }),
-  pushStatus: commitPushStatusSchema,
-  commitMessageTruncated: z.literal(true).optional(),
-};
+const commitRecordShape = autoCommitRecordSchema.shape;
 
 export const sessionCommitDataSchema = z.object(commitRecordShape);
 

@@ -24,7 +24,10 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
-import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
+import type {
+  AssociatedPrBackwardCompat,
+  AutoCommitRecord,
+} from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
 import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
@@ -237,16 +240,8 @@ export type MessageDeliveryState =
       attempts?: number | undefined;
     };
 
-export type SessionCommit = {
-  repository?: string | undefined;
-  commitHash: string;
-  commitMessage: string;
-  messageId: string;
-  userMessageId: string;
-  committedAt: string;
+export type SessionCommit = AutoCommitRecord & {
   timestamp?: string | undefined;
-  pushStatus: 'pushed' | 'failed' | 'not_attempted' | 'unknown';
-  commitMessageTruncated?: true | undefined;
 };
 
 export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';

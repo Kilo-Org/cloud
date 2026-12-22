@@ -104,6 +104,15 @@ export type AutocommitStartedData = {
 };
 
 /**
+ * Push status values mirrored from `@kilocode/app-shared/cloud-agent` so the
+ * isolated wrapper bundle stays workspace-import free. Guarded by a parity
+ * test against the canonical list.
+ */
+export const AUTO_COMMIT_PUSH_STATUSES = ['pushed', 'failed', 'not_attempted', 'unknown'] as const;
+
+export type AutoCommitPushStatus = (typeof AUTO_COMMIT_PUSH_STATUSES)[number];
+
+/**
  * Data included in 'autocommit_completed' events.
  */
 export type AutocommitCompletedData = {
@@ -115,7 +124,7 @@ export type AutocommitCompletedData = {
   commitMessage?: string;
   userMessageId?: string;
   committedAt?: string;
-  pushStatus?: 'pushed' | 'failed' | 'not_attempted' | 'unknown';
+  pushStatus?: AutoCommitPushStatus;
   commitMessageTruncated?: true;
   /** The repository the event is about, for a multi-repository turn. */
   repository?: string;

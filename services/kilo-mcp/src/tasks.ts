@@ -8,6 +8,7 @@ import {
 } from './types';
 import type { TraceContext } from './trace';
 import { isCloudAgentAuthorityBound } from './auth';
+import { MESSAGE_ID_PATTERN } from '../../../packages/session-ingest-contracts/src/message-id';
 
 /**
  * Dual-era MCP Tasks (`io.modelcontextprotocol/tasks`) backed directly by
@@ -200,8 +201,6 @@ const PendingInteractionEntrySchema = z.looseObject({
   questions: z.array(PendingQuestionItemSchema).optional(),
 });
 
-const MESSAGE_ID_REGEX = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -236,7 +235,7 @@ function extractMessageIdFromPage(
       message?.['id'],
       message?.['messageId'],
     ]) {
-      if (typeof candidate === 'string' && MESSAGE_ID_REGEX.test(candidate)) {
+      if (typeof candidate === 'string' && MESSAGE_ID_PATTERN.test(candidate)) {
         return candidate;
       }
     }

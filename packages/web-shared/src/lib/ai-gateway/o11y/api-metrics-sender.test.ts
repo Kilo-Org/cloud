@@ -391,15 +391,13 @@ describe('api metrics sender, sts', () => {
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
-    const mintSettled = jest.fn();
-    void mint.promise.then(mintSettled);
     expect(await runDeferred()).toBe(1);
-    expect(mintSettled).not.toHaveBeenCalled();
 
-    // Nothing sent and the background mint runs under waitUntil.
+    // Nothing sent and the background mint is the pending promise handed to waitUntil.
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockTokenGetHeld).toHaveBeenCalledTimes(1);
     expect(mockWaitUntil).toHaveBeenCalledTimes(1);
+    expect(mockWaitUntil.mock.calls[0]?.[0]).toBe(mint.promise);
 
     // While the mint runs, later sends drop at once and join the same background mint.
     sender.emitApiMetrics(params);

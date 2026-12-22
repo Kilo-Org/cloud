@@ -139,7 +139,7 @@ async function buildScopeStatus(
   const current = granted ? claudeBillingEffectiveConnection(granted) : null;
   const [sharing, state] = await Promise.all([
     describeClaudeBillingSharing(userId, owner, canManage, current),
-    claudeBillingConnectionState(owner, current, granted?.connector),
+    claudeBillingConnectionState(owner, granted?.connection ?? null, granted?.connector),
   ]);
   return statusOf(current, canManage, state, sharing);
 }

@@ -407,6 +407,27 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
       expect(mockResolveConnectionConnector).toHaveBeenCalledWith('connector', fakeDb);
     });
 
+    it('resolves the fallback connector from the payer connection creator, not the grant writer', async () => {
+      mockGetClaudeBillingConnection.mockResolvedValue({
+        connection: { status: 'connected', created_by: 'payer-connector' },
+        grant: {
+          kilo_user_id: null,
+          organization_id: 'org-1',
+          created_by: 'grant-writer',
+        },
+      });
+      mockResolveConnectionConnector.mockImplementation(async (createdBy: string) =>
+        createdBy === 'payer-connector' ? { kind: 'gone' } : { kind: 'present' }
+      );
+
+      expect(await eligibility(true, 'org-1')).toEqual({
+        isFree: false,
+        hasUserByokAvailable: false,
+        reconnectRequired: 'claude_billing',
+      });
+      expect(mockResolveConnectionConnector).toHaveBeenCalledWith('payer-connector', fakeDb);
+    });
+
     it('reuses the connector status projected by the billing grant query', async () => {
       mockGetClaudeBillingConnection.mockResolvedValue({
         ...granted({ status: 'connected', created_by: 'connector' }),

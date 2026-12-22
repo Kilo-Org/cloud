@@ -2,10 +2,7 @@ import {
   closeDeviceSessionsBatch,
   deviceCloseBatchBody,
 } from '@kilocode/worker-utils/device-session-close';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
@@ -14,6 +11,13 @@ import { createMiddleware } from 'hono/factory';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
 import { readSessionIngestSecret } from './secrets';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+  sessionIngestRoute,
+} from './internal-service-config';
 import { requestContext } from './request-context';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -84,7 +88,7 @@ async function hasValidInternalSecret(
   },
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
-  const provided = c.req.header('X-Internal-Secret');
+  const provided = c.req.header(SESSION_INGEST_LEGACY_HEADER);
   const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
   if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
   observeInternalAuth(
@@ -402,19 +406,18 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-const deviceSessionCloseRoute = {
+const deviceSessionCloseRoute = sessionIngestRoute({
   label: 'device_session_close',
   scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
   workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
-};
+});
 const deviceSessionCloseReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 const deviceSessionCloseSchema = z.union([
   deviceCloseBatchBody,

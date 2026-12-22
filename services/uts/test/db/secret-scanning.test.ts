@@ -254,17 +254,19 @@ describe('the secret scanning revocation', () => {
 
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let outcomes: LeakOutcome[] = [];
+    let errorCalls: Parameters<typeof console.error>[] = [];
     try {
       outcomes = await identityStoreLeakRevocation(
         db.url('uts_app_a'),
         { waitUntil: () => undefined },
         'development'
       )([patLeak, botLeak, patLeak, await leakOf('pat', createSecret('pat'))]);
+      errorCalls = [...error.mock.calls];
     } finally {
       error.mockRestore();
     }
     expect(
-      error.mock.calls.map(call => JSON.parse(String(call[0])) as { event: string })
+      errorCalls.map(call => JSON.parse(String(call[0])) as { event: string })
     ).not.toContainEqual(expect.objectContaining({ event: 'uts.secret_scanning.chunk_failed' }));
 
     expect(outcomes.map(outcome => outcome.status)).toEqual([
@@ -298,12 +300,14 @@ describe('the secret scanning revocation', () => {
 
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let outcomes: LeakOutcome[] = [];
+    let errorCalls: Parameters<typeof console.error>[] = [];
     try {
       outcomes = await identityStoreLeakRevocation(
         db.url('uts_app_a'),
         { waitUntil: () => undefined },
         'development'
       )([leak]);
+      errorCalls = [...error.mock.calls];
     } finally {
       error.mockRestore();
     }
@@ -314,7 +318,7 @@ describe('the secret scanning revocation', () => {
         noticeId: expect.any(String),
       },
     ]);
-    expect(error.mock.calls).toEqual([]);
+    expect(errorCalls).toEqual([]);
     expect(await leakNotices('patId', patId)).toHaveLength(1);
   });
 

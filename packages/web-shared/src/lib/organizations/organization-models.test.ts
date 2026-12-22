@@ -625,6 +625,24 @@ describe('organization model producer publication', () => {
       expect(await isListed()).toBe(true);
     });
 
+    it.each([
+      ['a gateway key', 'openrouter', false],
+      ['a provider key', 'minimax', true],
+    ])(
+      'lets %s beside a direct key decide the client API: %s',
+      async (_name, providerId, marked) => {
+        mockEnabledKeys.mockResolvedValueOnce([{ providerId, serveCatalogModels: false }]);
+        mockDirectByokCatalogServing.mockResolvedValueOnce(catalogServing(['provider/training']));
+
+        await resultFor();
+
+        const [models] = mockCatalogAvailability.mock.calls[0];
+        expect(models.find(model => model.id === 'provider/training')?.hasUserByokAvailable).toBe(
+          marked
+        );
+      }
+    );
+
     it('hides a free model even with a provider key', async () => {
       mockCatalog.data.push(
         catalogModel('provider/training:free', { mayTrainOnYourPrompts: true })

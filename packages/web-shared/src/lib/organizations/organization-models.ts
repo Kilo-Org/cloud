@@ -146,13 +146,9 @@ export async function getAvailableModelsForOrganization(
     scopeProvidersToMember
   );
 
-  let availableModels = addDirectByokCatalogAvailability(
-    await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
-      allowedProvidersByModel.get(modelId)
-    ),
-    directByokCatalogServing
+  let availableModels = await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
+    allowedProvidersByModel.get(modelId)
   );
-
   if (organization.settings.data_collection === 'deny') {
     availableModels = await withoutModelsDataCollectionDenyRefuses(
       availableModels,
@@ -161,6 +157,8 @@ export async function getAvailableModelsForOrganization(
       allowedProvidersByModel
     );
   }
+  // After the denial, so a gateway key that cannot serve a model does not decide its client API.
+  availableModels = addDirectByokCatalogAvailability(availableModels, directByokCatalogServing);
 
   if (isOrganizationAutoEnabled(organization)) {
     availableModels.push(buildAutoModelCatalogEntry(ORG_AUTO_MODEL));
@@ -214,6 +212,7 @@ export async function getAvailableModelsForOrganization(
  * serves: its agreement with that provider applies, and routing serves the request despite the
  * denial. An OpenRouter or Vercel AI Gateway key does not count, since those gateways enforce the
  * denial themselves, and no key exempts a model the gateway refuses before routing, such as a free one.
+ * The models it keeps are marked available through provider keys only.
  */
 async function withoutModelsDataCollectionDenyRefuses(
   models: OpenRouterCatalogModel[],
@@ -227,18 +226,22 @@ async function withoutModelsDataCollectionDenyRefuses(
     byokProviderIds.filter(providerId => !isGatewayUserByokProviderId(providerId)),
     modelId => allowedProvidersByModel.get(modelId)
   );
-  const refused = new Set<string>();
+  const kept = new Map<string, OpenRouterCatalogModel>();
   for (const model of withProviderKeys) {
     const servedByProviderKey =
       model.hasUserByokAvailable === true || directByokCatalogServing.has(model.id);
     if (
-      !servedByProviderKey ||
-      (await isDeniedByProviderPrivacy(model.alias_target ?? model.id, { data_collection: 'deny' }))
+      servedByProviderKey &&
+      !(await isDeniedByProviderPrivacy(model.alias_target ?? model.id, {
+        data_collection: 'deny',
+      }))
     ) {
-      refused.add(model.id);
+      kept.set(model.id, model);
     }
   }
-  return models.filter(model => !refused.has(model.id));
+  return models.flatMap(model =>
+    model.mayTrainOnYourPrompts === true ? (kept.get(model.id) ?? []) : [model]
+  );
 }
 
 /**

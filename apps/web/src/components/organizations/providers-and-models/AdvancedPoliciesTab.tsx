@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/select';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import type { RootRouter } from '@/routers/root-router';
 import {
   DataCollectionSelect,
@@ -42,6 +43,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
   const id = useId();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const isReadOnly = useOrganizationReadOnly(organizationId);
 
   const mutationCallbacks = {
     onSuccess: async () => {
@@ -122,7 +124,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
               describedBy={`${id}-data-collection-help`}
               organizationId={organizationId}
               value={dataCollection}
-              disabled={!canEdit}
+              disabled={!canEdit || isReadOnly}
             />
           </div>
         </CardContent>

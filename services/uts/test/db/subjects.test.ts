@@ -2507,9 +2507,7 @@ describe('membership removal authority', () => {
 
     expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
 
-    expect(await flagNotices(admin)).toEqual([
-      { org: orgId, flaggedKeys: 2, stopsAt: firstStop },
-    ]);
+    expect(await flagNotices(admin)).toEqual([{ org: orgId, flaggedKeys: 2, stopsAt: firstStop }]);
   });
 
   it('flags only the bot keys of a demoted member', async () => {

@@ -581,6 +581,7 @@ export async function tryDispatchPendingReviews(
                 owner,
                 platform: parseCodeReviewPlatform(reservation.review.platform),
                 reviewId: reservation.review.id,
+                platformProjectId: reservation.review.platform_project_id,
                 reason: actionRequiredReason,
                 errorMessage,
               });
@@ -1292,6 +1293,7 @@ async function reconcileProbedDispatch(
         owner,
         platform: parseCodeReviewPlatform(review.platform),
         reviewId: review.id,
+        platformProjectId: review.platform_project_id,
         reason: actionRequiredReason,
         errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
       });

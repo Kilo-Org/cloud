@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, type SQL } from 'drizzle-orm';
-import { agent_configs } from '@kilocode/db/schema';
+import { agent_configs, cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendCodeReviewDisabledEmail } from '@kilocode/web-shared/lib/email';
@@ -50,6 +50,7 @@ type DisableCodeReviewForActionRequiredFailureArgs = {
   owner: Owner;
   platform: CodeReviewPlatform;
   reviewId?: string;
+  platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
   errorMessage: string;
 };
@@ -72,8 +73,104 @@ type PersistActionRequiredDisableArgs = {
   owner: Owner;
   platform: CodeReviewPlatform;
   reviewId?: string;
+  platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
 };
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A GitLab project ID as stored in code-review selection config: a positive safe integer, or its
+ * canonical decimal string. Other values name no project and are preserved untouched.
+ */
+function parsePositiveProjectId(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function manuallyAddedRepositoryProjectId(entry: unknown): number | null {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+  return parsePositiveProjectId(Reflect.get(entry, 'id'));
+}
+
+function removeProjectFromGitLabSelection(
+  config: unknown,
+  projectId: number
+): { nextConfig: Record<string, unknown>; removed: boolean } | null {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return null;
+  const record = config as Record<string, unknown>;
+  const selected = Array.isArray(record.selected_repository_ids)
+    ? record.selected_repository_ids
+    : null;
+  const manuallyAdded = Array.isArray(record.manually_added_repositories)
+    ? record.manually_added_repositories
+    : null;
+
+  const remainingProjectIds = new Set<number>();
+  let removed = false;
+
+  const nextSelected = selected?.filter(entry => {
+    const id = parsePositiveProjectId(entry);
+    if (id === projectId) {
+      removed = true;
+      return false;
+    }
+    if (id !== null) remainingProjectIds.add(id);
+    return true;
+  });
+
+  const nextManuallyAdded = manuallyAdded?.filter(entry => {
+    const id = manuallyAddedRepositoryProjectId(entry);
+    if (id === projectId) {
+      removed = true;
+      return false;
+    }
+    if (id !== null) remainingProjectIds.add(id);
+    return true;
+  });
+
+  if (remainingProjectIds.size === 0) return null;
+
+  return {
+    nextConfig: {
+      ...record,
+      ...(nextSelected ? { selected_repository_ids: nextSelected } : {}),
+      ...(nextManuallyAdded ? { manually_added_repositories: nextManuallyAdded } : {}),
+    },
+    removed,
+  };
+}
+
+async function resolveGitLabProjectId(
+  args: Pick<
+    PersistActionRequiredDisableArgs,
+    'platform' | 'reason' | 'reviewId' | 'platformProjectId'
+  >
+): Promise<number | null> {
+  if (args.platform !== 'gitlab' || args.reason !== 'gitlab_project_access_required') {
+    return null;
+  }
+
+  if (args.platformProjectId !== undefined && args.platformProjectId !== null) {
+    return parsePositiveProjectId(args.platformProjectId);
+  }
+
+  const reviewId = args.reviewId;
+  if (!reviewId || !UUID_PATTERN.test(reviewId)) return null;
+
+  const [review] = await db
+    .select({ platformProjectId: cloud_agent_code_reviews.platform_project_id })
+    .from(cloud_agent_code_reviews)
+    .where(eq(cloud_agent_code_reviews.id, reviewId))
+    .limit(1);
+
+  return parsePositiveProjectId(review?.platformProjectId);
+}
 
 export function getCodeReviewActionRequiredState(
   config: AgentConfigWithRuntimeState | null | undefined
@@ -227,6 +324,7 @@ async function persistActionRequiredDisable(
   args: PersistActionRequiredDisableArgs
 ): Promise<boolean> {
   const copy = getCodeReviewActionRequiredCopy(args.reason);
+  const gitLabProjectId = await resolveGitLabProjectId(args);
 
   return await db.transaction(async tx => {
     await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
@@ -250,6 +348,23 @@ async function persistActionRequiredDisable(
       throw new Error(
         `Code Review agent config not found for owner ${args.owner.type}:${args.owner.id} on ${args.platform}`
       );
+    }
+
+    if (
+      args.platform === 'gitlab' &&
+      args.reason === 'gitlab_project_access_required' &&
+      gitLabProjectId !== null
+    ) {
+      const scopedSelection = removeProjectFromGitLabSelection(config.config, gitLabProjectId);
+      if (scopedSelection) {
+        if (scopedSelection.removed) {
+          await tx
+            .update(agent_configs)
+            .set({ config: scopedSelection.nextConfig, updated_at: new Date().toISOString() })
+            .where(and(...conditions));
+        }
+        return false;
+      }
     }
 
     const now = new Date().toISOString();

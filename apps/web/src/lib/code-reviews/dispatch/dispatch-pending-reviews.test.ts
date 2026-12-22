@@ -343,6 +343,7 @@ describe('tryDispatchPendingReviews', () => {
     updatedAt,
     startedAt = null,
     platform = 'github',
+    platformProjectId = null,
     manualConfig = null,
     checkRunId = null,
     reviewType = 'standard',
@@ -353,6 +354,7 @@ describe('tryDispatchPendingReviews', () => {
     updatedAt: string;
     startedAt?: string | null;
     platform?: 'github' | 'gitlab' | 'bitbucket';
+    platformProjectId?: number | null;
     manualConfig?: ManualCodeReviewConfig | null;
     checkRunId?: number | null;
     reviewType?: 'standard' | 'council';
@@ -373,6 +375,7 @@ describe('tryDispatchPendingReviews', () => {
       head_ref: `feature/test-${sequence}`,
       head_sha: `sha-${sequence}`,
       platform,
+      platform_project_id: platformProjectId,
       status,
       check_run_id: checkRunId,
       review_type: reviewType,
@@ -766,6 +769,77 @@ describe('tryDispatchPendingReviews', () => {
         reason: 'github_installation_required',
       },
     ]);
+  });
+
+  it('removes only the failing GitLab project from selection after a project access failure', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    const [gitlabConfig] = await db
+      .insert(agent_configs)
+      .values({
+        owned_by_user_id: testUser.id,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        config: {
+          selected_repository_ids: [101, 202],
+          manually_added_repositories: [
+            { id: 101, name: 'one', full_name: 'group/one', private: false },
+          ],
+        },
+        is_enabled: true,
+        created_by: testUser.id,
+      })
+      .returning();
+    mockGetAgentConfigForOwner.mockResolvedValue(gitlabConfig);
+    mockPrepareReviewPayload.mockRejectedValue(
+      new Error(
+        'Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}'
+      )
+    );
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          platform: 'gitlab',
+          platformProjectId: 101,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    const storedReview = await getStoredReview(review.id);
+    const storedConfig = await db.query.agent_configs.findFirst({
+      where: eq(agent_configs.id, gitlabConfig.id),
+    });
+
+    expect(result.dispatched).toBe(0);
+    expect(storedReview).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        terminalReason: 'gitlab_project_access_required',
+        dispatchReservationId: null,
+      })
+    );
+    expect(storedConfig?.is_enabled).toBe(true);
+    expect(storedConfig?.runtime_state).toEqual({});
+    expect(storedConfig?.config).toEqual(
+      expect.objectContaining({
+        selected_repository_ids: [202],
+        manually_added_repositories: [],
+      })
+    );
+    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
   });
 
   it('fails a review without an unexpected error when GitLab rejects the connected credential', async () => {

@@ -1195,6 +1195,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           owner: { type: 'user', id: 'user-1', userId: 'user-1' },
           platform: 'gitlab',
           reviewId: REVIEW_ID,
+          platformProjectId: 42,
           reason: 'gitlab_project_access_required',
           errorMessage,
         })
@@ -1247,6 +1248,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         },
         platform: 'bitbucket',
         reviewId: REVIEW_ID,
+        platformProjectId: null,
         reason: 'selected_model_unavailable',
         errorMessage,
       });

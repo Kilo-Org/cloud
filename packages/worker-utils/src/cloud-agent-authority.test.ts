@@ -38,6 +38,9 @@ import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
+  cloudAgentScopedProcedure,
+  cloudAgentScopedProcedureNames,
+  isCloudAgentFolderProcedure,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
@@ -1530,5 +1533,48 @@ describe('cloud agent attachment policy', () => {
         files: [...files, '123e4567-e89b-12d3-a456-426614174009.pdf'],
       }).success
     ).toBe(false);
+  });
+});
+
+describe('canonical scoped procedure names', () => {
+  const organizationScope: CloudAgentAuthority = { ...scope, organizationId };
+
+  it('resolves personal and organization procedures while preserving scope-neutral paths', () => {
+    expect(cloudAgentScopedProcedure(scope, 'getSession')).toBe('cloudAgentNext.getSession');
+    expect(cloudAgentScopedProcedure(organizationScope, 'getSession')).toBe(
+      'organizations.cloudAgentNext.getSession'
+    );
+    expect(
+      cloudAgentScopedProcedure(scope, cloudAgentScopedProcedureNames.cloudEnvironmentsList)
+    ).toBe('cloudEnvironments.list');
+    expect(
+      cloudAgentScopedProcedure(
+        organizationScope,
+        cloudAgentScopedProcedureNames.workspaceFolders.grantStatus
+      )
+    ).toBe('workspaceFolders.grantStatus');
+    expect(
+      cloudAgentScopedProcedure(organizationScope, cloudAgentScopedProcedureNames.modelsList)
+    ).toBe('models.list');
+  });
+
+  it('derives child and folder procedure metadata that the authority permits in both scopes', () => {
+    const folderNames = Object.values(cloudAgentScopedProcedureNames.workspaceFolders);
+    for (const name of Object.values(cloudAgentScopedProcedureNames.childOperations)) {
+      if (name !== cloudAgentScopedProcedureNames.repositoryList.bitbucket) {
+        expect(cloudAgentAuthorityProcedures(scope)).toContain(
+          cloudAgentScopedProcedure(scope, name)
+        );
+      }
+      expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(
+        cloudAgentScopedProcedure(organizationScope, name)
+      );
+    }
+    for (const name of folderNames) {
+      expect(isCloudAgentFolderProcedure(name)).toBe(true);
+      expect(cloudAgentAuthorityProcedures(scope)).toContain(name);
+      expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(name);
+    }
+    expect(isCloudAgentFolderProcedure('cloudAgentNext.getSession')).toBe(false);
   });
 });

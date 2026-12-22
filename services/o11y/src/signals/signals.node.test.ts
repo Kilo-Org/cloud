@@ -21,7 +21,11 @@ import {
   muteSignalEpisode,
   transitionSignalEpisode,
 } from './episode-machine';
-import { evaluateInvariant, INVARIANTS } from './invariants';
+import {
+  BYOK_TRANSITION_ALERT_COST_MICROUSD,
+  evaluateInvariant,
+  INVARIANTS,
+} from './invariants';
 import { servedKey, type SignalEventRow } from './noise-filters';
 import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 
@@ -258,16 +262,20 @@ describe('episode state machine', () => {
 describe('invariants', () => {
   const nowMs = T0;
 
-  it('byok_errored_billed_managed fires only on errored BYOK billed as managed', () => {
+  it('byok_covered_model_billed_managed fires only past the transitioned-spend threshold', () => {
+    // The incident shape: a BYOK connection errored, later requests for the
+    // same model completed against managed credit, so the billed usage rows
+    // themselves look managed. The aggregate counts only that transitioned
+    // spend; the old per-row predicate (errored + BYOK-flagged + billed)
+    // matched none of those rows.
     const violating = evaluateInvariant(
-      'byok_errored_billed_managed',
+      'byok_covered_model_billed_managed',
       [
         {
-          requestId: 'r1',
-          credentialSource: 'byok',
-          outcome: 'errored',
-          billedSource: 'managed',
-          billedAmountMicrousd: 10,
+          transitionedCostMicrousd: BYOK_TRANSITION_ALERT_COST_MICROUSD,
+          transitionedRequests: 40,
+          transitionedUsers: 1,
+          checkedRequests: 1000,
         },
       ],
       { nowMs }
@@ -278,55 +286,26 @@ describe('invariants', () => {
       // The finding window comes from the definition lookback, not the
       // caller-supplied/default window.
       expect(violating.finding.evidence.windowMinutes).toBe(1440);
+      expect(violating.finding.evidence.failCount).toBe(40);
+      expect(violating.finding.evidence.okCount).toBe(960);
+      expect(violating.finding.evidence.distinctActors).toBe(1);
     }
+    // Standing small-volume transitions (an intentional disconnect) stay silent.
     const compliant = evaluateInvariant(
-      'byok_errored_billed_managed',
+      'byok_covered_model_billed_managed',
       [
         {
-          requestId: 'r2',
-          credentialSource: 'byok',
-          outcome: 'errored',
-          billedSource: 'none',
-          billedAmountMicrousd: 0,
-        },
-        {
-          requestId: 'r3',
-          credentialSource: 'byok',
-          outcome: 'completed',
-          billedSource: 'byok',
-          billedAmountMicrousd: 0,
-        },
-        {
-          requestId: 'r4',
-          credentialSource: 'managed',
-          outcome: 'errored',
-          billedSource: 'managed',
-          billedAmountMicrousd: 5,
+          transitionedCostMicrousd: BYOK_TRANSITION_ALERT_COST_MICROUSD - 1,
+          transitionedRequests: 12,
+          transitionedUsers: 2,
+          checkedRequests: 1000,
         },
       ],
       { nowMs }
     );
     expect(compliant.kind).toBe('compliant');
-  });
-
-  it('midstream_disconnect_cancelled_null fires only when cancellation is unrecorded', () => {
     expect(
-      evaluateInvariant(
-        'midstream_disconnect_cancelled_null',
-        [{ requestId: 'r1', streamed: true, cancelled: null, finishReason: null }],
-        { nowMs }
-      ).kind
-    ).toBe('violation');
-    expect(
-      evaluateInvariant(
-        'midstream_disconnect_cancelled_null',
-        [
-          { requestId: 'r1', streamed: true, cancelled: true, finishReason: 'client_abort' },
-          { requestId: 'r2', streamed: true, cancelled: false, finishReason: 'stop' },
-          { requestId: 'r3', streamed: false, cancelled: null, finishReason: null },
-        ],
-        { nowMs }
-      ).kind
+      evaluateInvariant('byok_covered_model_billed_managed', [], { nowMs }).kind
     ).toBe('compliant');
   });
 
@@ -370,14 +349,13 @@ describe('invariants', () => {
   it('accepts pg bigint values delivered as numeric strings', () => {
     expect(
       evaluateInvariant(
-        'byok_errored_billed_managed',
+        'byok_covered_model_billed_managed',
         [
           {
-            requestId: 'r1',
-            credentialSource: 'byok',
-            outcome: 'errored',
-            billedSource: 'managed',
-            billedAmountMicrousd: '10',
+            transitionedCostMicrousd: String(BYOK_TRANSITION_ALERT_COST_MICROUSD),
+            transitionedRequests: '3',
+            transitionedUsers: '1',
+            checkedRequests: '10',
           },
         ],
         { nowMs }
@@ -390,8 +368,8 @@ describe('invariants', () => {
         { nowMs }
       ).kind
     ).toBe('compliant');
-    expect(INVARIANTS.byok_errored_billed_managed.query).toContain(
-      'u.cost::double precision AS "billedAmountMicrousd"'
+    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
+      '::bigint AS "transitionedCostMicrousd"'
     );
   });
 
@@ -451,15 +429,19 @@ describe('invariants', () => {
       }
       expect(/(INSERT|UPDATE|DELETE|DROP)\s/i.test(definition.query)).toBe(false);
     }
-    // Usage-table specs that order by created_at carry a bounded lookback so
-    // the replica scan stays on the recent created_at index range.
-    expect(INVARIANTS.byok_errored_billed_managed.lookbackMinutes).toBe(1440);
-    expect(INVARIANTS.midstream_disconnect_cancelled_null.lookbackMinutes).toBe(1440);
-    expect(INVARIANTS.byok_errored_billed_managed.query).toContain(
-      "u.created_at >= now() - interval '1440 minutes'"
+    // The rollup spec carries a bounded lookback so the replica scan stays
+    // on the recent hour-partition range.
+    expect(INVARIANTS.byok_covered_model_billed_managed.lookbackMinutes).toBe(1440);
+    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
+      "h.hour >= now() - interval '1440 minutes'"
     );
-    expect(INVARIANTS.midstream_disconnect_cancelled_null.query).toContain(
-      "m.created_at >= now() - interval '1440 minutes'"
+    // The transition exists only when the same pair was BYOK-served before
+    // the window and the account never opted into managed fallback.
+    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
+      'p.is_user_byok IS TRUE'
+    );
+    expect(INVARIANTS.byok_covered_model_billed_managed.query).toContain(
+      'ku.byok_kilo_credits_fallback IS FALSE'
     );
   });
 
@@ -470,19 +452,14 @@ describe('invariants', () => {
     );
     const schema = readFileSync(schemaPath, 'utf8');
     const expected: Record<string, { fields: string[]; tables: string[] }> = {
-      byok_errored_billed_managed: {
+      byok_covered_model_billed_managed: {
         fields: [
-          'requestId',
-          'credentialSource',
-          'outcome',
-          'billedSource',
-          'billedAmountMicrousd',
+          'transitionedCostMicrousd',
+          'transitionedRequests',
+          'transitionedUsers',
+          'checkedRequests',
         ],
-        tables: ['microdollar_usage', 'microdollar_usage_metadata'],
-      },
-      midstream_disconnect_cancelled_null: {
-        fields: ['requestId', 'streamed', 'cancelled', 'finishReason'],
-        tables: ['microdollar_usage_metadata', 'finish_reason'],
+        tables: ['usage_hourly', 'kilocode_users'],
       },
       live_session_null_last_activity: {
         fields: ['sessionId', 'status', 'lastActivityAtMs'],
@@ -502,10 +479,13 @@ describe('invariants', () => {
         // invented start/completed event names. Aggregate `_time` results
         // are floats in Axiom, so they are re-wrapped in `todatetime(...)`
         // before `datetime_diff` accepts them.
-        expect(definition.query).toContain("event_name == 'scheduled_job.completed'");
-        expect(definition.query).toContain('event_version == 1');
+        // The contract fields live inside the `message` JSON in the
+        // dataset, so the query parses them out before comparing.
+        expect(definition.query).toContain('parse_json(message)');
+        expect(definition.query).toContain("eventName == 'scheduled_job.completed'");
+        expect(definition.query).toContain('eventVersion == 1');
         expect(definition.query).toContain("outcome == 'succeeded'");
-        expect(definition.query).toContain('by jobName=job_name');
+        expect(definition.query).toContain('by jobName=parsedJobName');
         expect(definition.query).toContain('{recentStart}');
         expect(definition.query).toContain('todatetime(max(_time))');
         expect(definition.query).not.toContain('job_started');

@@ -117,6 +117,12 @@ export type SignalRunInput = {
    * their silent episodes observe `below`.
    */
   observedDetectors: ReadonlySet<DetectorId>;
+  /**
+   * Individual fingerprints whose source produced no verdict this run (one
+   * failed check under a shared detector id): their episodes skip `below`
+   * even when their detector was observed, so they neither open nor close.
+   */
+  unobservedFingerprints?: ReadonlySet<string>;
   /** Detectors still collecting their baseline: findings seed silent chronic episodes. */
   baselineDetectors: ReadonlySet<DetectorId>;
   /** Prior episodes by fingerprint; absent means closed. */
@@ -385,6 +391,7 @@ export async function runSignalRunner(
 
   for (const [fingerprint, prior] of input.episodes) {
     if (seen.has(fingerprint)) continue;
+    if (input.unobservedFingerprints?.has(fingerprint) === true) continue;
     const { detectorId } = prior.finding;
     if (!input.observedDetectors.has(detectorId) || cutDetectors.has(detectorId)) continue;
     const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });

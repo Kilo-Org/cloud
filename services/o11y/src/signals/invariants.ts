@@ -1,16 +1,18 @@
 /**
- * The five read-only invariants (Phase 1.2).
+ * The read-only invariants, run hourly by `invariant-runner.ts`.
  *
- * Each definition pairs a read-only query spec with a pure row-to-signal
- * evaluator. Postgres specs run against the replica and name only real
- * Drizzle tables from `packages/db/src/schema.ts`; every selected column is
- * aliased (`AS "requestId"`, timestamps via
+ * Each definition pairs a constant read-only query spec with a pure
+ * row-to-signal evaluator. Postgres specs name only real Drizzle tables from
+ * `packages/db/src/schema.ts`; every selected column is aliased
+ * (`AS "checkedRequests"`, timestamps via
  * `FLOOR(EXTRACT(EPOCH FROM col) * 1000)::bigint`) so raw rows match the
  * strict camelCase Zod row schemas 1-for-1. The stuck-job invariant's source
  * lives in Axiom job lifecycle events, so its spec is an APL template marked
  * `source: 'axiom'` instead of a fictional SQL table. Row payloads are
  * validated with Zod at this boundary, so a schema drift upstream fails
  * closed as a `schema_error` result instead of being read as "no violations".
+ * Queries return counts and bounded row sets only; findings carry evidence
+ * counts, never row values.
  */
 import { z } from 'zod';
 
@@ -19,35 +21,33 @@ import { computeSignalFingerprint, type Surface } from '@kilocode/app-shared/obs
 import type { SignalFinding } from './detectors';
 
 export const INVARIANT_IDS = [
-  'byok_errored_billed_managed',
-  'midstream_disconnect_cancelled_null',
+  'byok_covered_model_billed_managed',
   'live_session_null_last_activity',
   'uts_outbox_dead_rows',
   'stuck_job_zero_completions',
 ] as const;
 export type InvariantId = (typeof INVARIANT_IDS)[number];
 
+/**
+ * Trailing-24h managed spend (microusd) on BYOK-transitioned personal usage
+ * at or above which the BYOK invariant fires. Deliberately far above what a
+ * single intentional disconnect spends before the owner notices, so routine
+ * key removal stays silent and only sustained silent fallback pages.
+ */
+export const BYOK_TRANSITION_ALERT_COST_MICROUSD = 20_000_000;
+
+// PostgreSQL `bigint` values arrive from `pg` as numeric strings.
+const pgCount = z.coerce.number().int().nonnegative();
+
 export const ByokBillingRowSchema = z
   .object({
-    requestId: z.string().min(1),
-    credentialSource: z.enum(['byok', 'managed']),
-    outcome: z.enum(['completed', 'errored', 'cancelled']),
-    billedSource: z.enum(['byok', 'managed', 'none']),
-    // PostgreSQL `bigint` values arrive from `pg` as numeric strings.
-    billedAmountMicrousd: z.coerce.number().int().nonnegative(),
+    transitionedCostMicrousd: pgCount,
+    transitionedRequests: pgCount,
+    transitionedUsers: pgCount,
+    checkedRequests: pgCount,
   })
   .strict();
 export type ByokBillingRow = z.infer<typeof ByokBillingRowSchema>;
-
-export const DisconnectRowSchema = z
-  .object({
-    requestId: z.string().min(1),
-    streamed: z.boolean().nullable(),
-    cancelled: z.boolean().nullable(),
-    finishReason: z.string().nullable(),
-  })
-  .strict();
-export type DisconnectRow = z.infer<typeof DisconnectRowSchema>;
 
 export const LiveSessionRowSchema = z
   .object({
@@ -80,8 +80,7 @@ export const JobRowSchema = z
 export type JobRow = z.infer<typeof JobRowSchema>;
 
 export type InvariantRows = {
-  byok_errored_billed_managed: ByokBillingRow[];
-  midstream_disconnect_cancelled_null: DisconnectRow[];
+  byok_covered_model_billed_managed: ByokBillingRow[];
   live_session_null_last_activity: LiveSessionRow[];
   uts_outbox_dead_rows: OutboxRow[];
   stuck_job_zero_completions: JobRow[];
@@ -94,6 +93,8 @@ export type InvariantEvaluation =
 
 export type InvariantSource = 'postgres' | 'axiom';
 
+type InvariantEvidence = { failCount: number; okCount: number; distinctActors: number };
+
 type InvariantDefinition<Row> = {
   id: InvariantId;
   surface: Surface;
@@ -102,18 +103,23 @@ type InvariantDefinition<Row> = {
   description: string;
   source: InvariantSource;
   /**
-   * Bounded `created_at` lookback for usage-table specs, in minutes. The
-   * number is baked into the constant SQL below at module load (no runtime
-   * input reaches the query), and findings report it as `windowMinutes`.
+   * Bounded lookback for usage-table specs, in minutes. The number is baked
+   * into the constant SQL below at module load (no runtime input reaches the
+   * query), and findings report it as `windowMinutes`.
    */
   lookbackMinutes?: number;
   /** Read-only spec. Postgres: a single SELECT. Axiom: an APL template. */
   query: string;
   rowSchema: z.ZodType<Row>;
   isViolating: (row: Row, nowMs: number) => boolean;
+  /**
+   * Evidence counts for aggregate specs, whose rows already hold counts.
+   * Row specs omit it: violations count fails, the rest count ok.
+   */
+  evidence?: (rows: readonly Row[], violations: readonly Row[]) => InvariantEvidence;
 };
 
-/** One day, shared by the usage-table specs that order by `created_at`. */
+/** One day, the trailing window of the usage-rollup spec. */
 const USAGE_LOOKBACK_MINUTES = 1440;
 
 function defineInvariant<Row>(definition: InvariantDefinition<Row>): InvariantDefinition<Row> {
@@ -121,69 +127,67 @@ function defineInvariant<Row>(definition: InvariantDefinition<Row>): InvariantDe
 }
 
 export const INVARIANTS: {
-  byok_errored_billed_managed: InvariantDefinition<ByokBillingRow>;
-  midstream_disconnect_cancelled_null: InvariantDefinition<DisconnectRow>;
+  byok_covered_model_billed_managed: InvariantDefinition<ByokBillingRow>;
   live_session_null_last_activity: InvariantDefinition<LiveSessionRow>;
   uts_outbox_dead_rows: InvariantDefinition<OutboxRow>;
   stuck_job_zero_completions: InvariantDefinition<JobRow>;
 } = {
-  byok_errored_billed_managed: defineInvariant({
-    id: 'byok_errored_billed_managed',
+  byok_covered_model_billed_managed: defineInvariant({
+    id: 'byok_covered_model_billed_managed',
     surface: 'gateway',
-    mechanism: 'invariant:byok_errored_billed_managed',
-    failure: 'errored_byok_request_billed_against_managed_credit',
-    description: 'An errored request served with a BYOK credential must never bill managed credit.',
+    mechanism: 'invariant:byok_covered_model_billed_managed',
+    failure: 'byok_covered_model_silently_billed_against_managed_credit',
+    description:
+      'A personal account with Kilo-credits fallback off whose requested model was served from its own BYOK credential in the prior week must not silently bill managed credit for that model; the errored connection must fail closed instead.',
     source: 'postgres',
     lookbackMinutes: USAGE_LOOKBACK_MINUTES,
-    // `microdollar_usage.cost` is the amount charged against managed credit;
-    // `microdollar_usage_metadata` (joined on the shared request id) carries
-    // the BYOK and cancellation flags. `has_error` after a cancellation is a
-    // client abort, not an errored charge, so outcome checks it first.
+    // Wrongly billed rows carry `is_user_byok` false — the failed connection
+    // made the request look managed — so the check is the transition itself:
+    // managed-billed personal usage (fallback off) for a (user, requested
+    // model) pair that BYOK served earlier in the week. It reads the
+    // `usage_hourly` rollup, keyed by `user_numeric_id` like its
+    // `(user_numeric_id, hour)` index, and aggregates in SQL: one row of
+    // counts comes back, no request or user identifier leaves the database.
+    // Organization usage is out of scope here: the replica role cannot read
+    // the organization fallback setting, and without it legitimate
+    // fallback-on spend is indistinguishable from the failure.
     query: [
-      'SELECT u.id::text AS "requestId",',
-      "  CASE WHEN m.is_user_byok THEN 'byok' ELSE 'managed' END AS \"credentialSource\",",
-      "  CASE WHEN m.cancelled THEN 'cancelled' WHEN u.has_error THEN 'errored' ELSE 'completed' END AS \"outcome\",",
-      "  CASE WHEN u.cost > 0 THEN 'managed' ELSE 'none' END AS \"billedSource\",",
-      '  u.cost::double precision AS "billedAmountMicrousd"',
-      'FROM "microdollar_usage" u',
-      'JOIN "microdollar_usage_metadata" m ON m.id = u.id',
-      `WHERE u.created_at >= now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
-      '  AND m.is_user_byok IS TRUE AND u.has_error IS TRUE',
-      '  AND (m.cancelled IS NOT TRUE) AND u.cost > 0',
-      'ORDER BY u.created_at DESC LIMIT 500',
+      'SELECT',
+      '  COALESCE(sum(r.cost_microdollars) FILTER (WHERE r.transitioned), 0)::bigint AS "transitionedCostMicrousd",',
+      '  COALESCE(sum(r.request_count) FILTER (WHERE r.transitioned), 0)::bigint AS "transitionedRequests",',
+      '  count(DISTINCT r.user_numeric_id) FILTER (WHERE r.transitioned) AS "transitionedUsers",',
+      '  COALESCE(sum(r.request_count), 0)::bigint AS "checkedRequests"',
+      'FROM (',
+      '  SELECT h.user_numeric_id, h.cost_microdollars, h.request_count,',
+      '    EXISTS (',
+      '      SELECT 1 FROM "usage_hourly" p',
+      '      WHERE p.user_numeric_id = h.user_numeric_id AND p.requested_model_id = h.requested_model_id',
+      '        AND p.is_user_byok IS TRUE',
+      `        AND p.hour >= now() - interval '8 days' AND p.hour < now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
+      '    ) AS transitioned',
+      '  FROM "usage_hourly" h',
+      '  JOIN "kilocode_users" ku ON ku.user_numeric_id = h.user_numeric_id',
+      `  WHERE h.hour >= now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
+      '    AND h.is_user_byok IS FALSE AND h.cost_microdollars > 0',
+      '    AND h.organization_numeric_id IS NULL AND h.user_numeric_id IS NOT NULL',
+      '    AND ku.byok_kilo_credits_fallback IS FALSE',
+      ') r',
     ].join('\n'),
     rowSchema: ByokBillingRowSchema,
-    isViolating: row =>
-      row.credentialSource === 'byok' &&
-      row.outcome === 'errored' &&
-      row.billedSource === 'managed' &&
-      row.billedAmountMicrousd > 0,
-  }),
-  midstream_disconnect_cancelled_null: defineInvariant({
-    id: 'midstream_disconnect_cancelled_null',
-    surface: 'gateway',
-    mechanism: 'invariant:midstream_disconnect_cancelled_null',
-    failure: 'midstream_disconnect_without_cancellation_record',
-    description:
-      'A streamed request that ends with no finish reason and an unknown (NULL) cancellation flag lost its terminal record mid-stream, so billing and retry logic cannot tell a client abort from a lost stream.',
-    source: 'postgres',
-    lookbackMinutes: USAGE_LOOKBACK_MINUTES,
-    // `microdollar_usage_metadata` carries `streamed` / `cancelled` and the
-    // `finish_reason` dictionary join; there is no cancelled-at timestamp.
-    query: [
-      'SELECT m.id::text AS "requestId",',
-      '  m.streamed AS "streamed",',
-      '  m.cancelled AS "cancelled",',
-      '  fr.finish_reason AS "finishReason"',
-      'FROM "microdollar_usage_metadata" m',
-      'LEFT JOIN "finish_reason" fr ON fr.finish_reason_id = m.finish_reason_id',
-      `WHERE m.created_at >= now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
-      '  AND m.streamed IS TRUE AND m.cancelled IS NULL AND fr.finish_reason IS NULL',
-      'ORDER BY m.created_at DESC LIMIT 500',
-    ].join('\n'),
-    rowSchema: DisconnectRowSchema,
-    isViolating: row =>
-      row.streamed === true && row.cancelled === null && row.finishReason === null,
+    isViolating: row => row.transitionedCostMicrousd >= BYOK_TRANSITION_ALERT_COST_MICROUSD,
+    evidence: rows => {
+      const row = rows[0] ?? {
+        transitionedCostMicrousd: 0,
+        transitionedRequests: 0,
+        transitionedUsers: 0,
+        checkedRequests: 0,
+      };
+      return {
+        failCount: row.transitionedRequests,
+        okCount: Math.max(0, row.checkedRequests - row.transitionedRequests),
+        distinctActors: row.transitionedUsers,
+      };
+    },
   }),
   live_session_null_last_activity: defineInvariant({
     id: 'live_session_null_last_activity',
@@ -221,9 +225,9 @@ export const INVARIANTS: {
     source: 'postgres',
     // `web_uts_authority.uts_web_authority_outbox`: dead is `dead_reason`
     // non-null (there is no status/max-attempts column; delivered rows are
-    // deleted). The WHERE mirrors the readiness-blocking partial index:
-    // retired organization/membership streams and credential-recovery rows
-    // are expected dead rows, not delivery failures.
+    // deleted). The WHERE mirrors the readiness-blocking partial index
+    // exactly, plus being dead: retired organization/membership streams and
+    // credential-recovery rows are expected dead rows, not delivery failures.
     query: [
       'SELECT o.operation_id::text AS "outboxId",',
       "  CASE WHEN o.dead_reason IS NOT NULL THEN 'dead' ELSE 'pending' END AS \"status\",",
@@ -231,7 +235,7 @@ export const INVARIANTS: {
       '  o.dead_reason AS "deadReason"',
       'FROM "web_uts_authority"."uts_web_authority_outbox" o',
       'WHERE o.dead_reason IS NOT NULL',
-      "  AND o.dead_reason <> 'credential_recovery_required'",
+      "  AND o.dead_reason IS DISTINCT FROM 'credential_recovery_required'",
       "  AND NOT (o.stream = 'organization' OR o.kind IN ('membership', 'sso-organization'))",
       'ORDER BY o.due_at ASC LIMIT 500',
     ].join('\n'),
@@ -246,25 +250,33 @@ export const INVARIANTS: {
     description:
       'A scheduled job with an established completion cadence whose last successful completion is older than two of its own intervals, with zero successful completions in the recent window, is stuck, not slow.',
     source: 'axiom',
-    // Aligned with the real `scheduled_job.completed` v1 contract in
-    // `packages/worker-utils/src/scheduled-job-observability.ts`
-    // (`event_name`, `event_version`, `job_name`, `outcome`): the contract
-    // emits completion events only, so cadence is derived from successful
-    // completions themselves. {start} must be a long lookback covering
-    // long-running jobs (days, several expected intervals) or slow jobs
-    // never establish a baseline; {recentStart} bounds the recent window.
+    // The `scheduled_job.completed` v1 contract
+    // (`packages/worker-utils/src/scheduled-job-observability.ts`) is a JSON
+    // log line: in the `vercel` dataset its fields live inside the `message`
+    // text, not in dataset columns, so they are parsed out of the message
+    // JSON after a cheap `message has` prefilter. The contract emits
+    // completion events only, so cadence is derived from successful
+    // completions themselves. {start} must cover several expected intervals
+    // or slow jobs never establish a baseline: the runner looks back 7 days
+    // and requires at least 5 completions, which establishes cadence for
+    // jobs running at least daily while retired one-off jobs never qualify.
+    // {recentStart} bounds the recent window (2 hours in the runner).
     query: [
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end}))',
-      "  and event_name == 'scheduled_job.completed' and event_version == 1",
-      "  and outcome == 'succeeded' and isnotempty(job_name)",
+      "  and ['vercel.environment'] == 'production'",
+      "  and message has 'scheduled_job.completed'",
+      '| extend jobEvent = parse_json(message)',
+      '| extend eventName = tostring(jobEvent.event_name), eventVersion = toint(jobEvent.event_version), outcome = tostring(jobEvent.outcome), parsedJobName = tostring(jobEvent.job_name)',
+      "| where eventName == 'scheduled_job.completed' and eventVersion == 1",
+      "  and outcome == 'succeeded' and isnotempty(parsedJobName)",
       '| summarize',
       "    lastCompletedMs=tolong(datetime_diff('millisecond', todatetime(max(_time)), datetime(1970-01-01))),",
       "    firstCompletedMs=tolong(datetime_diff('millisecond', todatetime(min(_time)), datetime(1970-01-01))),",
       '    baselineCompletions=count(),',
       '    completionsInWindow=countif(_time >= datetime({recentStart}))',
-      '  by jobName=job_name',
-      '| where baselineCompletions > 1 and completionsInWindow == 0',
+      '  by jobName=parsedJobName',
+      '| where baselineCompletions >= 5 and completionsInWindow == 0',
       '| extend expectedIntervalMinutes=(lastCompletedMs - firstCompletedMs) / 60000.0 / (baselineCompletions - 1)',
       '| where expectedIntervalMinutes > 0',
       '| project jobName, lastCompletedMs, completionsInWindow, expectedIntervalMinutes',
@@ -278,6 +290,16 @@ export const INVARIANTS: {
       nowMs - row.lastCompletedMs > 2 * row.expectedIntervalMinutes * 60 * 1000,
   }),
 };
+
+/** The episode fingerprint one invariant's findings carry, available or not. */
+export function invariantFingerprint(invariantId: InvariantId): string {
+  const definition = INVARIANTS[invariantId];
+  return computeSignalFingerprint({
+    surface: definition.surface,
+    mechanism: definition.mechanism,
+    failure: definition.failure,
+  });
+}
 
 function evaluateDefinition<Row>(
   definition: InvariantDefinition<Row>,
@@ -297,25 +319,26 @@ function evaluateDefinition<Row>(
   if (violations.length === 0) {
     return { kind: 'compliant', invariantId: definition.id, checkedRows: parsed.data.length };
   }
+  const evidence = definition.evidence?.(parsed.data, violations) ?? {
+    failCount: violations.length,
+    okCount: parsed.data.length - violations.length,
+    distinctActors: 0,
+  };
   return {
     kind: 'violation',
     invariantId: definition.id,
     finding: {
       detectorId: 'invariant',
       signalClass: 'E',
-      fingerprint: computeSignalFingerprint({
-        surface: definition.surface,
-        mechanism: definition.mechanism,
-        failure: definition.failure,
-      }),
+      fingerprint: invariantFingerprint(definition.id),
       surface: definition.surface,
       severity: 'ticket',
       mechanism: definition.mechanism,
       failure: definition.failure,
       evidence: {
-        distinctActors: 0,
-        okCount: parsed.data.length - violations.length,
-        failCount: violations.length,
+        distinctActors: evidence.distinctActors,
+        okCount: evidence.okCount,
+        failCount: evidence.failCount,
         windowMinutes: definition.lookbackMinutes ?? windowMinutes,
       },
     },
@@ -333,16 +356,9 @@ export function evaluateInvariant(
 ): InvariantEvaluation {
   const windowMinutes = args.windowMinutes ?? 60;
   switch (invariantId) {
-    case 'byok_errored_billed_managed':
+    case 'byok_covered_model_billed_managed':
       return evaluateDefinition(
-        INVARIANTS.byok_errored_billed_managed,
-        rawRows,
-        args.nowMs,
-        windowMinutes
-      );
-    case 'midstream_disconnect_cancelled_null':
-      return evaluateDefinition(
-        INVARIANTS.midstream_disconnect_cancelled_null,
+        INVARIANTS.byok_covered_model_billed_managed,
         rawRows,
         args.nowMs,
         windowMinutes

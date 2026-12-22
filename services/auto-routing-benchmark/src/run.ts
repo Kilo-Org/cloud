@@ -182,6 +182,7 @@ import {
   warmUpCliContainer,
   type PaidLaunchExecutionKey,
 } from './cli-runner';
+import { hasMeasuringRun, liveBenchmarkRunSql, unrankedReadyProfileSql } from './profile-readiness';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
   benchmarkPairUnavailability,
@@ -6178,7 +6179,7 @@ function reopenUnrankedReadyPairStatements(
         `UPDATE benchmark_profiles
         SET status = 'pending', run_id = NULL, completed_at = NULL, updated_at = ?1
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
-          AND status = 'ready' AND (run_id IS NULL OR run_id = '')
+          AND ${unrankedReadyProfileSql('benchmark_profiles')}
           AND variant IN (SELECT value FROM json_each(?6))`
       )
       .bind(
@@ -6240,7 +6241,7 @@ function reopenRetryableFailedPairStatements(
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_runs AS owner_run
             WHERE owner_run.id = benchmark_profiles.run_id
-              AND owner_run.status = 'running'
+              AND ${liveBenchmarkRunSql('owner_run')}
           )
           AND NOT ${liveBenchmarkChunksExistSql({
             router: 'benchmark_profiles.router',
@@ -6411,7 +6412,7 @@ export async function startPaidRequestRun(
   // through the same helper, or a default-variant pair never matches its own registry row.
   const readyKeys = new Set(
     readyRows
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
   const entryKey = (entry: { model: string; variant: string | null }) =>

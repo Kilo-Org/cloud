@@ -14,6 +14,7 @@ import {
   getSummariesForRuns,
   listReadyCurrentProfilesForEntries,
 } from './db';
+import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import { buildCustomRoutingTable, routingTablePolicyKnobs } from './routing-table-builder';
 import { currentProfileContextFromConfig, ProfileValidationError } from './profiles';
@@ -56,9 +57,7 @@ export async function assembleCustomRoutingTable(
   const readyRows = await listReadyCurrentProfilesForEntries(db, current, entries);
 
   const readyEntries = readyRows
-    .filter(
-      (row): row is typeof row & { run_id: string } => row.run_id != null && row.run_id !== ''
-    )
+    .filter((row): row is typeof row & { run_id: string } => hasMeasuringRun(row.run_id))
     .map(row => ({
       entry: {
         model: row.model,

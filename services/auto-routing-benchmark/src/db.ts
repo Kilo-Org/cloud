@@ -42,6 +42,7 @@ import {
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
+import { readyProfileSql } from './profile-readiness';
 import {
   activePlatformRequestedProfileSql,
   benchmarkConfig,
@@ -3278,11 +3279,7 @@ function activePlatformRequestedProfileCondition() {
     ${benchmarkProfiles.platform_requested} = 1
     AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
     AND (
-      (
-        ${benchmarkProfiles.status} = 'ready'
-        AND ${benchmarkProfiles.run_id} IS NOT NULL
-        AND ${benchmarkProfiles.run_id} <> ''
-      )
+      (${sql.raw(readyProfileSql('benchmark_profiles'))})
       OR COALESCE(
         ${benchmarkProfiles.requested_at} >= (
           SELECT cutover_at FROM benchmark_cutover WHERE id = 1
@@ -3307,9 +3304,7 @@ function readyProfileForRemeasure(allowParkedPlatform = false) {
       AND ${benchmarkProfiles.variant} = ${profileRemeasures.variant}
       AND ${benchmarkProfiles.engine_identity} = ${profileRemeasures.engine_identity}
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
-      AND ${benchmarkProfiles.status} = 'ready'
-      AND ${benchmarkProfiles.run_id} IS NOT NULL
-      AND ${benchmarkProfiles.run_id} <> ''
+      AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
       ${activePlatformGuard}
   )`;
 }
@@ -3343,7 +3338,7 @@ export async function copyRemeasureBaselines(
       FROM profile_remeasures AS r
       JOIN benchmark_profiles AS p ON p.router = r.router AND p.model = r.model
         AND p.variant = r.variant AND p.engine_identity = r.engine_identity
-        AND p.repetitions = r.repetitions AND p.status = 'ready'
+        AND p.repetitions = r.repetitions AND ${readyProfileSql('p')}
       JOIN case_results AS source ON source.run_id = p.run_id
         AND source.model = p.model AND source.variant = p.variant
       WHERE r.run_id = ?
@@ -3902,8 +3897,7 @@ export async function listQueuedRemeasures(
         current.requestedAfter
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
-        eq(benchmarkProfiles.status, 'ready'),
-        sql`${benchmarkProfiles.run_id} IS NOT NULL AND ${benchmarkProfiles.run_id} <> ''`,
+        sql.raw(readyProfileSql('benchmark_profiles')),
         queue === 'platform'
           ? activePlatformRequestedProfileCondition()
           : eq(benchmarkProfiles.user_requested, true)
@@ -4335,7 +4329,7 @@ export async function listReadyCurrentProfilesForEntries(
         .where(
           and(
             inArray(benchmarkProfiles.model, models.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)),
-            eq(benchmarkProfiles.status, 'ready'),
+            sql.raw(readyProfileSql('benchmark_profiles')),
             eq(benchmarkProfiles.router, current.router ?? 'efficient'),
             eq(benchmarkProfiles.engine_identity, current.engineIdentity),
             eq(benchmarkProfiles.repetitions, current.repetitions)

@@ -44,6 +44,7 @@ import {
   type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
+import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
@@ -1282,8 +1283,7 @@ export function markServingPairReusedStatements(
     SELECT 1 FROM benchmark_profiles AS serving
     WHERE serving.router = ? AND serving.engine_identity = ? AND serving.repetitions = ?
       AND serving.model = rc.model AND serving.variant = rc.variant
-      AND serving.status = 'ready'
-      AND serving.run_id IS NOT NULL AND serving.run_id <> ''
+      AND ${readyProfileSql('serving')}
   )`;
   return [
     db
@@ -1406,7 +1406,7 @@ export function failUnreconciledServingPairStatements(
         AND serving.repetitions = ?
         AND serving.model = json_extract(wanted.value, '$.model')
         AND serving.variant = json_extract(wanted.value, '$.variant')
-        AND serving.status = 'ready' AND serving.run_id IS NOT NULL AND serving.run_id <> ''
+        AND ${readyProfileSql('serving')}
     )
   )`;
   return guardedPaidRequestFailStatements(db, {
@@ -4203,7 +4203,7 @@ export function closeTerminalIncompletePaidRequestStatements(
           AND EXISTS (
             SELECT 1 FROM benchmark_runs AS executor_run
             WHERE executor_run.id = pending_run.executor_run_id
-              AND executor_run.status = 'running'
+              AND ${liveBenchmarkRunSql('executor_run')}
           )
         )
         OR (
@@ -4216,7 +4216,7 @@ export function closeTerminalIncompletePaidRequestStatements(
               AND owning_profile.model = pending_run.model
               AND owning_profile.variant = pending_run.variant
               AND owning_profile.status IN ('running', 'failed')
-              AND owner_run.status = 'running'
+              AND ${liveBenchmarkRunSql('owner_run')}
           )
         )
         OR (
@@ -4224,7 +4224,7 @@ export function closeTerminalIncompletePaidRequestStatements(
           AND EXISTS (
             SELECT 1 FROM scheduler_chunks AS live_chunk
             JOIN benchmark_runs AS chunk_run ON chunk_run.id = live_chunk.run_id
-            WHERE chunk_run.status = 'running'
+            WHERE ${liveBenchmarkRunSql('chunk_run')}
               AND chunk_run.router = ?
               AND chunk_run.engine_identity = pending_run.engine_identity
               AND live_chunk.model = pending_run.model

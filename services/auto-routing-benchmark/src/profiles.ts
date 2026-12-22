@@ -16,13 +16,14 @@ import {
   resolveEffectivePolicy,
 } from '@kilocode/auto-routing-contracts';
 import type { BatchItem } from 'drizzle-orm/batch';
-import { and, asc, eq, getTableColumns, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, gte, inArray, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, profileRequestEvents } from './db-schema';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import { parseProfileState, wireProfileFailure, wireProfileStatus } from './profile-failure';
+import { readyProfileSql } from './profile-readiness';
 
 /** Rolling 24h owner admission limit per base router (charged new/retry only). */
 export const PROFILE_ADMISSION_LIMIT = 20;
@@ -401,11 +402,7 @@ export async function listReadyPlatformMeasurements(
     .selectDistinct({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
     .from(benchmarkProfiles)
     .where(
-      and(
-        eq(benchmarkProfiles.router, router),
-        sql`${benchmarkProfiles.status} = 'ready'`,
-        isNotNull(benchmarkProfiles.run_id)
-      )
+      and(eq(benchmarkProfiles.router, router), sql.raw(readyProfileSql('benchmark_profiles')))
     )
     .orderBy(asc(benchmarkProfiles.model), asc(benchmarkProfiles.variant));
   return rows

@@ -2178,7 +2178,86 @@ describe('browser tool session scripting backend', () => {
     });
   });
 
-  it('refuses a data: navigation without touching the tab', async () => {
+  it.each([
+    ['data:text/html,<p>hi</p>', 'data'],
+    [['javascript', 'alert(1)'].join(':'), 'javascript'],
+    ['file:///etc/passwd', 'file'],
+    ['chrome-extension://abcdef/page.html', 'chrome-extension'],
+    ['chrome://settings', 'chrome'],
+  ])('refuses a %s navigation without touching the tab', async (url, scheme) => {
+    const updates: unknown[] = [];
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+      update: (tabId, properties) => {
+        updates.push(properties);
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+
+    await expect(session.callTool('browser_navigate', { url })).resolves.toStrictEqual({
+      error: `Refusing to navigate to a ${scheme}: URL.`,
+      ok: false,
+    });
+    expect(updates).toStrictEqual([]);
+  });
+
+  it('allows a granted file navigation on the scripting backend', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://example.com/' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onRemoved: { addListener: () => {}, removeListener: () => {} },
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Local', url: 'file:///tmp/page.html' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = session.callTool(
+      'browser_navigate',
+      { url: 'file:///tmp/page.html' },
+      { navigateOrigins: ['file://'], readableOrigins: [] }
+    );
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'file:///tmp/page.html' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Local', url: 'file:///tmp/page.html' },
+    });
+  });
+
+  it('refuses a file navigation for a scoped caller without that navigate grant', async () => {
     const updates: unknown[] = [];
     const tabsApi: BrowserTabsApi = {
       ...createTabsApi().api,
@@ -2196,9 +2275,14 @@ describe('browser tool session scripting backend', () => {
     });
 
     await expect(
-      session.callTool('browser_navigate', { url: 'data:text/html,<p>hi</p>' })
+      session.callTool(
+        'browser_navigate',
+        { url: 'file:///tmp/page.html' },
+        { navigateOrigins: [], readableOrigins: [] }
+      )
     ).resolves.toStrictEqual({
-      error: 'Refusing to navigate to a data: URL.',
+      error:
+        'Navigating to file:///tmp/page.html needs a navigate grant for that origin (blocked).',
       ok: false,
     });
     expect(updates).toStrictEqual([]);

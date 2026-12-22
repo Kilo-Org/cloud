@@ -125,8 +125,15 @@ const SCRIPTING_NAVIGATION_TIMEOUT_MS = 15_000;
  * reports, and a short grace ends that wait instead of the full timeout.
  */
 const SCRIPTING_NAVIGATION_QUIET_MS = 1000;
-/** URL schemes a navigation refuses: they would run code or carry a whole page inline instead of loading one. */
-const REFUSED_NAVIGATION_SCHEMES: ReadonlySet<string> = new Set(['data', 'javascript']);
+/** URL schemes a navigation allows: pages loaded over HTTP(S), plus file pages when the caller holds a grant for them. */
+const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
+
+/** True when any of the caller's navigate grants covers the destination url's origin. */
+const grantsNavigationOrigin = (origins: readonly string[], url: string): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
 
 /** A tab's url before an action, so the wait can tell a navigation from an action that changed nothing. */
 const readTabUrl = async (
@@ -386,9 +393,11 @@ export interface BrowserToolRefEntry {
   readonly selector?: string;
 }
 
-/** An agent caller's read grants for one call: the origins whose frames it may read. */
+/** An agent caller's grants for one call: readable frame origins, and navigate origins when the call can navigate. */
 export interface BrowserToolCallScope {
   readonly readableOrigins: readonly string[];
+  /** The navigate grants the call may use; absent for a caller that is not an agent. */
+  readonly navigateOrigins?: readonly string[] | undefined;
   /** The call's shared frame inventory, so a snapshot splices frames from the tree the gate already read. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
 }
@@ -3328,7 +3337,10 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const navigateTab = async (url: string): Promise<BrowserToolCallResult> => {
+  const navigateTab = async (
+    url: string,
+    scope?: BrowserToolCallScope
+  ): Promise<BrowserToolCallResult> => {
     const update = tabsApi.update?.bind(tabsApi);
     const current = await tabsApi.get?.(tabId);
     let destination: URL | undefined = undefined;
@@ -3343,9 +3355,24 @@ export const createBrowserToolSession = ({
       }
     }
 
-    const scheme = destination.protocol.slice(0, -1);
+    const navigateOrigins = scope?.navigateOrigins;
+    const granted =
+      navigateOrigins === undefined
+        ? undefined
+        : grantsNavigationOrigin(navigateOrigins, destination.href);
 
-    if (REFUSED_NAVIGATION_SCHEMES.has(scheme)) {
+    if (granted === false) {
+      return {
+        error: `Navigating to ${url} needs a navigate grant for that origin (blocked).`,
+        ok: false,
+      };
+    }
+
+    if (
+      !ALLOWED_NAVIGATION_PROTOCOLS.has(destination.protocol) &&
+      !(granted === true && destination.protocol === 'file:')
+    ) {
+      const scheme = destination.protocol.slice(0, -1);
       return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
     }
 
@@ -3745,7 +3772,7 @@ export const createBrowserToolSession = ({
           return { error: 'browser_navigate needs a url.', ok: false };
         }
 
-        return navigateTab(parsed.data.url);
+        return navigateTab(parsed.data.url, call.scope);
       }
 
       case 'browser_navigate_back': {

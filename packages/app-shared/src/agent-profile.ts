@@ -123,6 +123,72 @@ export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
 
+/** Cloud Agent profile collection caps shared by storage, transport schemas, and clients. */
+export const MAX_PROFILE_VARS = 50;
+export const MAX_PROFILE_COMMANDS = 20;
+export const MAX_PROFILE_SKILLS = 50;
+export const MAX_PROFILE_AGENTS = 20;
+export const MAX_PROFILE_MCP_SERVERS = 20;
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+
+/** Profile field bounds shared by the profile contracts and editors. */
+export const PROFILE_NAME_MAX_LENGTH = 100;
+export const MAX_PROFILE_NAME_LENGTH = PROFILE_NAME_MAX_LENGTH;
+export const PROFILE_DESCRIPTION_MAX_LENGTH = 500;
+export const MAX_PROFILE_DESCRIPTION_LENGTH = PROFILE_DESCRIPTION_MAX_LENGTH;
+
+/** Environment and profile variable bounds shared by storage, contracts, and clients. */
+export const MAX_ENVIRONMENT_KEY_LENGTH = 128;
+export const VARIABLE_KEY_MAX_LENGTH = MAX_ENVIRONMENT_KEY_LENGTH;
+export const MAX_ENVIRONMENT_VARS = MAX_PROFILE_VARS;
+export const MAX_PROFILE_VAR_VALUE_LENGTH = 10_000;
+export const MAX_SESSION_ENV_VAR_KEY_LENGTH = 256;
+export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
+
+/** Profile setup-command bounds shared by storage, transport, and clients. */
+export const MAX_PROFILE_COMMAND_LENGTH = 500;
+export const MAX_SETUP_COMMAND_LENGTH = MAX_PROFILE_COMMAND_LENGTH;
+export const MAX_SETUP_COMMANDS = MAX_PROFILE_COMMANDS;
+
+/** Skill name rule shared by the profile skill contract and editors. */
+export const MAX_SKILL_NAME_LENGTH = 100;
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * Environment keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS` and
+ * `CONTROL_RUNTIME_RESERVED_ENV_VARS` in
+ * `services/cloud-agent-next/src/shared/runtime-environment.ts`, plus the
+ * runtime-owned prefixes there. Matching is case-sensitive, as the runtime and
+ * server acceptance rules are.
+ */
+export const RESERVED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
+  'HOME',
+  'SESSION_ID',
+  'SESSION_HOME',
+  'pnpm_config_store_dir',
+  'SANDBOX_CONTROL_CREDENTIAL',
+  'SANDBOX_CONTROL_URL',
+  'PROVIDER_INSTANCE_ID',
+  'CONTROL_LOG_UPLOAD_URL',
+  'CONTROL_LOG_UPLOAD_GRANT',
+  'CONTROL_WRAPPER_INSTANCE_ID',
+  'CLOUD_AGENT_SENTRY_DSN',
+  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+  'SANDBOX_TRANSFER_URL',
+  'SANDBOX_TRANSFER_GRANT',
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+]);
+
+export const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+
+/** Whether the sandbox runtime owns this key, matching exactly as the server does. */
+export function isReservedEnvironmentKey(key: string): boolean {
+  return (
+    RESERVED_ENV_VAR_NAMES.has(key) ||
+    RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
+  );
+}
+
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
 

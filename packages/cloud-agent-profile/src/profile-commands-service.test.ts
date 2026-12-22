@@ -10,6 +10,13 @@ import type { ProfileOwner } from './types';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 
+describe('profile command bounds', () => {
+  test('share the canonical profile command caps', () => {
+    expect(MAX_PROFILE_COMMANDS).toBe(20);
+    expect(MAX_PROFILE_COMMAND_LENGTH).toBe(500);
+  });
+});
+
 /** The maximum list: every command exactly at the length bound. */
 function commandsAtCap(): string[] {
   return Array.from({ length: MAX_PROFILE_COMMANDS }, () => 'x'.repeat(MAX_PROFILE_COMMAND_LENGTH));

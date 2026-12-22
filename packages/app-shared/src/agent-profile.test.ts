@@ -8,15 +8,36 @@ import {
   DIRECT_CLOUD_AGENT_MODES,
   INTERNAL_CLOUD_AGENT_MODES,
   isRedundantAgentSlug,
+  isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_ENVIRONMENT_VARS,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_SKILLS,
+  MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_KEY_LENGTH,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SETUP_COMMAND_LENGTH,
+  MAX_SETUP_COMMANDS,
+  MAX_SKILL_NAME_LENGTH,
   mergePermissions,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
+  PROFILE_DESCRIPTION_MAX_LENGTH,
+  PROFILE_NAME_MAX_LENGTH,
+  RESERVED_ENV_VAR_NAMES,
+  RESERVED_ENV_VAR_PREFIXES,
   readDisabledTools,
   readWholeToolAction,
+  SKILL_NAME_PATTERN,
+  VARIABLE_KEY_MAX_LENGTH,
   type PermissionTool,
 } from './agent-profile';
 
@@ -196,6 +217,70 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+describe('profile validation contract', () => {
+  it('shares the collection caps across server storage, transport, and clients', () => {
+    expect(MAX_PROFILE_VARS).toBe(50);
+    expect(MAX_PROFILE_COMMANDS).toBe(20);
+    expect(MAX_PROFILE_SKILLS).toBe(50);
+    expect(MAX_PROFILE_AGENTS).toBe(20);
+    expect(MAX_PROFILE_MCP_SERVERS).toBe(20);
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(50);
+    expect(MAX_ENVIRONMENT_VARS).toBe(MAX_PROFILE_VARS);
+  });
+
+  it('shares field, command, key, and skill-name bounds', () => {
+    expect(PROFILE_NAME_MAX_LENGTH).toBe(100);
+    expect(PROFILE_DESCRIPTION_MAX_LENGTH).toBe(500);
+    expect(MAX_ENVIRONMENT_KEY_LENGTH).toBe(128);
+    expect(VARIABLE_KEY_MAX_LENGTH).toBe(MAX_ENVIRONMENT_KEY_LENGTH);
+    expect(MAX_SESSION_ENV_VAR_KEY_LENGTH).toBe(256);
+    expect(MAX_SESSION_ENV_VAR_VALUE_LENGTH).toBe(256);
+    expect(MAX_PROFILE_COMMAND_LENGTH).toBe(500);
+    expect(MAX_SETUP_COMMAND_LENGTH).toBe(MAX_PROFILE_COMMAND_LENGTH);
+    expect(MAX_SETUP_COMMANDS).toBe(MAX_PROFILE_COMMANDS);
+    expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+    expect(SKILL_NAME_PATTERN.test('code-review')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('Code Review')).toBe(false);
+  });
+});
+
+describe('reserved environment keys', () => {
+  const reservedNames = [
+    'HOME',
+    'SESSION_ID',
+    'SESSION_HOME',
+    'pnpm_config_store_dir',
+    'SANDBOX_CONTROL_CREDENTIAL',
+    'SANDBOX_CONTROL_URL',
+    'PROVIDER_INSTANCE_ID',
+    'CONTROL_LOG_UPLOAD_URL',
+    'CONTROL_LOG_UPLOAD_GRANT',
+    'CONTROL_WRAPPER_INSTANCE_ID',
+    'CLOUD_AGENT_SENTRY_DSN',
+    'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+    'SANDBOX_TRANSFER_URL',
+    'SANDBOX_TRANSFER_GRANT',
+    'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+  ];
+
+  it('exposes the full runtime-reserved name and prefix sets', () => {
+    expect([...RESERVED_ENV_VAR_NAMES]).toEqual(reservedNames);
+    expect(RESERVED_ENV_VAR_PREFIXES).toEqual(['XDG_', 'KILO', 'OPENCODE']);
+  });
+
+  it('matches reserved names and prefixes case-sensitively', () => {
+    for (const key of reservedNames) {
+      expect(isReservedEnvironmentKey(key)).toBe(true);
+    }
+    for (const key of ['XDG_DATA_HOME', 'KILOCODE_TOKEN', 'OPENCODE_CONFIG_CONTENT']) {
+      expect(isReservedEnvironmentKey(key)).toBe(true);
+    }
+    for (const key of ['home', 'PNPM_CONFIG_STORE_DIR', 'MY_VAR', 'SENTRY_DSN']) {
+      expect(isReservedEnvironmentKey(key)).toBe(false);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MAX_PROFILE_MCP_SERVERS } from '@kilocode/app-shared/agent-profile';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
@@ -26,7 +27,7 @@ import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
-export const MAX_PROFILE_MCP_SERVERS = 20;
+export { MAX_PROFILE_MCP_SERVERS };
 export const MAX_MCP_SERVER_NAME_LENGTH = 100;
 export const MAX_MCP_ENV_OR_HEADERS = 50;
 

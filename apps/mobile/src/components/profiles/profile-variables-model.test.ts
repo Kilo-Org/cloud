@@ -130,6 +130,18 @@ describe('validateVariableInput', () => {
     expect(validateVariableInput({ key: 'HOME', value: 'x' }, [], { newKey: false })).toBeNull();
   });
 
+  it('rejects every runtime-reserved name from the shared contract', () => {
+    for (const key of [
+      'CLOUD_AGENT_SENTRY_DSN',
+      'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+      'SANDBOX_TRANSFER_URL',
+      'SANDBOX_TRANSFER_GRANT',
+      'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+    ]) {
+      expect(validateVariableInput({ key, value: 'x' })).toBe('reserved');
+    }
+  });
+
   it('reports a key that cleans onto an existing stored key', () => {
     expect(validateVariableInput({ key: 'foo-bar', value: 'x' }, ['FOO_BAR'])).toBe('duplicate');
     expect(validateVariableInput({ key: 'FOO_BAR', value: 'x' }, ['FOO_BAR'])).toBe('duplicate');

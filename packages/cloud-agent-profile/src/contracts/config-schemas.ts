@@ -13,13 +13,20 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import { SELECTABLE_SANDBOX_ALLOCATIONS } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_VAR_VALUE_LENGTH,
+  MAX_PROFILE_VARS,
+  PROFILE_DESCRIPTION_MAX_LENGTH,
+  PROFILE_NAME_MAX_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
+import {
   ENVIRONMENT_KEY_PATTERN,
   ENVIRONMENT_LIMITS,
   environmentRepositoryEntrySchema,
 } from '../environment-contracts';
 import { ENVIRONMENT_SETUP_LIMITS } from '../environment-setup-contracts';
-import { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS } from '../profile-commands-service';
-import { MAX_PROFILE_VARS } from '../profile-vars-service';
 import { setupScriptSchema } from '../setup-script';
 import { profileSummarySchema } from './profiles';
 
@@ -226,12 +233,12 @@ export const environmentBuildLogsQuerySchema = z.object({
 
 // Profiles
 
-export const profileNameSchema = z.string().min(1).max(100);
-export const profileDescriptionSchema = z.string().max(500);
+export const profileNameSchema = z.string().min(1).max(PROFILE_NAME_MAX_LENGTH);
+export const profileDescriptionSchema = z.string().max(PROFILE_DESCRIPTION_MAX_LENGTH);
 
 export const profileVarInputSchema = z.object({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
+  key: z.string().min(1).max(MAX_ENVIRONMENT_KEY_LENGTH),
+  value: z.string().max(MAX_PROFILE_VAR_VALUE_LENGTH),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),
 });

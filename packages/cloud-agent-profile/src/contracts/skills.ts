@@ -1,10 +1,14 @@
+import {
+  MAX_PROFILE_SKILLS,
+  MAX_SKILL_NAME_LENGTH,
+  SKILL_NAME_PATTERN,
+} from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { locateFrontmatterBlock } from '../frontmatter-block';
 import { overLimitMessage, overTotalMessage } from './limit-copy';
 import { skillCompanionFileIssues } from './skill-companion-files';
 
-export const MAX_PROFILE_SKILLS = 50;
-export const MAX_SKILL_NAME_LENGTH = 100;
+export { MAX_PROFILE_SKILLS, MAX_SKILL_NAME_LENGTH, SKILL_NAME_PATTERN };
 export const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
 export const MAX_SKILL_DESCRIPTION_LENGTH = 2000;
 /** Companion-file limits for multi-file skills (SKILL.md itself is stored in raw_markdown). */
@@ -12,8 +16,6 @@ export const MAX_SKILL_COMPANION_FILES = 40;
 export const MAX_SKILL_COMPANION_FILE_SIZE = 100_000;
 export const MAX_SKILL_COMPANION_FILES_TOTAL = 500_000;
 export const MAX_SKILL_COMPANION_PATH_LENGTH = 200;
-
-const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
 export const skillNameSchema = z
   .string()

@@ -1,4 +1,8 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import {
+  MAX_SESSION_ENV_VAR_KEY_LENGTH,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
@@ -377,7 +381,10 @@ const PrepareSessionSharedFields = {
 
   // Optional configuration
   envVars: z
-    .record(z.string().max(256), z.string().max(256))
+    .record(
+      z.string().max(MAX_SESSION_ENV_VAR_KEY_LENGTH),
+      z.string().max(MAX_SESSION_ENV_VAR_VALUE_LENGTH)
+    )
     .refine(envVars => Object.keys(envVars).length <= MAX_ENV_VARS, {
       message: `Maximum ${MAX_ENV_VARS} environment variables allowed`,
     })

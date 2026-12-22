@@ -1,9 +1,10 @@
+import { MAX_PROFILE_KILO_COMMANDS } from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { overLimitMessage } from './limit-copy';
 import { MAX_AGENT_SLUG_LENGTH } from './agents';
 import { MAX_BUILTIN_AGENT_MODEL_LENGTH } from '../builtin-agents';
 
-export const MAX_PROFILE_KILO_COMMANDS = 50;
+export { MAX_PROFILE_KILO_COMMANDS };
 export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
 export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
 export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;

@@ -4,9 +4,10 @@ import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kilocode/encryption';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
+import { MAX_PROFILE_VARS } from '@kilocode/app-shared/agent-profile';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
-import { ENVIRONMENT_LIMITS, assertValidEnvironmentKey } from './environment-contracts';
+import { assertValidEnvironmentKey } from './environment-contracts';
 import {
   assertNetworkSecretKeySpace,
   networkSecretColumns,
@@ -18,7 +19,7 @@ import type { NetworkSecretInput } from '@kilocode/worker-utils/network-secrets'
  * A profile's variable cap, shared with the repository-environment variable cap
  * so a profile contributes no more rows than one environment may hold.
  */
-export const MAX_PROFILE_VARS = ENVIRONMENT_LIMITS.MAX_VARS;
+export { MAX_PROFILE_VARS };
 
 /**
  * A network secret's policy, without the key and value the caller also passes.

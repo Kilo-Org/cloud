@@ -90,6 +90,17 @@ function ownsAddressAndEip(
   return state.localIpv4s.includes(proxyAddress) && state.publicIp === expectedEgressIp;
 }
 
+function addressOwnedByPeer(
+  address: { networkInterfaceId?: string; instanceId?: string },
+  interfaceId: string,
+  instanceId: string
+): boolean {
+  return Boolean(
+    (address.networkInterfaceId !== undefined && address.networkInterfaceId !== interfaceId) ||
+    (address.instanceId !== undefined && address.instanceId !== instanceId)
+  );
+}
+
 async function waitForImdsOwnership(input: {
   networkState: () => Promise<InstanceNetworkState>;
   proxyAddress: string;
@@ -190,14 +201,32 @@ async function proxyClaimPostSignalBoot(
   const { expectedFile, yieldedFile, sleep, now } = input;
   const state = await deps.networkState();
   const storedExpectedIp = await deps.readExpectedEgressIp(expectedFile);
-  if (
-    state.localIpv4s.includes(deps.config.proxyAddress) &&
-    state.publicIp &&
-    (!storedExpectedIp || state.publicIp === storedExpectedIp)
-  ) {
-    await deps.configureLocalAddress(deps.config.proxyAddress);
-    await deps.writeExpectedEgressIp(expectedFile, state.publicIp);
-    return { interfaceId: state.interfaceId, expectedEgressIp: state.publicIp };
+  const yieldToPeer = async (releasePrivateIp = false): Promise<ProxyClaimBootResult> => {
+    await deps.writeClaimYielded(yieldedFile);
+    await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+    if (releasePrivateIp) {
+      await deps.aws
+        .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
+        .catch(() => {});
+    }
+    return { skipped: 'yielded' };
+  };
+
+  if (state.localIpv4s.includes(deps.config.proxyAddress) && state.publicIp) {
+    let expectedEgressIp = storedExpectedIp;
+    if (!expectedEgressIp) {
+      // /run is wiped on reboot, so verify the address IMDS reports against the allocation
+      // instead of trusting any public IP attached to this ENI.
+      const address = await deps.aws.describeAddress(deps.config.egressAllocationId);
+      if (address && !addressOwnedByPeer(address, state.interfaceId, deps.identity.instanceId)) {
+        expectedEgressIp = address.publicIp;
+      }
+    }
+    if (expectedEgressIp && state.publicIp === expectedEgressIp) {
+      await deps.configureLocalAddress(deps.config.proxyAddress);
+      await deps.writeExpectedEgressIp(expectedFile, state.publicIp);
+      return { interfaceId: state.interfaceId, expectedEgressIp: state.publicIp };
+    }
   }
 
   let awaitingImdsOwnership = false;
@@ -210,19 +239,20 @@ async function proxyClaimPostSignalBoot(
       deps.aws.describeAddress(deps.config.egressAllocationId),
     ]);
     const otherHolder = holders.find(eni => eni.networkInterfaceId !== state.interfaceId);
-    if (otherHolder) {
-      await deps.writeClaimYielded(yieldedFile);
-      await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-      return { skipped: 'yielded' };
-    }
+    if (otherHolder) return yieldToPeer();
     if (!address) {
       throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
     }
-    const expectedEgressIp = address.publicIp;
     const weHoldPrivateIp = holders.some(eni => eni.networkInterfaceId === state.interfaceId);
+    let claimedPrivateIp = weHoldPrivateIp;
+    if (addressOwnedByPeer(address, state.interfaceId, deps.identity.instanceId)) {
+      return yieldToPeer(claimedPrivateIp);
+    }
+    const expectedEgressIp = address.publicIp;
     if (!weHoldPrivateIp) {
       try {
         await deps.aws.assignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress, false);
+        claimedPrivateIp = true;
       } catch (error) {
         // A replacement may win the claim between DescribeNetworkInterfaces and Assign. Re-check
         // before surfacing the error so a lost race yields cleanly instead of retrying blindly.
@@ -231,20 +261,37 @@ async function proxyClaimPostSignalBoot(
           deps.config.proxyAddress
         );
         const racedOwner = racedHolders.find(eni => eni.networkInterfaceId !== state.interfaceId);
-        if (racedOwner) {
-          await deps.writeClaimYielded(yieldedFile);
-          await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-          return { skipped: 'yielded' };
-        }
+        if (racedOwner) return yieldToPeer();
         throw error;
       }
     }
-    await deps.aws.associateAddress(
-      deps.config.egressAllocationId,
-      state.interfaceId,
-      state.primaryPrivateIp,
-      true
-    );
+    try {
+      // Never forcibly take the Elastic IP back from a peer: the post-signal path must yield
+      // instead, and keep AllowReassociation=false so a concurrent claim cannot be stolen.
+      await deps.aws.associateAddress(
+        deps.config.egressAllocationId,
+        state.interfaceId,
+        state.primaryPrivateIp,
+        false
+      );
+    } catch (error) {
+      const [racedHolders, racedAddress] = await Promise.all([
+        deps.aws.describeNetworkInterfacesByPrivateIp(
+          deps.config.publicSubnetId,
+          deps.config.proxyAddress
+        ),
+        deps.aws.describeAddress(deps.config.egressAllocationId),
+      ]);
+      const racedOwner = racedHolders.find(eni => eni.networkInterfaceId !== state.interfaceId);
+      if (
+        racedOwner ||
+        (racedAddress &&
+          addressOwnedByPeer(racedAddress, state.interfaceId, deps.identity.instanceId))
+      ) {
+        return yieldToPeer(claimedPrivateIp);
+      }
+      throw error;
+    }
     await deps.configureLocalAddress(deps.config.proxyAddress);
     awaitingImdsOwnership = true;
     await waitForImdsOwnership({

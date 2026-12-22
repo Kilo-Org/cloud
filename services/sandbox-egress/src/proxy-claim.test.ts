@@ -189,6 +189,8 @@ function createTwoEniFixture(
   const running = true;
   let staleImds = false;
   let pendingRaceWinner: TwoEniHost | undefined;
+  let pendingAssociateWinner: TwoEniHost | undefined;
+  const autoPublicIps: Partial<Record<TwoEniHost, string>> = {};
   let currentTime = 0;
 
   const hostEntries = () => Object.entries(enis) as Array<[TwoEniHost, (typeof enis)[TwoEniHost]]>;
@@ -205,6 +207,7 @@ function createTwoEniFixture(
         ? {
             associationId: 'eipassoc-0123456789abcdef0',
             instanceId: enis[eipOwner].hostInstanceId,
+            networkInterfaceId: enis[eipOwner].interfaceId,
           }
         : {}),
     })),
@@ -247,6 +250,12 @@ function createTwoEniFixture(
     associateAddress: vi.fn(async (_allocationId, interfaceId, _privateIp, allowReassociation) => {
       const target = hostByInterface(interfaceId);
       if (!target) throw new Error(`Unknown interface ${interfaceId}`);
+      if (pendingAssociateWinner) {
+        const winner = pendingAssociateWinner;
+        pendingAssociateWinner = undefined;
+        eipOwner = winner;
+        if (!allowReassociation) throw new Error('Resource.AlreadyAssociated');
+      }
       if (eipOwner && eipOwner !== target && !allowReassociation) {
         throw new Error('Resource.AlreadyAssociated');
       }
@@ -298,7 +307,7 @@ function createTwoEniFixture(
         interfaceId: eni.interfaceId,
         primaryPrivateIp: eni.primaryPrivateIp,
         localIpv4s: [...eni.privateIps],
-        publicIp: eipOwner === actor ? SHARED_EIP : undefined,
+        publicIp: eipOwner === actor ? SHARED_EIP : autoPublicIps[actor],
       };
     },
     aws,
@@ -368,6 +377,13 @@ function createTwoEniFixture(
     },
     raceNextAssignTo(winner: TwoEniHost) {
       pendingRaceWinner = winner;
+    },
+    raceNextAssociateTo(winner: TwoEniHost) {
+      pendingAssociateWinner = winner;
+    },
+    setAutoPublicIp(host: TwoEniHost, ip: string | undefined) {
+      if (ip === undefined) delete autoPublicIps[host];
+      else autoPublicIps[host] = ip;
     },
     reboot() {
       for (const path of [...files.keys()]) {
@@ -949,12 +965,83 @@ describe('Option B persistent yield fence and post-signal reboots', () => {
     });
     expect(f.localAddresses.has('10.84.0.10')).toBe(true);
     expect(f.files.get(VOLATILE_EXPECTED_IP_FILE)).toBe(SHARED_EIP);
-    expect(f.aws.describeAddress).not.toHaveBeenCalled();
+    // /run is wiped, so boot verifies the expected address against the allocation with one read.
+    expect(f.aws.describeAddress).toHaveBeenCalledTimes(1);
     expect(f.aws.describeNetworkInterfacesByPrivateIp).not.toHaveBeenCalled();
     expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
     expect(f.aws.associateAddress).not.toHaveBeenCalled();
     expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
     expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+
+  it('post-signal reboot does not trust a non-stack public IP after /run is wiped', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: null,
+      ready: true,
+    });
+    f.files.set(PERSISTENT_SIGNAL_FILE, 'signaled');
+    // The ENI carries an auto-assigned public address that is not the stack Elastic IP.
+    f.setAutoPublicIp('old', '198.51.100.99');
+    f.reboot();
+
+    await expect(proxyClaimBoot(f.deps)).resolves.toEqual({
+      interfaceId: 'eni-old',
+      expectedEgressIp: SHARED_EIP,
+    });
+    expect(f.aws.describeAddress).toHaveBeenCalled();
+    expect(f.aws.associateAddress).toHaveBeenCalledWith(
+      config.egressAllocationId,
+      'eni-old',
+      '10.84.0.20',
+      false
+    );
+    expect(f.files.get(VOLATILE_EXPECTED_IP_FILE)).toBe(SHARED_EIP);
+    expect(f.files.get(VOLATILE_EXPECTED_IP_FILE)).not.toBe('198.51.100.99');
+    expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(false);
+    expect(f.getEipOwner()).toBe('old');
+  });
+
+  it('post-signal reboot yields when a peer owns the Elastic IP and this ENI still holds .10', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'new',
+      ready: true,
+    });
+    f.files.set(PERSISTENT_SIGNAL_FILE, 'signaled');
+    f.reboot();
+
+    await expect(proxyClaimBoot(f.deps)).resolves.toEqual({ skipped: 'yielded' });
+    expect(f.aws.associateAddress).not.toHaveBeenCalled();
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith('eni-old', '10.84.0.10');
+    expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(true);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(false);
+    expect(f.getEipOwner()).toBe('new');
+    expect(f.enis.old.privateIps).not.toContain('10.84.0.10');
+  });
+
+  it('post-signal reboot yields when a peer wins the Elastic IP race before AssociateAddress', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: null,
+      ready: true,
+    });
+    f.files.set(PERSISTENT_SIGNAL_FILE, 'signaled');
+    f.reboot();
+    f.raceNextAssociateTo('new');
+
+    await expect(proxyClaimBoot(f.deps)).resolves.toEqual({ skipped: 'yielded' });
+    expect(f.aws.associateAddress).toHaveBeenCalledTimes(1);
+    expect(f.aws.associateAddress).toHaveBeenCalledWith(
+      config.egressAllocationId,
+      'eni-old',
+      '10.84.0.20',
+      false
+    );
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith('eni-old', '10.84.0.10');
+    expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(true);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(false);
+    expect(f.getEipOwner()).toBe('new');
   });
 
   it('yielded rebooted proxy reclaims after rollback without AllowReassignment and clears the persistent yield fence', async () => {

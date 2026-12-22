@@ -49,6 +49,7 @@ import {
   deriveSecurityFindingAuditEventKey,
   mapDependabotAlertStateToFindingStatus,
   insertSecurityFindingAuditEvent,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
@@ -1359,17 +1360,17 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.description.name)} = EXCLUDED.${sql.identifier(security_findings.description.name)},
         ${sql.identifier(security_findings.status.name)} = CASE
           WHEN NOT (${sourceDataChangedPredicate}) THEN ${security_findings.status}
-          WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.status}
+          WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.status}
           ELSE EXCLUDED.${sql.identifier(security_findings.status.name)}
         END,
         ${sql.identifier(security_findings.ignored_reason.name)} = CASE
           WHEN NOT (${sourceDataChangedPredicate}) THEN ${security_findings.ignored_reason}
-          WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_reason}
+          WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.ignored_reason}
           ELSE EXCLUDED.${sql.identifier(security_findings.ignored_reason.name)}
         END,
         ${sql.identifier(security_findings.ignored_by.name)} = CASE
           WHEN NOT (${sourceDataChangedPredicate}) THEN ${security_findings.ignored_by}
-          WHEN ${security_findings.ignored_reason} LIKE 'superseded:%' THEN ${security_findings.ignored_by}
+          WHEN ${security_findings.ignored_reason} LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN} THEN ${security_findings.ignored_by}
           ELSE EXCLUDED.${sql.identifier(security_findings.ignored_by.name)}
         END,
         ${sql.identifier(security_findings.fixed_at.name)} = CASE
@@ -1662,7 +1663,7 @@ async function finalizeStagedNewFindingNotifications(
       SET
         status = CASE
           WHEN ${security_findings.status} = 'open'
-            AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE 'superseded:%'
+            AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
           THEN 'pending'
           ELSE 'cancelled'
         END,

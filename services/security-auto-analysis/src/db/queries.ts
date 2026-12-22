@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
+import { SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN } from '@kilocode/worker-utils/security-finding-audit';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import { securityFindingSelection } from './finding-selection.js';
@@ -881,7 +882,7 @@ export async function setFindingPending(
       ),
       or(
         isNull(security_findings.ignored_reason),
-        not(like(security_findings.ignored_reason, 'superseded:%'))
+        not(like(security_findings.ignored_reason, SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN))
       )
     );
     const [finding] = await tx
@@ -949,7 +950,7 @@ export async function clearSupersededAnalysisStatus(
     .where(
       and(
         eq(security_findings.id, params.findingId),
-        like(security_findings.ignored_reason, 'superseded:%'),
+        like(security_findings.ignored_reason, SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN),
         inArray(security_findings.analysis_status, ['pending', 'running']),
         sql`EXISTS (
           SELECT 1

@@ -1194,7 +1194,7 @@ export async function getStripeInvoices(
   const listParams: Stripe.InvoiceListParams = {
     customer: stripeCustomerId,
     limit: 100,
-    expand: ['data.payment_intent', 'data.lines.data'],
+    expand: ['data.lines.data'],
   };
 
   if (dateThreshold) {
@@ -1251,7 +1251,7 @@ export async function getStripeInvoicesPage(
   const listParams: Stripe.InvoiceListParams = {
     customer: stripeCustomerId,
     limit: 25,
-    expand: ['data.payment_intent', 'data.lines.data'],
+    expand: ['data.lines.data'],
   };
 
   if (dateThreshold) {
@@ -1699,12 +1699,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }
       );
 
-      await handlePaidSeatCoverageDisputeEvent({
-        charge: disputeCharge,
-        eventCreated: event.created,
-      });
-
       if (!chargeId) {
+        await handlePaidSeatCoverageDisputeEvent({
+          charge: disputeCharge,
+          eventCreated: event.created,
+        });
         break;
       }
 
@@ -1712,6 +1711,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         chargeId,
         disputeCharge ?? undefined
       );
+      await handlePaidSeatCoverageDisputeEvent({
+        charge: disputeCharge,
+        eventCreated: event.created,
+        invoice: adverseInvoice,
+      });
       await suspendOrganizationKiloPassForAdverseCharge(adverseInvoice);
       await recordPersonalStripeKiloPassAdversePayment({
         db,

@@ -1651,6 +1651,52 @@ describe('paid seat coverage projection', () => {
     });
   });
 
+  test('dispute handler reuses a pre-resolved invoice without looking it up again', async () => {
+    const organizationId = await createTestOrganization(
+      'Dispute pre-resolved invoice organization'
+    );
+    const subscriptionId = 'sub_seat_dispute_pre_resolved';
+    const invoiceId = 'in_seat_dispute_pre_resolved';
+    const chargeId = 'ch_seat_dispute_pre_resolved';
+    const subscription = buildSubscription({
+      id: subscriptionId,
+      organizationId,
+      latestInvoice: invoiceId,
+    });
+    const invoice = buildInvoice({
+      id: invoiceId,
+      subscriptionId,
+      organizationId,
+    });
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(subscriptionId, subscription);
+    state.invoices.set(invoiceId, invoice);
+    state.charges.set(chargeId, {
+      id: chargeId,
+      object: 'charge',
+      customer: 'cus_seat_dispute_pre_resolved',
+      payment_intent: 'pi_seat_dispute_pre_resolved',
+    } as unknown as Stripe.Charge);
+    state.disputes.set(chargeId, [
+      buildDispute('dp_pre_resolved', 4_900, 'needs_response', chargeId),
+    ]);
+
+    await handlePaidSeatCoverageDisputeEvent({
+      charge: {
+        id: chargeId,
+        customer: 'cus_seat_dispute_pre_resolved',
+        payment_intent: 'pi_seat_dispute_pre_resolved',
+      },
+      invoice,
+      eventCreated: 1_800_000_200,
+      stripe,
+    });
+
+    expect(stripe.invoicePayments.list).not.toHaveBeenCalled();
+    expect(stripe.charges.retrieve).not.toHaveBeenCalled();
+    expect((await coverageRows(organizationId))[0]).toMatchObject({ status: 'revoked' });
+  });
+
   test('logs a structured reconciliation failure and rethrows for retry', async () => {
     const { stripe } = createFakeStripe();
     (

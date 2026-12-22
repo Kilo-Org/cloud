@@ -3,7 +3,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { budgetLimits } from './perf-budget.mjs';
-import { assertManifestIdentity, checkWatchdog } from './perf-identity.mjs';
+import {
+  assertDedicatedResources,
+  assertManifestIdentity,
+  assertRequiredStagingSecretBindings,
+  checkWatchdog,
+} from './perf-identity.mjs';
 import { signSessionGrant } from './session-grant.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
@@ -162,7 +167,7 @@ export function readConfig(path) {
 
 export function validateTarget(config, manifest) {
   assertManifestIdentity(manifest, true);
-  assert.equal(manifest.accountID, 'e115e769bcdd4c3d66af59d3332cb394');
+  assertDedicatedResources(manifest);
   assert.equal(manifest.runID, config.runID);
   assert.equal(manifest.workerName, `session-sync-${config.runID}-loadtest`);
   const target = new URL(config.baseURL);
@@ -173,22 +178,9 @@ export function validateTarget(config, manifest) {
       /^[a-z0-9-]+\.workers\.dev$/.test(target.hostname.slice(manifest.workerName.length + 1))
   );
   assert.equal(manifest.productionBindings, false);
-  assert.equal(manifest.syntheticDatabase, true);
-  assert.equal(manifest.independentSigningSecrets, true);
-  assert.equal(manifest.hyperdriveCaching, false);
-  assert.equal(manifest.r2Bucket, manifest.workerName);
   assert(Array.isArray(manifest.routes) && manifest.routes.length === 0);
   assert(Array.isArray(manifest.services) && manifest.services.length === 0);
-  assert(
-    manifest.secretNames.length > 0 &&
-      manifest.secretNames.every(name => name.endsWith('_STAGING_LOADTEST'))
-  );
-  assert(
-    !['624ec80650dd414199349f4e217ddb10', '2dd5d842a72e432c96b83f8757585ddc'].includes(
-      manifest.hyperdriveID
-    )
-  );
-  assert(/^[a-f0-9]{32}$/.test(manifest.hyperdriveID));
+  assert(Array.isArray(manifest.secretNames) && manifest.secretNames.length > 0);
   assert.equal(manifest.configHash, sha256(readFileSync(manifest.configFile)));
   const rendered = JSON.parse(readFileSync(manifest.configFile, 'utf8'));
   const allowedKeys = new Set([
@@ -250,13 +242,8 @@ export function validateTarget(config, manifest) {
     { name: 'SESSION_PRESENCE_DO', class_name: 'SessionPresenceDO' },
     { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
   ]);
-  assert(/^[a-f0-9]{32}$/.test(manifest.secretsStoreID));
   assert.equal(rendered.secrets_store_secrets.length, 3);
-  assert.deepEqual(rendered.secrets_store_secrets.map(secret => secret.binding).sort(), [
-    'INTERNAL_API_SECRET_PROD',
-    'NEXTAUTH_SECRET',
-    'SESSION_SYNC_SECRET',
-  ]);
+  assertRequiredStagingSecretBindings(rendered.secrets_store_secrets.map(secret => secret.binding));
   assert(
     rendered.secrets_store_secrets.every(
       secret =>

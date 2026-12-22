@@ -390,7 +390,7 @@ describe('environment service statement work', () => {
         ],
         sandboxAllocation: 'aws-ec2-8g',
       },
-      networkSecretWrites(aws)
+      networkSecretWrites(aws, ORG_OWNER)
     );
 
     const ssmIndex = fake.state.events.indexOf('ssm-put');
@@ -986,7 +986,7 @@ describe('environment service statement work', () => {
         removed.push(...parameters);
       },
     };
-    const writes = networkSecretWrites(aws);
+    const writes = networkSecretWrites(aws, ORG_OWNER);
 
     await expect(
       writes.settle(fake.db, () =>

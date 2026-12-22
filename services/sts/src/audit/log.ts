@@ -709,6 +709,7 @@ export class AuditLog {
     const scannedMaxSeq = range.maxSeq;
     const conditions = [
       eq(bundleDeliveredKey.key, key),
+      between(bundleDeliveredKey.seq, scannedFromSeq, scannedMaxSeq),
       or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)),
     ];
     if (ownFolderOnly) conditions.push(eq(bundleDeliveredKey.ownFolder, 1));

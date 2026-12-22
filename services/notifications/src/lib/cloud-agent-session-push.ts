@@ -1,5 +1,6 @@
 import { presenceContextForCliSession, presenceContextForPlatform } from '@kilocode/event-service';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   SESSION_READY_I18N_KEY,
   classifyCloudAgentSessionPush,
   cloudAgentSessionCategorySchema,
@@ -74,12 +75,12 @@ export type UserNotificationPreferences = {
 
 /** Default-on value used when a preference read returns no row. */
 export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences = {
-  agentPushEnabled: true,
-  agentAttentionEnabled: true,
-  sessionStatusEnabled: true,
-  balanceAlertsEnabled: true,
-  spendAlertsEnabled: true,
-  securityFindingsEnabled: true,
+  agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
+  agentAttentionEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
+  sessionStatusEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
+  balanceAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
+  spendAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
+  securityFindingsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
 };
 
 const TITLE_MAX_LENGTH = 80;

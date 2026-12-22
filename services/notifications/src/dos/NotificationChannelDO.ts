@@ -4,6 +4,7 @@ import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
   iosInterruptionLevelForPushData,
@@ -12,6 +13,7 @@ import {
   pushTitleCatalogKey,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type NotificationPreviews,
 } from '@kilocode/notifications';
 import {
   genericPushContentForPushData,
@@ -485,15 +487,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     const pushExtras = await expoPushExtrasForPushData(input.push.data, input.userId);
     const interruptionLevel = iosInterruptionLevelForPushData(input.push.data);
     const mutableContent = iosMutableContentForPushData(input.push.data);
-    let previews: 'generic' | 'full' = 'generic';
+    let previews: NotificationPreviews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     try {
       const [prefRow] = await db
         .select({ notification_previews: user_notification_preferences.notification_previews })
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, input.userId));
-      previews = prefRow?.notification_previews ?? 'generic';
+      previews =
+        prefRow?.notification_previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     } catch {
-      previews = 'generic';
+      previews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     }
 
     if (tokens.length === 0) {

@@ -1,3 +1,7 @@
+import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+  type NotificationPreviews,
+} from '@kilocode/notifications';
 import { hashKey, type QueryClient } from '@tanstack/react-query';
 
 import {
@@ -17,7 +21,7 @@ import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
  * column, so this module accepts any one of the category keys when applying a
  * per-category optimistic flip.
  */
-export const DEFAULT_NOTIFICATION_PREFERENCE = true as const;
+export const DEFAULT_NOTIFICATION_PREFERENCE = NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates;
 
 /** tRPC keys for the per-category toggles on the dedicated Notifications screen. */
 export type NotificationCategoryKey = Exclude<
@@ -39,7 +43,7 @@ export type NotificationPreferences = Readonly<{
   spendAlerts: boolean;
   securityFindings: boolean;
   agentPushEnabled: boolean;
-  notificationPreviews?: 'generic' | 'full';
+  notificationPreviews?: NotificationPreviews;
 }>;
 
 type NotificationPreferencesSnapshot =
@@ -105,13 +109,13 @@ function defaultPreferences(
   overrides: Partial<NotificationPreferences> = {}
 ): NotificationPreferences {
   return {
-    agentAttention: DEFAULT_NOTIFICATION_PREFERENCE,
-    agentUpdates: DEFAULT_NOTIFICATION_PREFERENCE,
-    sessionStatus: DEFAULT_NOTIFICATION_PREFERENCE,
-    balanceAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
-    spendAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
-    securityFindings: DEFAULT_NOTIFICATION_PREFERENCE,
-    agentPushEnabled: DEFAULT_NOTIFICATION_PREFERENCE,
+    agentAttention: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
+    agentUpdates: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
+    sessionStatus: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
+    balanceAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
+    spendAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
+    securityFindings: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
+    agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
     ...overrides,
   };
 }

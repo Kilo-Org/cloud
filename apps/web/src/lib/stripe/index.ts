@@ -767,12 +767,7 @@ export async function ensurePaymentMethodStored(
         },
       })
       .returning();
-    logExceptInTest(
-      'Payment method attached and saved for ' +
-        kiloUserId +
-        'with fingerprint ' +
-        newPaymentMethod.stripe_fingerprint
-    );
+    logExceptInTest('Payment method attached and saved');
     return upserted[0];
   } catch (error) {
     const context = {

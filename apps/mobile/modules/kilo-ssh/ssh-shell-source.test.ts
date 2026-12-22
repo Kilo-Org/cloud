@@ -1,4 +1,4 @@
-/* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
+/* eslint-disable import/no-nodejs-modules, max-lines, max-classes-per-file -- the compile check shells out to the Swift toolchain, which only a Node test can do; the Swift source interpreter and lifecycle suite stay together */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,11 +52,11 @@ type SwiftExpr =
   | { kind: 'literal'; value: unknown }
   | { kind: 'ident'; name: string }
   | { kind: 'member'; object: SwiftExpr; name: string; optional: boolean }
-  | { kind: 'call'; callee: SwiftExpr; args: SwiftExpr[] }
+  | { kind: 'call'; callee: SwiftExpr; args: SwiftExpr[]; labels: (string | undefined)[] }
   | { kind: 'subscript'; object: SwiftExpr; index: SwiftExpr }
   | { kind: 'unary'; op: string; value: SwiftExpr }
   | { kind: 'binary'; op: string; left: SwiftExpr; right: SwiftExpr }
-  | { kind: 'ternary'; cond: SwiftExpr; then: SwiftExpr; otherwise: SwiftExpr }
+  | { kind: 'ternary'; cond: SwiftExpr; whenTrue: SwiftExpr; otherwise: SwiftExpr }
   | { kind: 'closure'; body: SwiftStmt[] }
   | { kind: 'tuple'; elements: SwiftExpr[] }
   | { kind: 'array'; elements: SwiftExpr[] }
@@ -136,21 +136,33 @@ const MEMBER_MODIFIERS = new Set([
   'weak',
 ]);
 
+const CAST_PRECEDENCE = 50;
+
 const BINARY_PRECEDENCE: Record<string, number> = {
-  '??': 10,
-  '||': 20,
-  '&&': 30,
-  '==': 40,
-  '!=': 40,
-  '<': 50,
-  '<=': 50,
-  '>': 50,
-  '>=': 50,
+  '||': 10,
+  '&&': 20,
+  '==': 30,
+  '!=': 30,
+  '<': 30,
+  '<=': 30,
+  '>': 30,
+  '>=': 30,
+  '??': 40,
   '+': 60,
   '-': 60,
   '*': 70,
   '/': 70,
 };
+
+function unescapeChar(escaped: string): string {
+  if (escaped === 'n') {
+    return '\n';
+  }
+  if (escaped === 't') {
+    return '\t';
+  }
+  return escaped;
+}
 
 function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
@@ -159,25 +171,18 @@ function tokenize(text: string): Token[] {
     const char = text[index] ?? '';
     if (/\s/.test(char)) {
       index += 1;
-      continue;
-    }
-    if (text.startsWith('//', index)) {
+    } else if (text.startsWith('//', index)) {
       const newline = text.indexOf('\n', index);
       index = newline === -1 ? text.length : newline + 1;
-      continue;
-    }
-    if (text.startsWith('/*', index)) {
+    } else if (text.startsWith('/*', index)) {
       const end = text.indexOf('*/', index + 2);
       index = end === -1 ? text.length : end + 2;
-      continue;
-    }
-    if (char === '"') {
+    } else if (char === '"') {
       let value = '';
       index += 1;
       while (index < text.length && text[index] !== '"') {
         if (text[index] === '\\' && index + 1 < text.length) {
-          const escaped = text[index + 1] ?? '';
-          value += escaped === 'n' ? '\n' : escaped === 't' ? '\t' : escaped;
+          value += unescapeChar(text[index + 1] ?? '');
           index += 2;
         } else {
           value += text[index] ?? '';
@@ -186,34 +191,36 @@ function tokenize(text: string): Token[] {
       }
       index += 1;
       tokens.push({ kind: 'string', value });
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(char)) {
+    } else if (/[A-Za-z_$]/.test(char)) {
       let end = index + 1;
       while (end < text.length && /[A-Za-z0-9_$]/.test(text[end] ?? '')) {
         end += 1;
       }
       tokens.push({ kind: 'word', value: text.slice(index, end) });
       index = end;
-      continue;
-    }
-    if (/[0-9]/.test(char)) {
+    } else if (/[0-9]/.test(char)) {
       let end = index + 1;
       while (end < text.length && /[0-9]/.test(text[end] ?? '')) {
         end += 1;
       }
       tokens.push({ kind: 'number', value: text.slice(index, end) });
       index = end;
-      continue;
+    } else {
+      let operator: string | undefined = undefined;
+      for (const candidate of MULTI_CHAR_OPERATORS) {
+        if (text.startsWith(candidate, index)) {
+          operator = candidate;
+          break;
+        }
+      }
+      if (operator !== undefined) {
+        tokens.push({ kind: 'symbol', value: operator });
+        index += operator.length;
+      } else {
+        tokens.push({ kind: 'symbol', value: char });
+        index += 1;
+      }
     }
-    const operator = MULTI_CHAR_OPERATORS.find(candidate => text.startsWith(candidate, index));
-    if (operator !== undefined) {
-      tokens.push({ kind: 'symbol', value: operator });
-      index += operator.length;
-      continue;
-    }
-    tokens.push({ kind: 'symbol', value: char });
-    index += 1;
   }
   tokens.push({ kind: 'symbol', value: '<eof>' });
   return tokens;
@@ -229,6 +236,9 @@ function parseSwift(text: string): SwiftClass[] {
     tokens[index + offset] ?? { kind: 'symbol', value: '<eof>' };
   const advance = (): Token => {
     const token = current();
+    if (token.kind === 'symbol' && token.value === '<eof>') {
+      throw new Error('unexpected end of Swift source');
+    }
     index += 1;
     return token;
   };
@@ -255,6 +265,15 @@ function parseSwift(text: string): SwiftClass[] {
     return token.value;
   };
 
+  function applyOptional(type: SwiftType): SwiftType {
+    let optional = false;
+    while (isSymbol('?')) {
+      advance();
+      optional = true;
+    }
+    return optional ? { ...type, optional: true } : type;
+  }
+
   function parseType(): SwiftType {
     while (isSymbol('@')) {
       advance();
@@ -263,24 +282,21 @@ function parseSwift(text: string): SwiftClass[] {
     while (isWord('inout')) {
       advance();
     }
-    let type: SwiftType;
     if (isSymbol('(')) {
       advance();
       const labels: (string | undefined)[] = [];
       const elements: SwiftType[] = [];
-      if (!isSymbol(')')) {
-        while (true) {
-          let label: string | undefined;
-          if (current().kind === 'word' && lookahead(1).value === ':') {
-            label = expectWord();
-            expectSymbol(':');
-          }
-          elements.push(parseType());
-          labels.push(label);
-          if (isSymbol(',')) {
-            advance();
-            continue;
-          }
+      while (!isSymbol(')')) {
+        let label: string | undefined = undefined;
+        if (current().kind === 'word' && lookahead(1).value === ':') {
+          label = expectWord();
+          expectSymbol(':');
+        }
+        elements.push(parseType());
+        labels.push(label);
+        if (isSymbol(',')) {
+          advance();
+        } else {
           break;
         }
       }
@@ -288,24 +304,18 @@ function parseSwift(text: string): SwiftClass[] {
       if (isSymbol('->')) {
         advance();
         parseType();
-        type = { kind: 'function', optional: false };
-      } else {
-        type = { kind: 'tuple', labels, elements, optional: false };
+        return applyOptional({ kind: 'function', optional: false });
       }
-    } else if (isSymbol('[')) {
+      return applyOptional({ kind: 'tuple', labels, elements, optional: false });
+    }
+    if (isSymbol('[')) {
       advance();
       const element = parseType();
       expectSymbol(']');
-      type = { kind: 'array', element, optional: false };
-    } else {
-      const name = expectWord();
-      type = { kind: 'named', name, optional: false };
+      return applyOptional({ kind: 'array', element, optional: false });
     }
-    while (isSymbol('?')) {
-      advance();
-      type = { ...type, optional: true };
-    }
-    return type;
+    const name = expectWord();
+    return applyOptional({ kind: 'named', name, optional: false });
   }
 
   function parseParams(): SwiftParam[] {
@@ -326,9 +336,9 @@ function parseSwift(text: string): SwiftClass[] {
       params.push({ external, internal, type });
       if (isSymbol(',')) {
         advance();
-        continue;
+      } else {
+        break;
       }
-      break;
     }
     expectSymbol(')');
     return params;
@@ -340,9 +350,9 @@ function parseSwift(text: string): SwiftClass[] {
     while (!isSymbol('}')) {
       if (isSymbol(';')) {
         advance();
-        continue;
+      } else {
+        statements.push(parseStatement());
       }
-      statements.push(parseStatement());
     }
     expectSymbol('}');
     return statements;
@@ -359,11 +369,11 @@ function parseSwift(text: string): SwiftClass[] {
 
   function parseConditions(): SwiftCondition[] {
     const conditions: SwiftCondition[] = [];
-    while (true) {
+    for (;;) {
       if (isWord('let') || isWord('var')) {
         advance();
         const name = expectWord();
-        let value: SwiftExpr | undefined;
+        let value: SwiftExpr | undefined = undefined;
         if (isSymbol('=')) {
           advance();
           value = parseExpr();
@@ -372,11 +382,10 @@ function parseSwift(text: string): SwiftClass[] {
       } else {
         conditions.push({ kind: 'expr', value: parseExpr() });
       }
-      if (isSymbol(',')) {
-        advance();
-        continue;
+      if (!isSymbol(',')) {
+        break;
       }
-      break;
+      advance();
     }
     return conditions;
   }
@@ -385,12 +394,12 @@ function parseSwift(text: string): SwiftClass[] {
     if (isWord('let') || isWord('var')) {
       advance();
       const name = expectWord();
-      let type: SwiftType | undefined;
+      let type: SwiftType | undefined = undefined;
       if (isSymbol(':')) {
         advance();
         type = parseType();
       }
-      let value: SwiftExpr | undefined;
+      let value: SwiftExpr | undefined = undefined;
       if (isSymbol('=')) {
         advance();
         value = parseExpr();
@@ -416,7 +425,7 @@ function parseSwift(text: string): SwiftClass[] {
       const conditions = parseConditions();
       allowTrailingClosure = previous;
       const thenBody = parseBlock();
-      let elseBody: SwiftStmt[] | undefined;
+      let elseBody: SwiftStmt[] | undefined = undefined;
       if (isWord('else')) {
         advance();
         elseBody = isWord('if') ? [parseStatement()] : parseBlock();
@@ -456,55 +465,47 @@ function parseSwift(text: string): SwiftClass[] {
 
   function parsePostfix(start: SwiftExpr): SwiftExpr {
     let node = start;
-    while (true) {
+    for (;;) {
       if (isSymbol('?.')) {
         advance();
         const name = expectWord();
         node = { kind: 'member', object: node, name, optional: true };
-        continue;
-      }
-      if (isSymbol('.')) {
+      } else if (isSymbol('.')) {
         advance();
         const name = expectWord();
         node = { kind: 'member', object: node, name, optional: false };
-        continue;
-      }
-      if (isSymbol('(')) {
+      } else if (isSymbol('(')) {
         advance();
         const args: SwiftExpr[] = [];
+        const labels: (string | undefined)[] = [];
         while (!isSymbol(')')) {
+          let label: string | undefined = undefined;
           if (current().kind === 'word' && lookahead(1).value === ':') {
-            advance();
+            label = advance().value;
             advance();
           }
+          labels.push(label);
           args.push(parseExpr());
-          if (isSymbol(',')) {
-            advance();
-            continue;
+          if (!isSymbol(',')) {
+            break;
           }
-          break;
+          advance();
         }
         expectSymbol(')');
-        node = { kind: 'call', callee: node, args };
-        continue;
-      }
-      if (isSymbol('[')) {
+        node = { kind: 'call', callee: node, args, labels };
+      } else if (isSymbol('[')) {
         advance();
         const subscript = parseExpr();
         expectSymbol(']');
         node = { kind: 'subscript', object: node, index: subscript };
-        continue;
-      }
-      if (isSymbol('{') && allowTrailingClosure && node.kind === 'member') {
-        node = { kind: 'call', callee: node, args: [parseClosure()] };
-        continue;
-      }
-      if (isSymbol('!')) {
+      } else if (isSymbol('{') && allowTrailingClosure && node.kind === 'member') {
+        node = { kind: 'call', callee: node, args: [parseClosure()], labels: [undefined] };
+      } else if (isSymbol('!')) {
         advance();
         node = { kind: 'force', value: node };
-        continue;
+      } else {
+        break;
       }
-      break;
     }
     return node;
   }
@@ -558,11 +559,10 @@ function parseSwift(text: string): SwiftClass[] {
       const elements: SwiftExpr[] = [];
       while (!isSymbol(']')) {
         elements.push(parseExpr());
-        if (isSymbol(',')) {
-          advance();
-          continue;
+        if (!isSymbol(',')) {
+          break;
         }
-        break;
+        advance();
       }
       expectSymbol(']');
       return { kind: 'array', elements };
@@ -595,10 +595,10 @@ function parseSwift(text: string): SwiftClass[] {
 
   function parseBinary(minPrecedence: number): SwiftExpr {
     let left = parseUnary();
-    while (true) {
+    for (;;) {
       const token = current();
       if (token.kind === 'word' && token.value === 'as') {
-        if (80 < minPrecedence) {
+        if (CAST_PRECEDENCE < minPrecedence) {
           break;
         }
         advance();
@@ -613,15 +613,15 @@ function parseSwift(text: string): SwiftClass[] {
           typeName: type.kind === 'named' ? type.name : '',
           optional,
         };
-        continue;
+      } else {
+        const precedence = BINARY_PRECEDENCE[token.value];
+        if (precedence === undefined || precedence < minPrecedence) {
+          break;
+        }
+        advance();
+        const right = parseBinary(token.value === '??' ? precedence : precedence + 1);
+        left = { kind: 'binary', op: token.value, left, right };
       }
-      const precedence = BINARY_PRECEDENCE[token.value];
-      if (precedence === undefined || precedence < minPrecedence) {
-        break;
-      }
-      advance();
-      const right = parseBinary(precedence + 1);
-      left = { kind: 'binary', op: token.value, left, right };
     }
     return left;
   }
@@ -630,10 +630,10 @@ function parseSwift(text: string): SwiftClass[] {
     const condition = parseBinary(1);
     if (isSymbol('?')) {
       advance();
-      const thenExpr = parseExpr();
+      const whenTrue = parseExpr();
       expectSymbol(':');
       const otherwise = parseExpr();
-      return { kind: 'ternary', cond: condition, then: thenExpr, otherwise };
+      return { kind: 'ternary', cond: condition, whenTrue, otherwise };
     }
     return condition;
   }
@@ -670,13 +670,13 @@ function parseSwift(text: string): SwiftClass[] {
     if (isWord('let') || isWord('var')) {
       const isLet = advance().value === 'let';
       const name = expectWord();
-      let type: SwiftType | undefined;
+      let type: SwiftType | undefined = undefined;
       if (isSymbol(':')) {
         advance();
         type = parseType();
       }
-      let initializer: SwiftExpr | undefined;
-      let getter: SwiftStmt[] | undefined;
+      let initializer: SwiftExpr | undefined = undefined;
+      let getter: SwiftStmt[] | undefined = undefined;
       if (isSymbol('=')) {
         advance();
         initializer = parseExpr();
@@ -715,32 +715,34 @@ function parseSwift(text: string): SwiftClass[] {
     if (isWord('import')) {
       advance();
       expectWord();
-      continue;
-    }
-    if (current().kind === 'word' && MEMBER_MODIFIERS.has(current().value)) {
+    } else if (current().kind === 'word' && MEMBER_MODIFIERS.has(current().value)) {
       advance();
-      continue;
-    }
-    if (isWord('class') || isWord('struct')) {
+    } else if (isWord('class') || isWord('struct')) {
       classes.push(parseClass());
-      continue;
+    } else {
+      throw new Error(`unexpected top-level token ${current().value}`);
     }
-    throw new Error(`unexpected top-level token ${current().value}`);
   }
   return classes;
 }
 
 class SwiftTuple {
-  constructor(
-    readonly values: unknown[],
-    readonly labels: (string | undefined)[]
-  ) {}
+  readonly values: unknown[];
+  readonly labels: (string | undefined)[];
+
+  constructor(values: unknown[], labels: (string | undefined)[]) {
+    this.values = values;
+    this.labels = labels;
+  }
 }
 
 class SwiftObject {
   readonly slots = new Map<string, SwiftSlot>();
+  readonly cls: SwiftClass;
 
-  constructor(readonly cls: SwiftClass) {}
+  constructor(cls: SwiftClass) {
+    this.cls = cls;
+  }
 }
 
 type SwiftSlot = {
@@ -752,53 +754,145 @@ type SwiftSlot = {
 
 class SwiftClassRuntime {
   readonly staticSlots = new Map<string, SwiftSlot>();
+  readonly decl: SwiftClass;
 
-  constructor(readonly decl: SwiftClass) {}
+  constructor(decl: SwiftClass) {
+    this.decl = decl;
+  }
 }
 
 class ExecutionState {
   readonly defers: { body: SwiftStmt[]; env: Env }[] = [];
 }
 
-class ReturnSignal {
-  constructor(readonly value: unknown) {}
+class ReturnSignal extends Error {
+  readonly value: unknown;
+
+  constructor(value: unknown) {
+    super('return');
+    this.value = value;
+  }
 }
 
 class Env {
   private readonly bindings = new Map<string, unknown>();
+  readonly parent: Env | undefined;
 
-  constructor(readonly parent?: Env) {}
+  constructor(parent?: Env) {
+    this.parent = parent;
+  }
 
   define(name: string, value: unknown): void {
     this.bindings.set(name, value);
   }
 
   lookup(name: string): { found: boolean; value?: unknown } {
-    for (let env: Env | undefined = this; env !== undefined; env = env.parent) {
-      if (env.bindings.has(name)) {
-        return { found: true, value: env.bindings.get(name) };
-      }
+    if (this.bindings.has(name)) {
+      return { found: true, value: this.bindings.get(name) };
     }
-    return { found: false };
+    return this.parent?.lookup(name) ?? { found: false };
   }
 
   assign(name: string, value: unknown): boolean {
-    for (let env: Env | undefined = this; env !== undefined; env = env.parent) {
-      if (env.bindings.has(name)) {
-        env.bindings.set(name, value);
-        return true;
-      }
+    if (this.bindings.has(name)) {
+      this.bindings.set(name, value);
+      return true;
     }
-    return false;
+    return this.parent?.assign(name, value) ?? false;
   }
 }
 
-class Lock {
-  lock(): void {}
-  unlock(): void {}
+function createLock(): { lock: () => void; unlock: () => void } {
+  return {
+    lock: () => undefined,
+    unlock: () => undefined,
+  };
 }
 
 const isNil = (value: unknown): boolean => value === null || value === undefined;
+
+type ErrorConstructor = new (...args: never[]) => Error;
+
+function isErrorConstructor(value: unknown): value is ErrorConstructor {
+  if (typeof value !== 'function') {
+    return false;
+  }
+  const prototype: unknown = value.prototype;
+  return prototype instanceof Error;
+}
+
+function selfBinding(env: Env): SwiftObject | undefined {
+  const binding = env.lookup('self');
+  return binding.found && binding.value instanceof SwiftObject ? binding.value : undefined;
+}
+
+function callValue(callee: unknown, receiver: unknown, args: unknown[]): unknown {
+  if (typeof callee !== 'function') {
+    throw new TypeError(`value is not callable: ${String(callee)}`);
+  }
+  if (Function.prototype.toString.call(callee).startsWith('class ')) {
+    return Reflect.construct(callee, args);
+  }
+  return (callee as (...callArgs: unknown[]) => unknown).apply(receiver, args);
+}
+
+function hasMember(object: SwiftObject, name: string): boolean {
+  return object.slots.has(name) || object.cls.functions.has(name);
+}
+
+function coerceToType(value: unknown, type: SwiftType | undefined): unknown {
+  if (type?.kind === 'tuple' && value instanceof SwiftTuple) {
+    return new SwiftTuple(value.values, type.labels);
+  }
+  return value;
+}
+
+function applyAssignment(current: unknown, right: unknown, op: '=' | '+=' | '-='): unknown {
+  if (op === '+=' && typeof current === 'number' && typeof right === 'number') {
+    return current + right;
+  }
+  if (op === '-=' && typeof current === 'number' && typeof right === 'number') {
+    return current - right;
+  }
+  return right;
+}
+
+function setMember(object: unknown, name: string, value: unknown): void {
+  if (object instanceof SwiftObject) {
+    const slot = object.slots.get(name);
+    if (slot === undefined) {
+      throw new Error(`unknown property ${name} on ${object.cls.name}`);
+    }
+    slot.value = coerceToType(value, slot.type);
+    return;
+  }
+  if (object === null || object === undefined) {
+    throw new Error(`cannot set ${name} on nil`);
+  }
+  (object as Record<string, unknown>)[name] = value;
+}
+
+function validateCallLabels(
+  name: string,
+  params: SwiftParam[],
+  labels: (string | undefined)[]
+): void {
+  for (const [index, label] of labels.entries()) {
+    const param = params[index];
+    if (param === undefined) {
+      throw new Error(`too many arguments for ${name}`);
+    }
+    const expected = param.external === '_' ? undefined : param.external;
+    if (label !== expected) {
+      throw new Error(
+        `argument ${index + 1} of ${name} has label ${label ?? '_'}, expected ${expected ?? '_'}`
+      );
+    }
+  }
+  if (labels.length < params.length) {
+    throw new Error(`${name} expects ${params.length} arguments, received ${labels.length}`);
+  }
+}
 
 function defaultForType(type: SwiftType | undefined): unknown {
   if (type === undefined || type.optional) {
@@ -824,14 +918,20 @@ function defaultForType(type: SwiftType | undefined): unknown {
 class SwiftRuntime {
   private readonly classes = new Map<string, SwiftClass>();
   private readonly classRuntimes = new Map<string, SwiftClassRuntime>();
+  private readonly swiftErrorTypes: ErrorConstructor[] = [];
   private readonly root = new Env();
 
   constructor(swiftSource: string, globals: Record<string, unknown>) {
     for (const cls of parseSwift(swiftSource)) {
       this.classes.set(cls.name, cls);
     }
+    for (const value of Object.values(globals)) {
+      if (isErrorConstructor(value)) {
+        this.swiftErrorTypes.push(value);
+      }
+    }
     const builtins: Record<string, unknown> = {
-      NSLock: Lock,
+      NSLock: createLock,
       UInt32: (value: unknown) =>
         typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4_294_967_295
           ? value
@@ -851,22 +951,21 @@ class SwiftRuntime {
     }
     for (const runtime of this.classRuntimes.values()) {
       for (const property of runtime.decl.properties.values()) {
-        if (!property.isStatic) {
-          continue;
+        if (property.isStatic) {
+          const slot: SwiftSlot = {
+            value: defaultForType(property.type),
+            type: property.type,
+            isLet: property.isLet,
+          };
+          if (property.initializer !== undefined) {
+            const env = new Env(this.root);
+            slot.value = coerceToType(
+              this.evaluate(property.initializer, env, new ExecutionState()),
+              property.type
+            );
+          }
+          runtime.staticSlots.set(property.name, slot);
         }
-        const slot: SwiftSlot = {
-          value: defaultForType(property.type),
-          type: property.type,
-          isLet: property.isLet,
-        };
-        if (property.initializer !== undefined) {
-          const env = new Env(this.root);
-          slot.value = this.coerceToType(
-            this.evaluate(property.initializer, env, new ExecutionState()),
-            property.type
-          );
-        }
-        runtime.staticSlots.set(property.name, slot);
       }
     }
   }
@@ -882,22 +981,18 @@ class SwiftRuntime {
     env.define('Self', this.classRuntimes.get(name));
     const state = new ExecutionState();
     for (const property of cls.properties.values()) {
-      if (property.isStatic) {
-        continue;
+      if (!property.isStatic) {
+        const slot: SwiftSlot = {
+          value: defaultForType(property.type),
+          type: property.type,
+          getter: property.getter,
+          isLet: property.isLet,
+        };
+        if (property.initializer !== undefined) {
+          slot.value = coerceToType(this.evaluate(property.initializer, env, state), property.type);
+        }
+        object.slots.set(property.name, slot);
       }
-      const slot: SwiftSlot = {
-        value: defaultForType(property.type),
-        type: property.type,
-        getter: property.getter,
-        isLet: property.isLet,
-      };
-      if (property.initializer !== undefined) {
-        slot.value = this.coerceToType(
-          this.evaluate(property.initializer, env, state),
-          property.type
-        );
-      }
-      object.slots.set(property.name, slot);
     }
     const init = cls.functions.get('init');
     if (init !== undefined) {
@@ -944,11 +1039,11 @@ class SwiftRuntime {
     let result: unknown = null;
     try {
       this.executeStatements(body, env, state);
-    } catch (signal) {
-      if (!(signal instanceof ReturnSignal)) {
-        throw signal;
+    } catch (error) {
+      if (!(error instanceof ReturnSignal)) {
+        throw error instanceof Error ? error : new Error(String(error));
       }
-      result = signal.value;
+      result = error.value;
     } finally {
       for (let deferIndex = state.defers.length - 1; deferIndex >= 0; deferIndex -= 1) {
         const deferred = state.defers[deferIndex];
@@ -988,17 +1083,12 @@ class SwiftRuntime {
         const right = this.evaluate(statement.value, env, state);
         if (statement.target.kind === 'ident') {
           const name = statement.target.name;
-          const current = this.evaluateIdentifier(name, env, state);
-          const value =
-            statement.op === '+=' && typeof current === 'number' && typeof right === 'number'
-              ? current + right
-              : statement.op === '-=' && typeof current === 'number' && typeof right === 'number'
-                ? current - right
-                : right;
+          const current = this.evaluateIdentifier(name, env);
+          const value = applyAssignment(current, right, statement.op);
           if (!env.assign(name, value)) {
-            const self = this.selfBinding(env);
+            const self = selfBinding(env);
             if (self !== undefined) {
-              this.setMember(self, name, value);
+              setMember(self, name, value);
               return;
             }
             throw new Error(`cannot assign to ${name}`);
@@ -1008,13 +1098,8 @@ class SwiftRuntime {
         if (statement.target.kind === 'member') {
           const object = this.evaluate(statement.target.object, env, state);
           const current = this.getMember(object, statement.target.name);
-          const value =
-            statement.op === '+=' && typeof current === 'number' && typeof right === 'number'
-              ? current + right
-              : statement.op === '-=' && typeof current === 'number' && typeof right === 'number'
-                ? current - right
-                : right;
-          this.setMember(object, statement.target.name, value);
+          const value = applyAssignment(current, right, statement.op);
+          setMember(object, statement.target.name, value);
           return;
         }
         throw new Error('unsupported assignment target');
@@ -1028,14 +1113,14 @@ class SwiftRuntime {
           if (condition.kind === 'binding') {
             const raw =
               condition.value === undefined
-                ? this.evaluateIdentifier(condition.name, env, state)
+                ? this.evaluateIdentifier(condition.name, env)
                 : this.evaluate(condition.value, env, state);
             if (isNil(raw)) {
               this.executeStatements(statement.elseBody, new Env(env), state);
               return;
             }
             env.define(condition.name, raw);
-          } else if (!Boolean(this.evaluate(condition.value, env, state))) {
+          } else if (!this.evaluate(condition.value, env, state)) {
             this.executeStatements(statement.elseBody, new Env(env), state);
             return;
           }
@@ -1049,14 +1134,14 @@ class SwiftRuntime {
           if (condition.kind === 'binding') {
             const raw =
               condition.value === undefined
-                ? this.evaluateIdentifier(condition.name, env, state)
-                : this.evaluate(condition.value, env, state);
+                ? this.evaluateIdentifier(condition.name, thenEnv)
+                : this.evaluate(condition.value, thenEnv, state);
             if (isNil(raw)) {
               matched = false;
               break;
             }
             thenEnv.define(condition.name, raw);
-          } else if (!Boolean(this.evaluate(condition.value, env, state))) {
+          } else if (!this.evaluate(condition.value, thenEnv, state)) {
             matched = false;
             break;
           }
@@ -1081,8 +1166,8 @@ class SwiftRuntime {
         try {
           this.executeStatements(statement.doBody, new Env(env), state);
         } catch (error) {
-          if (error instanceof ReturnSignal) {
-            throw error;
+          if (error instanceof ReturnSignal || !this.isSwiftError(error)) {
+            throw error instanceof Error ? error : new Error(String(error));
           }
           const catchEnv = new Env(env);
           catchEnv.define('error', error);
@@ -1090,32 +1175,67 @@ class SwiftRuntime {
         }
         return;
       }
+      default: {
+        throw new Error('unsupported statement');
+      }
     }
   }
 
-  private selfBinding(env: Env): SwiftObject | undefined {
-    const binding = env.lookup('self');
-    return binding.found && binding.value instanceof SwiftObject ? binding.value : undefined;
-  }
-
-  private evaluateIdentifier(name: string, env: Env, state: ExecutionState): unknown {
+  private evaluateIdentifier(name: string, env: Env): unknown {
     const binding = env.lookup(name);
     if (binding.found) {
       return binding.value;
     }
-    const self = this.selfBinding(env);
-    if (self !== undefined && this.hasMember(self, name)) {
+    const self = selfBinding(env);
+    if (self !== undefined && hasMember(self, name)) {
       return this.getMember(self, name);
     }
     throw new Error(`unknown identifier ${name}`);
   }
 
+  private isSwiftError(value: unknown): boolean {
+    return this.swiftErrorTypes.some(errorType => value instanceof errorType);
+  }
+
+  private matchesCastType(value: unknown, typeName: string): boolean {
+    if (typeName === 'Int' || typeName === 'UInt' || typeName === 'UInt32') {
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        return false;
+      }
+      return typeName !== 'UInt32' || (value >= 0 && value <= 4_294_967_295);
+    }
+    if (typeName === 'String') {
+      return typeof value === 'string';
+    }
+    if (typeName === 'Bool') {
+      return typeof value === 'boolean';
+    }
+    if (typeName === 'Double' || typeName === 'Float') {
+      return typeof value === 'number';
+    }
+    if (this.classes.has(typeName)) {
+      return value instanceof SwiftObject && value.cls.name === typeName;
+    }
+    const typeBinding = this.root.lookup(typeName);
+    const candidate = typeBinding.value;
+    if (typeBinding.found && typeof candidate === 'function') {
+      try {
+        return value instanceof candidate;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   private evaluate(expr: SwiftExpr, env: Env, state: ExecutionState): unknown {
     switch (expr.kind) {
-      case 'literal':
+      case 'literal': {
         return expr.value;
-      case 'ident':
-        return this.evaluateIdentifier(expr.name, env, state);
+      }
+      case 'ident': {
+        return this.evaluateIdentifier(expr.name, env);
+      }
       case 'member': {
         const object = this.evaluate(expr.object, env, state);
         if (expr.optional && isNil(object)) {
@@ -1138,15 +1258,39 @@ class SwiftRuntime {
               return null;
             }
             const closure = this.evaluate(closureExpr, env, state);
-            return this.callValue(closure, undefined, [object]);
+            return callValue(closure, undefined, [object]);
+          }
+          if (object instanceof SwiftObject) {
+            const fn = object.cls.functions.get(expr.callee.name);
+            if (fn !== undefined) {
+              validateCallLabels(expr.callee.name, fn.params, expr.labels);
+            }
           }
           const callee = this.getMember(object, expr.callee.name);
           const args = expr.args.map(arg => this.evaluate(arg, env, state));
-          return this.callValue(callee, object, args);
+          return callValue(callee, object, args);
+        }
+        if (expr.callee.kind === 'ident') {
+          const className = expr.callee.name;
+          if (this.classes.has(className)) {
+            const init = this.classes.get(className)?.functions.get('init');
+            if (init !== undefined) {
+              validateCallLabels(className, init.params, expr.labels);
+            }
+            const args = expr.args.map(arg => this.evaluate(arg, env, state));
+            return this.instantiate(className, args);
+          }
+          const self = selfBinding(env);
+          if (self !== undefined) {
+            const fn = self.cls.functions.get(expr.callee.name);
+            if (fn !== undefined) {
+              validateCallLabels(expr.callee.name, fn.params, expr.labels);
+            }
+          }
         }
         const callee = this.evaluate(expr.callee, env, state);
         const args = expr.args.map(arg => this.evaluate(arg, env, state));
-        return this.callValue(callee, undefined, args);
+        return callValue(callee, undefined, args);
       }
       case 'subscript': {
         const object = this.evaluate(expr.object, env, state);
@@ -1161,20 +1305,23 @@ class SwiftRuntime {
       }
       case 'unary': {
         const value = this.evaluate(expr.value, env, state);
-        return expr.op === '!' ? !Boolean(value) : typeof value === 'number' ? -value : null;
+        if (expr.op === '!') {
+          return !value;
+        }
+        return typeof value === 'number' ? -value : null;
       }
       case 'binary': {
         if (expr.op === '&&') {
-          return (
-            Boolean(this.evaluate(expr.left, env, state)) &&
-            Boolean(this.evaluate(expr.right, env, state))
-          );
+          if (!this.evaluate(expr.left, env, state)) {
+            return false;
+          }
+          return Boolean(this.evaluate(expr.right, env, state));
         }
         if (expr.op === '||') {
-          return (
-            Boolean(this.evaluate(expr.left, env, state)) ||
-            Boolean(this.evaluate(expr.right, env, state))
-          );
+          if (this.evaluate(expr.left, env, state)) {
+            return true;
+          }
+          return Boolean(this.evaluate(expr.right, env, state));
         }
         if (expr.op === '??') {
           const left = this.evaluate(expr.left, env, state);
@@ -1183,98 +1330,91 @@ class SwiftRuntime {
         const left = this.evaluate(expr.left, env, state);
         const right = this.evaluate(expr.right, env, state);
         switch (expr.op) {
-          case '==':
+          case '==': {
             return isNil(left) ? isNil(right) : left === right;
-          case '!=':
+          }
+          case '!=': {
             return isNil(left) ? !isNil(right) : left !== right;
-          case '+':
+          }
+          case '+': {
             return typeof left === 'number' && typeof right === 'number'
               ? left + right
               : `${String(left)}${String(right)}`;
-          case '-':
+          }
+          case '-': {
             return Number(left) - Number(right);
-          case '*':
+          }
+          case '*': {
             return Number(left) * Number(right);
-          case '/':
+          }
+          case '/': {
             return Number(left) / Number(right);
-          case '<':
+          }
+          case '<': {
             return Number(left) < Number(right);
-          case '<=':
+          }
+          case '<=': {
             return Number(left) <= Number(right);
-          case '>':
+          }
+          case '>': {
             return Number(left) > Number(right);
-          case '>=':
+          }
+          case '>=': {
             return Number(left) >= Number(right);
-          default:
+          }
+          default: {
             throw new Error(`unsupported operator ${expr.op}`);
+          }
         }
       }
-      case 'ternary':
-        return Boolean(this.evaluate(expr.cond, env, state))
-          ? this.evaluate(expr.then, env, state)
+      case 'ternary': {
+        return this.evaluate(expr.cond, env, state)
+          ? this.evaluate(expr.whenTrue, env, state)
           : this.evaluate(expr.otherwise, env, state);
+      }
       case 'closure': {
         const body = expr.body;
         return (...args: unknown[]) => this.executeClosure(body, env, args);
       }
-      case 'tuple':
+      case 'tuple': {
         return new SwiftTuple(
           expr.elements.map(element => this.evaluate(element, env, state)),
           []
         );
-      case 'array':
+      }
+      case 'array': {
         return expr.elements.map(element => this.evaluate(element, env, state));
+      }
       case 'cast': {
         const value = this.evaluate(expr.value, env, state);
-        if (isNil(value)) {
+        if (!isNil(value) && this.matchesCastType(value, expr.typeName)) {
+          return value;
+        }
+        if (expr.optional) {
           return null;
         }
-        const constructor = this.root.lookup(expr.typeName);
-        if (constructor.found && typeof constructor.value === 'function') {
-          try {
-            return value instanceof (constructor.value as typeof Function) ? value : null;
-          } catch {
-            return null;
-          }
-        }
-        return value;
+        throw new Error(`cannot cast value to ${expr.typeName}`);
       }
       case 'try': {
         try {
           return this.evaluate(expr.value, env, state);
         } catch (error) {
-          if (expr.optional) {
+          if (expr.optional && this.isSwiftError(error)) {
             return null;
           }
-          throw error;
+          throw error instanceof Error ? error : new Error(String(error));
         }
       }
-      case 'await':
+      case 'await': {
         return this.evaluate(expr.value, env, state);
-      case 'force':
+      }
+      case 'force': {
         return this.evaluate(expr.value, env, state);
+      }
+      default: {
+        throw new Error('unsupported expression');
+      }
     }
-  }
-
-  private callValue(callee: unknown, receiver: unknown, args: unknown[]): unknown {
-    if (typeof callee !== 'function') {
-      throw new Error(`value is not callable: ${String(callee)}`);
-    }
-    if (Function.prototype.toString.call(callee).startsWith('class ')) {
-      return Reflect.construct(callee, args);
-    }
-    return (callee as (...callArgs: unknown[]) => unknown).apply(receiver, args);
-  }
-
-  private hasMember(object: SwiftObject, name: string): boolean {
-    return object.slots.has(name) || object.cls.functions.has(name);
-  }
-
-  private coerceToType(value: unknown, type: SwiftType | undefined): unknown {
-    if (type?.kind === 'tuple' && value instanceof SwiftTuple) {
-      return new SwiftTuple(value.values, type.labels);
-    }
-    return value;
   }
 
   private getMember(object: unknown, name: string): unknown {
@@ -1325,12 +1465,12 @@ class SwiftRuntime {
       if (name === 'forEach') {
         return (fn: unknown) => {
           for (const item of object) {
-            this.callValue(fn, undefined, [item]);
+            callValue(fn, undefined, [item]);
           }
         };
       }
       if (name === 'map') {
-        return (fn: unknown) => object.map(item => this.callValue(fn, undefined, [item]));
+        return (fn: unknown) => object.map(item => callValue(fn, undefined, [item]));
       }
     }
     if (object instanceof Uint8Array && name === 'count') {
@@ -1348,26 +1488,14 @@ class SwiftRuntime {
     }
     return record[name];
   }
-
-  private setMember(object: unknown, name: string, value: unknown): void {
-    if (object instanceof SwiftObject) {
-      const slot = object.slots.get(name);
-      if (slot === undefined) {
-        throw new Error(`unknown property ${name} on ${object.cls.name}`);
-      }
-      slot.value = this.coerceToType(value, slot.type);
-      return;
-    }
-    if (object === null || object === undefined) {
-      throw new Error(`cannot set ${name} on nil`);
-    }
-    (object as Record<string, unknown>)[name] = value;
-  }
 }
 
 class TestSshError extends Error {
-  constructor(readonly detail: string) {
+  readonly detail: string;
+
+  constructor(detail: string) {
     super(detail);
+    this.detail = detail;
   }
 }
 
@@ -1397,8 +1525,7 @@ function createSource(
   return runtime.instantiate('SshShellSource', ['shell-1', channel, delivery]);
 }
 
-function createSink(): RecordingSink {
-  const events: string[] = [];
+function createSink(events: string[] = []): RecordingSink {
   return {
     events,
     onData: (bytes: Uint8Array) => {
@@ -1411,18 +1538,22 @@ function createSink(): RecordingSink {
 }
 
 function createChannel(closed = false) {
+  const calls: string[] = [];
   return {
+    calls,
     write: () => {
+      calls.push('write');
       if (closed) {
         throw new TestSshError('write on closed channel');
       }
     },
     resize: () => {
+      calls.push('resize');
       if (closed) {
         throw new TestSshError('resize on closed channel');
       }
     },
-    shutdown: () => {},
+    shutdown: () => undefined,
   };
 }
 
@@ -1432,65 +1563,74 @@ function createRuntime(): SwiftRuntime {
 
 it('keeps the first close event and ignores racing closes in SinkDelivery.onClosed', () => {
   const runtime = createRuntime();
+  const timeline: string[] = [];
   let terminations = 0;
   const delivery = createDelivery(runtime, () => {
+    timeline.push('terminated');
     terminations += 1;
   });
-  const source = createSource(runtime, delivery, createChannel(true));
-  const sink = createSink();
+  const channel = createChannel(true);
+  const sshSource = createSource(runtime, delivery, channel);
+  const sink = createSink(timeline);
 
-  runtime.callMethod(source, 'setSink', [sink]);
+  runtime.callMethod(sshSource, 'setSink', [sink]);
   runtime.callMethod(delivery, 'onClosed', [17, null]);
-  runtime.callMethod(source, 'write', [data('a')]);
-  runtime.callMethod(source, 'resize', [80, 24]);
+  runtime.callMethod(sshSource, 'write', [data('a')]);
+  runtime.callMethod(sshSource, 'resize', [80, 24]);
 
-  expect(sink.events).toEqual(['close:17:nil']);
-  expect(runtime.getProperty(source, 'terminated')).toBe(true);
+  expect(channel.calls).toEqual(['write', 'resize']);
+  expect(sink.events).toEqual(['close:17:nil', 'terminated']);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(true);
   expect(terminations).toBe(1);
 });
 
 it('delivers a pending close once and terminates once when SinkDelivery.bind drains it', () => {
   const runtime = createRuntime();
+  const timeline: string[] = [];
   let terminations = 0;
   const delivery = createDelivery(runtime, () => {
+    timeline.push('terminated');
     terminations += 1;
   });
-  const source = createSource(runtime, delivery, createChannel());
+  const sshSource = createSource(runtime, delivery, createChannel());
 
   runtime.callMethod(delivery, 'onData', [data('ok')]);
   runtime.callMethod(delivery, 'onData', [data('\n')]);
   runtime.callMethod(delivery, 'onClosed', [9, null]);
   runtime.callMethod(delivery, 'onClosed', [null, 'racing close']);
-  expect(runtime.getProperty(source, 'terminated')).toBe(false);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(false);
   expect(terminations).toBe(0);
 
-  const sink = createSink();
-  runtime.callMethod(source, 'setSink', [sink]);
-  expect(sink.events).toEqual(['data:ok', 'data:\n', 'close:9:nil']);
-  expect(runtime.getProperty(source, 'terminated')).toBe(true);
+  const sink = createSink(timeline);
+  runtime.callMethod(sshSource, 'setSink', [sink]);
+  expect(sink.events).toEqual(['data:ok', 'data:\n', 'close:9:nil', 'terminated']);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(true);
   expect(terminations).toBe(1);
 
-  runtime.callMethod(source, 'setSink', [null]);
+  runtime.callMethod(sshSource, 'setSink', [null]);
   const rebound = createSink();
-  runtime.callMethod(source, 'setSink', [rebound]);
+  runtime.callMethod(sshSource, 'setSink', [rebound]);
   expect(rebound.events).toEqual([]);
-  expect(runtime.getProperty(source, 'terminated')).toBe(true);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(true);
   expect(terminations).toBe(1);
 });
 
 it('reports terminated only after a sink has received the close and does not replay it', () => {
   const runtime = createRuntime();
+  const timeline: string[] = [];
   let terminations = 0;
   const delivery = createDelivery(runtime, () => {
+    timeline.push('terminated');
     terminations += 1;
   });
-  const first = createSink();
+  const first = createSink(timeline);
 
   runtime.callMethod(delivery, 'bind', [first]);
+  expect(runtime.getProperty(delivery, 'terminated')).toBe(false);
   runtime.callMethod(delivery, 'onClosed', [3, null]);
   runtime.callMethod(delivery, 'onClosed', [null, 'duplicate close']);
   runtime.callMethod(delivery, 'onClosed', [null, 'duplicate close']);
-  expect(first.events).toEqual(['close:3:nil']);
+  expect(first.events).toEqual(['close:3:nil', 'terminated']);
   expect(runtime.getProperty(delivery, 'terminated')).toBe(true);
   expect(terminations).toBe(1);
 
@@ -1500,6 +1640,205 @@ it('reports terminated only after a sink has received the close and does not rep
   expect(second.events).toEqual([]);
   expect(runtime.getProperty(delivery, 'terminated')).toBe(true);
   expect(terminations).toBe(1);
+});
+
+it('reports write and resize channel errors on an open shell with the Swift error message', () => {
+  const writeRuntime = createRuntime();
+  const writeTimeline: string[] = [];
+  let writeTerminations = 0;
+  const writeDelivery = createDelivery(writeRuntime, () => {
+    writeTimeline.push('terminated');
+    writeTerminations += 1;
+  });
+  const writeSource = createSource(writeRuntime, writeDelivery, createChannel(true));
+  const writeSink = createSink(writeTimeline);
+  writeRuntime.callMethod(writeSource, 'setSink', [writeSink]);
+  writeRuntime.callMethod(writeSource, 'write', [data('a')]);
+  expect(writeSink.events).toEqual(['close:nil:write on closed channel', 'terminated']);
+  expect(writeRuntime.getProperty(writeSource, 'terminated')).toBe(true);
+  expect(writeTerminations).toBe(1);
+
+  const resizeRuntime = createRuntime();
+  const resizeTimeline: string[] = [];
+  let resizeTerminations = 0;
+  const resizeDelivery = createDelivery(resizeRuntime, () => {
+    resizeTimeline.push('terminated');
+    resizeTerminations += 1;
+  });
+  const resizeSource = createSource(resizeRuntime, resizeDelivery, createChannel(true));
+  const resizeSink = createSink(resizeTimeline);
+  resizeRuntime.callMethod(resizeSource, 'setSink', [resizeSink]);
+  resizeRuntime.callMethod(resizeSource, 'resize', [80, 24]);
+  expect(resizeSink.events).toEqual(['close:nil:resize on closed channel', 'terminated']);
+  expect(resizeRuntime.getProperty(resizeSource, 'terminated')).toBe(true);
+  expect(resizeTerminations).toBe(1);
+});
+
+it('forwards live data to a bound sink without buffering it', () => {
+  const runtime = createRuntime();
+  let terminations = 0;
+  const delivery = createDelivery(runtime, () => {
+    terminations += 1;
+  });
+  const sink = createSink();
+  runtime.callMethod(delivery, 'bind', [sink]);
+  expect(runtime.getProperty(delivery, 'terminated')).toBe(false);
+
+  runtime.callMethod(delivery, 'onData', [data('live')]);
+  expect(sink.events).toEqual(['data:live']);
+  expect(runtime.getProperty(delivery, 'terminated')).toBe(false);
+  expect(terminations).toBe(0);
+
+  runtime.callMethod(delivery, 'bind', [null]);
+  const rebound = createSink();
+  runtime.callMethod(delivery, 'bind', [rebound]);
+  expect(rebound.events).toEqual([]);
+});
+
+it('rejects a Swift call whose argument label does not match its declaration', () => {
+  const runtime = new SwiftRuntime(
+    `class Example {
+       func accept(value: Int) -> Int { return value }
+       func call() -> Int { return self.accept(other: 1) }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('Example');
+  expect(() => runtime.callMethod(example, 'call')).toThrow(
+    'argument 1 of accept has label other, expected value'
+  );
+});
+
+it('rejects a Swift initializer call whose argument label does not match its declaration', () => {
+  const runtime = new SwiftRuntime(
+    `class ConstructorExample {
+       let value: Int
+       init(value: Int) { self.value = value }
+       func valid() -> Int { return ConstructorExample(value: 4).value }
+       func invalid() -> Int { return ConstructorExample(other: 4).value }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('ConstructorExample', [1]);
+  expect(runtime.callMethod(example, 'valid')).toBe(4);
+  expect(() => runtime.callMethod(example, 'invalid')).toThrow(
+    'argument 1 of ConstructorExample has label other, expected value'
+  );
+});
+
+it('lets later if conditions read earlier if let bindings', () => {
+  const runtime = new SwiftRuntime(
+    `class ConditionExample {
+       func bound(optional: Int?) -> Int {
+         if let value = optional, value > 0 {
+           return value
+         }
+         return 0
+       }
+       func shadow(optional: Int?, value: Int) -> Int {
+         if let value = optional, value > 0 {
+           return value
+         }
+         return 0
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('ConditionExample');
+  expect(runtime.callMethod(example, 'bound', [7])).toBe(7);
+  expect(runtime.callMethod(example, 'bound', [-1])).toBe(0);
+  expect(runtime.callMethod(example, 'shadow', [7, -10])).toBe(7);
+  expect(runtime.callMethod(example, 'shadow', [-1, 10])).toBe(0);
+});
+
+it('fails casts to unknown types instead of treating the value as matching', () => {
+  const runtime = new SwiftRuntime(
+    `class CastExample {
+       func check(value: Int) -> Int {
+         if let cast = value as? MissingType {
+           return cast
+         }
+         return 0
+       }
+       func checkBuiltin(value: Int) -> Bool {
+         return (value as? Int) != nil
+       }
+       func forced(value: Int) -> Int {
+         return value as! MissingType
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('CastExample');
+  expect(runtime.callMethod(example, 'check', [5])).toBe(0);
+  expect(runtime.callMethod(example, 'checkBuiltin', [5])).toBe(true);
+  expect(() => runtime.callMethod(example, 'forced', [5])).toThrow(
+    'cannot cast value to MissingType'
+  );
+});
+
+it('binds casting looser than addition', () => {
+  const runtime = new SwiftRuntime(
+    `class CastPrecedenceExample {
+       func castSum(a: Int, b: Int) -> String? {
+         return a + b as? String
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('CastPrecedenceExample');
+  expect(runtime.callMethod(example, 'castSum', [1, 2])).toBeNull();
+});
+
+it('evaluates nil coalescing with Swift precedence and right associativity', () => {
+  const runtime = new SwiftRuntime(
+    `class NilCoalescingExample {
+       func check(value: Int?) -> Bool {
+         return value ?? 0 == 5
+       }
+       func chain(left: Int?, middle: Int?, right: Int) -> Int {
+         return left ?? middle ?? right
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('NilCoalescingExample');
+  expect(runtime.callMethod(example, 'check', [5])).toBe(true);
+  expect(runtime.callMethod(example, 'check', [3])).toBe(false);
+  expect(runtime.callMethod(example, 'chain', [null, null, 9])).toBe(9);
+});
+
+it('rethrows harness failures instead of routing them into Swift catch or try?', () => {
+  const runtime = new SwiftRuntime(
+    `class DoCatchExample {
+       func guarded(channel: Channel) {
+         do {
+           try channel.fail()
+         } catch {
+           let swallowed = 1
+         }
+       }
+       func optional(channel: Channel) {
+         try? channel.fail()
+       }
+     }`,
+    {}
+  );
+  const example = runtime.instantiate('DoCatchExample');
+  const channel = {
+    fail: () => {
+      throw new TypeError('harness failure');
+    },
+  };
+  expect(() => runtime.callMethod(example, 'guarded', [channel])).toThrow('harness failure');
+  expect(() => runtime.callMethod(example, 'optional', [channel])).toThrow('harness failure');
+});
+
+it('throws instead of looping when a Swift class or catch header is truncated', () => {
+  expect(() => new SwiftRuntime('class Broken { func f() { do { } catch } }', {})).toThrow(
+    'unexpected end of Swift source'
+  );
+  expect(() => new SwiftRuntime('class Broken', {})).toThrow('unexpected end of Swift source');
 });
 
 // Register the compiler-backed lifecycle checks only when a usable Swift

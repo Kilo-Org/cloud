@@ -13,14 +13,18 @@ final class ShellChannel {
   var writeError: Error?
   var resizeError: Error?
   var shutdownError: Error?
+  var writeCalls = 0
+  var resizeCalls = 0
 
   func write(bytes: Data) throws {
+    writeCalls += 1
     if let writeError {
       throw writeError
     }
   }
 
   func resize(cols: UInt32, rows: UInt32) throws {
+    resizeCalls += 1
     if let resizeError {
       throw resizeError
     }
@@ -61,17 +65,42 @@ final class CountedTerminations: @unchecked Sendable {
   }
 }
 
+final class Timeline: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [String] = []
+
+  func record(_ event: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    items.append(event)
+  }
+
+  var events: [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    return items
+  }
+}
+
 final class RecordingSink: TerminalSink {
-  private(set) var events: [String] = []
+  private let timeline: Timeline
+
+  init(timeline: Timeline = Timeline()) {
+    self.timeline = timeline
+  }
+
+  var events: [String] {
+    timeline.events
+  }
 
   func onData(_ bytes: Data) {
-    events.append("data:\(String(decoding: bytes, as: UTF8.self))")
+    timeline.record("data:\(String(decoding: bytes, as: UTF8.self))")
   }
 
   func onClosed(exitStatus: Int?, error: String?) {
     let status = exitStatus.map(String.init) ?? "nil"
     let reason = error ?? "nil"
-    events.append("close:\(status):\(reason)")
+    timeline.record("close:\(status):\(reason)")
   }
 }
 
@@ -83,17 +112,28 @@ final class RecordingSink: TerminalSink {
       let channel = ShellChannel()
       channel.writeError = SshError(detail: "write on closed channel")
       channel.resizeError = SshError(detail: "resize on closed channel")
+      let timeline = Timeline()
       let terminations = CountedTerminations()
-      let delivery = SinkDelivery(onTerminated: { terminations.increment() })
+      let delivery = SinkDelivery(onTerminated: {
+        timeline.record("terminated")
+        terminations.increment()
+      })
       let source = SshShellSource(sessionId: "shell-1", channel: channel, delivery: delivery)
-      let sink = RecordingSink()
+      let sink = RecordingSink(timeline: timeline)
 
       source.setSink(sink)
       delivery.onClosed(exitStatus: 17, error: nil)
       source.write(Data([0x61]))
       source.resize(cols: 80, rows: 24)
 
-      precondition(sink.events == ["close:17:nil"], "racing channel errors keep the first close")
+      precondition(
+        channel.writeCalls == 1 && channel.resizeCalls == 1,
+        "write and resize both reached the channel before the racing errors were ignored"
+      )
+      precondition(
+        sink.events == ["close:17:nil", "terminated"],
+        "racing channel errors keep the first close and terminate after it"
+      )
       precondition(source.terminated, "a delivered close terminates the shell")
       precondition(terminations.count == 1, "termination runs once after the bound sink sees close")
     }
@@ -101,8 +141,12 @@ final class RecordingSink: TerminalSink {
     // An unbound shell that ends first stays attachable: buffered bytes flush
     // before the close, then termination marks it done exactly once.
     do {
+      let timeline = Timeline()
       let terminations = CountedTerminations()
-      let delivery = SinkDelivery(onTerminated: { terminations.increment() })
+      let delivery = SinkDelivery(onTerminated: {
+        timeline.record("terminated")
+        terminations.increment()
+      })
       let source = SshShellSource(
         sessionId: "shell-2",
         channel: ShellChannel(),
@@ -116,11 +160,11 @@ final class RecordingSink: TerminalSink {
       precondition(!source.terminated, "an unbound shell stays attachable after close")
       precondition(terminations.count == 0, "an unbound shell defers termination until bind")
 
-      let sink = RecordingSink()
+      let sink = RecordingSink(timeline: timeline)
       source.setSink(sink)
       precondition(
-        sink.events == ["data:ok", "data:\n", "close:9:nil"],
-        "the first bind flushes buffered bytes in order before the close"
+        sink.events == ["data:ok", "data:\n", "close:9:nil", "terminated"],
+        "the first bind flushes buffered bytes in order before the close, then terminates"
       )
       precondition(source.terminated, "delivering the deferred close terminates the shell")
       precondition(terminations.count == 1, "termination runs once when the close is delivered")
@@ -137,22 +181,95 @@ final class RecordingSink: TerminalSink {
 
     // A sink replaced after a bound close must likewise receive no replay.
     do {
+      let timeline = Timeline()
       let terminations = CountedTerminations()
-      let delivery = SinkDelivery(onTerminated: { terminations.increment() })
-      let first = RecordingSink()
+      let delivery = SinkDelivery(onTerminated: {
+        timeline.record("terminated")
+        terminations.increment()
+      })
+      let first = RecordingSink(timeline: timeline)
       delivery.bind(first)
+      precondition(!delivery.terminated, "an open bound shell is not terminated yet")
       delivery.onClosed(exitStatus: 3, error: nil)
       for _ in 0..<2 {
         delivery.onClosed(exitStatus: nil, error: "duplicate close")
       }
-      precondition(first.events == ["close:3:nil"], "duplicate closes are ignored")
+      precondition(
+        first.events == ["close:3:nil", "terminated"],
+        "duplicate closes are ignored and termination follows the close"
+      )
+      precondition(delivery.terminated, "delivering the close terminates the shell")
       precondition(terminations.count == 1, "duplicate closes do not re-terminate")
 
       delivery.bind(nil)
       let second = RecordingSink()
       delivery.bind(second)
       precondition(second.events.isEmpty, "a rebound sink does not receive the old close")
+      precondition(delivery.terminated, "the shell remains terminated after rebinding")
       precondition(terminations.count == 1, "a rebound sink does not re-terminate")
+    }
+
+    // Channel failures on an open shell report the Swift error text once and
+    // terminate after the sink receives the close.
+    do {
+      let channel = ShellChannel()
+      channel.writeError = SshError(detail: "write failed")
+      let timeline = Timeline()
+      let terminations = CountedTerminations()
+      let delivery = SinkDelivery(onTerminated: {
+        timeline.record("terminated")
+        terminations.increment()
+      })
+      let source = SshShellSource(sessionId: "shell-3", channel: channel, delivery: delivery)
+      let sink = RecordingSink(timeline: timeline)
+
+      source.setSink(sink)
+      source.write(Data([0x61]))
+      precondition(
+        sink.events == ["close:nil:write failed", "terminated"],
+        "a write failure reports its message and terminates after the close"
+      )
+      precondition(source.terminated, "a write failure terminates the shell")
+      precondition(terminations.count == 1, "a write failure terminates once")
+    }
+
+    do {
+      let channel = ShellChannel()
+      channel.resizeError = SshError(detail: "resize failed")
+      let timeline = Timeline()
+      let terminations = CountedTerminations()
+      let delivery = SinkDelivery(onTerminated: {
+        timeline.record("terminated")
+        terminations.increment()
+      })
+      let source = SshShellSource(sessionId: "shell-4", channel: channel, delivery: delivery)
+      let sink = RecordingSink(timeline: timeline)
+
+      source.setSink(sink)
+      source.resize(cols: 80, rows: 24)
+      precondition(
+        sink.events == ["close:nil:resize failed", "terminated"],
+        "a resize failure reports its message and terminates after the close"
+      )
+      precondition(source.terminated, "a resize failure terminates the shell")
+      precondition(terminations.count == 1, "a resize failure terminates once")
+    }
+
+    // Data arriving after a sink is bound goes straight to that sink.
+    do {
+      let terminations = CountedTerminations()
+      let delivery = SinkDelivery(onTerminated: { terminations.increment() })
+      let sink = RecordingSink()
+      delivery.bind(sink)
+      delivery.onData(bytes: Data([0x6c, 0x69, 0x76, 0x65]))
+      precondition(sink.events == ["data:live"], "a bound sink receives live data")
+      precondition(!delivery.terminated, "live data does not terminate the shell")
+      precondition(terminations.count == 0, "live data does not terminate")
+
+      delivery.bind(nil)
+      let rebound = RecordingSink()
+      delivery.bind(rebound)
+      precondition(rebound.events.isEmpty, "live data delivered to a bound sink is not buffered")
     }
 
     print("SshShellSource: all checks passed")

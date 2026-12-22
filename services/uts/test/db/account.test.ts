@@ -1017,9 +1017,9 @@ describe('org bot keys', () => {
        WHERE org_id = $1`,
       [orgId]
     );
-    expect(
-      (await account.createOidcPolicy(oidcPolicyInput(admin, orgId, bots[0]!))).outcome
-    ).toBe('created');
+    expect((await account.createOidcPolicy(oidcPolicyInput(admin, orgId, bots[0]!))).outcome).toBe(
+      'created'
+    );
   });
 
   it('audits a workload mint only once it is signed, and the refusal of a verified token', async () => {
@@ -1034,7 +1034,9 @@ describe('org bot keys', () => {
     const { privateKey, publicKey } = await generateKeyPair('ES384', { extractable: true });
     const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', use: 'sig', alg: 'ES384' };
     const fetchImpl: typeof fetch = async input =>
-      String(input).includes('/.well-known/')
+      (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).includes(
+        '/.well-known/'
+      )
         ? Response.json({ issuer, jwks_uri: `${issuer}/jwks` })
         : Response.json({ keys: [jwk] });
     const exchange = async (subject: string, signInferenceToken: SignWorkloadInferenceToken) =>
@@ -1062,9 +1064,11 @@ describe('org bot keys', () => {
 
     clearOidcJwksCache();
     clearOidcPolicyTouchCache();
-    expect(
-      await exchange('repo:acme/app', async () => ({ status: 'unavailable' }))
-    ).toMatchObject({ ok: false, status: 503, error: 'temporarily_unavailable' });
+    expect(await exchange('repo:acme/app', async () => ({ status: 'unavailable' }))).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
     expect(await auditRows(botUserId)).toEqual([]);
 
     let tokenId = '';

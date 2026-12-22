@@ -156,9 +156,9 @@ function fakeStore(
     execute: async (query: unknown) => {
       const { text, params } = queryParts(query);
       const auditType = params.find(
-        param => typeof param === 'string' && param.startsWith('ai.kilo.uts.')
+        (param): param is string => typeof param === 'string' && param.startsWith('ai.kilo.uts.')
       );
-      if (auditType !== undefined) auditTypes.push(String(auditType));
+      if (auditType !== undefined) auditTypes.push(auditType);
       if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
       if (text.includes('authority_fenced')) {
         const authorityVersionParam = params.find(

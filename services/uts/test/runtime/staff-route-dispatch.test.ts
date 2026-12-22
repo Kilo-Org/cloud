@@ -1,29 +1,44 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { UTS_KEYS_REVOKE_KID_PATH } from '@kilocode/uts-contracts';
+import { UTS_KEYS_REVOKE_KID_PATH, UTS_RECOVERY_CLEAR_PATH } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { handleDevRequest } from '../../src/dev';
 import { handleRequest } from '../../src/http';
 import { config, env } from './test-env';
 
 /**
- * The emergency key removal route as the Worker dispatches it (design 5.7): the deployed fetch
- * handler and the development entry both reach it, and its two admissions run before anything
- * else. The handler's own flow is `revoke-kid.test.ts`; this proves the wiring.
+ * Staff routes as the Worker dispatches them: the deployed fetch handler and the development
+ * entry both reach each route, and its admissions run before anything else. Each handler's own
+ * flow is covered by `revoke-kid.test.ts` and `recovery-clear.test.ts`; this proves the wiring.
  */
 
-const url = `${config.endpoints.issuer}${UTS_KEYS_REVOKE_KID_PATH}`;
+const routes = [
+  {
+    name: 'the revoke-kid route',
+    path: UTS_KEYS_REVOKE_KID_PATH,
+    scope: 'keys.revoke-kid',
+    body: { kid: 'x' },
+  },
+  {
+    name: 'the credential-recovery clear route',
+    path: UTS_RECOVERY_CLEAR_PATH,
+    scope: 'recovery.clear',
+    body: { subject: 'oauth/fixture', source_version: 1 },
+  },
+] as const;
 
-const request = (init: RequestInit = {}) =>
-  new Request(url, {
-    method: 'POST',
-    ...init,
-    // A GET must not carry a body (the Request constructor rejects it before dispatch).
-    ...((init.method ?? 'POST') === 'POST' ? { body: JSON.stringify({ kid: 'x' }) } : {}),
-  });
+describe.each(routes)('$name dispatch', ({ path, scope, body }) => {
+  const url = `${config.endpoints.issuer}${path}`;
 
-const fetchMint = (input: Request) => handleRequest(input, env, createExecutionContext());
+  const request = (init: RequestInit = {}) =>
+    new Request(url, {
+      method: 'POST',
+      ...init,
+      // A GET must not carry a body (the Request constructor rejects it before dispatch).
+      ...((init.method ?? 'POST') === 'POST' ? { body: JSON.stringify(body) } : {}),
+    });
 
-describe('the revoke-kid route dispatch', () => {
+  const fetchMint = (input: Request) => handleRequest(input, env, createExecutionContext());
+
   it('is served by the deployed fetch handler, not the 404 fallback', async () => {
     const response = await fetchMint(request({ headers: { Authorization: 'Bearer nope' } }));
     // The deployed entry checks STS tokens with @kilocode/verify, which no test token satisfies.
@@ -47,7 +62,7 @@ describe('the revoke-kid route dispatch', () => {
   it('reaches the staff admission through the development entry', async () => {
     const noStaff = await handleDevRequest(
       request({
-        headers: { Authorization: 'Bearer uts-dev-sts:web:uts:keys.revoke-kid' },
+        headers: { Authorization: `Bearer uts-dev-sts:web:uts:${scope}` },
       }),
       env,
       createExecutionContext()

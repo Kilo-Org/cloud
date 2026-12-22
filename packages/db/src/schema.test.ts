@@ -3910,12 +3910,12 @@ describe('manual request label partitions', () => {
     ).rejects.toBe(rollback);
   });
 
-  it('migration 0555 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
+  it('migration 0556 backfills raced yearly-upgrade cron issuances idempotently and skips conflicts', async () => {
     const migration = fs.readFileSync(
-      path.join(__dirname, 'migrations/0555_backfill_raced_yearly_upgrade_issuance_source.sql'),
+      path.join(__dirname, 'migrations/0556_backfill_raced_yearly_upgrade_issuance_source.sql'),
       'utf-8'
     );
-    const rollback = new Error('rollback migration 0555 execution test');
+    const rollback = new Error('rollback migration 0556 execution test');
 
     await expect(
       schemaTestDb.db.transaction(async tx => {

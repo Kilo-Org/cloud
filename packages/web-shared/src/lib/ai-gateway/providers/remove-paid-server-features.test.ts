@@ -67,13 +67,16 @@ describe('removePaidServerFeatures', () => {
 
     expect(request.body.plugins).toEqual([{ id: 'response-healing' }, FREE_PDF_PARSER]);
     expect(request.body.tools).toEqual([functionTool]);
-    expect(warn).toHaveBeenCalledWith('[applyProviderSpecificLogic] Removed paid server features', {
-      userId: 'user-1',
-      model: MODEL,
-      requestKind: 'chat_completions',
-      removedPluginCount: 2,
-      removedToolCount: 2,
-    });
+    expect(warn).toHaveBeenCalledWith(
+      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+      {
+        userId: 'user-1',
+        model: MODEL,
+        requestKind: 'chat_completions',
+        removedPluginCount: 2,
+        removedToolCount: 2,
+      }
+    );
   });
 
   it('keeps free plugins, including a disabled one, without logging', () => {
@@ -170,13 +173,16 @@ describe('removePaidServerFeatures', () => {
 
     // The nested array is the element the predicate calls paid, and the mutator drops it whole.
     expect(request.body.plugins).toEqual([FREE_PDF_PARSER]);
-    expect(warn).toHaveBeenCalledWith('[applyProviderSpecificLogic] Removed paid server features', {
-      userId: 'user-1',
-      model: MODEL,
-      requestKind: 'chat_completions',
-      removedPluginCount: 1,
-      removedToolCount: 0,
-    });
+    expect(warn).toHaveBeenCalledWith(
+      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+      {
+        userId: 'user-1',
+        model: MODEL,
+        requestKind: 'chat_completions',
+        removedPluginCount: 1,
+        removedToolCount: 0,
+      }
+    );
   });
 
   it.each(['googleSearch', 'codeExecution', 'urlContext', 'googleMaps', 'googleSearchRetrieval'])(
@@ -193,7 +199,7 @@ describe('removePaidServerFeatures', () => {
       expect(request.body).not.toHaveProperty('tools');
       expect(request.body).not.toHaveProperty('toolConfig');
       expect(warn).toHaveBeenCalledWith(
-        '[applyProviderSpecificLogic] Removed paid server features',
+        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
         {
           userId: 'user-1',
           model: MODEL,
@@ -240,7 +246,7 @@ describe('removePaidServerFeatures', () => {
 
       expect(request.body).not.toHaveProperty('web_search_options');
       expect(warn).toHaveBeenCalledWith(
-        '[applyProviderSpecificLogic] Removed paid server features',
+        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
         {
           userId: 'user-1',
           model: MODEL,

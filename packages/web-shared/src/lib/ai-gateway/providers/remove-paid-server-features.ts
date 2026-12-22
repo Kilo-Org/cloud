@@ -27,12 +27,16 @@ function getServerToolType(tool: unknown): string | null {
   return tool.type === 'function' || tool.type === 'custom' ? null : tool.type;
 }
 
+const GENERATE_CONTENT_CLIENT_TOOL_KEY = 'functionDeclarations';
+
 /** Gemini `generateContent` server tools are Tool keys other than `functionDeclarations`. */
 function getGenerateContentServerToolKeys(tool: unknown): string[] {
   if (!isRecord(tool)) {
     return [];
   }
-  return Object.keys(tool).filter(key => key !== 'functionDeclarations' && tool[key] !== undefined);
+  return Object.keys(tool).filter(
+    key => key !== GENERATE_CONTENT_CLIENT_TOOL_KEY && tool[key] !== undefined
+  );
 }
 
 // An array is used as is and a single value is wrapped, so the predicate and the mutator always
@@ -60,9 +64,27 @@ export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
   );
 }
 
-function stripGatewayFeatures(provider: Provider, requestToMutate: GatewayRequest) {
+/**
+ * Gateways bill plugins (web search, PDF parsing with OCR) and server tools
+ * (`openrouter:*`, `vercel:*`, and aliases such as `web_search_20250305`) to
+ * Kilo's account, even when the model itself is free or inference is billed to
+ * the user's own key. Requests Kilo does not charge for, free-model and
+ * user-BYOK requests, keep only free plugins and tools the client executes
+ * itself.
+ */
+export function removePaidServerFeatures(
+  provider: Provider,
+  requestedModel: string,
+  requestToMutate: GatewayRequest,
+  userId: string
+) {
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
-  const body: { tools?: unknown; tool_choice?: unknown } = requestToMutate.body;
+  const body: {
+    tools?: unknown;
+    tool_choice?: unknown;
+    toolConfig?: unknown;
+    web_search_options?: unknown;
+  } = requestToMutate.body;
   const { tools, tool_choice } = body;
   const requestedPlugins = toPluginArray(requestToMutate.body.plugins);
   const keptPlugins = requestedPlugins.filter(isFreePlugin);
@@ -74,100 +96,73 @@ function stripGatewayFeatures(provider: Provider, requestToMutate: GatewayReques
     delete requestToMutate.body.plugins;
   }
 
-  if (requestToMutate.kind === 'generate_content' || !Array.isArray(tools)) {
-    return { removedPluginCount, removedToolCount: 0 };
-  }
-  const removedToolTypes = tools.map(getServerToolType).filter(type => type !== null);
-  if (removedToolTypes.length > 0) {
-    const keptTools = tools.filter(tool => getServerToolType(tool) === null);
-    if (keptTools.length > 0) {
-      body.tools = keptTools;
-    } else {
-      delete body.tools;
-    }
-    const forcesRemovedTool =
-      isRecord(tool_choice) &&
-      typeof tool_choice.type === 'string' &&
-      removedToolTypes.includes(tool_choice.type);
-    if (keptTools.length === 0 || forcesRemovedTool) {
-      delete body.tool_choice;
-    }
-  }
-  return { removedPluginCount, removedToolCount: removedToolTypes.length };
-}
-
-function stripGeminiBuiltIns(body: { tools?: unknown; toolConfig?: unknown }): number {
-  if (!Array.isArray(body.tools)) return 0;
   let removedToolCount = 0;
-  const keptTools: unknown[] = [];
-  for (const tool of body.tools) {
-    const serverKeys = getGenerateContentServerToolKeys(tool);
-    if (serverKeys.length === 0) {
-      keptTools.push(tool);
-      continue;
-    }
-    removedToolCount += serverKeys.length;
-    if (isRecord(tool) && tool.functionDeclarations !== undefined) {
-      keptTools.push({ functionDeclarations: tool.functionDeclarations });
-    }
-  }
-  if (removedToolCount > 0) {
-    if (keptTools.length > 0) {
-      body.tools = keptTools;
-    } else {
-      delete body.tools;
-      delete body.toolConfig;
-    }
-  }
-  return removedToolCount;
-}
-
-function logRemoval(
-  model: string,
-  requestKind: GatewayRequest['kind'],
-  userId: string,
-  removed: {
-    removedPluginCount: number;
-    removedToolCount: number;
-    removedWebSearchOptions?: boolean;
-  }
-) {
-  if (!removed.removedPluginCount && !removed.removedToolCount && !removed.removedWebSearchOptions)
-    return;
-  console.warn('[applyProviderSpecificLogic] Removed paid server features', {
-    userId,
-    model,
-    requestKind,
-    ...removed,
-  });
-}
-
-export function removePaidPluginsAndTypedTools(
-  provider: Provider,
-  requestedModel: string,
-  requestToMutate: GatewayRequest,
-  userId: string
-) {
-  const removed = stripGatewayFeatures(provider, requestToMutate);
-  logRemoval(requestedModel, requestToMutate.kind, userId, removed);
-}
-
-/** Free models also restrict native Gemini tools and web search options. */
-export function removePaidServerFeatures(
-  provider: Provider,
-  requestedModel: string,
-  requestToMutate: GatewayRequest,
-  userId: string
-) {
-  const removed = stripGatewayFeatures(provider, requestToMutate);
   if (requestToMutate.kind === 'generate_content') {
-    removed.removedToolCount = stripGeminiBuiltIns(requestToMutate.body);
+    if (Array.isArray(tools)) {
+      const keptTools: unknown[] = [];
+      for (const tool of tools) {
+        const serverKeys = getGenerateContentServerToolKeys(tool);
+        if (serverKeys.length === 0) {
+          keptTools.push(tool);
+          continue;
+        }
+        removedToolCount += serverKeys.length;
+        const functionDeclarations = (tool as Record<string, unknown>)[
+          GENERATE_CONTENT_CLIENT_TOOL_KEY
+        ];
+        if (functionDeclarations !== undefined) {
+          keptTools.push({ [GENERATE_CONTENT_CLIENT_TOOL_KEY]: functionDeclarations });
+        }
+      }
+      if (removedToolCount > 0) {
+        if (keptTools.length > 0) {
+          body.tools = keptTools;
+        } else {
+          delete body.tools;
+          delete body.toolConfig;
+        }
+      }
+    }
+  } else {
+    const removedToolTypes = Array.isArray(tools)
+      ? tools.map(getServerToolType).filter(type => type !== null)
+      : [];
+    removedToolCount = removedToolTypes.length;
+    if (Array.isArray(tools) && removedToolTypes.length > 0) {
+      const keptTools = tools.filter(tool => getServerToolType(tool) === null);
+      if (keptTools.length > 0) {
+        body.tools = keptTools;
+      } else {
+        delete body.tools;
+      }
+      const forcesRemovedTool =
+        isRecord(tool_choice) &&
+        typeof tool_choice.type === 'string' &&
+        removedToolTypes.includes(tool_choice.type);
+      if (keptTools.length === 0 || forcesRemovedTool) {
+        delete body.tool_choice;
+      }
+    }
   }
-  const { body } = requestToMutate;
-  const removedWebSearchOptions = 'web_search_options' in body && body.web_search_options != null;
-  if (removedWebSearchOptions) delete body.web_search_options;
-  logRemoval(requestedModel, requestToMutate.kind, userId, {
-    ...removed,
-    ...(removedWebSearchOptions ? { removedWebSearchOptions: true } : {}),
-  });
+
+  const removedWebSearchOptions =
+    body.web_search_options !== undefined && body.web_search_options !== null;
+  if (removedWebSearchOptions) {
+    delete body.web_search_options;
+  }
+
+  if (removedPluginCount === 0 && removedToolCount === 0 && !removedWebSearchOptions) {
+    return;
+  }
+  console.warn(
+    '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+    {
+      userId,
+      model: requestedModel,
+      requestKind: requestToMutate.kind,
+      removedPluginCount,
+      removedToolCount,
+      ...(removedWebSearchOptions ? { removedWebSearchOptions: true } : {}),
+    }
+  );
 }

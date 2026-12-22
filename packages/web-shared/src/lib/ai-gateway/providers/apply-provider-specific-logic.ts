@@ -80,10 +80,7 @@ import { removeRecursiveToolSchemaRefs } from '@kilocode/web-shared/lib/ai-gatew
 import { removeTopLevelToolSchemaCombinators } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-top-level-tool-schema-combinators';
 import { repairGeminiToolSchemas } from '@kilocode/web-shared/lib/ai-gateway/providers/repair-gemini-tool-schemas';
 import { moveInvalidToolPropertyKeys } from '@kilocode/web-shared/lib/ai-gateway/providers/move-invalid-tool-property-keys';
-import {
-  removePaidServerFeatures,
-  removePaidPluginsAndTypedTools,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
+import { removePaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import { removeWhitespaceOnlyMessages } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-whitespace-only-messages';
 import {
   addReflectionReasoningPlaceholders,
@@ -294,13 +291,10 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Filter free models before a custom LLM applies its own extra_body. Direct BYOK
-  // is never free, even if the owner's model ID ends in -free (see directByokRoute).
-  if (isFree && provider.type !== 'direct-byok') {
+  // Filter client features before custom LLMs apply extra_body. A user's own
+  // gateway key keeps paid features on non-free models because that account pays.
+  if (isFree || payer === 'user_byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
-  } else if (payer === 'user_byok') {
-    // An inference key doesn't cover gateway plugins or typed server tools.
-    removePaidPluginsAndTypedTools(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 

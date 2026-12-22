@@ -1,3 +1,6 @@
+import { constants } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   ControlPlaneSandboxResultFrame,
@@ -51,6 +54,11 @@ export type SandboxRuntimeOptions = {
 
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_CHANGES_TIMEOUT_MS = 30_000;
+const MAX_GIT_PROBE_BYTES = 16 * 1024;
+const EMPTY_TREE_HASH = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
+} as const;
 const GIT_CHANGES_ARGS = [
   '--no-pager',
   '--no-optional-locks',
@@ -126,7 +134,6 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     if (directory !== directoryValue || exec === null || files === null) {
       const previousExec = exec;
       const previousTerminals = terminals;
-      await abortChanges();
       files?.abortAll();
       if (previousExec !== null) await previousExec.abortAll();
       if (previousTerminals !== null) await previousTerminals.abortAll();
@@ -248,9 +255,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           }
           prepared = null;
           files?.abortAll();
-          preparing = prepare(frame.spec, frame.credentials).finally(() => {
-            preparing = null;
-          });
+          preparing = abortChanges()
+            .then(() => prepare(frame.spec, frame.credentials))
+            .finally(() => {
+              preparing = null;
+            });
           void preparing.then(
             reply => options.send({ ...reply, requestId: frame.requestId }),
             () =>
@@ -554,6 +563,91 @@ function killProcessGroup(child: ReturnType<typeof Bun.spawn>): void {
   }
 }
 
+function isMissing(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+async function linkIfPresent(target: string, linkPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+  await fs.symlink(target, linkPath);
+  return true;
+}
+
+async function readSmallRepositoryFile(file: string, maxBytes = 4096): Promise<Buffer> {
+  const handle = await fs.open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error('Invalid repository metadata');
+    const buffer = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * A temporary git directory with the repository's object and ref stores but
+ * without repository-controlled attribute, config, or hook lookup paths.
+ */
+async function createIsolatedGitDir(
+  gitDir: string,
+  commonDir: string,
+  objectFormat: 'sha1' | 'sha256'
+): Promise<string> {
+  const shadow = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-workspace-git-'));
+  try {
+    await fs.chmod(shadow, 0o755);
+    const headPath = path.join(shadow, 'HEAD');
+    await fs.writeFile(headPath, await readSmallRepositoryFile(path.join(gitDir, 'HEAD')), {
+      mode: 0o644,
+    });
+    await fs.chmod(headPath, 0o644);
+    const reftable = await linkIfPresent(
+      path.join(commonDir, 'reftable'),
+      path.join(shadow, 'reftable')
+    );
+    const config = ['[core]', '\trepositoryformatversion = 1'];
+    if (objectFormat === 'sha256' || reftable) {
+      config.push('[extensions]');
+      if (objectFormat === 'sha256') config.push('\tobjectformat = sha256');
+      if (reftable) config.push('\trefstorage = reftable');
+    }
+    const configPath = path.join(shadow, 'config');
+    await fs.writeFile(configPath, `${config.join('\n')}\n`, { mode: 0o644 });
+    await fs.chmod(configPath, 0o644);
+    for (const name of ['objects', 'refs', 'packed-refs', 'shallow']) {
+      await linkIfPresent(path.join(commonDir, name), path.join(shadow, name));
+    }
+    await linkIfPresent(path.join(gitDir, 'index'), path.join(shadow, 'index'));
+    const info = path.join(shadow, 'info');
+    await fs.mkdir(info, { mode: 0o755 });
+    await fs.chmod(info, 0o755);
+    let entries: string[] = [];
+    try {
+      entries = await fs.readdir(path.join(commonDir, 'info'));
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    for (const name of entries) {
+      if (name === 'attributes') continue;
+      await fs.symlink(path.join(commonDir, 'info', name), path.join(info, name));
+    }
+    return shadow;
+  } catch (error) {
+    await fs.rm(shadow, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 /**
  * The workspace diff for a sandbox with no chat. Content comes from `git diff`;
  * the file count includes untracked files, which `git diff` never shows.
@@ -596,7 +690,8 @@ async function workspaceChanges(
   if (controller.signal.aborted) terminateAll();
   const diffs: string[] = [];
   let files = 0;
-  let remaining = maxBytes;
+  let remainingRaw = maxBytes;
+  let remainingDecoded = maxBytes;
   let truncated = false;
   try {
     for (const root of roots) {
@@ -606,54 +701,111 @@ async function workspaceChanges(
       if (pin === null) throw new Error('The repository directory could not be opened');
       let diffProcess: RunningGitProcess | null = null;
       let statusProcess: RunningGitProcess | null = null;
-      try {
-        const prefix = relative === '' ? '' : `${relative}/`;
-        const spawn = (args: string[]): RunningGitProcess => {
-          if (controller.signal.aborted) throw new Error('Workspace changes were aborted');
-          const child = Bun.spawn({
-            cmd: ['git', ...GIT_CHANGES_ARGS, ...args],
-            cwd: pin.cwd,
-            env,
-            ...identity,
-            stdin: 'ignore',
-            stdout: 'pipe',
-            stderr: 'ignore',
-            detached: true,
-          });
-          const running = {
-            child,
-            terminate: () => killProcessGroup(child),
-          };
-          active.add(running);
-          if (controller.signal.aborted) running.terminate();
-          return running;
+      let shadow: string | null = null;
+      const spawn = (
+        cwd: string,
+        spawnEnv: Record<string, string>,
+        args: readonly string[],
+        attributeSource?: string,
+        safeDirectory?: string
+      ): RunningGitProcess => {
+        if (controller.signal.aborted) throw new Error('Workspace changes were aborted');
+        const child = Bun.spawn({
+          cmd: [
+            'git',
+            ...GIT_CHANGES_ARGS,
+            ...(attributeSource === undefined ? [] : [`--attr-source=${attributeSource}`]),
+            ...(safeDirectory === undefined ? [] : ['-c', `safe.directory=${safeDirectory}`]),
+            ...args,
+          ],
+          cwd,
+          env: spawnEnv,
+          ...identity,
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'ignore',
+          detached: true,
+        });
+        const running = {
+          child,
+          terminate: () => killProcessGroup(child),
         };
-        if (!(truncated && remaining === 0)) {
-          diffProcess = spawn([
-            'diff',
-            '--no-color',
-            '--no-ext-diff',
-            '--no-textconv',
-            '--no-renames',
-            `--src-prefix=a/${prefix}`,
-            `--dst-prefix=b/${prefix}`,
-          ]);
-        }
-        statusProcess = spawn([
-          'status',
-          '--porcelain',
-          '-z',
-          '--no-renames',
-          '--untracked-files=all',
+        active.add(running);
+        if (controller.signal.aborted) running.terminate();
+        return running;
+      };
+      try {
+        const probe = spawn(pin.cwd, env, [
+          'rev-parse',
+          '--path-format=absolute',
+          '--absolute-git-dir',
+          '--git-common-dir',
+          '--show-object-format',
         ]);
+        let probeText: string;
+        try {
+          const output = await readBoundedDiff(
+            probe.child.stdout as ReadableStream<Uint8Array>,
+            MAX_GIT_PROBE_BYTES,
+            MAX_GIT_PROBE_BYTES,
+            controller.signal,
+            probe.terminate
+          );
+          probeText = output.diff;
+          if (output.truncated) throw new Error('The repository metadata could not be read');
+          await probe.child.exited;
+          if (probe.child.exitCode !== 0) throw new Error('git changes failed');
+        } finally {
+          probe.terminate();
+          active.delete(probe);
+          await Promise.allSettled([probe.child.exited]);
+        }
+        const probeLines = probeText.split(/\r?\n/);
+        if (probeLines.length !== 4 || probeLines[3] !== '') throw new Error('git changes failed');
+        const [gitDir, commonDir, objectFormat] = probeLines;
+        if (
+          !path.isAbsolute(gitDir) ||
+          !path.isAbsolute(commonDir) ||
+          (objectFormat !== 'sha1' && objectFormat !== 'sha256')
+        )
+          throw new Error('git changes failed');
+        shadow = await createIsolatedGitDir(gitDir, commonDir, objectFormat);
+        const attributeSource = EMPTY_TREE_HASH[objectFormat];
+        const isolatedEnv = { ...env, GIT_DIR: shadow, GIT_ATTR_SOURCE: attributeSource };
+        const prefix = relative === '' ? '' : `${relative}/`;
+        if (!truncated) {
+          diffProcess = spawn(
+            pin.cwd,
+            isolatedEnv,
+            [
+              'diff',
+              '--no-color',
+              '--no-ext-diff',
+              '--no-textconv',
+              '--no-renames',
+              `--src-prefix=a/${prefix}`,
+              `--dst-prefix=b/${prefix}`,
+            ],
+            attributeSource,
+            shadow
+          );
+        }
+        statusProcess = spawn(
+          pin.cwd,
+          isolatedEnv,
+          ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
+          attributeSource,
+          shadow
+        );
         const diff = diffProcess;
         const status = statusProcess;
         const [output, count] = await Promise.all([
           diff === null
-            ? Promise.resolve({ diff: '', bytes: 0, truncated: false })
+            ? Promise.resolve({ diff: '', rawBytes: 0, decodedBytes: 0, truncated: false })
             : readBoundedDiff(
                 diff.child.stdout as ReadableStream<Uint8Array>,
-                remaining,
+                remainingRaw,
+                remainingDecoded,
                 controller.signal,
                 diff.terminate
               ),
@@ -670,7 +822,8 @@ async function workspaceChanges(
         if (status.child.exitCode !== 0) throw new Error('git changes failed');
         if (diff !== null && !output.truncated && diff.child.exitCode !== 0)
           throw new Error('git changes failed');
-        remaining -= output.bytes;
+        remainingRaw = output.truncated ? 0 : remainingRaw - output.rawBytes;
+        remainingDecoded = output.truncated ? 0 : remainingDecoded - output.decodedBytes;
         diffs.push(output.diff);
         files += count;
         truncated ||= output.truncated;
@@ -687,6 +840,7 @@ async function workspaceChanges(
           diffProcess?.child.exited ?? Promise.resolve(),
           statusProcess?.child.exited ?? Promise.resolve(),
         ]);
+        if (shadow !== null) await fs.rm(shadow, { recursive: true, force: true });
         pin.close();
       }
     }
@@ -703,34 +857,94 @@ async function workspaceChanges(
   }
 }
 
-async function readBoundedDiff(
+async function withAbortableReader<T>(
   stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
   signal: AbortSignal,
-  terminate: () => void
-): Promise<{ diff: string; bytes: number; truncated: boolean }> {
+  terminate: () => void,
+  consume: (
+    read: () => Promise<{ done: true; value?: undefined } | { done: false; value: Uint8Array }>,
+    stop: () => void
+  ) => Promise<T>
+): Promise<T> {
   const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let remaining = maxBytes;
-  let text = '';
-  let truncated = false;
   let cancellation: Promise<void> | null = null;
   const stop = () => {
     terminate();
     cancellation ??= reader.cancel().catch(() => undefined);
   };
+  const pendingCancellation = () => cancellation;
   const onAbort = () => stop();
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) stop();
   try {
+    return await consume(() => reader.read(), stop);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (signal.aborted) stop();
+    const pending = pendingCancellation();
+    if (pending !== null) await pending;
+    reader.releaseLock();
+  }
+}
+
+function takeUtf8Prefix(value: string, maxBytes: number): { text: string; bytes: number } {
+  if (maxBytes <= 0) return { text: '', bytes: 0 };
+  let bytes = 0;
+  let end = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    const width = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    if (bytes + width > maxBytes) break;
+    bytes += width;
+    end += char.length;
+  }
+  return { text: value.slice(0, end), bytes };
+}
+
+async function readBoundedDiff(
+  stream: ReadableStream<Uint8Array>,
+  maxRawBytes: number,
+  maxDecodedBytes: number,
+  signal: AbortSignal,
+  terminate: () => void
+): Promise<{ diff: string; rawBytes: number; decodedBytes: number; truncated: boolean }> {
+  return withAbortableReader(stream, signal, terminate, async (read, stop) => {
+    const decoder = new TextDecoder();
+    let remainingRaw = maxRawBytes;
+    let remainingDecoded = maxDecodedBytes;
+    let decodedBytes = 0;
+    let text = '';
+    let truncated = false;
+    const append = (chunk: string): boolean => {
+      if (chunk.length === 0) return true;
+      const chunkBytes = Buffer.byteLength(chunk, 'utf8');
+      if (chunkBytes <= remainingDecoded) {
+        text += chunk;
+        remainingDecoded -= chunkBytes;
+        decodedBytes += chunkBytes;
+        return true;
+      }
+      const prefix = takeUtf8Prefix(chunk, remainingDecoded);
+      text += prefix.text;
+      remainingDecoded -= prefix.bytes;
+      decodedBytes += prefix.bytes;
+      truncated = true;
+      return false;
+    };
     while (!signal.aborted) {
-      const { done, value } = await reader.read();
+      const { done, value } = await read();
       if (signal.aborted) break;
       if (done) break;
       if (value === undefined || value.byteLength === 0) continue;
-      const size = Math.min(value.byteLength, remaining);
-      if (size > 0) text += decoder.decode(value.subarray(0, size), { stream: true });
-      remaining -= size;
+      const size = Math.min(value.byteLength, remainingRaw);
+      if (size > 0) {
+        const decoded = decoder.decode(value.subarray(0, size), { stream: true });
+        remainingRaw -= size;
+        if (!append(decoded)) {
+          stop();
+          break;
+        }
+      }
       if (size < value.byteLength) {
         truncated = true;
         stop();
@@ -738,14 +952,9 @@ async function readBoundedDiff(
       }
     }
     if (signal.aborted) throw new Error('Workspace changes were aborted');
-    if (!truncated) text += decoder.decode();
-    return { diff: text, bytes: maxBytes - remaining, truncated };
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-    if (signal.aborted || truncated) stop();
-    if (cancellation !== null) await cancellation;
-    reader.releaseLock();
-  }
+    if (!truncated && !append(decoder.decode())) stop();
+    return { diff: text, rawBytes: maxRawBytes - remainingRaw, decodedBytes, truncated };
+  });
 }
 
 async function countStatusEntries(
@@ -753,29 +962,15 @@ async function countStatusEntries(
   signal: AbortSignal,
   terminate: () => void
 ): Promise<number> {
-  const reader = stream.getReader();
-  let files = 0;
-  let cancellation: Promise<void> | null = null;
-  const stop = () => {
-    terminate();
-    cancellation ??= reader.cancel().catch(() => undefined);
-  };
-  const onAbort = () => stop();
-  signal.addEventListener('abort', onAbort, { once: true });
-  if (signal.aborted) stop();
-  try {
+  return withAbortableReader(stream, signal, terminate, async read => {
+    let files = 0;
     while (!signal.aborted) {
-      const { done, value } = await reader.read();
+      const { done, value } = await read();
       if (signal.aborted) throw new Error('Workspace changes were aborted');
       if (done) break;
       for (const byte of value) if (byte === 0) files += 1;
     }
     if (signal.aborted) throw new Error('Workspace changes were aborted');
     return files;
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-    if (signal.aborted) stop();
-    if (cancellation !== null) await cancellation;
-    reader.releaseLock();
-  }
+  });
 }

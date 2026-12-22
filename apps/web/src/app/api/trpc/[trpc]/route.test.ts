@@ -1,9 +1,14 @@
 import { afterEach, expect, it, jest } from '@jest/globals';
 import { initTRPC, TRPCError } from '@trpc/server';
-import type { SessionCheckUnavailableError as SessionCheckUnavailableErrorClass } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  SessionCheckUnavailableError,
+  type SessionCheckUnavailableError as SessionCheckUnavailableErrorClass,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+
+const mockCreateTRPCContext = jest.fn<() => Promise<object>>(async () => ({}));
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: () => ({}),
+  createTRPCContext: () => mockCreateTRPCContext(),
   // No context here refuses, so nothing is ever one.
   UtsBrowserSessionRefusal: class UtsBrowserSessionRefusal {},
 }));
@@ -42,6 +47,8 @@ jest.mock('@/routers/root-router', () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+  mockCreateTRPCContext.mockReset();
+  mockCreateTRPCContext.mockResolvedValue({});
 });
 
 it.each(['development', 'production', 'test'] as const)(
@@ -61,6 +68,25 @@ it.each(['development', 'production', 'test'] as const)(
     }
   }
 );
+
+it('a context that could not check the credential answers 503 for JSONL and plain JSON', async () => {
+  mockCreateTRPCContext.mockRejectedValue(
+    new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: new SessionCheckUnavailableError(60),
+    })
+  );
+  const { GET } = await import('./route');
+
+  const headerSets: Record<string, string>[] = [{ accept: 'application/jsonl' }, {}];
+  for (const headers of headerSets) {
+    const response = await GET(new Request('http://localhost/api/trpc/ok?batch=1', { headers }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toContain('SERVICE_UNAVAILABLE');
+  }
+});
 
 it('an unchecked UTS browser session answers 503 with its Retry-After; nothing else carries one', async () => {
   const { GET } = await import('./route');

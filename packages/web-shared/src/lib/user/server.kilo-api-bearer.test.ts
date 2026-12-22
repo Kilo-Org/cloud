@@ -75,7 +75,17 @@ import {
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
-import { getUserFromAuth, type RequiredPermissions } from './server';
+import {
+  getUserFromAccountBearer,
+  getUserFromAuth,
+  getUserFromBearerForCredentialExchange,
+  type GetAuthResponse,
+  type RequiredPermissions,
+} from './server';
+import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
   createKiloApiUserVerifier,
@@ -1366,6 +1376,108 @@ describe('a database failure while a UTS credential is admitted', () => {
     bearer(await utsToken({ sub: user.id }));
 
     await expect(getUserFromAuth(ROUTE)).rejects.toThrow('a programming error');
+  });
+});
+
+describe('a database failure while a legacy bearer is admitted', () => {
+  let logs: CapturedLogs;
+
+  beforeEach(() => {
+    logs = captureLogs();
+  });
+
+  afterEach(() => logs.restore());
+
+  function databaseFailure(subject: string, code = '57P01'): DrizzleQueryError {
+    return new DrizzleQueryError(
+      'select "id", "google_user_email" from "kilocode_users" where "id" = $1',
+      [subject],
+      Object.assign(new Error(`terminating connection for ${subject}`), { code })
+    );
+  }
+
+  function expectNoFailureDetail(text: string, subject: string): void {
+    expect(text).not.toContain(subject);
+    expect(text).not.toContain('kilocode_users');
+    expect(text).not.toContain('Failed query');
+    expect(text).not.toContain('terminating connection');
+  }
+
+  async function expectRetryable503(
+    result: GetAuthResponse,
+    subject: string,
+    code = '57P01'
+  ): Promise<void> {
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(503);
+    expect(result.authFailedResponse?.headers.get('retry-after')).toBe('60');
+    expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+    expect(result.authorizationRefused).toBe(true);
+    expect(result.credentialsRejected).toBe(false);
+    expectNoFailureDetail((await result.authFailedResponse?.text()) ?? '', subject);
+    expect(logs.text()).toMatch(
+      new RegExp(
+        `uts account_check_unavailable \\[legacy_bearer\\] \\([0-9a-f-]{36}\\): database ${code}`
+      )
+    );
+    expectNoFailureDetail(logs.text(), subject);
+    const refusal = contextAuthRefusal(result, null);
+    expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+    expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
+    expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
+    expect(
+      resolveGatewayCaller(result, { allowAnonymous: true, ipAddress: '192.0.2.1' }).kind
+    ).toBe('rejected');
+  }
+
+  test.each<[string, RequiredPermissions]>([
+    ['an opted-in route', ROUTE],
+    ['a plain route', { adminOnly: false }],
+  ])('a legacy bearer on %s gets the retryable 503', async (_label, route) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+    bearer(legacyToken(user));
+
+    await expectRetryable503(await getUserFromAuth(route), user.id);
+  });
+
+  test('an 08P01 failure gets the same retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id, '08P01'));
+    bearer(legacyToken(user));
+
+    await expectRetryable503(await getUserFromAuth({ adminOnly: false }), user.id, '08P01');
+  });
+
+  test('any other failure is not taken for a database failure', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(new TypeError('a programming error'));
+    bearer(legacyToken(user));
+
+    await expect(getUserFromAuth({ adminOnly: false })).rejects.toThrow('a programming error');
+  });
+
+  test('an account bearer gets the retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+
+    const result = await getUserFromAccountBearer(
+      new Headers({ authorization: `Bearer ${legacyToken(user)}` })
+    );
+
+    await expectRetryable503(result, user.id);
+  });
+
+  test('a credential exchange gets the retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+
+    const result = await getUserFromBearerForCredentialExchange(
+      new Headers({ authorization: `Bearer ${legacyToken(user)}` }),
+      { legacy: 'deny' }
+    );
+
+    await expectRetryable503(result, user.id);
   });
 });
 

@@ -239,7 +239,8 @@ Under a stored `deny`, organization model lists on every plan hide models that m
 train on prompts, unless the organization's own provider key serves the model. An
 OpenRouter or Vercel AI Gateway key does not count, because those gateways enforce
 the denial. No key exempts free models, which Kilo refuses before routing. Auto
-routing refuses these models with any key, so custom router pools reject them.
+candidate selection excludes these models even with a provider key, so new custom
+router pool entries reject them.
 
 ## R2 request logs and provider metadata
 

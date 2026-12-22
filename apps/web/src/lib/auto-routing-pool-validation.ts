@@ -26,7 +26,7 @@ export type EligibleCatalog = {
   ownerCatalogIds: ReadonlySet<string>;
   /**
    * Models the organization lists only because its own provider key serves them although it denies
-   * data collection. Auto routing refuses them whatever key it has, so a pool cannot use them.
+   * data collection. Auto candidate selection excludes them whatever key it has, so a pool cannot use them.
    */
   dataCollectionDeniedIds: ReadonlySet<string>;
   organizationId: string | null;

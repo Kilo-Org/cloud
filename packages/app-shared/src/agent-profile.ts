@@ -115,6 +115,37 @@ export const MAX_AGENT_SLUG_LENGTH = 50;
 export const MAX_AGENT_NAME_LENGTH = 100;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 2000;
 
+/** Per-profile collection caps shared by profile storage, import, and clients. */
+export const MAX_PROFILE_AGENTS = 20;
+export const MAX_PROFILE_MCP_SERVERS = 20;
+export const MAX_PROFILE_SKILLS = 50;
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+export const MAX_PROFILE_COMMANDS = 20;
+export const MAX_PROFILE_COMMAND_LENGTH = 500;
+export const MAX_PROFILE_VARS = 50;
+
+/** Kilo command limits shared by server contracts and client editors. */
+export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
+export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
+export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
+
+/** Skill name limits shared by server contracts and client editors. */
+export const MAX_SKILL_NAME_LENGTH = 100;
+
+/** Profile command name shape shared by server validation and client editors. */
+export const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** Profile skill name shape shared by server validation and client editors. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Command names the CLI reserves as built-ins. */
+export const BUILTIN_COMMAND_NAMES: Set<string> = new Set([
+  'init',
+  'review',
+  'local-review',
+  'local-review-uncommitted',
+]);
+
 /** Cloud Agent instruction limits shared by profile storage, import, and clients. */
 export const MAX_INSTRUCTION_COUNT = 50;
 export const MAX_INSTRUCTION_NAME_LENGTH = 100;

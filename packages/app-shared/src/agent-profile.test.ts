@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_SLUG_PATTERN,
   BUILTIN_AGENT_MODES,
+  BUILTIN_COMMAND_NAMES,
   buildProfileConfigIndicatorState,
   CLOUD_AGENT_MODES,
+  COMMAND_NAME_PATTERN,
   DIRECT_CLOUD_AGENT_MODES,
   INTERNAL_CLOUD_AGENT_MODES,
   isRedundantAgentSlug,
@@ -12,11 +14,23 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_MCP_SERVERS,
+  MAX_PROFILE_SKILLS,
+  MAX_PROFILE_VARS,
+  MAX_SKILL_NAME_LENGTH,
   mergePermissions,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  SKILL_NAME_PATTERN,
   type PermissionTool,
 } from './agent-profile';
 
@@ -283,5 +297,38 @@ describe('buildProfileConfigIndicatorState', () => {
         isProfilesLoading: true,
       })
     ).toBeNull();
+  });
+});
+
+describe('profile validation contract', () => {
+  it('exposes the shared built-in command names and command/skill patterns', () => {
+    expect([...BUILTIN_COMMAND_NAMES].sort()).toEqual([
+      'init',
+      'local-review',
+      'local-review-uncommitted',
+      'review',
+    ]);
+
+    expect(COMMAND_NAME_PATTERN.test('release-notes')).toBe(true);
+    expect(COMMAND_NAME_PATTERN.test('Bad Name')).toBe(false);
+    expect(COMMAND_NAME_PATTERN.test('1cmd')).toBe(false);
+
+    expect(SKILL_NAME_PATTERN.test('code-review')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('1skill')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('-leading-dash')).toBe(false);
+  });
+
+  it('keeps the shared per-profile collection and command limits', () => {
+    expect(MAX_PROFILE_AGENTS).toBe(20);
+    expect(MAX_PROFILE_MCP_SERVERS).toBe(20);
+    expect(MAX_PROFILE_SKILLS).toBe(50);
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(50);
+    expect(MAX_PROFILE_COMMANDS).toBe(20);
+    expect(MAX_PROFILE_COMMAND_LENGTH).toBe(500);
+    expect(MAX_PROFILE_VARS).toBe(50);
+    expect(MAX_KILO_COMMAND_NAME_LENGTH).toBe(50);
+    expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
+    expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
+    expect(MAX_SKILL_NAME_LENGTH).toBe(100);
   });
 });

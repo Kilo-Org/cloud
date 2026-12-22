@@ -56,14 +56,9 @@ const INELIGIBLE_EVALUATION_LIMIT = 5000;
 const PENDING_SELECTION_LIMIT = MAX_DISPATCH_PER_TICK * 2;
 const MAX_ATTEMPTS = 4;
 
-type SecretBinding = { get(): Promise<string> };
-
 export type SecurityNotificationSweepEnv = SecuritySyncSecretsEnv &
-  WebInternalAuthEnv & {
-    HYPERDRIVE?: { connectionString: string };
-    BACKEND_API_URL?: string;
-    INTERNAL_API_SECRET?: SecretBinding;
-  };
+  WebInternalAuthEnv &
+  Partial<Pick<CloudflareEnv, 'HYPERDRIVE' | 'BACKEND_API_URL' | 'INTERNAL_API_SECRET'>>;
 
 /** The app credential the sweep read once for the tick, before claiming any row. */
 type DispatchCredential = Extract<WebInternalCredential, { kind: 'ready' }>;

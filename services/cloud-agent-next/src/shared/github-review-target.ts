@@ -21,17 +21,63 @@ export const GITHUB_REVIEW_MCP_BINARY = 'github-review-publish-mcp';
 export const GITHUB_REVIEW_MCP_TIMEOUT_MS = 80_000;
 export const GITHUB_REVIEW_TOOL_NAME = 'publish_review_summary';
 export const GITHUB_REVIEW_TOOL_PERMISSION_KEY = 'code_review_publish_review_summary';
-export {
-  COUNCIL_VERDICT_BLOCK_DELIMITERS,
-  REVIEW_SUMMARY_FOOTER_MARKERS,
-  REVIEW_SUMMARY_HISTORY_BLOCK_DELIMITERS,
-  REVIEW_SUMMARY_HISTORY_ENTRY,
-  REVIEW_SUMMARY_MARKER as GITHUB_REVIEW_SUMMARY_MARKER,
-  REVIEW_SUMMARY_MISSING_MARKER as GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
-  REVIEW_SUMMARY_PUBLICATION_FAILURE_MARKER as GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
-  createCouncilVerdictBlockPattern,
-  createReviewHistoryBlockPattern,
-} from '@kilocode/app-shared/code-review';
+
+// Locally resolvable mirror of the canonical `@kilocode/app-shared/code-review`
+// summary marker contract. The isolated wrapper build copies only `src/shared`
+// and `wrapper` and does not depend on `@kilocode/app-shared`, so these runtime
+// values cannot be imported from a workspace package. A parity test keeps them
+// equal to the canonical contract.
+export const GITHUB_REVIEW_SUMMARY_MARKER = '<!-- kilo-review -->';
+export const GITHUB_REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
+export const GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER = '<!-- kilo-review-publication-failure -->';
+export const REVIEW_SUMMARY_HISTORY_ENTRY = '<!-- kilo-review-history-entry -->';
+const REVIEW_SUMMARY_HISTORY_START = '<!-- kilo-review-history -->';
+const REVIEW_SUMMARY_HISTORY_END = '<!-- /kilo-review-history -->';
+const COUNCIL_VERDICT_BLOCK_START = '<!-- kilo-council-verdict:start -->';
+const COUNCIL_VERDICT_BLOCK_END = '<!-- kilo-council-verdict:end -->';
+const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
+const REVIEW_GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+
+export const REVIEW_SUMMARY_FOOTER_MARKERS = [
+  USAGE_FOOTER_MARKER,
+  REVIEW_GUIDANCE_FOOTER_MARKER,
+] as const;
+
+export const REVIEW_SUMMARY_HISTORY_BLOCK_DELIMITERS = [
+  REVIEW_SUMMARY_HISTORY_START,
+  REVIEW_SUMMARY_HISTORY_END,
+] as const;
+
+export const COUNCIL_VERDICT_BLOCK_DELIMITERS = [
+  COUNCIL_VERDICT_BLOCK_START,
+  COUNCIL_VERDICT_BLOCK_END,
+] as const;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Matches a complete previous-review history block. Returns a fresh RegExp so
+ * callers never share `lastIndex` state across matches or replacements.
+ */
+export function createReviewHistoryBlockPattern(): RegExp {
+  return new RegExp(
+    `${escapeRegExp(REVIEW_SUMMARY_HISTORY_START)}[\\s\\S]*?${escapeRegExp(REVIEW_SUMMARY_HISTORY_END)}`,
+    'g'
+  );
+}
+
+/**
+ * Matches a complete Council Review verdict block. Returns a fresh RegExp so
+ * callers never share `lastIndex` state across matches or replacements.
+ */
+export function createCouncilVerdictBlockPattern(): RegExp {
+  return new RegExp(
+    `${escapeRegExp(COUNCIL_VERDICT_BLOCK_START)}[\\s\\S]*?${escapeRegExp(COUNCIL_VERDICT_BLOCK_END)}`,
+    'g'
+  );
+}
 
 export type GitHubReviewAppType = 'standard' | 'lite';
 

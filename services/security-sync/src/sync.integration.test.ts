@@ -1789,9 +1789,24 @@ describe('security sync owner lease in PostgreSQL', () => {
           grants: { [installationId]: [1901] },
           alertsById: {
             1901: [
-              { ...relinkAlert, number: 10, state: 'open' },
-              { ...relinkAlert, number: 11, state: 'open' },
-              { ...relinkAlert, number: 12, state: 'open' },
+              {
+                ...relinkAlert,
+                number: 10,
+                state: 'open',
+                security_advisory: { ...relinkAlert.security_advisory, ghsa_id: 'GHSA-1010-1010-1010' },
+              },
+              {
+                ...relinkAlert,
+                number: 11,
+                state: 'open',
+                security_advisory: { ...relinkAlert.security_advisory, ghsa_id: 'GHSA-1111-1111-1111' },
+              },
+              {
+                ...relinkAlert,
+                number: 12,
+                state: 'open',
+                security_advisory: { ...relinkAlert.security_advisory, ghsa_id: 'GHSA-1212-1212-1212' },
+              },
             ],
           },
         });

@@ -45,6 +45,11 @@ jest.mock('@/lib/trpc/utils', () => ({
         mutationOptions: () => ({}),
       },
     },
+    organizations: {
+      creditTransactionsPage: {
+        queryOptions: (input: unknown) => ({ input }),
+      },
+    },
   }),
 }));
 
@@ -127,6 +132,11 @@ const happyHistory = {
         date: '2026-05-01T00:00:00.000Z',
         amount_mUsd: 5_000_000,
         expiryDate: null,
+        created_at: '2026-05-01T00:00:00.000Z',
+        description: 'Kilo Pass organization base issuance',
+        credit_category: 'kpo:base:test',
+        amount_microdollars: 5_000_000,
+        expiry_date: null,
       },
     ],
     previousCursor: null,
@@ -215,6 +225,7 @@ describe('OrganizationPaymentDetails effective role gates', () => {
     const html = renderPaymentDetails({ role: 'member' });
 
     expect(html).toContain('Credit purchase history');
+    expect(html).toContain('Credit activity');
   });
 
   it('hides platform-admin credit purchase history while role-testing a member', () => {
@@ -223,6 +234,7 @@ describe('OrganizationPaymentDetails effective role gates', () => {
     const html = renderPaymentDetails({ role: 'owner' });
 
     expect(html).not.toContain('Credit purchase history');
+    expect(html).not.toContain('Credit activity');
     expect(html).not.toContain('Billing details form');
   });
 });
@@ -258,6 +270,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(lockedHtml).not.toContain('Current Balance');
     expect(lockedHtml).not.toContain('in credits expiring at');
     expect(lockedHtml).not.toContain('Credit purchase history');
+    expect(lockedHtml).not.toContain('Credit activity');
     expect(lockedHtml).not.toContain('View invoice');
     expect(lockedHtml).not.toContain('Payment History');
     expect(lockedHtml).not.toContain('Invoices');
@@ -267,6 +280,10 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(html).toContain('Current Balance');
     expect(html).toContain('in credits expiring at');
     expect(html).toContain('Credit purchase history');
+    expect(html).toContain('Credit activity');
+    expect(html).toContain('Kilo Pass organization base issuance');
+    expect(html).toContain('href="/organizations/org_123/subscriptions"');
+    expect(html).toContain('Manage subscriptions');
     expect(html).toContain('View invoice');
     expect(html).toContain('Previous');
     expect(html).toContain('Next');

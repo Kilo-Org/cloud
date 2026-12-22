@@ -44,7 +44,11 @@ import {
   readAutoFreeStickyModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
-import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterChatModelIdsFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
   isVercelModel,
   isVercelRoutingEnabledForModel,
@@ -424,10 +428,14 @@ export async function resolveAutoModel(
       return { kind: 'ok', resolved, routingOutcome: decision.fallback ? 'fallback' : 'auto' };
     }
   }
-  // An uncatalogued variant is also unusable: never serve the pick with implicit defaults.
+  // Bind the fallback once so policy, provider selection and spending checks use the same model.
+  const fallback = await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
+  if (isLatestAliasId(fallback) || isVirtualAutoModelId(fallback)) {
+    return { kind: 'auto_routing_unavailable' };
+  }
   return {
     kind: 'ok',
-    resolved: { model: AUTO_ROUTING_FALLBACK_MODELS[tier] },
+    resolved: { model: fallback },
     routingOutcome: 'fallback',
   };
 }

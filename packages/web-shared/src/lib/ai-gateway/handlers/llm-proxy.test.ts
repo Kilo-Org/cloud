@@ -590,6 +590,10 @@ const mockedGetOpenRouterChatModelIds = jest.mocked(getOpenRouterChatModelIdsFro
 const mockedIsValidOpenRouterModelId = jest.mocked(isValidOpenRouterModelId);
 const mockedGetVercelLanguageModelIds = jest.mocked(getVercelLanguageModelIdsFromDatabase);
 const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlias);
+const fallbackTargets = {
+  efficient: 'deepseek/deepseek-v4.1-flash-1214',
+  frontier: 'openai/gpt-6.1-terra',
+};
 
 /** Like the OpenRouter catalog stub, Vercel's list accepts every model unless a test narrows it. */
 const everyVercelModel = { has: () => true } as unknown as ReadonlySet<string>;
@@ -599,7 +603,11 @@ beforeEach(() => {
   process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
-  mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+  mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
+    if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
+    if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
+    return modelId;
+  });
   jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue(TEST_BYOK_ONLY_PROVIDERS_CONFIG);
 });
 afterEach(() => {
@@ -6369,7 +6377,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
     expect(response.status).toBe(200);
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-      AUTO_ROUTING_FALLBACK_MODELS.frontier
+      fallbackTargets.frontier
     );
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
       routing_outcome: 2,
@@ -7306,7 +7314,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       })
     );
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-      AUTO_ROUTING_FALLBACK_MODELS.efficient
+      fallbackTargets.efficient
     );
   });
 
@@ -7567,9 +7575,15 @@ describe('kilo-auto/efficient classifier billing', () => {
     }
   );
 
-  it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
-    'preserves organization model restrictions for %s',
-    async model => {
+  it.each(['efficient', 'frontier'] as const)(
+    'applies organization restrictions to the concrete %s fallback target',
+    async tier => {
+      const model = `kilo-auto/${tier}`;
+      const target = fallbackTargets[tier];
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
       mockedGetUserFromAuth.mockResolvedValue({
         user: {
           id: 'user-123',
@@ -7581,14 +7595,13 @@ describe('kilo-auto/efficient classifier billing', () => {
       });
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 1000,
-        settings: { model_deny_list: ['anthropic/claude-haiku-4'] },
+        settings: { model_deny_list: [target] },
         plan: 'enterprise',
       });
-      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['anthropic/claude-haiku-4']);
-      mockedGetEffectiveModelDecision.mockResolvedValue({
-        allowed: false,
-        denialSource: 'organization_model',
-      });
+      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([target]);
+      mockedGetEffectiveModelDecision.mockImplementation(async (_, id) =>
+        id === target ? { allowed: false, denialSource: 'organization_model' } : { allowed: true }
+      );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: null,
         costUsd: 0,
@@ -7989,7 +8002,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        AUTO_ROUTING_FALLBACK_MODELS.efficient
+        fallbackTargets.efficient
       );
       const usage = answerUsage();
       const { routing_outcome, ...decisionFields } = usage?.routing_usage ?? {};
@@ -9136,17 +9149,12 @@ describe('auto routing with organization gateway settings', () => {
       mockedGetCachedRoutingTable.mockResolvedValue(null);
     });
 
-    it.each([
-      ['efficient', 'deepseek/deepseek-v4.1-flash-1214'],
-      ['frontier', 'openai/gpt-6.1-terra'],
-    ] as const)(
+    it.each(['efficient', 'frontier'] as const)(
       'is discarded for %s, which serves the current target of its fallback alias',
-      async (tier, target) => {
+      async tier => {
         regionEnabled();
         classifierPicks(outOfRegionModel);
-        mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
-          id === AUTO_ROUTING_FALLBACK_MODELS[tier] ? target : id
-        );
+        const target = fallbackTargets[tier];
         // The OpenAI fallback needs Vercel's provider list to apply the Bedrock exclusion.
         if (tier === 'frontier') {
           jest
@@ -9162,6 +9170,8 @@ describe('auto routing with organization gateway settings', () => {
           expect.objectContaining({ ...regionRouting, policy: groupPolicy }),
           [outOfRegionModel]
         );
+        expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(target);
+        expect(response.headers.get(RESOLVED_MODEL_HEADER)).toBe(target);
         expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(target);
       }
     );
@@ -9198,7 +9208,7 @@ describe('auto routing with organization gateway settings', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        AUTO_ROUTING_FALLBACK_MODELS.efficient
+        fallbackTargets.efficient
       );
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
         picked_model: outOfRegionModel,
@@ -9630,7 +9640,7 @@ describe('auto routing with organization gateway settings', () => {
 
       expect(response.status).toBe(200);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
-        AUTO_ROUTING_FALLBACK_MODELS.efficient
+        fallbackTargets.efficient
       );
     });
 

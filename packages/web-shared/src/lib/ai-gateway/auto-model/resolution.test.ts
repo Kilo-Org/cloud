@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
+  resolveOpenRouterModelAlias: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () => ({
@@ -73,11 +74,22 @@ const baseParams = {
 
 const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
-const efficientFallback = { model: '~deepseek/deepseek-flash-latest' };
-const frontierFallback = { model: '~openai/gpt-terra-latest' };
-const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds } = jest.requireMock<
-  jest.Mocked<typeof GatewayModelsCache>
->('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
+const efficientFallback = { model: 'deepseek/deepseek-v4.1-flash-1214' };
+const frontierFallback = { model: 'openai/gpt-6.1-terra' };
+const {
+  getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds,
+  resolveOpenRouterModelAlias,
+} = jest.requireMock<jest.Mocked<typeof GatewayModelsCache>>(
+  '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+);
+
+beforeEach(() => {
+  resolveOpenRouterModelAlias.mockImplementation(async id => {
+    if (id === '~deepseek/deepseek-flash-latest') return efficientFallback.model;
+    if (id === '~openai/gpt-terra-latest') return frontierFallback.model;
+    return id;
+  });
+});
 const { getConfiguredAutoFreeModels: mockedGetConfiguredAutoFreeModels } = jest.requireMock<
   jest.Mocked<typeof AutoFreeConfigModule>
 >('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config');
@@ -594,6 +606,22 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 });
 
 describe('resolveAutoModel — kilo-auto/frontier branch', () => {
+  it('does not dispatch an unresolved fallback alias', async () => {
+    resolveOpenRouterModelAlias.mockImplementationOnce(async id => id);
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FRONTIER_MODEL.id,
+        apiKind: 'chat_completions',
+        frontierDecision: async () => null,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+  });
+
   it.each(['code', 'architect', null] as const)(
     'uses the Frontier fallback without a decision for mode %s',
     async modeHeader => {

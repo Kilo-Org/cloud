@@ -1,5 +1,6 @@
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-drain', () => ({
@@ -27,6 +28,7 @@ beforeEach(() => {
   });
   jest.mocked(drainWebAuthority).mockResolvedValue(counts);
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('idle');
+  jest.mocked(renewWebAuthorityReadiness).mockResolvedValue(false);
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -59,4 +61,33 @@ it.each([
 it('rejects unauthorized production requests without draining', async () => {
   expect((await GET(request('Bearer wrong'))).status).toBe(401);
   expect(drainWebAuthority).not.toHaveBeenCalled();
+});
+
+it('renews readiness while only a committed recovery-required hold remains', async () => {
+  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  jest.mocked(drainWebAuthorityHold).mockResolvedValue('recovery_required');
+  jest.mocked(renewWebAuthorityReadiness).mockResolvedValue(true);
+  const response = await GET(request());
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toEqual({
+    ...counts,
+    holds: 'recovery_required',
+    ready: true,
+  });
+  expect(renewWebAuthorityReadiness).toHaveBeenCalledTimes(1);
+});
+
+it('does not renew readiness while external reconciliation remains', async () => {
+  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  jest.mocked(drainWebAuthorityHold).mockResolvedValue('external_reconciliation_required');
+  const response = await GET(request());
+  expect(response.status).toBe(503);
+  await expect(response.json()).resolves.toEqual({
+    ...counts,
+    holds: 'external_reconciliation_required',
+    ready: false,
+  });
+  expect(renewWebAuthorityReadiness).not.toHaveBeenCalled();
 });

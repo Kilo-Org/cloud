@@ -68,6 +68,14 @@ function makeDO() {
 
 const SECRET = 'ticket-secret';
 
+type TicketSessionFixture = {
+  sub: string;
+  sid: string;
+  issuedAt: number;
+  expiresAt: number;
+  kid?: string;
+};
+
 function makeInterrupt(expiresAt: number): InterruptTicket {
   return {
     secret: crypto.randomUUID(),
@@ -221,6 +229,57 @@ describe('ConnectionTicketDO', () => {
     });
 
     await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
+  });
+
+  it('returns a verified session grant stored with the ticket', async () => {
+    const { instance } = makeDO();
+    const now = Math.floor(Date.now() / 1000);
+    const session = {
+      sub: 'usr_1',
+      sid: crypto.randomUUID(),
+      issuedAt: now,
+      expiresAt: now + 60,
+      kid: 'uts-token-00',
+    };
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+      session,
+    });
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+      session,
+    });
+  });
+
+  it.each<[string, (base: TicketSessionFixture) => TicketSessionFixture]>([
+    ['non-uuid sid', base => ({ ...base, sid: 'sid-1' })],
+    ['empty sub', base => ({ ...base, sub: '' })],
+    ['zero issuedAt', base => ({ ...base, issuedAt: 0 })],
+    ['zero expiresAt', base => ({ ...base, expiresAt: 0 })],
+    ['empty kid', base => ({ ...base, kid: '' })],
+  ])('refuses a ticket with a malformed session grant: %s', async (_name, mutate) => {
+    const { instance } = makeDO();
+    const now = Math.floor(Date.now() / 1000);
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+      session: mutate({
+        sub: 'usr_1',
+        sid: crypto.randomUUID(),
+        issuedAt: now,
+        expiresAt: now + 60,
+        kid: 'uts-token-00',
+      }),
+    });
+
+    await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
 
   it('honors an unexpired account ticket minted before the tenant marker was stored', async () => {

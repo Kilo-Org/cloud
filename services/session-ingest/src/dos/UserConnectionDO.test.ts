@@ -26,6 +26,7 @@ import {
   GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
 } from '../../../notifications/src/lib/glanceable-refresh';
 import * as relayAuth from '../middleware/kilo-jwt-auth';
+import { CLI_RELAY_GRANT_HEADER } from './cli-relay-grant';
 import {
   sendPushNotifications,
   type ExpoPushMessage,
@@ -13837,4 +13838,124 @@ it('replaces an empty CLI connectionId query parameter with a generated UUID so 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('shared session grant validation', () => {
+  function stubUpgradePair() {
+    const server = { ...createMockWs(), accept: vi.fn() };
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = createMockWs();
+        1 = server;
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        status: number;
+        constructor(_body: unknown, init: ResponseInit) {
+          this.status = init.status ?? 200;
+        }
+      }
+    );
+    return server;
+  }
+
+  it('refuses malformed CLI relay headers and accepts the legacy millisecond wire shape', async () => {
+    const env = databaseEnv();
+    const { doInstance, mockCtx } = setup(env);
+    const server = stubUpgradePair();
+    const now = Math.floor(Date.now() / 1000);
+    const base = {
+      sid: crypto.randomUUID(),
+      kid: 'uts-token-00',
+      issuedAt: now,
+      expiresAt: (now + 60) * 1000,
+      personal: true,
+    };
+    try {
+      for (const grant of [
+        { ...base, sid: 'sid-1' },
+        { ...base, issuedAt: 0 },
+        { ...base, expiresAt: 0 },
+      ]) {
+        const rejected = await doInstance.fetch(
+          new Request('https://internal/cli?connectionId=c1&kiloUserId=user-1', {
+            headers: {
+              Upgrade: 'websocket',
+              [CLI_RELAY_GRANT_HEADER]: JSON.stringify(grant),
+            },
+          })
+        );
+        expect(rejected.status).toBe(401);
+      }
+      expect(mockCtx.sockets).toHaveLength(0);
+
+      const accepted = await doInstance.fetch(
+        new Request('https://internal/cli?connectionId=c1&kiloUserId=user-1', {
+          headers: {
+            Upgrade: 'websocket',
+            [CLI_RELAY_GRANT_HEADER]: JSON.stringify(base),
+          },
+        })
+      );
+      expect(accepted.status).toBe(101);
+      expect(mockCtx.sockets).toHaveLength(1);
+      const attachment = server.deserializeAttachment() as {
+        grant?: { expiresAt?: number };
+      } | null;
+      expect(attachment?.grant?.expiresAt).toBe(base.expiresAt);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['non-uuid sid', 'not-a-uuid', 9_999_999_999],
+    ['zero expiry', crypto.randomUUID(), 0],
+  ])('refuses a malformed web socket query grant: %s', async (_name, sid, sessionExpiresAt) => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    stubUpgradePair();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const rejected = await doInstance.fetch(
+        new Request(
+          `https://internal/web?connectionId=w1&kiloUserId=user-1&sessionSub=user-1&sessionIssuedAt=${now}&sessionConfirmedAt=${Date.now()}&sessionSid=${sid}&sessionExpiresAt=${sessionExpiresAt}`,
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+      expect(rejected.status).toBe(401);
+      expect(mockCtx.sockets).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('evicts a hibernated CLI attachment with a malformed grant', async () => {
+    const overrides: Array<{ sid?: string; expiresAt?: number }> = [
+      { sid: 'sid-1' },
+      { expiresAt: 0 },
+    ];
+    for (const override of overrides) {
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const now = Math.floor(Date.now() / 1000);
+      const cli = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli',
+        connectionId: 'malformed-cli',
+        sessions: [],
+        grant: {
+          sid: crypto.randomUUID(),
+          kid: 'uts-token-00',
+          issuedAt: now,
+          expiresAt: (now + 60) * 1000,
+          personal: true,
+          ...override,
+        },
+      });
+      mockCtx.addSocket(cli);
+      await doInstance.webSocketMessage(cli as never, '{}');
+      expect(cli.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+    }
+  });
 });

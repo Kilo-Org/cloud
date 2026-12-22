@@ -98,13 +98,19 @@ export default useBlacksmithTestSelection
   ? withBlacksmith(config, {
       dependencies: {
         // Globs resolve from repository root: map network-backed DB migrations,
-        // test bootstrap files, and pnpm patches that runtime tracking cannot see.
+        // per-worker DB partition provisioners (run once per worker, so later
+        // tests do not enter their functions), CI service/env definitions, test
+        // bootstrap files, and pnpm patches that runtime tracking cannot see.
         '**': [
           'packages/db/src/migrations/**',
           'packages/db/src/schema.ts',
+          'packages/db/src/usage-rollup.ts',
+          'apps/web/src/lib/usage-partitions.ts',
+          'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
           'apps/web/src/tests/setup/**',
           'apps/web/.env',
           'apps/web/.env.test',
+          '.github/workflows/ci.yml',
           'patches/**',
         ],
       },

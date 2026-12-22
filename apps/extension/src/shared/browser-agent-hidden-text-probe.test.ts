@@ -112,18 +112,38 @@ const probePage = (
     Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scroll.scrollY });
   }
 
+  const rectList = (
+    rects: readonly {
+      readonly height: number;
+      readonly left: number;
+      readonly top: number;
+      readonly width: number;
+    }[]
+  ): DOMRectList => {
+    const list: Record<number | 'item' | 'length', unknown> = {
+      item: (index: number) => rects[index] ?? null,
+      length: rects.length,
+    };
+
+    rects.forEach((rect, index) => {
+      list[index] = rect;
+    });
+
+    return list as unknown as DOMRectList;
+  };
+
   vi.spyOn(window.Element.prototype, 'getClientRects').mockImplementation(function getClientRects(
     this: Element
   ) {
     const spec = this instanceof window.HTMLElement ? this.dataset['rect'] : undefined;
 
     if (spec === 'none') {
-      return [] as unknown as DOMRectList;
+      return rectList([]);
     }
 
     const [left = 10, top = 10, width = 100, height = 20] = (spec ?? '').split(',').map(Number);
 
-    return [{ height, left, top, width }] as unknown as DOMRectList;
+    return rectList([{ height, left, top, width }]);
   });
 
   const texts = new Set<string>();

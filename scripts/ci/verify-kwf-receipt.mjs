@@ -20,26 +20,59 @@ const MAX_COMPARE_FILES = 300;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
 
-// Subpaths inside otherwise-covered workspaces that trigger separate CI jobs
-// (cargo, postgres, AWS templates, etc.) and must fail closed to full PR CI.
-const EXCLUDED_PREFIXES = ['apps/mobile/modules/kilo-ssh/rust/'];
+// Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs
+// (wiring, cargo, Playwright mermaid host, dual-Postgres lease, script suites,
+// gateway/SDK builds). Any changed path matching one fails closed to full PR CI.
+const FAIL_CLOSED_FILTERS = [
+  'wiring',
+  'mobile_ssh_rust',
+  'mobile_diagram_host',
+  'sts_db_lease',
+  'test_scripts',
+  'test_scripts_db',
+  'session_sync',
+  'harness_sdk',
+  'ai_gateway_secure_proxy',
+  'ai_gateway',
+];
 
 const PREFIX_SCOPES = [
-  [['apps/web/'], ['apps/web/package.json#test', 'apps/web/package.json#build']],
+  [
+    ['apps/web/'],
+    [
+      'apps/web/package.json#test',
+      'apps/web/package.json#build',
+      'package.json#web:dependency-cycle-check',
+    ],
+  ],
   [['apps/extension/'], ['apps/extension/package.json#test']],
   [['apps/mobile/'], ['apps/mobile/package.json#test']],
   [
     ['services/uts/', 'packages/uts-contracts/'],
-    ['services/uts/package.json#test:postgres', 'services/uts/package.json#test'],
+    [
+      'services/uts/package.json#test:postgres',
+      'services/uts/package.json#test',
+      'services/uts/package.json#test:migration-gate',
+      'services/uts/package.json#test:issuance-receipts',
+    ],
   ],
   [['services/sts/', 'packages/sts-contracts/'], ['services/sts/package.json#test']],
   [
+    ['services/cloud-agent-next/src/'],
     [
-      'services/cloud-agent-next/src/',
-      'services/cloud-agent-next/test/unit/',
-      'services/cloud-agent-next/wrapper/',
+      'services/cloud-agent-next/package.json#test:all',
+      'services/cloud-agent-next/package.json#check:duplication',
+      'services/cloud-agent-next/package.json#build:wrapper',
+      'services/webhook-agent-ingest/package.json#test',
     ],
-    ['services/cloud-agent-next/package.json#test:all'],
+  ],
+  [
+    ['services/cloud-agent-next/test/unit/', 'services/cloud-agent-next/wrapper/'],
+    [
+      'services/cloud-agent-next/package.json#test:all',
+      'services/cloud-agent-next/package.json#check:duplication',
+      'services/cloud-agent-next/package.json#build:wrapper',
+    ],
   ],
 ];
 
@@ -222,7 +255,11 @@ export async function verifyKwfReceipt(
 
     const compareFiles = Array.isArray(prCompare.files) ? prCompare.files : null;
     if (!compareFiles) return { reused: false, reason: 'api-error' };
-    if (compareFiles.length >= MAX_COMPARE_FILES) {
+    if (
+      compareFiles.length >= MAX_COMPARE_FILES ||
+      (typeof pr.changed_files === 'number' &&
+        (pr.changed_files >= MAX_COMPARE_FILES || compareFiles.length < pr.changed_files))
+    ) {
       return { reused: false, reason: 'too-many-files' };
     }
     const changedFiles = [];
@@ -233,16 +270,20 @@ export async function verifyKwfReceipt(
       }
     }
 
-    const wiringPatterns = loadFilters().wiring ?? [];
+    const filters = loadFilters();
+    for (const name of FAIL_CLOSED_FILTERS) {
+      if (!Array.isArray(filters[name]) || filters[name].length === 0) {
+        return { reused: false, reason: 'missing-filter-definition' };
+      }
+    }
     const requiredScopes = new Set();
     for (const file of changedFiles) {
-      if (wiringPatterns.some(pattern => matchesFilterPattern(file, pattern))) {
-        return { reused: false, reason: 'wiring-path-changed' };
+      for (const name of FAIL_CLOSED_FILTERS) {
+        if (filters[name].some(pattern => matchesFilterPattern(file, pattern))) {
+          return { reused: false, reason: `filter-gated-path:${name}` };
+        }
       }
       if (isDocsOnlyFile(file)) continue;
-      if (EXCLUDED_PREFIXES.some(prefix => file.startsWith(prefix))) {
-        return { reused: false, reason: 'uncovered-changed-path' };
-      }
       const matched = PREFIX_SCOPES.filter(([prefixes]) =>
         prefixes.some(prefix => file.startsWith(prefix))
       );

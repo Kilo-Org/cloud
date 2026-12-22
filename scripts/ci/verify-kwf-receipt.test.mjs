@@ -12,9 +12,13 @@ const FULL_SCOPES = [
   'package.json#format:check',
   'package.json#typecheck',
   'package.json#lint',
+  'package.json#web:dependency-cycle-check',
   'apps/web/package.json#test',
   'apps/web/package.json#build',
   'services/cloud-agent-next/package.json#test:all',
+  'services/cloud-agent-next/package.json#check:duplication',
+  'services/cloud-agent-next/package.json#build:wrapper',
+  'services/webhook-agent-ingest/package.json#test',
 ];
 
 const baseEnv = {
@@ -200,12 +204,9 @@ test('fails closed when main moved more than 50 commits past the trailer base', 
   assert.equal(result.reason, 'stale-trailer-base');
 });
 
-test('fails closed on uncovered changed paths including SDKs, mobile Rust, and non-unit agent paths', async () => {
+test('fails closed on uncovered changed paths and filter-gated subpaths (wiring, rust, mermaid, sts-lease, sdk)', async () => {
   for (const filename of [
-    'packages/db/src/schema.ts',
-    'packages/harness-sdk/src/index.ts',
-    'packages/cloud-agent-sdk/src/index.ts',
-    'apps/mobile/modules/kilo-ssh/rust/src/lib.rs',
+    'services/unmapped-svc/src/index.ts',
     'services/cloud-agent-next/deploy/aws/template.json',
   ]) {
     const result = await verifyKwfReceipt(baseEnv, {
@@ -219,11 +220,21 @@ test('fails closed on uncovered changed paths including SDKs, mobile Rust, and n
     assert.equal(result.reused, false, filename);
     assert.equal(result.reason, 'uncovered-changed-path', filename);
   }
-});
 
-test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS scopes, and boundary caps', async () => {
-  for (const filename of ['services/uts/wrangler.jsonc', 'pnpm-lock.yaml']) {
-    const wiring = await verifyKwfReceipt(baseEnv, {
+  for (const [filename, expectedReason] of [
+    ['services/uts/wrangler.jsonc', 'filter-gated-path:wiring'],
+    ['pnpm-lock.yaml', 'filter-gated-path:wiring'],
+    ['apps/mobile/modules/kilo-ssh/rust/src/lib.rs', 'filter-gated-path:mobile_ssh_rust'],
+    ['apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'filter-gated-path:mobile_ssh_rust'],
+    [
+      'apps/mobile/src/components/agents/markdown-mermaid.ts',
+      'filter-gated-path:mobile_diagram_host',
+    ],
+    ['packages/sts-contracts/src/index.ts', 'filter-gated-path:sts_db_lease'],
+    ['apps/extension/wxt.config.ts', 'filter-gated-path:test_scripts'],
+    ['packages/harness-sdk/src/index.ts', 'filter-gated-path:harness_sdk'],
+  ]) {
+    const gated = await verifyKwfReceipt(baseEnv, {
       fetchImpl: makeFetch({
         prCompare: {
           merge_base_commit: { sha: TRAILER_BASE },
@@ -231,24 +242,26 @@ test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS s
         },
       }),
     });
-    assert.equal(wiring.reused, false, filename);
-    assert.equal(wiring.reason, 'wiring-path-changed', filename);
+    assert.equal(gated.reused, false, filename);
+    assert.equal(gated.reason, expectedReason, filename);
   }
+});
 
+test('fails closed on source-tree markdown, missing build/UTS scopes, and boundary caps', async () => {
   // Markdown inside apps/web is NOT docs-only and requires apps/web scopes.
   const webMd = await verifyKwfReceipt(baseEnv, {
     fetchImpl: makeFetch({
       commits: [
         makeCommit(
           HEAD_SHA,
-          `feat: x\n\n${trailer(['services/sts/package.json#test', 'package.json#format:check', 'package.json#typecheck', 'package.json#lint'])}\n`
+          `feat: x\n\n${trailer(['apps/mobile/package.json#test', 'package.json#format:check', 'package.json#typecheck', 'package.json#lint'])}\n`
         ),
       ],
       prCompare: {
         merge_base_commit: { sha: TRAILER_BASE },
         files: [
-          { filename: 'services/sts/src/index.ts' },
-          { filename: 'apps/web/src/scripts/mcp-catalog/skill-template.md' },
+          { filename: 'apps/mobile/src/components/Button.tsx' },
+          { filename: 'apps/web/src/components/template.md' },
         ],
       },
     }),
@@ -303,7 +316,7 @@ test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS s
   assert.equal(diverged.reused, false);
   assert.equal(diverged.reason, 'stale-trailer-base');
 
-  // Rename previous_filename checked for uncovered paths.
+  // Rename previous_filename checked for uncovered paths, and paginated compare fails closed.
   const renamed = await verifyKwfReceipt(baseEnv, {
     fetchImpl: makeFetch({
       prCompare: {
@@ -311,7 +324,7 @@ test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS s
         files: [
           {
             filename: 'apps/web/src/a.ts',
-            previous_filename: 'packages/db/src/a.ts',
+            previous_filename: 'services/unmapped-svc/src/a.ts',
           },
         ],
       },
@@ -319,6 +332,19 @@ test('fails closed on ci-wiring paths, source-tree markdown, missing build/UTS s
   });
   assert.equal(renamed.reused, false);
   assert.equal(renamed.reason, 'uncovered-changed-path');
+
+  const paginated = await verifyKwfReceipt(baseEnv, {
+    fetchImpl: makeFetch({
+      pr: {
+        user: { login: 'kilo-kwf-publisher[bot]' },
+        head: { sha: HEAD_SHA, repo: { full_name: 'Kilo-Org/cloud' } },
+        base: { ref: 'main', sha: BASE_SHA },
+        changed_files: 120,
+      },
+    }),
+  });
+  assert.equal(paginated.reused, false);
+  assert.equal(paginated.reason, 'too-many-files');
 
   // Truncated 100-commit page whose last commit != head fails closed.
   const truncated = await verifyKwfReceipt(baseEnv, {

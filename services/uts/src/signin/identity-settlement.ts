@@ -45,7 +45,10 @@ type SessionInput = ReplacedSession & {
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
   providerSession?: ProviderSessionBinding;
-  /** The new authentication a provider or SSO sign-in proved; every other method proves one now. */
+  /**
+   * When the user proved who they are, where that was not this sign-in's own request. Without it a
+   * passkey or email method proves it now, and a provider or SSO sign-in proves nothing.
+   */
   provenAuthTime?: Date;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
@@ -285,12 +288,11 @@ export async function openBrowserSession(
   const tokenHash = bytes(input.sessionTokenHash);
   const providerSession = input.providerSession;
   let provenAuthTime = sql`now()`;
-  if (method === 'oauth' || method === 'sso') {
+  if (input.provenAuthTime !== undefined) {
+    provenAuthTime = sql`least(${input.provenAuthTime.toISOString()}::timestamptz, now())`;
+  } else if (method === 'oauth' || method === 'sso') {
     // The provider can answer from its own old session without asking the user.
-    provenAuthTime =
-      input.provenAuthTime === undefined
-        ? sql`null::timestamptz`
-        : sql`least(${input.provenAuthTime.toISOString()}::timestamptz, now())`;
+    provenAuthTime = sql`null::timestamptz`;
   }
   const auditRow = auditInsertRow(
     crypto.randomUUID(),

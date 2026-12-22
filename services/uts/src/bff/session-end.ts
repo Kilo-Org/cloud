@@ -517,9 +517,10 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
 
 /**
  * Takes the subject locks a sign-in needs before it settles the session it replaces: of the
- * account that signs in and of the replaced session's account, in one order. Every session end
- * takes them first, before any account or session row, so none runs between the insert of the new
- * session and the move of the families to it. Without a live replaced session it locks nothing.
+ * account that signs in and of the replaced session's account, in byte order, as
+ * `providers/backchannel-logout-store.ts` sorts and locks subjects. Every session end takes them
+ * first, before any account or session row, so none runs between the insert of the new session and
+ * the move of the families to it. Without a live replaced session it locks nothing.
  */
 export async function lockReplacedSession(
   tx: UtsDb,
@@ -529,14 +530,14 @@ export async function lockReplacedSession(
   if (replacedTokenHash === undefined || checkedAccountId === null) return;
   await tx.execute(sql`
     WITH replaced AS (
-      SELECT account_id::text AS id FROM uts.browser_sessions
+      SELECT account_id::text COLLATE "C" AS id FROM uts.browser_sessions
       WHERE token_hash = ${byteaParameter(replacedTokenHash)} AND status = 'active'
     )
     SELECT ${advisoryLockSql('subject', sql`subject.id`, 'exclusive')}
     FROM (
       SELECT id FROM replaced
       UNION
-      SELECT ${checkedAccountId}::text FROM replaced
+      SELECT ${checkedAccountId}::text COLLATE "C" FROM replaced
       ORDER BY id
     ) AS subject
   `);

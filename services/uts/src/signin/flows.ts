@@ -1659,6 +1659,7 @@ export async function finishFlow(
                         mailboxRecovery: proof.sealed,
                       },
                       method: proof.claims.method,
+                      provenAuthTime: new Date(proof.claims.observedAt),
                       expectedAccount: accountId,
                       recoveryObservedAt: at,
                     })
@@ -1830,7 +1831,8 @@ export async function finishFlow(
       refused.headers.append('Set-Cookie', CLEARED_MAILBOX_PROOF);
       return withCleared(refused);
     }
-    provenAuthTime = new Date();
+    // The proof lives 10 minutes, so a request may ask for an authentication newer than it.
+    provenAuthTime = new Date(mailboxProof.claims.observedAt);
   }
   const sessionToken = randomCredential();
   let result;

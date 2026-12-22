@@ -6043,6 +6043,7 @@ describe('existing-method step-up', () => {
     };
 
     it('lets an account provider finish the email step-up as the email authentication', async () => {
+      const before = Date.now();
       const proof = await emailProof();
       const { methods, calls } = methodsOf({
         ...reauthFlow,
@@ -6059,7 +6060,6 @@ describe('existing-method step-up', () => {
       expect(start?.status).toBe(303);
 
       const asked: (Date | undefined)[] = [];
-      const before = Date.now();
       const response = await githubCallback(
         methods,
         async () => ({ outcome: 'ready', accountId: original }),
@@ -6075,6 +6075,74 @@ describe('existing-method step-up', () => {
       expect(completed.expectedAccount).toBe(original);
       expect(completed.provenAuthTime.getTime()).toBeGreaterThanOrEqual(before);
     });
+
+    it.each([
+      ['completeFlow', { outcome: 'ready', accountId: original }],
+      ['finishResolvedEmail', { outcome: 'mailbox_unverified', accountId: original }],
+    ] as const)(
+      'dates the sign-in %s settles from the email proof, so a newer request still asks again',
+      async (settledBy, resolution) => {
+        const observedAt = new Date(Date.now() - 300_000);
+        const proof = await issueMailboxProof(new Uint8Array(32), {
+          accountId: original,
+          email,
+          method: 'email_code',
+          observedAt: observedAt.toISOString(),
+          returnTo: reauthReturn,
+        });
+        if (proof === null) throw new Error('fixture proof did not seal');
+        const { methods, calls } = methodsOf({
+          ...reauthFlow,
+          consumeFlow: async () => true,
+          finishResolvedEmail: async input => ({
+            outcome: 'signed_in',
+            returnTo: input.proof.returnTo,
+            signedIn: session,
+          }),
+        });
+        const resolve = vi
+          .fn<NonNullable<SignInMethods['resolve']>>()
+          .mockResolvedValueOnce(resolution)
+          .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+        const response = await githubCallback(methods, resolve, cookiePair(proof));
+        expect(response.status).toBe(303);
+        const { provenAuthTime } = z
+          .object({ provenAuthTime: z.date() })
+          .parse(calls.find(call => call.method === settledBy)?.input);
+        expect(provenAuthTime).toEqual(observedAt);
+
+        // `prompt=login` was asked after the address was proved.
+        const signIn = fakeSignIn({
+          readSession: async () => ({
+            sessionId: session.sessionId,
+            accountId: original,
+            amr: ['oauth'],
+            authTime: new Date(),
+            provenAuthTime,
+          }),
+        });
+        const shown = await signInHandoff(signIn.deps, async () => ({ status: 'denied' }))(
+          new Request(`${ISSUER}${reauthReturn}`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${'D'.repeat(43)}` },
+          }),
+          {
+            client: {
+              kind: 'third_party',
+              clientId: 'https://client.example.com/oauth/client.json',
+              name: 'Example',
+              redirectKind: 'https',
+            },
+            redirectUri: 'https://client.example.com/callback',
+            scopes: ['uts:openid'],
+            audiences: ['uts'],
+            orgHint: null,
+            oidc: { promptNone: false, nonce: null, freshAfterMs: observedAt.getTime() + 60_000 },
+          }
+        );
+        if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+        expect(await shown.response.text()).toContain('Sign in or create an account');
+      }
+    );
 
     it('refuses the provider when it names another account than the proved address', async () => {
       const { methods, calls } = methodsOf(reauthFlow);

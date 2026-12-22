@@ -151,8 +151,9 @@ async function accountWithEmailMethod(email: string) {
 async function browserSession(accountId: string): Promise<{ id: string; token: string }> {
   const value = token();
   const result = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-     VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '30 days')
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, proven_auth_time, amr,
+       idle_expires_at, expires_at)
+     VALUES ($1, $2, now(), now(), '{passkey}', now() + interval '14 days', now() + interval '30 days')
      RETURNING id`,
     [accountId, sha256(value)]
   );

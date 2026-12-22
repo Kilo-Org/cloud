@@ -309,6 +309,8 @@ export type ResolvedEmailSignIn = Pick<
 > & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
+  /** When the address was proved, for a proof an earlier request redeemed; omitted for this one. */
+  provenAuthTime?: Date;
   /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
   expectedAccount?: string;
   recoveryObservedAt?: string;

@@ -421,6 +421,28 @@ describe('pending sign-ups', () => {
     });
   });
 
+  it('dates an email sign-up as proven when its card opened, not when it is submitted', async () => {
+    const email = address();
+    const accountId = await accountWithMethod('email', email, email);
+    const { id, cookieHash } = await emailPending(email);
+    await owner.query(
+      `UPDATE uts.sign_in_pending_signups
+       SET created_at = now() - interval '8 minutes', expires_at = now() + interval '2 minutes'
+       WHERE id = $1`,
+      [id]
+    );
+    expect((await store.completeSignUp(completion(id, cookieHash, accountId))).outcome).toBe(
+      'signed_in'
+    );
+    const { rows } = await owner.query<{ proven_seconds_ago: number }>(
+      `SELECT extract(epoch FROM auth_time - proven_auth_time)::int AS proven_seconds_ago
+       FROM uts.browser_sessions WHERE account_id = $1`,
+      [accountId]
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].proven_seconds_ago).toBeGreaterThanOrEqual(479);
+  });
+
   it('signs an email sign-up in with its code method', async () => {
     const email = address();
     const accountId = await accountWithMethod('email', email, email);

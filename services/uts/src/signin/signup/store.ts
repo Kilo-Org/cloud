@@ -145,6 +145,7 @@ export async function completeSignUp(
       clientId: p.clientId,
       providerIssuer: p.providerIssuer,
       providerSid: p.providerSid,
+      createdAt: p.createdAt,
     })
     .from(p)
     .where(
@@ -172,6 +173,8 @@ export async function completeSignUp(
         ? {}
         : { replacedSessionTokenHash: input.replacedSessionTokenHash }),
       ...(providerSession === undefined ? {} : { providerSession }),
+      // The address was proved when the card opened, not when the user submits it.
+      ...(method === 'oauth' ? {} : { provenAuthTime: new Date(row.createdAt) }),
     },
     {
       provider: row.provider,

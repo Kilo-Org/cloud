@@ -131,13 +131,14 @@ async function eventsText(accountId: string): Promise<string> {
   return result.rows[0].text;
 }
 
-/** A browser session of another sign-in method, `authMinutesAgo` after its sign-in. */
+/** A browser session of another, proven sign-in method, `authMinutesAgo` after its sign-in. */
 async function browserSession(accountId: string, authMinutesAgo = 0) {
   const value = token();
   const result = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, proven_auth_time)
      VALUES ($1, $2, now() - make_interval(mins => $3), '{oauth}', now() + interval '14 days',
-             now() + interval '29 days')
+             now() + interval '29 days', now() - make_interval(mins => $3))
      RETURNING id`,
     [accountId, sha256(value), authMinutesAgo]
   );
@@ -544,17 +545,28 @@ describe('passkey registration', () => {
        VALUES ('tier_a', $1, 'current', $2, $3, now() + interval '10 minutes')`,
       [accountId, emailHash, codeHash]
     );
-    const gate = await new IdentityStore(app).transaction(tx =>
-      openBrowserTierAGatePass(tx, {
-        environment,
-        sessionTokenHash: session.hash,
-        action: 'passkey_add',
-        emailHash,
-        codeHash,
-        newEmailHash: null,
-        newCodeHash: null,
-      })
-    );
+    const openGate = () =>
+      new IdentityStore(app).transaction(tx =>
+        openBrowserTierAGatePass(tx, {
+          environment,
+          sessionTokenHash: session.hash,
+          action: 'passkey_add',
+          emailHash,
+          codeHash,
+          newEmailHash: null,
+          newCodeHash: null,
+        })
+      );
+    // A silent provider sign-in is recent, but proves no one: the right code does not help it, and
+    // stays unspent.
+    const setProven = (value: string) =>
+      owner.query(`UPDATE uts.browser_sessions SET proven_auth_time = ${value} WHERE id = $1`, [
+        session.id,
+      ]);
+    await setProven('NULL');
+    expect(await openGate()).toEqual({ outcome: 'gate_required' });
+    await setProven('auth_time');
+    const gate = await openGate();
     if (gate.outcome !== 'opened') throw new Error(`expected a passkey gate, got ${gate.outcome}`);
     const { hash, result } = await challenge('registration', session.hash);
     if (result.outcome !== 'created' || result.registration === null) {

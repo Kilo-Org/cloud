@@ -211,6 +211,7 @@ function liveSessionRow(overrides: Record<string, unknown> = {}) {
     ssoOrganizationId: null,
     selectedSsoActivation: null,
     recent: true,
+    provenRecent: true,
     refresh: false,
     ...overrides,
   };

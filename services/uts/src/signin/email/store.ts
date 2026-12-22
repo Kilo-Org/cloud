@@ -447,6 +447,7 @@ export async function finishEmailSignIn(
     | 'sessionTokenHash'
     | 'replacedSessionTokenHash'
     | 'network'
+    | 'provenAuthTime'
     | 'recoveryObservedAt'
   >,
   proof: { email: string; returnTo: string },

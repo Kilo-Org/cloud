@@ -1095,7 +1095,7 @@ organization a request names against the subject itself.
   repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
   an account UTS does not hold answers `no_subject`.
 - `openTierA` (`src/signin/gates-store.ts`) opens a tier A pass for the sign-in method and email actions: a
-  sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
+  proven sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
   the new address for an email change, which must be another address), and no method added in the
   last 24 hours for a removal or an email change. Each tier A code row records whether it went to
   the primary address (`current`) or the new one (`new`), and each code counts only in its own
@@ -1387,9 +1387,9 @@ the organization's identity provider authenticate the user again, but its profil
 `browser_sessions.proven_auth_time` records that authentication; `auth_time` is only when the
 session was created. It is null after a provider sign-in that could be silent, whatever path that
 sign-in returned to, so such a session never satisfies `prompt=login`, `max_age`, a `kilo-web`
-recovery or the Tier B gate of a credential write. The first consent to a third-party app and a
-typed device code still accept any sign-in within 10 minutes. An ID Token's `auth_time` is the
-proven time where there is one.
+recovery, a Tier A gate or the Tier B gate of a credential write. The first consent to a third-party
+app and a typed device code still accept any sign-in within 10 minutes. An ID Token's `auth_time` is
+the proven time where there is one.
 
 | Provider | Protocol | PKCE | ID-token `nonce` | Client authentication | Scopes | Proof of the address |
 |---|---|---|---|---|---|---|

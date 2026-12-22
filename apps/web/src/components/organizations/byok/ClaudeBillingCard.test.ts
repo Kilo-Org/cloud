@@ -177,8 +177,11 @@ describe('ClaudeBillingCardView', () => {
       expect(details[0].textContent).toContain('credits from Anthropic partner, VC, or startup');
       expect(details[0].textContent).toContain('and billing members when Kilo is linked');
       expect(details[0].textContent).toContain('HIPAA-covered organizations are not supported');
-      expect(details[0].textContent).toContain('data retention settings do not apply');
-      expect(details[0].textContent).toContain('Use a direct Anthropic API key instead');
+      expect(details[0].textContent).toContain(
+        'who pays and which Anthropic account your requests run under'
+      );
+      expect(details[0].textContent).toContain('data retention settings (including ZDR)');
+      expect(details[0].textContent).toContain('use a direct Anthropic API key instead');
     }
   );
 

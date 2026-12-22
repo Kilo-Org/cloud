@@ -9,6 +9,7 @@ import {
   pendingLockAtom,
   pendingLifecycleAtom,
   applyApprovalDecision,
+  clearPendingApproval,
   decidePendingApproval,
   isStoreFullApprovalOutcome,
   isStoreFullError,
@@ -1451,5 +1452,41 @@ describe('pending approval lifecycle', () => {
     gate.resolve();
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+  });
+
+  it('aborts a pending approval and releases its lock on account cleanup', async () => {
+    const storage = createStorage();
+    const controller = new AbortController();
+    const atomStore = getDefaultStore();
+
+    const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    await vi.waitUntil(() => atomStore.get(pendingApprovalAtom) !== undefined);
+
+    clearPendingApproval(atomStore);
+
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+    expect(atomStore.get(pendingLockAtom)).toBe(false);
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+  });
+
+  it('aborts a settling approval on account cleanup', async () => {
+    const gate = Promise.withResolvers<void>();
+    const storage = createStorage();
+    gateRemoveItemForKey(storage, 'local:kiloPendingAgentMemoryDraft', gate.promise);
+    const controller = new AbortController();
+    const atomStore = getDefaultStore();
+
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    await vi.waitUntil(() => atomStore.get(pendingApprovalAtom) !== undefined);
+
+    controller.abort();
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+
+    clearPendingApproval(atomStore);
+
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    gate.resolve();
   });
 });

@@ -11,6 +11,7 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
   removeAccountScopedAgentsQueries,
+  removeAccountScopedSidePanelQueries,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
   sessionSearchQueryKey,
@@ -133,6 +134,29 @@ describe('agents query keys', () => {
       expect(queryClient.getQueryData(key)).toBeUndefined();
     }
     expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ status: 'signedIn' });
+  });
+
+  it('clears account-scoped side panel queries while keeping the tab list', () => {
+    const queryClient = new QueryClient();
+    const accountKeys = [
+      activeSessionsQueryKey(personalFirst),
+      getAuthValidationQueryKey('token-a'),
+      getGatewayModelsQueryKey({ organizationId: 'org-1', token: 'token-a' }),
+      getModelPreferencesQueryKey({ organizationId: 'org-1', token: 'token-a' }),
+      getOrganizationsQueryKey('token-a'),
+      ['side-panel', 'agent-conversations'] as const,
+    ];
+    for (const key of accountKeys) {
+      queryClient.setQueryData(key, { stale: true });
+    }
+    queryClient.setQueryData(getTabListQueryKey(), [{ id: 1 }]);
+
+    removeAccountScopedSidePanelQueries(queryClient);
+
+    for (const key of accountKeys) {
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    }
+    expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
   });
 });
 

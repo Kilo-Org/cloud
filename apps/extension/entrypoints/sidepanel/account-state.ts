@@ -1,10 +1,15 @@
 import { storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
+import { getDefaultStore } from 'jotai';
 import { clearAccountStorage } from '@/src/shared/account-storage';
-import { removeAccountScopedAgentsQueries } from '@/src/shared/side-panel-query-options';
+import { clearToolImages } from '@/src/shared/agent-tool-images';
+import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-storage';
+import { removeAccountScopedSidePanelQueries } from '@/src/shared/side-panel-query-options';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { clearStoredDrafts } from './agent-draft-storage';
+import { clearPendingApproval } from './pending-approval';
 import { clearRemoteMcpSessionPool } from './remote-mcp-client';
+import { workflowRunRequestAtom } from './workflow-settings-state';
 
 /*
  * Every store that belongs to the signed-in account: its storage.local keys,
@@ -22,7 +27,11 @@ export const clearAccountScopedState = async (
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();
+    clearPendingApproval();
+    getDefaultStore().set(workflowRunRequestAtom, undefined);
+    clearToolImages();
+    invalidateAgentWorkflowsCache();
+    removeAccountScopedSidePanelQueries(queryClient);
     await clearStoredDrafts();
-    removeAccountScopedAgentsQueries(queryClient);
   }
 };

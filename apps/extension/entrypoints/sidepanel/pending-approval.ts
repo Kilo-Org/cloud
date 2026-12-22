@@ -161,6 +161,24 @@ export const settlePendingApproval = (
   finalizeEntry(store, entry, outcome);
 };
 
+/**
+ * Drop any pending or settling approval without a user decision.
+ *
+ * Clears the lifecycle atom to idle and resolves the approval promise as
+ * aborted, so a previous account's card and lock cannot survive an account
+ * switch.
+ */
+export const clearPendingApproval = (store: ApprovalStore = getDefaultStore()): void => {
+  const lifecycle = store.get(pendingLifecycleAtom);
+  if (lifecycle.phase === 'idle') {
+    return;
+  }
+  store.set(pendingLifecycleAtom, idleLifecycle);
+  if (lifecycle.phase === 'pending' || lifecycle.phase === 'settling') {
+    finalizeEntry(store, lifecycle.entry, { status: 'aborted' });
+  }
+};
+
 /* Unified storage area that satisfies the memory, memory-settings, and
    workflow storage contracts. */
 type UnifiedStorage = AgentMemoriesStorageArea &

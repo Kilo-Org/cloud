@@ -9,7 +9,7 @@
  * `organizations.securityAgent`) are `pathFilter()` targets, not procedures: they never
  * reach the wire, and exist here so the coverage scanner's prefix filters are routed too.
  */
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
 
 export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:account-security.read
@@ -134,8 +134,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'byok.update': KILO_API_UTS_SCOPES.byokWrite,
   // kilo-api:cloud-agent.pending-interactions.read
   'cloudAgentNext.getPendingInteractions': KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead,
-  'organizations.cloudAgentNext.getPendingInteractions':
-    KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead,
+  [ORG_PENDING_INTERACTIONS_PROCEDURE]: KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead,
   // kilo-api:cloud-agent.repositories.read
   'cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.hostedRepositoriesRead,
   'cloudAgentNext.listGitLabRepositories': KILO_API_UTS_SCOPES.hostedRepositoriesRead,

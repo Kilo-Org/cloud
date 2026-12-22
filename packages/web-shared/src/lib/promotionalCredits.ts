@@ -3,7 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import { getCustomerInfo } from './customerInfo';
 import type { User, Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { createAuditLog } from './organizations/organization-audit-logs';
 import { getPromoCreditCategory } from './promoCreditCategories';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -12,7 +12,11 @@ import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { millisecondsInHour } from 'date-fns/constants';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
-import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
+import {
+  prepareUserCreditExpirationsBatchInTransaction,
+  reconcileCreditExpirationsInTransaction,
+  updateUserCreditBalancesAndExpirationsInTransaction,
+} from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from './paidCreditPolicy';
 import { getPaidCreditTerms } from './paidCreditPolicy.server';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
@@ -40,7 +44,7 @@ export type GrantCreditOptions = Pick<PromoCreditCategoryConfig, 'credit_categor
     >
   >;
 
-type GrantCreditResult = CustomResult<
+export type GrantCreditResult = CustomResult<
   {
     message: string;
     amount_usd: number;
@@ -300,6 +304,289 @@ export async function grantCreditForCategoryConfig(
     });
     return { success: false, message: GRANT_MSG_UNEXPECTED_FAILURE };
   }
+}
+
+const BULK_GRANT_CHUNK_SIZE = 100;
+
+type BulkGrantUser = Pick<User, 'id' | 'google_user_email'>;
+
+/**
+ * Grants credits for many individual users with batched transactions. Validation
+ * and failure messages match `grantCreditForCategoryConfig`; categories that
+ * need per-redemption checks fall back to that per-user path.
+ */
+export async function grantBulkUserCreditsForCategoryConfig(
+  users: BulkGrantUser[],
+  options: GrantCreditOptions,
+  promotion: PromoCreditCategoryConfig
+): Promise<Map<string, GrantCreditResult>> {
+  const results = new Map<string, GrantCreditResult>();
+  if (users.length === 0) return results;
+  const dedupedUsers: BulkGrantUser[] = [];
+  const seenUserIds = new Set<string>();
+  for (const user of users) {
+    if (seenUserIds.has(user.id)) continue;
+    seenUserIds.add(user.id);
+    dedupedUsers.push(user);
+  }
+  const failAll = (message: string) => {
+    for (const user of dedupedUsers) {
+      results.set(user.id, { success: false, message });
+    }
+    return results;
+  };
+
+  const now = new Date();
+  if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
+    return failAll('Invalid promotional code');
+  }
+  if (promotion.promotion_ends_at && now > promotion.promotion_ends_at) {
+    return failAll('This promotional code has expired');
+  }
+  const amount_usd = options.amount_usd ?? promotion.amount_usd;
+  if (amount_usd === undefined) {
+    return failAll(`Missing required amount_usd for credit category ${promotion.credit_category}`);
+  }
+  const promoCap = promotion.total_redemptions_allowed;
+  if (typeof promoCap === 'number' && promoCap <= 0) {
+    return failAll(`This promotional code ${GRANT_MSG_CAP_REACHED}`);
+  }
+
+  const grantPerUser = async (targets: BulkGrantUser[]) => {
+    const perUserResults = new Map<string, GrantCreditResult>();
+    for (const user of targets) {
+      try {
+        perUserResults.set(
+          user.id,
+          await grantCreditForCategoryConfig(
+            { organization: null, user: user as User },
+            options,
+            promotion
+          )
+        );
+      } catch (error: unknown) {
+        captureException(error, {
+          tags: { source: 'promotional_credits_grant' },
+          extra: {
+            credit_category: promotion.credit_category,
+            kilo_user_id: user.id,
+            organization_id: null,
+          },
+        });
+        perUserResults.set(user.id, { success: false, message: GRANT_MSG_UNEXPECTED_FAILURE });
+      }
+    }
+    return perUserResults;
+  };
+
+  const needsPerUserTransaction =
+    options.dbOrTx !== undefined ||
+    options.creditKind === 'paid' ||
+    options.counts_as_selfservice ||
+    typeof promoCap === 'number' ||
+    promotion.organization_requirement !== undefined ||
+    promotion.customer_requirement !== undefined;
+  if (needsPerUserTransaction) {
+    for (const [id, result] of await grantPerUser(dedupedUsers)) results.set(id, result);
+    return results;
+  }
+
+  const description = options.description ?? promotion.description;
+  const explicitExpiryDate = options.credit_expiry_date ?? promotion.credit_expiry_date;
+  const expiryHours = options.expiry_hours ?? promotion.expiry_hours;
+  const expiryFromHours = expiryHours
+    ? new Date(now.getTime() + expiryHours * millisecondsInHour)
+    : null;
+  const creditExpiryDate = getEarlierDate(explicitExpiryDate, expiryFromHours);
+  const amountMicrodollars = toMicrodollars(amount_usd);
+
+  type BulkGrantEntry = { user: BulkGrantUser; grantId: string };
+  type BulkGrantChunkOutcome = {
+    chunkResults: Map<string, GrantCreditResult>;
+    inserted: BulkGrantEntry[];
+  };
+
+  const buildChunkOutcome = (
+    entries: BulkGrantEntry[],
+    insertedIds: Set<string>
+  ): BulkGrantChunkOutcome => {
+    const chunkResults = new Map<string, GrantCreditResult>();
+    const inserted = entries.filter(entry => insertedIds.has(entry.grantId));
+    for (const entry of entries) {
+      if (insertedIds.has(entry.grantId)) continue;
+      chunkResults.set(entry.user.id, {
+        success: false,
+        message: promotion.is_idempotent
+          ? `Code ${promotion.credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${entry.user.google_user_email}.`
+          : `FAIL: Code ${promotion.credit_category} not applied to ${entry.user.google_user_email}.`,
+      });
+    }
+    for (const entry of inserted) {
+      chunkResults.set(entry.user.id, {
+        success: true,
+        message: `Successfully added $${amount_usd} credits to user ${entry.user.id} (${entry.user.google_user_email})`,
+        amount_usd,
+        credit_transaction_id: entry.grantId,
+      });
+    }
+    return { chunkResults, inserted };
+  };
+
+  const earlierExpiration = (current: string | null, next: Date | null): string | null => {
+    if (!next) return current;
+    if (!current) return next.toISOString();
+    return new Date(current).getTime() <= next.getTime() ? current : next.toISOString();
+  };
+
+  const grantChunkInTransaction = (entries: BulkGrantEntry[]) =>
+    db.transaction(async tx => {
+      const plan = await prepareUserCreditExpirationsBatchInTransaction(
+        entries.map(entry => entry.user.id),
+        tx,
+        now
+      );
+      const pending = entries.map(entry => {
+        const current = plan.states.get(entry.user.id);
+        if (!current) throw new Error(`Credit owner not found: user:${entry.user.id}`);
+        const baseline = Math.min(current.microdollars_used, current.total_microdollars_acquired);
+        return { ...entry, current, baseline };
+      });
+      const insertRows = pending.map(({ user, current, grantId, baseline }) => ({
+        id: grantId,
+        kilo_user_id: user.id,
+        created_by_kilo_user_id: options.created_by_kilo_user_id,
+        is_free: true,
+        credit_source: 'promotion',
+        amount_microdollars: amountMicrodollars,
+        description,
+        credit_category: promotion.credit_category,
+        expiry_date: creditExpiryDate?.toISOString() || null,
+        expiration_baseline_microdollars_used: baseline,
+        original_baseline_microdollars_used: current.microdollars_used,
+        check_category_uniqueness: promotion.is_idempotent,
+      }));
+      let insertedIds: Set<string>;
+      if (promotion.is_idempotent) {
+        const inserted = await tx
+          .insert(credit_transactions)
+          .values(insertRows)
+          .onConflictDoNothing()
+          .returning({ id: credit_transactions.id });
+        insertedIds = new Set(inserted.map(row => row.id));
+      } else {
+        await tx.insert(credit_transactions).values(insertRows);
+        insertedIds = new Set(pending.map(entry => entry.grantId));
+      }
+
+      const outcome = buildChunkOutcome(entries, insertedIds);
+      const insertedPending = pending.filter(entry => insertedIds.has(entry.grantId));
+
+      if (amountMicrodollars > 0) {
+        for (const entry of insertedPending) {
+          if (entry.current.microdollars_used > entry.current.total_microdollars_acquired) {
+            await recordRefundDebtRepayment(tx, {
+              owner: { type: 'user', id: entry.user.id },
+              transactionId: entry.grantId,
+              priorAcquired: entry.current.total_microdollars_acquired,
+              priorUsed: entry.current.microdollars_used,
+              amountMicrodollars,
+            });
+          }
+        }
+      }
+
+      const ownerUpdatesById = new Map(plan.ownerUpdates.map(update => [update.id, update]));
+      for (const entry of insertedPending) {
+        const existing = ownerUpdatesById.get(entry.user.id);
+        const baseAcquired = existing
+          ? existing.total_microdollars_acquired
+          : entry.current.total_microdollars_acquired;
+        const baseExpiration = existing
+          ? existing.next_credit_expiration_at
+          : entry.current.next_credit_expiration_at;
+        ownerUpdatesById.set(entry.user.id, {
+          id: entry.user.id,
+          total_microdollars_acquired: baseAcquired + amountMicrodollars,
+          next_credit_expiration_at: earlierExpiration(baseExpiration, creditExpiryDate),
+        });
+      }
+      await updateUserCreditBalancesAndExpirationsInTransaction(tx, [...ownerUpdatesById.values()]);
+
+      return outcome;
+    });
+
+  for (let offset = 0; offset < dedupedUsers.length; offset += BULK_GRANT_CHUNK_SIZE) {
+    const chunk = dedupedUsers.slice(offset, offset + BULK_GRANT_CHUNK_SIZE);
+    const sortedChunk = [...chunk].sort((a, b) => a.id.localeCompare(b.id));
+    const entries: BulkGrantEntry[] = sortedChunk.map(user => ({
+      user,
+      grantId: crypto.randomUUID(),
+    }));
+    let outcome: BulkGrantChunkOutcome | undefined;
+    try {
+      outcome = await grantChunkInTransaction(entries);
+    } catch {
+      let existingIds: Set<string>;
+      try {
+        const existing = await db
+          .select({ id: credit_transactions.id })
+          .from(credit_transactions)
+          .where(
+            inArray(
+              credit_transactions.id,
+              entries.map(entry => entry.grantId)
+            )
+          );
+        existingIds = new Set(existing.map(row => row.id));
+      } catch (recoveryError: unknown) {
+        captureException(recoveryError, {
+          tags: { source: 'promotional_credits_bulk_grant_recovery' },
+          extra: {
+            credit_category: promotion.credit_category,
+            kilo_user_ids: entries.map(entry => entry.user.id),
+          },
+        });
+        for (const entry of entries) {
+          results.set(entry.user.id, { success: false, message: GRANT_MSG_UNEXPECTED_FAILURE });
+        }
+        continue;
+      }
+      if (existingIds.size > 0) {
+        outcome = buildChunkOutcome(entries, existingIds);
+      } else {
+        for (const [id, result] of await grantPerUser(sortedChunk)) results.set(id, result);
+        continue;
+      }
+    }
+    if (!outcome) continue;
+
+    for (const entry of outcome.inserted) {
+      logExceptInTest(
+        `Adding ${amount_usd} promotional credits to user ${entry.user.id}, ID: ${entry.grantId}`
+      );
+      try {
+        PostHogClient().capture({
+          distinctId: entry.user.google_user_email,
+          event: 'promotional_credits_issued',
+          properties: {
+            credit_amount: amount_usd,
+            credit_description: description,
+            credit_category: promotion.credit_category,
+            user_id: entry.user.id,
+            is_idempotent: !!promotion.is_idempotent,
+            is_user_selfservicable: !!promotion.is_user_selfservicable,
+            has_expiry: !!creditExpiryDate,
+            expiry_date: creditExpiryDate?.toISOString(),
+          },
+        });
+      } catch {
+        // ignore PostHog errors
+      }
+    }
+    for (const [id, result] of outcome.chunkResults) results.set(id, result);
+  }
+
+  return results;
 }
 
 const PROMO_CAP_LOCK_NAMESPACE = 'promo-credit-cap';

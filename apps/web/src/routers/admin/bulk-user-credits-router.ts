@@ -4,7 +4,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import * as z from 'zod';
 import { inArray } from 'drizzle-orm';
-import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
+import { grantBulkUserCreditsForCategoryConfig } from '@kilocode/web-shared/lib/promotionalCredits';
+import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import {
   adminAuditErrorCode,
   recordAdminActions,
@@ -147,72 +148,132 @@ export const bulkUserCreditsRouter = createTRPCRouter({
       // Normalize emails and deduplicate to prevent double-crediting
       const normalizedEmails = [...new Set(emails.map(e => e.toLowerCase()))];
 
-      // Fetch all users at once
-      const users = await db
-        .select()
-        .from(kilocode_users)
-        .where(inArray(kilocode_users.google_user_email, normalizedEmails));
+      // Fetch all users at once, skipping the query when there are no addresses.
+      type BulkUserRow = { id: string; google_user_email: string; blocked_reason: string | null };
+      const users: BulkUserRow[] =
+        normalizedEmails.length === 0
+          ? []
+          : await db
+              .select({
+                id: kilocode_users.id,
+                google_user_email: kilocode_users.google_user_email,
+                blocked_reason: kilocode_users.blocked_reason,
+              })
+              .from(kilocode_users)
+              .where(inArray(kilocode_users.google_user_email, normalizedEmails));
 
       const usersByEmail = new Map(users.map(u => [u.google_user_email.toLowerCase(), u]));
+      type BulkOutcome = { result: BulkCreditResult; errorCode?: string };
+      const outcomes: (BulkOutcome | undefined)[] = new Array(normalizedEmails.length);
+      const eligible: {
+        index: number;
+        email: string;
+        user: { id: string; google_user_email: string };
+      }[] = [];
 
-      // Process each email
-      for (const email of normalizedEmails) {
+      for (let index = 0; index < normalizedEmails.length; index++) {
+        const email = normalizedEmails[index];
         const user = usersByEmail.get(email);
 
         if (!user) {
-          pushFailure(
-            { email, userId: '', success: false, error: 'User not found' },
-            'user_not_found'
-          );
-          continue;
+          outcomes[index] = {
+            result: { email, userId: '', success: false, error: 'User not found' },
+            errorCode: 'user_not_found',
+          };
+        } else if (user.blocked_reason) {
+          outcomes[index] = {
+            result: { email, userId: user.id, success: false, error: 'User is blocked' },
+            errorCode: 'user_blocked',
+          };
+        } else {
+          eligible.push({ index, email, user });
         }
+      }
 
-        if (user.blocked_reason) {
-          pushFailure(
-            { email, userId: user.id, success: false, error: 'User is blocked' },
-            'user_blocked'
-          );
-          continue;
-        }
-
+      if (eligible.length > 0) {
         try {
-          const creditResult = await grantCreditForCategory(user, {
-            credit_category: 'admin-bulk-grant',
-            counts_as_selfservice: false,
-            amount_usd: amountUsd,
-            description: description || undefined,
-            credit_expiry_date: expirationDate ? new Date(expirationDate) : undefined,
-            created_by_kilo_user_id: ctx.user.id,
-          });
-
-          if (creditResult.success) {
-            results.push({
-              email,
-              userId: user.id,
-              success: true,
-            });
-            auditEntries.push({
-              action: 'credits.bulk_grant',
-              target: userActionTarget(user.id),
-              message: 'Granted credits in bulk',
-              metadata,
-            });
+          const promotion = await getPromoCreditCategory('admin-bulk-grant');
+          if (!promotion) {
+            for (const entry of eligible) {
+              outcomes[entry.index] = {
+                result: {
+                  email: entry.email,
+                  userId: entry.user.id,
+                  success: false,
+                  error: 'Category admin-bulk-grant not found',
+                },
+                errorCode: 'grant_refused',
+              };
+            }
           } else {
-            pushFailure(
-              { email, userId: user.id, success: false, error: creditResult.message },
-              'grant_refused'
+            const creditResults = await grantBulkUserCreditsForCategoryConfig(
+              eligible.map(entry => entry.user),
+              {
+                credit_category: 'admin-bulk-grant',
+                counts_as_selfservice: false,
+                amount_usd: amountUsd,
+                description: description || undefined,
+                credit_expiry_date: expirationDate ? new Date(expirationDate) : undefined,
+                created_by_kilo_user_id: ctx.user.id,
+              },
+              promotion
             );
+            for (const entry of eligible) {
+              const creditResult = creditResults.get(entry.user.id);
+              if (!creditResult) {
+                outcomes[entry.index] = {
+                  result: {
+                    email: entry.email,
+                    userId: entry.user.id,
+                    success: false,
+                    error: 'Unknown error',
+                  },
+                  errorCode: 'grant_refused',
+                };
+              } else if (creditResult.success) {
+                outcomes[entry.index] = {
+                  result: { email: entry.email, userId: entry.user.id, success: true },
+                };
+              } else {
+                outcomes[entry.index] = {
+                  result: {
+                    email: entry.email,
+                    userId: entry.user.id,
+                    success: false,
+                    error: creditResult.message,
+                  },
+                  errorCode: 'grant_refused',
+                };
+              }
+            }
           }
         } catch (error) {
-          pushFailure(
-            {
-              email,
-              userId: user.id,
-              success: false,
-              error: error instanceof Error ? error.message : 'Unknown error',
-            },
-            adminAuditErrorCode(error)
-          );
+          for (const entry of eligible) {
+            outcomes[entry.index] = {
+              result: {
+                email: entry.email,
+                userId: entry.user.id,
+                success: false,
+                error: error instanceof Error ? error.message : 'Unknown error',
+              },
+              errorCode: adminAuditErrorCode(error),
+            };
+          }
+        }
+      }
+
+      for (const outcome of outcomes) {
+        if (!outcome) continue;
+        if (outcome.result.success) {
+          results.push(outcome.result);
+          auditEntries.push({
+            action: 'credits.bulk_grant',
+            target: userActionTarget(outcome.result.userId),
+            message: 'Granted credits in bulk',
+            metadata,
+          });
+        } else {
+          pushFailure(outcome.result, outcome.errorCode ?? 'grant_refused');
         }
       }
 

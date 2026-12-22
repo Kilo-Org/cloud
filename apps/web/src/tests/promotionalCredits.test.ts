@@ -2,6 +2,7 @@ import { describe, it, expect, jest, afterEach } from '@jest/globals';
 import {
   GRANT_MSG_CAP_REACHED,
   GRANT_MSG_UNEXPECTED_FAILURE,
+  grantBulkUserCreditsForCategoryConfig,
   grantCreditForCategory,
   grantCreditForCategoryConfig,
   invalidatePromoCapCache,
@@ -12,7 +13,9 @@ import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCr
 import { type User, credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, desc } from 'drizzle-orm';
+import { eq, desc, inArray } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { millisecondsInDay, millisecondsInHour } from 'date-fns/constants';
 import { assertNoError } from '@kilocode/web-shared/lib/maybe-result';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -903,5 +906,269 @@ describe('grantCreditForCategory', () => {
       .from(credit_transactions)
       .where(eq(credit_transactions.credit_category, 'COUNT_QUERY_TEST'));
     expect(rows).toHaveLength(0);
+  });
+});
+
+describe('grantBulkUserCreditsForCategoryConfig', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reports committed grants without repeating them when the chunk transaction rejects after commit', async () => {
+    const users = await Promise.all([insertTestUser(), insertTestUser()]);
+    const before = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    const beforeById = new Map(before.map(row => [row.id, row.total]));
+    const category = `BULK_COMMIT_LOST_ACK_${crypto.randomUUID()}`;
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async callback => {
+      await originalTransaction(callback);
+      throw new Error('connection dropped after commit');
+    });
+
+    const results = await grantBulkUserCreditsForCategoryConfig(
+      users,
+      { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
+      { credit_category: category, amount_usd: 5 }
+    );
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(results.size).toBe(users.length);
+    for (const user of users) {
+      expect(results.get(user.id)).toMatchObject({ success: true });
+    }
+    const rows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, category));
+    expect(rows).toHaveLength(users.length);
+    const after = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    for (const row of after) {
+      expect(row.total).toBe((beforeById.get(row.id) ?? 0) + toMicrodollars(5));
+    }
+  });
+
+  it('falls back to per-user transactions after the chunk transaction rolls back', async () => {
+    const users = await Promise.all([insertTestUser(), insertTestUser()]);
+    const before = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    const beforeById = new Map(before.map(row => [row.id, row.total]));
+    const category = `BULK_ROLLBACK_${crypto.randomUUID()}`;
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async callback => {
+      return originalTransaction(async tx => {
+        await callback(tx);
+        throw new Error('chunk failed before commit');
+      });
+    });
+
+    const results = await grantBulkUserCreditsForCategoryConfig(
+      users,
+      { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
+      { credit_category: category, amount_usd: 5 }
+    );
+
+    expect(transaction).toHaveBeenCalledTimes(users.length + 1);
+    expect(results.size).toBe(users.length);
+    for (const user of users) {
+      expect(results.get(user.id)).toMatchObject({ success: true });
+    }
+    const rows = await db
+      .select({
+        id: credit_transactions.id,
+        kilo_user_id: credit_transactions.kilo_user_id,
+      })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, category));
+    expect(rows).toHaveLength(users.length);
+    expect(new Set(rows.map(row => row.kilo_user_id)).size).toBe(users.length);
+    const after = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(
+        inArray(
+          kilocode_users.id,
+          users.map(user => user.id)
+        )
+      );
+    for (const row of after) {
+      expect(row.total).toBe((beforeById.get(row.id) ?? 0) + toMicrodollars(5));
+    }
+  });
+
+  it('deduplicates repeated user ids so the ledger and balance agree', async () => {
+    const user = await insertTestUser();
+    const [before] = await db
+      .select({
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    const category = `BULK_DUPLICATE_USER_${crypto.randomUUID()}`;
+
+    const results = await grantBulkUserCreditsForCategoryConfig(
+      [
+        { id: user.id, google_user_email: user.google_user_email },
+        { id: user.id, google_user_email: user.google_user_email },
+      ],
+      { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
+      { credit_category: category, amount_usd: 5 }
+    );
+
+    expect(results.size).toBe(1);
+    expect(results.get(user.id)).toMatchObject({ success: true });
+    const rows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, category));
+    expect(rows).toHaveLength(1);
+    const [after] = await db
+      .select({
+        total: kilocode_users.total_microdollars_acquired,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(after.total).toBe(before.total + toMicrodollars(5));
+  });
+
+  it('persists due-lot reconciliation and grants in a single owner update per chunk', async () => {
+    const [grantedUser, refusedUser] = await Promise.all([insertTestUser(), insertTestUser()]);
+    const lotAmount = toMicrodollars(10);
+    const grantAmount = toMicrodollars(5);
+    const expiredAt = new Date(Date.now() - millisecondsInDay).toISOString();
+    const category = `BULK_DUE_LOT_${crypto.randomUUID()}`;
+    const otherLotCategory = `DUE_LOT_${crypto.randomUUID()}`;
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: grantedUser.id,
+        is_free: true,
+        credit_source: 'promotion',
+        amount_microdollars: lotAmount,
+        description: 'Due lot',
+        credit_category: otherLotCategory,
+        expiry_date: expiredAt,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      },
+      {
+        kilo_user_id: refusedUser.id,
+        is_free: true,
+        credit_source: 'promotion',
+        amount_microdollars: lotAmount,
+        description: 'Due lot with the idempotent category',
+        credit_category: category,
+        expiry_date: expiredAt,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        check_category_uniqueness: true,
+      },
+    ]);
+    await db
+      .update(kilocode_users)
+      .set({
+        total_microdollars_acquired: lotAmount,
+        microdollars_used: 0,
+        next_credit_expiration_at: expiredAt,
+      })
+      .where(inArray(kilocode_users.id, [grantedUser.id, refusedUser.id]));
+
+    const executedSql: string[] = [];
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async callback => {
+      return originalTransaction(async tx => {
+        const execute = jest.spyOn(tx, 'execute');
+        try {
+          return await callback(tx);
+        } finally {
+          for (const [query] of execute.mock.calls) {
+            executedSql.push(new PgDialect().sqlToQuery(query as never).sql);
+          }
+          execute.mockRestore();
+        }
+      });
+    });
+
+    const results = await grantBulkUserCreditsForCategoryConfig(
+      [grantedUser, refusedUser],
+      { credit_category: category, counts_as_selfservice: false, amount_usd: 5 },
+      { credit_category: category, amount_usd: 5, is_idempotent: true }
+    );
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(results.get(grantedUser.id)).toMatchObject({ success: true });
+    expect(results.get(refusedUser.id)).toMatchObject({ success: false });
+    const ownerUpdates = executedSql.filter(statement =>
+      statement.includes('UPDATE "kilocode_users"')
+    );
+    expect(ownerUpdates).toHaveLength(1);
+
+    const usersAfter = await db
+      .select({
+        id: kilocode_users.id,
+        total: kilocode_users.total_microdollars_acquired,
+        next: kilocode_users.next_credit_expiration_at,
+      })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, [grantedUser.id, refusedUser.id]));
+    expect(usersAfter).toEqual(
+      expect.arrayContaining([
+        { id: grantedUser.id, total: grantAmount, next: null },
+        { id: refusedUser.id, total: 0, next: null },
+      ])
+    );
+    const categoryRows = await db
+      .select({
+        kilo_user_id: credit_transactions.kilo_user_id,
+        amount_microdollars: credit_transactions.amount_microdollars,
+      })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, category));
+    expect(categoryRows).toHaveLength(2);
+    expect(categoryRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kilo_user_id: grantedUser.id,
+          amount_microdollars: grantAmount,
+        }),
+        expect.objectContaining({
+          kilo_user_id: refusedUser.id,
+          amount_microdollars: lotAmount,
+        }),
+      ])
+    );
   });
 });

@@ -5,7 +5,18 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -658,4 +669,188 @@ export async function reconcileCreditExpirationsInTransaction(
     }
   }
   return state;
+}
+
+export type CreditExpirationOwnerUpdate = {
+  id: string;
+  total_microdollars_acquired: number;
+  next_credit_expiration_at: string | null;
+};
+
+export type CreditExpirationBatchPlan = {
+  states: Map<string, CreditExpirationOwnerState>;
+  ownerUpdates: CreditExpirationOwnerUpdate[];
+};
+
+export async function updateUserCreditBalancesAndExpirationsInTransaction(
+  tx: DrizzleTransaction,
+  updates: CreditExpirationOwnerUpdate[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  await tx.execute(sql`
+    UPDATE ${kilocode_users} AS user_account
+    SET
+      total_microdollars_acquired = update_values.total_microdollars_acquired,
+      next_credit_expiration_at = update_values.next_credit_expiration_at,
+      updated_at = now()
+    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+      id text,
+      total_microdollars_acquired bigint,
+      next_credit_expiration_at timestamptz
+    )
+    WHERE user_account.id = update_values.id
+  `);
+}
+
+/**
+ * Computes due credit expirations for many users in one transaction. Users are
+ * locked in deterministic id order, lots are loaded set-wise, and expiration
+ * rows plus baseline shifts are written in batches. Owner balance and
+ * expiration-pointer updates are returned for the caller so a surrounding flow
+ * can persist them together with its own changes in a single batch.
+ */
+export async function prepareUserCreditExpirationsBatchInTransaction(
+  userIds: string[],
+  tx: DrizzleTransaction,
+  now = new Date()
+): Promise<CreditExpirationBatchPlan> {
+  const states = new Map<string, CreditExpirationOwnerState>();
+  const ownerUpdates: CreditExpirationOwnerUpdate[] = [];
+  const uniqueIds = [...new Set(userIds)].sort();
+  if (uniqueIds.length === 0) return { states, ownerUpdates };
+
+  const entities = await tx
+    .select({
+      id: kilocode_users.id,
+      microdollars_used: kilocode_users.microdollars_used,
+      total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
+      next_credit_expiration_at: kilocode_users.next_credit_expiration_at,
+    })
+    .from(kilocode_users)
+    .where(inArray(kilocode_users.id, uniqueIds))
+    .orderBy(asc(kilocode_users.id))
+    .for('no key update');
+  const entityById = new Map(entities.map(entity => [entity.id, entity]));
+  for (const id of uniqueIds) {
+    if (!entityById.has(id)) throw new Error(`Credit owner not found: user:${id}`);
+  }
+
+  const closures = alias(creditTransactionsTable, 'processed_expiration_batch');
+  const openLot = notExists(
+    tx
+      .select({ id: closures.id })
+      .from(closures)
+      .where(
+        and(
+          eq(closures.original_transaction_id, creditTransactionsTable.id),
+          inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+        )
+      )
+  );
+  type UserCreditLot = ExpiringTransaction & { kilo_user_id: string };
+  const loadLots = async (
+    ids: string[],
+    expiryCondition: SQL | undefined
+  ): Promise<UserCreditLot[]> => {
+    if (ids.length === 0) return [];
+    return await tx
+      .select({
+        ...expiringTransactionColumns,
+        kilo_user_id: creditTransactionsTable.kilo_user_id,
+      })
+      .from(creditTransactionsTable)
+      .where(
+        and(
+          inArray(creditTransactionsTable.kilo_user_id, ids),
+          isNull(creditTransactionsTable.organization_id),
+          gt(creditTransactionsTable.amount_microdollars, 0),
+          expiryCondition,
+          openLot
+        )
+      );
+  };
+
+  const expiringLots = await loadLots(uniqueIds, isNotNull(creditTransactionsTable.expiry_date));
+  const dueUserIds = [
+    ...new Set(
+      expiringLots
+        .filter(lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now)
+        .map(lot => lot.kilo_user_id)
+    ),
+  ];
+  const neverExpiringLots = await loadLots(dueUserIds, isNull(creditTransactionsTable.expiry_date));
+
+  const lotsByUser = new Map<string, ExpiringTransaction[]>();
+  for (const lot of [...expiringLots, ...neverExpiringLots]) {
+    const lots = lotsByUser.get(lot.kilo_user_id);
+    if (lots) lots.push(lot);
+    else lotsByUser.set(lot.kilo_user_id, [lot]);
+  }
+
+  const expirationRows: (typeof credit_transactions.$inferInsert)[] = [];
+  const baselineUpdates: { id: string; baseline: number }[] = [];
+
+  for (const id of uniqueIds) {
+    const entity = entityById.get(id);
+    if (!entity) continue;
+    const transactions = lotsByUser.get(id) ?? [];
+    const result = computeExpiration(transactions, entity, now, id);
+    const expiredIds = new Set(
+      result.newTransactions.map(transaction => transaction.original_transaction_id)
+    );
+    const nextExpiration = earliestUnexpiredExpiry(transactions, expiredIds);
+    const adjustment = result.newTransactions.reduce(
+      (sum, transaction) => sum + (transaction.amount_microdollars ?? 0),
+      0
+    );
+    const state: CreditExpirationOwnerState = {
+      ...entity,
+      total_microdollars_acquired: entity.total_microdollars_acquired + adjustment,
+      next_credit_expiration_at: nextExpiration,
+    };
+    states.set(id, state);
+    expirationRows.push(...result.newTransactions);
+    for (const [transactionId, baseline] of result.newBaselines) {
+      baselineUpdates.push({ id: transactionId, baseline });
+    }
+    if (result.newTransactions.length > 0 || entity.next_credit_expiration_at !== nextExpiration) {
+      ownerUpdates.push({
+        id,
+        total_microdollars_acquired: state.total_microdollars_acquired,
+        next_credit_expiration_at: nextExpiration,
+      });
+    }
+  }
+
+  for (let offset = 0; offset < expirationRows.length; offset += 1000) {
+    await tx.insert(creditTransactionsTable).values(expirationRows.slice(offset, offset + 1000));
+  }
+  if (baselineUpdates.length > 0) {
+    await tx.execute(sql`
+      UPDATE ${creditTransactionsTable} AS credit_transaction
+      SET expiration_baseline_microdollars_used = update_values.baseline
+      FROM jsonb_to_recordset(${JSON.stringify(baselineUpdates)}::jsonb) AS update_values(
+        id uuid,
+        baseline bigint
+      )
+      WHERE credit_transaction.id = update_values.id
+    `);
+  }
+
+  return { states, ownerUpdates };
+}
+
+/**
+ * Reconciles due credit expirations for many users in one transaction. Users are
+ * locked in deterministic id order, lots are loaded set-wise, and expiration
+ * rows, baseline shifts, and owner pointer updates are written in batches.
+ */
+export async function reconcileUserCreditExpirationsBatchInTransaction(
+  userIds: string[],
+  tx: DrizzleTransaction,
+  now = new Date()
+): Promise<Map<string, CreditExpirationOwnerState>> {
+  const plan = await prepareUserCreditExpirationsBatchInTransaction(userIds, tx, now);
+  await updateUserCreditBalancesAndExpirationsInTransaction(tx, plan.ownerUpdates);
+  return plan.states;
 }

@@ -1,8 +1,14 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import * as promoCategories from '@kilocode/web-shared/lib/promoCreditCategories';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admin_action_audit_logs, credit_transactions } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
+
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  __esModule: true,
+  ...jest.requireActual<typeof promoCategories>('@kilocode/web-shared/lib/promoCreditCategories'),
+}));
 
 describe('bulk user credits router', () => {
   it('allows ordinary admins to match users but not grant credits', async () => {
@@ -72,6 +78,48 @@ describe('bulk user credits router', () => {
         }))
       )
     );
+  });
+
+  it('batches eligible grants and resolves the promo category once per request', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipients = await Promise.all([insertTestUser(), insertTestUser(), insertTestUser()]);
+    const blocked = await insertTestUser({ blocked_reason: 'abuse' });
+    const missingEmail = `missing-${crypto.randomUUID()}@example.com`;
+    const caller = await createSessionCallerForUser(admin.id);
+    const transaction = jest.spyOn(db, 'transaction');
+    const categoryLookup = jest.spyOn(promoCategories, 'getPromoCreditCategory');
+
+    try {
+      const results = await caller.admin.bulkUserCredits.grantBulkCredits({
+        emails: [
+          recipients[0].google_user_email,
+          blocked.google_user_email,
+          recipients[1].google_user_email.toUpperCase(),
+          missingEmail,
+          recipients[2].google_user_email,
+          recipients[0].google_user_email,
+        ],
+        amountUsd: 4,
+        description: 'Bulk fixture',
+      });
+
+      expect(results.map(result => result.email)).toEqual([
+        recipients[0].google_user_email.toLowerCase(),
+        blocked.google_user_email.toLowerCase(),
+        recipients[1].google_user_email.toLowerCase(),
+        missingEmail.toLowerCase(),
+        recipients[2].google_user_email.toLowerCase(),
+      ]);
+      expect(results.filter(result => result.success)).toHaveLength(3);
+      expect(results[1]).toMatchObject({ success: false, error: 'User is blocked' });
+      expect(results[3]).toMatchObject({ success: false, error: 'User not found' });
+      expect(categoryLookup).toHaveBeenCalledTimes(1);
+      expect(categoryLookup).toHaveBeenCalledWith('admin-bulk-grant');
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+      categoryLookup.mockRestore();
+    }
   });
 
   it('records one admin audit row per requested user, failures included', async () => {

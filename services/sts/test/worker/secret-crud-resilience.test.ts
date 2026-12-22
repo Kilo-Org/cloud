@@ -8,6 +8,7 @@ import {
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+  STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_REQUESTS_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
 } from '@kilocode/sts-contracts';
@@ -1098,6 +1099,117 @@ describe('secret-crud distributed resilience', () => {
       spy.mockRestore();
     }
     expect(await storedStatus(stub, secondId)).toBe('pending_approvals');
+  });
+
+  it('stops settlement retries once the delete route deadline is exhausted', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    let clock = Date.now();
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_DEADLINE_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    let markCalls = 0;
+    let targetCalls = 0;
+    const sleeps: number[] = [];
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async () => {
+          markCalls += 1;
+          clock += 28_001;
+          throw new Error('markExecuted past route deadline');
+        },
+        target: async params => {
+          targetCalls += 1;
+          return real.target(params);
+        },
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = makeLedger;
+    d.sleep = async ms => {
+      sleeps.push(ms);
+    };
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).toHaveBeenCalledOnce();
+    expect(markCalls).toBe(1);
+    expect(targetCalls).toBe(0);
+    expect(sleeps).toEqual([]);
+    expect(await storedStatus(real, requestId)).toBe('executing');
+    expect(await auditTypes(real, requestId)).not.toContain('ai.kilo.sts.secret_crud.failed');
+  });
+
+  it('stops settlement retries once the execute-write route deadline is exhausted', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    let clock = Date.now();
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+    });
+    await approveRequest(real, requestId);
+    if (d.client === null) throw new Error('missing CRUD client');
+    const written = vi.spyOn(d.client, 'writeSecretForCrud');
+    let markCalls = 0;
+    let targetCalls = 0;
+    const sleeps: number[] = [];
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async () => {
+          markCalls += 1;
+          clock += 18_001;
+          throw new Error('markExecuted past route deadline');
+        },
+        target: async params => {
+          targetCalls += 1;
+          return real.target(params);
+        },
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = makeLedger;
+    d.sleep = async ms => {
+      sleeps.push(ms);
+    };
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            value: 'deadline-bounded-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          staff('requester-serve'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(written).toHaveBeenCalledOnce();
+    expect(markCalls).toBe(1);
+    expect(targetCalls).toBe(0);
+    expect(sleeps).toEqual([]);
+    expect(await storedStatus(real, requestId)).toBe('executing');
+    expect(await auditTypes(real, requestId)).not.toContain('ai.kilo.sts.secret_crud.failed');
   });
 
   it('backs off and retries settlement after consecutive markExecuted and readback transport failures', async () => {

@@ -277,8 +277,13 @@ function disposingLedger(
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /**
- * The whole delete gate's budget — scan, Axiom, every local tail and the final DELETE —
- * inside the BFF's 35 s delete-route allowance.
+ * Execute-write's whole-route budget — claim, shared read, write and settlement — inside
+ * the BFF's default 20 s execute-write allowance.
+ */
+const EXECUTE_WRITE_DEADLINE_MS = 18_000;
+/**
+ * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
+ * and settlement — inside the BFF's 35 s delete-route allowance.
  */
 const DELETE_GATE_DEADLINE_MS = 28_000;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
@@ -315,26 +320,48 @@ async function sleepBeforeSettleRetry(deps: SecretCrudDeps, attempt: number): Pr
  * failure: the object may have committed `executed` before its reply was dropped, so the row
  * is re-read and a terminal execution answers ok. A row still `executing` means the commit did
  * not land, so the ledger RPC — never Infisical, whose write already happened — is attempted
- * again, up to a bounded count. Readback transport errors refresh the stub and retry remaining
- * attempts; live access refusals during readback do not abort settlement because the write
- * already happened and must still be audited. Never calls `markFailed`, which would overwrite
- * the executed state — a row still not executed answers unavailable instead.
+ * again, up to a bounded count and never past the route's deadline. Readback transport errors
+ * refresh the stub and retry remaining attempts; live access refusals during readback do not
+ * abort settlement because the write already happened and must still be audited. Never calls
+ * `markFailed`, which would overwrite the executed state — a row still not executed answers
+ * unavailable instead.
  */
 async function settleExecuted(
   deps: SecretCrudDeps,
-  params: { requestId: string; requesterSub: string; infisicalVersion: number | null; now: number },
+  params: {
+    requestId: string;
+    requesterSub: string;
+    infisicalVersion: number | null;
+    now: number;
+    /** Absolute end of the route's budget; no settlement retry may outlive it. */
+    deadlineMs: number;
+  },
   auditCtx: ServeAuditContext
 ): Promise<
   | { kind: 'executed'; request: SecretChangeRequestView }
   | { kind: 'refused'; reason: SecretCrudRefusalReason }
   | { kind: 'unavailable' }
 > {
+  const { deadlineMs, ...settleParams } = params;
   const freshLedger = deps.freshLedger ?? (() => deps.ledger);
+  const clock = deps.now ?? Date.now;
+  const deadlineExhausted = () => deadlineMs - clock() <= 0;
+  const waitBeforeRetry = async (attempt: number): Promise<boolean> => {
+    if (deadlineExhausted()) return false;
+    if (clock() + settleRetryDelay(attempt) >= deadlineMs) return false;
+    await sleepBeforeSettleRetry(deps, attempt);
+    return !deadlineExhausted();
+  };
   let ledger = deps.ledger;
   try {
     for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+      if (deadlineExhausted()) return { kind: 'unavailable' };
       try {
-        const done = await ledger.markExecuted(params);
+        const done = await withDeadline(
+          Promise.resolve(ledger.markExecuted(settleParams)),
+          deadlineMs,
+          clock
+        );
         return done.ok
           ? { kind: 'executed', request: done.request }
           : { kind: 'refused', reason: done.reason };
@@ -342,22 +369,26 @@ async function settleExecuted(
         // Recreate the stub after a transport exception: the cached one may keep failing.
         ledger = freshLedger();
         auditCtx.ledger = ledger;
-        await sleepBeforeSettleRetry(deps, attempt);
+        if (!(await waitBeforeRetry(attempt))) return { kind: 'unavailable' };
         let row: Awaited<ReturnType<SecretCrudLedger['target']>>;
         try {
-          row = await Promise.resolve(
-            ledger.target({
-              requestId: params.requestId,
-              staffSub: params.requesterSub,
-              now: params.now,
-            })
+          row = await withDeadline(
+            Promise.resolve(
+              ledger.target({
+                requestId: settleParams.requestId,
+                staffSub: settleParams.requesterSub,
+                now: settleParams.now,
+              })
+            ),
+            deadlineMs,
+            clock
           );
         } catch {
           // Readback transport failure: refresh the stub, back off, and continue retrying.
           ledger = freshLedger();
           auditCtx.ledger = ledger;
           if (attempt + 1 < SETTLE_ATTEMPTS) {
-            await sleepBeforeSettleRetry(deps, attempt + 1);
+            if (!(await waitBeforeRetry(attempt + 1))) return { kind: 'unavailable' };
           }
           continue;
         }
@@ -379,9 +410,9 @@ async function settleExecuted(
 }
 
 /**
- * Races `promise` against the delete gate's shared deadline: an RPC that would outlast
- * the budget rejects instead, so no single hop can stretch the gate past 28 s. The
- * underlying call may still settle later; its result is discarded.
+ * Races `promise` against a route's shared deadline: an RPC that would outlast the budget
+ * rejects instead, so no single hop can stretch the route past it. The underlying call may
+ * still settle later; its result is discarded.
  */
 async function withDeadline<T>(
   promise: PromiseLike<T>,
@@ -389,13 +420,13 @@ async function withDeadline<T>(
   now: () => number
 ): Promise<T> {
   const remainingMs = deadlineMs - now();
-  if (remainingMs <= 0) throw new Error('delete gate deadline exceeded');
+  if (remainingMs <= 0) throw new Error('secret-crud deadline exceeded');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       Promise.resolve(promise),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('delete gate deadline exceeded')), remainingMs);
+        timer = setTimeout(() => reject(new Error('secret-crud deadline exceeded')), remainingMs);
       }),
     ]);
   } finally {
@@ -886,6 +917,7 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_EXECUTE_WRITE_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
+      const deadlineMs = now() + EXECUTE_WRITE_DEADLINE_MS;
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
       // syntax check never burns the slot or a direct claim).
@@ -980,6 +1012,7 @@ async function serveSecretCrudRoutes(
             requesterSub: staff.sub,
             infisicalVersion: written.version,
             now: now(),
+            deadlineMs,
           },
           auditCtx
         );
@@ -1246,6 +1279,7 @@ async function serveSecretCrudRoutes(
             requesterSub: staff.sub,
             infisicalVersion: null,
             now: now(),
+            deadlineMs,
           },
           auditCtx
         );

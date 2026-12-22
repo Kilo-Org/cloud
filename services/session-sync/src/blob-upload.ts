@@ -15,32 +15,35 @@ function isR2ChecksumMismatch(error: unknown): boolean {
   );
 }
 
+const UPLOAD_TIMEOUT_MESSAGE = 'The upload did not finish in time';
+
 /**
  * Streams a request body into R2 without buffering it. The stream counts each
- * chunk; a wrong length or a missed deadline errors the stream before it ends,
- * so R2 never stores the object. R2 checks the declared SHA-256 natively.
+ * chunk; a wrong length errors the stream before it ends, so R2 never stores
+ * the object. The upload deadline stays active through the object-store commit:
+ * a stalled PUT is aborted and reported immediately, while any late commit is
+ * deleted so the object cannot outlive its reservation. R2 checks the declared
+ * SHA-256 natively.
  */
 export async function uploadBlob(
   bucket: R2Bucket,
   target: { key: string; deadline: number },
   body: ReadableStream<Uint8Array>,
   hash: string,
-  bytes: number
+  bytes: number,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<Result<null>> {
+  const remaining = target.deadline - Date.now();
+  if (remaining <= 0) {
+    return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
+  }
+
   let received = 0;
   let failure: SyncError | undefined;
+  let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const verify = new TransformStream<Uint8Array, Uint8Array>({
-    start(controller) {
-      timer = setTimeout(
-        () => {
-          failure = { code: 'upload_timeout', message: 'The upload did not finish in time' };
-          controller.error(new Error(failure.message));
-        },
-        Math.max(0, target.deadline - Date.now())
-      );
-    },
     transform(chunk, controller) {
       received += chunk.byteLength;
       if (received > bytes) {
@@ -50,7 +53,6 @@ export async function uploadBlob(
       controller.enqueue(chunk);
     },
     flush() {
-      clearTimeout(timer);
       if (received !== bytes) {
         failure = { code: 'invalid_request', message: 'The body is shorter than Content-Length' };
         throw new Error(failure.message);
@@ -58,19 +60,105 @@ export async function uploadBlob(
     },
   });
 
+  const abort = new AbortController();
+  const timeout = Promise.withResolvers<void>();
+  const reader = body.getReader();
+  const fixed = new FixedLengthStream(bytes);
+  const stream = verify.readable.pipeThrough(fixed, { signal: abort.signal });
+  const verifyWriter = verify.writable.getWriter();
+  const stop = (reason: unknown) => {
+    abort.abort(reason);
+    void reader.cancel(reason).catch(() => {});
+    void verifyWriter.abort(reason).catch(() => {});
+  };
+
+  timer = setTimeout(() => {
+    timedOut = true;
+    failure = { code: 'upload_timeout', message: UPLOAD_TIMEOUT_MESSAGE };
+    stop(new Error(UPLOAD_TIMEOUT_MESSAGE));
+    timeout.resolve();
+  }, remaining);
+
+  const pump = (async () => {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (timedOut) return;
+        if (done) {
+          await verifyWriter.close();
+          return;
+        }
+        await verifyWriter.write(value);
+      }
+    } catch (error) {
+      if (timedOut || failure !== undefined) {
+        if (!timedOut) void reader.cancel(error).catch(() => {});
+        return;
+      }
+      void reader.cancel(error).catch(() => {});
+      await verifyWriter.abort(error).catch(() => {});
+    }
+  })();
+  void pump.catch(() => {});
+
   try {
-    await bucket.put(
-      target.key,
-      body.pipeThrough(verify).pipeThrough(new FixedLengthStream(bytes)),
-      { sha256: hash, httpMetadata: { contentType: 'application/octet-stream' } }
+    let put: Promise<unknown>;
+    try {
+      put = Promise.resolve(
+        bucket.put(target.key, stream, {
+          sha256: hash,
+          httpMetadata: { contentType: 'application/octet-stream' },
+        })
+      );
+    } catch (error) {
+      put = Promise.reject(error);
+    }
+
+    const settled = put.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
     );
-    return ok(null);
-  } catch (error) {
+
+    const outcome = await Promise.race([
+      settled.then(result => ({ kind: 'put' as const, result })),
+      timeout.promise.then(() => ({ kind: 'timeout' as const })),
+    ]);
+
+    if (outcome.kind === 'timeout') {
+      const cleanup = settled.then(async result => {
+        if (!result.ok) return;
+        try {
+          await bucket.delete(target.key);
+        } catch {
+          // Preserve the timeout result; the reservation sweep is the backstop.
+        }
+      });
+      waitUntil?.(cleanup);
+      return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
+    }
+
+    const result = outcome.result;
+    if (result.ok) {
+      if (timedOut || Date.now() >= target.deadline) {
+        clearTimeout(timer);
+        stop(new Error(UPLOAD_TIMEOUT_MESSAGE));
+        try {
+          await bucket.delete(target.key);
+        } catch {
+          // Preserve the timeout result; the reservation sweep is the backstop.
+        }
+        return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
+      }
+      return ok(null);
+    }
+
+    stop(result.error);
+    if (timedOut) return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
     if (failure) return fail(failure.code, failure.message);
-    if (isR2ChecksumMismatch(error)) {
+    if (isR2ChecksumMismatch(result.error)) {
       return fail('blob_hash_mismatch', CHECKSUM_MISMATCH_MESSAGE);
     }
-    throw error;
+    throw result.error;
   } finally {
     clearTimeout(timer);
   }

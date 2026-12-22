@@ -22,7 +22,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle/migrations';
 import type { Env } from '../env';
 import { DataRateLimit } from '../data-rate-limit';
-import { session as sessionTable } from '../db/sqlite-schema';
+import { blobs as blobRows, session as sessionTable } from '../db/sqlite-schema';
 import { toHex } from '../hex';
 import { isOverloaded, overloaded } from '../overload';
 import {
@@ -1582,6 +1582,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     const claimed = this.tx(() => blob.claim(this.db, meta, Date.now()));
     if (!claimed.ok) throw new Error(claimed.error.message);
     let r2Ms = 0;
+    let sweepTruncated = false;
     if (claimed.value.length > 0) {
       const started = performance.now();
       try {
@@ -1610,8 +1611,42 @@ export class SessionSyncDO extends DurableObject<Env> {
         throw new Error(finished.error.message);
       }
     }
+    if (meta.deleted_at !== null) {
+      const tracked = this.db.select({ hash: blobRows.hash }).from(blobRows).limit(1).get();
+      if (tracked === undefined) {
+        const started = performance.now();
+        try {
+          sweepTruncated = await this.sweepDeletedPrefix(meta);
+          r2Ms += performance.now() - started;
+          if (this.purgeRetryAt !== 0) {
+            this.purgeRetryAt = 0;
+            await this.ctx.storage.delete('purgeRetryAt');
+          }
+        } catch (error) {
+          r2Ms += performance.now() - started;
+          this.logPurgeFailure(error);
+          this.purgeRetryAt = Date.now() + PURGE_RETRY_MS;
+          await this.ctx.storage.put('purgeRetryAt', this.purgeRetryAt);
+          await this.ctx.storage.setAlarm(this.purgeRetryAt);
+          return r2Ms;
+        }
+      }
+    }
     await this.scheduleSweep();
+    if (sweepTruncated) await this.ctx.storage.setAlarm(Date.now() + 1);
     return r2Ms;
+  }
+
+  /** Lists and deletes at most one bounded page of objects under a deleted session's prefix. */
+  private async sweepDeletedPrefix(meta: session.Meta): Promise<boolean> {
+    const listed = await this.env.SESSION_SYNC_R2.list({
+      prefix: blob.prefix(meta),
+      limit: blob.CLEANUP_ITEMS,
+    });
+    if (listed.objects.length > 0) {
+      await this.env.SESSION_SYNC_R2.delete(listed.objects.map(object => object.key));
+    }
+    return listed.truncated;
   }
 
   /**

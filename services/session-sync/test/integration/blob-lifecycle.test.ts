@@ -3,6 +3,7 @@ import { eq, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 
+import { app } from '../../src/app';
 import { blobs } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
 import * as batchOps from '../../src/dos/session-sync/batch';
@@ -10,7 +11,16 @@ import * as blobOps from '../../src/dos/session-sync/blob';
 import type { Env } from '../../src/env';
 import * as sessionOps from '../../src/dos/session-sync/session';
 import { LIMITS, pageSchema, sessionStateSchema, type Principal } from '../../src/protocol';
-import { batch, client, newSessionID, personal, sha256, testEnv } from '../helpers';
+import {
+  batch,
+  blobPrefix,
+  client,
+  grant,
+  newSessionID,
+  personal,
+  sha256,
+  testEnv,
+} from '../helpers';
 
 async function fixture() {
   const principal = personal(`usr-${crypto.randomUUID()}`);
@@ -738,4 +748,191 @@ it('keeps aborted-upload retries beyond the remaining cleanup margin', async () 
   expect(retry).toMatchObject({ ok: false, error: { code: 'upload_in_progress' } });
   if (retry.ok) throw new Error('An aborted upload must wait for cleanup');
   expect(retry.error.details?.retryAt).toBeGreaterThanOrEqual(deadline + blobOps.SWEEP_MARGIN_MS);
+});
+
+it('sweeps orphaned objects under a tombstoned session prefix in bounded alarm pages', async () => {
+  const { principal, api, sessionID, stub } = await fixture();
+  const prefix = blobPrefix(principal, sessionID);
+  const total = blobOps.CLEANUP_ITEMS + 7;
+  for (let index = 0; index < total; index++) {
+    await testEnv.SESSION_SYNC_R2.put(
+      `${prefix}${index.toString(16).padStart(64, '0')}/${crypto.randomUUID()}`,
+      new Uint8Array([index])
+    );
+  }
+  expect((await api.remove(sessionID)).status).toBe(200);
+  const remaining = await testEnv.SESSION_SYNC_R2.list({ prefix });
+  expect(remaining.objects).toHaveLength(7);
+  expect(remaining.truncated).toBe(false);
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect((await testEnv.SESSION_SYNC_R2.list({ prefix })).objects).toEqual([]);
+  expect(await runDurableObjectAlarm(stub)).toBe(false);
+});
+
+it('reclaims a late orphaned object after the upload row drains and the uploader crashed', async () => {
+  const { principal, api, sessionID, stub } = await fixture();
+  const upload = await begin(
+    stub,
+    principal,
+    sessionID,
+    new TextEncoder().encode('crashed late writer')
+  );
+  expect((await api.remove(sessionID)).status).toBe(200);
+  await expire(stub);
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  // The object lands after the tracked row and its cleanup pass have finished.
+  await store(upload);
+  expect(await testEnv.SESSION_SYNC_R2.head(upload.key)).not.toBeNull();
+  expect((await api.remove(sessionID)).status).toBe(200);
+  expect(await testEnv.SESSION_SYNC_R2.head(upload.key)).toBeNull();
+});
+
+it('backs off the tombstoned prefix sweep on R2 errors and resumes from the stored alarm', async () => {
+  const { principal, sessionID, stub } = await fixture();
+  const prefix = blobPrefix(principal, sessionID);
+  const orphanKey = `${prefix}${'a'.repeat(64)}/${crypto.randomUUID()}`;
+  await testEnv.SESSION_SYNC_R2.put(orphanKey, new Uint8Array([1]));
+  const failed = await runInDurableObject(stub, async (instance, state) => {
+    const exposed = instance as unknown as { env: Env };
+    const original = exposed.env;
+    const list = vi.fn(async () => {
+      throw new Error('Synthetic R2 list outage');
+    });
+    exposed.env = {
+      ...original,
+      SESSION_SYNC_R2: {
+        list,
+        delete: original.SESSION_SYNC_R2.delete.bind(original.SESSION_SYNC_R2),
+      } as unknown as R2Bucket,
+    };
+    try {
+      const result = await instance.deleteSession({ principal, sessionID });
+      return {
+        result,
+        listAttempts: list.mock.calls.length,
+        retryAt: await state.storage.get<number>('purgeRetryAt'),
+        alarm: await state.storage.getAlarm(),
+      };
+    } finally {
+      exposed.env = original;
+    }
+  });
+  expect(failed.result).toMatchObject({ ok: true });
+  expect(failed.listAttempts).toBe(1);
+  expect(failed.retryAt).toBeGreaterThan(Date.now());
+  expect(failed.alarm).toBeGreaterThanOrEqual(failed.retryAt!);
+  expect(await testEnv.SESSION_SYNC_R2.head(orphanKey)).not.toBeNull();
+  const retryAt = failed.retryAt!;
+  await runInDurableObject(stub, async (instance, state) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(retryAt + 1);
+    try {
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      expect(await state.storage.get('purgeRetryAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  expect(await testEnv.SESSION_SYNC_R2.head(orphanKey)).toBeNull();
+});
+
+it('fails a delayed local storage commit after the upload deadline and deletes it via waitUntil', async () => {
+  const principal = personal(`slow-upload-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const bytes = new TextEncoder().encode('delayed local storage commit');
+  const hash = await sha256(bytes);
+  const key = `${blobPrefix(principal, sessionID)}${hash}/${crypto.randomUUID()}`;
+  const flushed = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const deleted: string[] = [];
+  const put = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+    const reader = value.getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+    flushed.resolve();
+    await gate.promise;
+  });
+  const bucket = {
+    put,
+    delete: vi.fn(async (keys: string | string[]) => {
+      deleted.push(...(Array.isArray(keys) ? keys : [keys]));
+    }),
+  } as unknown as R2Bucket;
+  const abortBlob = vi.fn(async () => ({ ok: true as const, value: null }));
+  const commitBlob = vi.fn(async () => ({
+    ok: true as const,
+    value: { version: 1 as const, hash, bytes: bytes.byteLength, created: true },
+  }));
+  const beginBlob = vi.fn(async () => ({
+    ok: true as const,
+    value: {
+      status: 'upload' as const,
+      attempt: crypto.randomUUID(),
+      key,
+      deadline: Date.now() + 1000,
+    },
+  }));
+  const sessionStub = {
+    beginBlob,
+    abortBlob,
+    commitBlob,
+  } as unknown as DurableObjectStub<SessionSyncDO>;
+  const env: Env = {
+    ...testEnv,
+    SESSION_SYNC_DO: {
+      idFromName: (name: string) => name,
+      get: () => sessionStub,
+    } as unknown as Env['SESSION_SYNC_DO'],
+    SESSION_SYNC_R2: bucket,
+  };
+  const token = await grant(principal);
+  const now = Date.now();
+  vi.useFakeTimers({ now });
+  try {
+    const waited: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        waited.push(promise);
+      },
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+    const responsePromise = app.request(
+      `https://session-sync.test/v1/sessions/${sessionID}/blobs/${hash}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-length': String(bytes.byteLength),
+        },
+        body: bytes,
+      },
+      env,
+      ctx
+    );
+    await flushed.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    for (
+      let attempt = 0;
+      attempt < 50 && (abortBlob.mock.calls.length === 0 || waited.length === 0);
+      attempt++
+    ) {
+      await Promise.resolve();
+    }
+    const timedOutBeforePut = abortBlob.mock.calls.length === 1 && waited.length > 0;
+    gate.resolve();
+    const response = await responsePromise;
+    await Promise.all(waited);
+    expect(timedOutBeforePut).toBe(true);
+    expect(response.status).toBe(408);
+    expect(await response.json()).toMatchObject({ error: { code: 'upload_timeout' } });
+    expect(abortBlob).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(deleted).toEqual([key]);
+  } finally {
+    vi.useRealTimers();
+    gate.resolve();
+  }
 });

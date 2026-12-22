@@ -5069,6 +5069,23 @@
       "page": "Page {{page}} · Jusqu'à 100 lignes",
       "previous": "Précédent",
       "next": "Suivant"
+    },
+    "filters": {
+      "title": "Filtrer l'utilisation",
+      "open": "Ajouter un filtre",
+      "dimensionPicker": "Dimension du filtre",
+      "directionPicker": "Sens du filtre",
+      "exclude": "Exclure",
+      "searchPlaceholder": "Rechercher des valeurs",
+      "emptyTitle": "Aucune valeur correspondante",
+      "emptyDescription": "Essayez une autre recherche ou une autre dimension.",
+      "activeFilters": "Filtres actifs",
+      "removeFilter": "Supprimer le filtre {{filter}}",
+      "chipInclude": "Inclure {{dimension}} : {{value}}",
+      "chipExclude": "Exclure {{dimension}} : {{value}}",
+      "dimensions": {
+        "feature": "Fonctionnalité"
+      }
     }
   },
   "integrations": {

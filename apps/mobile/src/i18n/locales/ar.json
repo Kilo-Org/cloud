@@ -5351,6 +5351,23 @@
       "page": "الصفحة {{page}} · حتى 100 صف",
       "previous": "السابق",
       "next": "التالي"
+    },
+    "filters": {
+      "title": "تصفية الاستخدام",
+      "open": "إضافة عامل تصفية",
+      "dimensionPicker": "بعد التصفية",
+      "directionPicker": "اتجاه التصفية",
+      "exclude": "استبعاد",
+      "searchPlaceholder": "ابحث عن القيم",
+      "emptyTitle": "لا توجد قيم مطابقة",
+      "emptyDescription": "جرّب بحثًا أو بعدًا مختلفًا.",
+      "activeFilters": "عوامل التصفية النشطة",
+      "removeFilter": "إزالة عامل التصفية {{filter}}",
+      "chipInclude": "تضمين {{dimension}}: {{value}}",
+      "chipExclude": "استبعاد {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "الميزة"
+      }
     }
   },
   "integrations": {

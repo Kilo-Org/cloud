@@ -4975,6 +4975,23 @@
       "page": "Whārangi {{page}} · Tae atu ki te 100 rārangi",
       "previous": "Tōmua",
       "next": "Panuku"
+    },
+    "filters": {
+      "title": "Tātari whakamahinga",
+      "open": "Tāpiri tātari",
+      "dimensionPicker": "Tātari taha",
+      "directionPicker": "Tātari aronga",
+      "exclude": "Whakakore",
+      "searchPlaceholder": "Rapua ngā uara",
+      "emptyTitle": "Kāore he uara e hāngai ana",
+      "emptyDescription": "Whakamātauhia he rapu, he taha rānei ke atu.",
+      "activeFilters": "Ngā tātari hohe",
+      "removeFilter": "Tangohia te tātari {{filter}}",
+      "chipInclude": "Whakauru {{dimension}}: {{value}}",
+      "chipExclude": "Whakakore {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Āhuatanga"
+      }
     }
   },
   "integrations": {

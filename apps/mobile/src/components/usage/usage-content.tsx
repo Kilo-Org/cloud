@@ -1,14 +1,15 @@
+/* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Card } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart } from '@/components/ui/icons';
+import { LineChart, X } from '@/components/ui/icons';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
@@ -24,6 +25,19 @@ import { ComputeChargesSection } from './compute-charges-section';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
+import { UsageFilterSheet } from './usage-filter-sheet';
+import {
+  type ActiveUsageFilter,
+  addUsageFilter,
+  clearUsageFilters,
+  EMPTY_USAGE_FILTERS,
+  hasActiveUsageFilters,
+  removeUsageFilter,
+  type UsageDimension,
+  type UsageFilterDirection,
+  type UsageFilters,
+} from './usage-filters';
+import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
 
 const RANGE_OPTIONS = [
@@ -112,14 +126,28 @@ function StatTile({
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
  * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables, filters or CSV export.
+ * answers, without its tables or CSV export.
  */
 export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>('30d');
   const [metric, setMetric] = useState<UsageMetric>('cost');
   const [view, setView] = useState<UsageView>('usage');
-  const usage = useUsageAnalytics(scope, range, metric);
+  const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const usage = useUsageAnalytics(scope, range, metric, filters);
+  const hasFilters = hasActiveUsageFilters(filters);
+  const clearAllFilters = () => {
+    setFilters(clearUsageFilters());
+  };
+  const removeFilter = (filter: ActiveUsageFilter) => {
+    setFilters(current =>
+      removeUsageFilter(current, filter.dimension, filter.direction, filter.value)
+    );
+  };
+  const addFilter = (dimension: UsageDimension, direction: UsageFilterDirection, value: string) => {
+    setFilters(current => addUsageFilter(current, dimension, direction, value));
+  };
 
   const viewOptions = VIEW_OPTIONS.map(option => ({
     value: option.value,
@@ -187,6 +215,16 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         <ComputeChargesSection scope={scope} range={range} />
       ) : (
         <>
+          <UsageFiltersBar
+            scope={scope}
+            filters={filters}
+            onOpenSheet={() => {
+              setFilterSheetOpen(true);
+            }}
+            onRemoveFilter={removeFilter}
+            onClearAll={clearAllFilters}
+          />
+
           {summaryErrorView !== null && (
             <QueryError
               variant={summaryErrorView.variant}
@@ -233,7 +271,20 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
           )}
 
           {!loading && !failed && empty && (
-            <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="top" />
+            <EmptyState
+              icon={LineChart}
+              title={t('usage.emptyTitle')}
+              placement="top"
+              action={
+                hasFilters ? (
+                  <StateAction
+                    label={t('common.clearFilters')}
+                    icon={X}
+                    onPress={clearAllFilters}
+                  />
+                ) : undefined
+              }
+            />
           )}
 
           {!loading && !failed && summary !== undefined && !empty && (
@@ -319,6 +370,16 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
           )}
         </>
       )}
+      <UsageFilterSheet
+        visible={filterSheetOpen}
+        scope={scope}
+        range={range}
+        filters={filters}
+        onClose={() => {
+          setFilterSheetOpen(false);
+        }}
+        onAddFilter={addFilter}
+      />
     </View>
   );
 }

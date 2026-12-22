@@ -4975,6 +4975,23 @@
       "page": "ಪುಟ {{page}} · ಗರಿಷ್ಠ 100 ಸಾಲುಗಳು",
       "previous": "ಹಿಂದಿನ",
       "next": "ಮುಂದಿನ"
+    },
+    "filters": {
+      "title": "ಬಳಕೆಯನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಿ",
+      "open": "ಫಿಲ್ಟರ್ ಸೇರಿಸಿ",
+      "dimensionPicker": "ಫಿಲ್ಟರ್ ಆಯಾಮ",
+      "directionPicker": "ಫಿಲ್ಟರ್ ದಿಕ್ಕು",
+      "exclude": "ಹೊರಗಿಡಿ",
+      "searchPlaceholder": "ಮೌಲ್ಯಗಳನ್ನು ಹುಡುಕಿ",
+      "emptyTitle": "ಹೊಂದಿಕೆಯಾಗುವ ಮೌಲ್ಯಗಳಿಲ್ಲ",
+      "emptyDescription": "ಬೇರೆ ಹುಡುಕಾಟ ಅಥವಾ ಆಯಾಮವನ್ನು ಪ್ರಯತ್ನಿಸಿ.",
+      "activeFilters": "ಸಕ್ರಿಯ ಫಿಲ್ಟರ್‌ಗಳು",
+      "removeFilter": "ಫಿಲ್ಟರ್ {{filter}} ತೆಗೆದುಹಾಕಿ",
+      "chipInclude": "ಸೇರಿಸಿ {{dimension}}: {{value}}",
+      "chipExclude": "ಹೊರಗಿಡಿ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ವೈಶಿಷ್ಟ್ಯ"
+      }
     }
   },
   "integrations": {

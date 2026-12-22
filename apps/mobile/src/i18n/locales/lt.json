@@ -5163,6 +5163,23 @@
       "page": "Puslapis {{page}} · Iki 100 eilučių",
       "previous": "Ankstesnis",
       "next": "Kitas"
+    },
+    "filters": {
+      "title": "Filtruoti naudojimą",
+      "open": "Pridėti filtrą",
+      "dimensionPicker": "Filtro dimensija",
+      "directionPicker": "Filtro kryptis",
+      "exclude": "Neįtraukti",
+      "searchPlaceholder": "Ieškoti reikšmių",
+      "emptyTitle": "Nėra atitinkančių reikšmių",
+      "emptyDescription": "Pabandykite kitą paiešką arba dimensiją.",
+      "activeFilters": "Aktyvūs filtrai",
+      "removeFilter": "Pašalinti filtrą {{filter}}",
+      "chipInclude": "Įtraukti {{dimension}}: {{value}}",
+      "chipExclude": "Neįtraukti {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkcija"
+      }
     }
   },
   "integrations": {

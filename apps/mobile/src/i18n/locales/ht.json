@@ -4975,6 +4975,23 @@
       "page": "Paj {{page}} · Jiska 100 liy",
       "previous": "Anvan",
       "next": "Apre"
+    },
+    "filters": {
+      "title": "Filtè itilizasyon",
+      "open": "Ajoute filtè",
+      "dimensionPicker": "Dimansyon filtè",
+      "directionPicker": "Direksyon filtè",
+      "exclude": "Eskli",
+      "searchPlaceholder": "Chèche valè",
+      "emptyTitle": "Pa gen valè ki matche",
+      "emptyDescription": "Eseye yon lòt rechèch oswa yon lòt dimansyon.",
+      "activeFilters": "Filtè aktif",
+      "removeFilter": "Retire filtè {{filter}}",
+      "chipInclude": "Enkli {{dimension}}: {{value}}",
+      "chipExclude": "Eskli {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Fonksyon"
+      }
     }
   },
   "integrations": {

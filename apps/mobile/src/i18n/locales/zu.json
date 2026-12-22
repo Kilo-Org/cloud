@@ -4975,6 +4975,23 @@
       "page": "Ikhasi {{page}} · Kuze kube yimigqa engu-100",
       "previous": "Edlule",
       "next": "Okulandelayo"
+    },
+    "filters": {
+      "title": "Hlunga ukusetshenziswa",
+      "open": "Engeza isihlungi",
+      "dimensionPicker": "Isici sesihlungi",
+      "directionPicker": "Indlela yesihlungi",
+      "exclude": "Khipha",
+      "searchPlaceholder": "Sesha amanani",
+      "emptyTitle": "Awekho amanani ahambisanayo",
+      "emptyDescription": "Zama okunye ukusesha noma esinye isici.",
+      "activeFilters": "Izihlungi ezisebenzayo",
+      "removeFilter": "Susa isihlungi {{filter}}",
+      "chipInclude": "Faka {{dimension}}: {{value}}",
+      "chipExclude": "Khipha {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Isici"
+      }
     }
   },
   "integrations": {

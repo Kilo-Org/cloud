@@ -5163,6 +5163,23 @@
       "page": "Страница {{page}} · До 100 строк",
       "previous": "Назад",
       "next": "Далее"
+    },
+    "filters": {
+      "title": "Фильтр использования",
+      "open": "Добавить фильтр",
+      "dimensionPicker": "Измерение фильтра",
+      "directionPicker": "Направление фильтра",
+      "exclude": "Исключить",
+      "searchPlaceholder": "Поиск значений",
+      "emptyTitle": "Нет подходящих значений",
+      "emptyDescription": "Попробуйте другой поисковый запрос или измерение.",
+      "activeFilters": "Активные фильтры",
+      "removeFilter": "Удалить фильтр {{filter}}",
+      "chipInclude": "Включить {{dimension}}: {{value}}",
+      "chipExclude": "Исключить {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Функция"
+      }
     }
   },
   "integrations": {

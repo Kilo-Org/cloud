@@ -1,0 +1,251 @@
+import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
+
+/**
+ * The dimensions the usage analytics dashboard can filter by. User filtering is
+ * only meaningful for an organization-wide reader; `dimensionsForScope` keeps
+ * it out of personal and self views.
+ */
+export type UsageDimension = 'feature' | 'model' | 'mode' | 'provider' | 'project' | 'user';
+
+export type UsageFilterDirection = 'include' | 'exclude';
+
+/** The same twelve filter lists the web dashboard forwards to tRPC. */
+export type UsageFilters = {
+  features: string[];
+  excludedFeatures: string[];
+  models: string[];
+  excludedModels: string[];
+  modes: string[];
+  excludedModes: string[];
+  userIds: string[];
+  excludedUserIds: string[];
+  providers: string[];
+  excludedProviders: string[];
+  projects: string[];
+  excludedProjects: string[];
+};
+
+type FilterKey = keyof UsageFilters;
+
+type UsageAnalyticsFilterInput = Partial<Record<FilterKey, string[]>>;
+
+const DIMENSION_FILTER_KEYS = {
+  feature: { include: 'features', exclude: 'excludedFeatures' },
+  model: { include: 'models', exclude: 'excludedModels' },
+  mode: { include: 'modes', exclude: 'excludedModes' },
+  user: { include: 'userIds', exclude: 'excludedUserIds' },
+  provider: { include: 'providers', exclude: 'excludedProviders' },
+  project: { include: 'projects', exclude: 'excludedProjects' },
+} as const satisfies Record<UsageDimension, Readonly<{ include: FilterKey; exclude: FilterKey }>>;
+
+const FILTER_KEYS = [
+  'features',
+  'excludedFeatures',
+  'models',
+  'excludedModels',
+  'modes',
+  'excludedModes',
+  'userIds',
+  'excludedUserIds',
+  'providers',
+  'excludedProviders',
+  'projects',
+  'excludedProjects',
+] as const satisfies readonly FilterKey[];
+
+/** Chip order: the web dashboard's field order, with include before exclude. */
+const DIMENSION_ORDER: readonly UsageDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+];
+
+const PERSONAL_DIMENSIONS: readonly UsageDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'provider',
+  'project',
+];
+
+const ORG_WIDE_DIMENSIONS: readonly UsageDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+];
+
+export const EMPTY_USAGE_FILTERS: UsageFilters = {
+  features: [],
+  excludedFeatures: [],
+  models: [],
+  excludedModels: [],
+  modes: [],
+  excludedModes: [],
+  userIds: [],
+  excludedUserIds: [],
+  providers: [],
+  excludedProviders: [],
+  projects: [],
+  excludedProjects: [],
+};
+
+export type ActiveUsageFilter = {
+  dimension: UsageDimension;
+  direction: UsageFilterDirection;
+  value: string;
+};
+
+/** Whether the scope may filter by the user dimension at all. */
+export function dimensionsForScope(scope: UsageScope): readonly UsageDimension[] {
+  return scope.kind === 'organization' && scope.orgWide ? ORG_WIDE_DIMENSIONS : PERSONAL_DIMENSIONS;
+}
+
+/** The filter-list key one dimension and direction writes into. */
+function filterKeyFor(dimension: UsageDimension, direction: UsageFilterDirection): FilterKey {
+  return DIMENSION_FILTER_KEYS[dimension][direction];
+}
+
+/** The filter lists the server accepts for the active dimension filters. */
+export function filterValuesFor(
+  filters: UsageFilters,
+  dimension: UsageDimension,
+  direction: UsageFilterDirection
+): readonly string[] {
+  return filters[filterKeyFor(dimension, direction)];
+}
+
+/** The tRPC input fragment for the active filters, omitting empty lists. */
+export function toUsageAnalyticsFilterInput(filters: UsageFilters) {
+  const input: UsageAnalyticsFilterInput = {};
+  for (const key of FILTER_KEYS) {
+    const values = filters[key];
+    if (values.length > 0) {
+      input[key] = values;
+    }
+  }
+  return input;
+}
+
+export function hasActiveUsageFilters(filters: UsageFilters): boolean {
+  return FILTER_KEYS.some(key => filters[key].length > 0);
+}
+
+/** Every active filter in stable order, for the active chip row. */
+export function activeUsageFilters(filters: UsageFilters): ActiveUsageFilter[] {
+  const active: ActiveUsageFilter[] = [];
+  for (const dimension of DIMENSION_ORDER) {
+    for (const direction of ['include', 'exclude'] as const) {
+      for (const value of filterValuesFor(filters, dimension, direction)) {
+        active.push({ dimension, direction, value });
+      }
+    }
+  }
+  return active;
+}
+
+/** Adds one value without duplicates; returns the same object when it is already active. */
+// eslint-disable-next-line max-params -- filter updates consistently take the state, dimension, direction and value
+export function addUsageFilter(
+  filters: UsageFilters,
+  dimension: UsageDimension,
+  direction: UsageFilterDirection,
+  value: string
+): UsageFilters {
+  const key = filterKeyFor(dimension, direction);
+  const existing = filters[key];
+  if (existing.includes(value)) {
+    return filters;
+  }
+  const next: UsageFilters = {
+    ...filters,
+    [key]: [...existing, value],
+  };
+  return next;
+}
+
+// eslint-disable-next-line max-params -- filter updates consistently take the state, dimension, direction and value
+export function removeUsageFilter(
+  filters: UsageFilters,
+  dimension: UsageDimension,
+  direction: UsageFilterDirection,
+  value: string
+): UsageFilters {
+  const key = filterKeyFor(dimension, direction);
+  const existing = filters[key];
+  if (!existing.includes(value)) {
+    return filters;
+  }
+  const next: UsageFilters = {
+    ...filters,
+    [key]: existing.filter(item => item !== value),
+  };
+  return next;
+}
+
+export function clearUsageFilters(): UsageFilters {
+  return {
+    features: [],
+    excludedFeatures: [],
+    models: [],
+    excludedModels: [],
+    modes: [],
+    excludedModes: [],
+    userIds: [],
+    excludedUserIds: [],
+    providers: [],
+    excludedProviders: [],
+    projects: [],
+    excludedProjects: [],
+  };
+}
+
+const DIMENSION_LABEL_KEYS = {
+  feature: 'usage.filters.dimensions.feature',
+  model: 'common.model',
+  mode: 'todos.listSettings.mode',
+  user: 'agentChat.messageDetails.roleUser',
+  provider: 'agentChat.contextUsage.provider',
+  project: 'agentChat.sessionFilter.project',
+} as const satisfies Record<UsageDimension, string>;
+
+/**
+ * Resolves active and suggested user ids to the member's email or name.
+ * Existing keys are reused so English copy is not duplicated across catalogs.
+ */
+export function usageDimensionLabelKey(dimension: UsageDimension): string {
+  return DIMENSION_LABEL_KEYS[dimension];
+}
+
+export function usageDirectionLabelKey(direction: UsageFilterDirection): string {
+  return direction === 'include' ? 'agentChat.partDetail.field.include' : 'usage.filters.exclude';
+}
+
+type UsageMemberLabelRecord = {
+  id?: string | null;
+  email?: string | null;
+  name?: string | null;
+  status?: string | null;
+};
+
+/** Id -> member label map; unresolved ids stay absent so callers fall back to the raw id. */
+export function buildUsageUserLabelMap(
+  members: readonly UsageMemberLabelRecord[] | undefined
+): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const member of members ?? []) {
+    if (member.id && member.status !== 'invited') {
+      const email = member.email?.trim();
+      const label = email !== undefined && email !== '' ? email : member.name?.trim();
+      if (label) {
+        labels.set(member.id, label);
+      }
+    }
+  }
+  return labels;
+}

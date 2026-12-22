@@ -4889,6 +4889,23 @@
       "page": "หน้า {{page}} · สูงสุด 100 แถว",
       "previous": "ก่อนหน้า",
       "next": "ถัดไป"
+    },
+    "filters": {
+      "title": "กรองการใช้งาน",
+      "open": "เพิ่มตัวกรอง",
+      "dimensionPicker": "มิติของตัวกรอง",
+      "directionPicker": "ทิศทางของตัวกรอง",
+      "exclude": "ยกเว้น",
+      "searchPlaceholder": "ค้นหาค่า",
+      "emptyTitle": "ไม่มีค่าที่ตรงกัน",
+      "emptyDescription": "ลองค้นหาหรือเลือกมิติอื่น",
+      "activeFilters": "ตัวกรองที่ใช้งานอยู่",
+      "removeFilter": "ลบตัวกรอง {{filter}}",
+      "chipInclude": "รวม {{dimension}}: {{value}}",
+      "chipExclude": "ยกเว้น {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "ฟีเจอร์"
+      }
     }
   },
   "integrations": {

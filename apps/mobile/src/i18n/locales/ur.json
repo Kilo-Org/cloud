@@ -4975,6 +4975,23 @@
       "page": "صفحہ {{page}} · زیادہ سے زیادہ 100 قطاریں",
       "previous": "پچھلا",
       "next": "اگلا"
+    },
+    "filters": {
+      "title": "استعمال فلٹر کریں",
+      "open": "فلٹر شامل کریں",
+      "dimensionPicker": "فلٹر کی جہت",
+      "directionPicker": "فلٹر کی سمت",
+      "exclude": "خارج کریں",
+      "searchPlaceholder": "اقدار تلاش کریں",
+      "emptyTitle": "کوئی مماثل قدر نہیں",
+      "emptyDescription": "مختلف تلاش یا جہت آزمائیں۔",
+      "activeFilters": "فعال فلٹرز",
+      "removeFilter": "فلٹر {{filter}} ہٹائیں",
+      "chipInclude": "شامل کریں {{dimension}}: {{value}}",
+      "chipExclude": "خارج کریں {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "فیچر"
+      }
     }
   },
   "integrations": {

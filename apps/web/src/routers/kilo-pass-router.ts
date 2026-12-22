@@ -1319,6 +1319,113 @@ export async function createPersonalKiloPassCheckoutSession(params: {
 
 export type CreatePersonalKiloPassCheckoutSession = typeof createPersonalKiloPassCheckoutSession;
 
+async function hasPaidScheduledChangeInvoice(params: {
+  stripe: Stripe;
+  stripeSubscriptionId: string;
+  scheduledChangeId: string;
+}): Promise<boolean> {
+  const paidInvoices = await params.stripe.invoices.list({
+    subscription: params.stripeSubscriptionId,
+    status: 'paid',
+    limit: 12,
+  });
+  return paidInvoices.data.some(inv => {
+    const invMeta =
+      getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
+      getKiloPassMetadataFromStripeMetadata(inv.metadata);
+    return invMeta?.kiloPassScheduledChangeId === params.scheduledChangeId;
+  });
+}
+
+async function guardAndAbandonEffectiveScheduledChangeInvoices(params: {
+  stripe: Stripe;
+  subscriptionId: string;
+  stripeSubscriptionId: string;
+  scheduledChange: { id: string; effective_at: string };
+  alreadyPaidMessage: string;
+}): Promise<void> {
+  const { stripe, subscriptionId, stripeSubscriptionId, scheduledChange, alreadyPaidMessage } =
+    params;
+  const effectiveUtc = dayjs(scheduledChange.effective_at).utc();
+  if (effectiveUtc.valueOf() > dayjs().utc().valueOf()) {
+    return;
+  }
+
+  const effectiveMonth = computeIssueMonth(effectiveUtc);
+  const [paidIssuance] = await db
+    .select({ id: kilo_pass_issuances.id })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        gte(kilo_pass_issuances.issue_month, effectiveMonth)
+      )
+    )
+    .limit(1);
+  if (paidIssuance) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+
+  if (
+    await hasPaidScheduledChangeInvoice({
+      stripe,
+      stripeSubscriptionId,
+      scheduledChangeId: scheduledChange.id,
+    })
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+
+  // Abandon collectible draft/open invoices and void any matching uncollectible
+  // invoice (Stripe still allows uncollectible invoices to be paid later) before
+  // releasing the schedule so Stripe cannot collect after the row is soft-deleted.
+  await abandonCollectibleInvoicesForStripeSubscription({
+    stripe,
+    stripeSubscriptionId,
+  });
+
+  const uncollectibleInvoices = await stripe.invoices.list({
+    subscription: stripeSubscriptionId,
+    status: 'uncollectible',
+    limit: 12,
+  });
+  for (const inv of uncollectibleInvoices.data) {
+    const invMeta =
+      getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
+      getKiloPassMetadataFromStripeMetadata(inv.metadata);
+    if (invMeta?.kiloPassScheduledChangeId !== scheduledChange.id) continue;
+    try {
+      await stripe.invoices.voidInvoice(inv.id);
+    } catch (error) {
+      const current = await stripe.invoices.retrieve(inv.id);
+      if (current.status === 'void' || current.status === 'paid') continue;
+      throw error;
+    }
+  }
+
+  // Re-check paid invoices after abandoning to close the window where Stripe
+  // settled an open/uncollectible invoice between the initial check and voidInvoice.
+  if (
+    await hasPaidScheduledChangeInvoice({
+      stripe,
+      stripeSubscriptionId,
+      scheduledChangeId: scheduledChange.id,
+    })
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: alreadyPaidMessage,
+    });
+  }
+}
+
 export const kiloPassRouter = createTRPCRouter({
   getPurchasePresentation: baseProcedure
     .input(GetPurchasePresentationInputSchema)
@@ -2453,6 +2560,24 @@ export const kiloPassRouter = createTRPCRouter({
         effectiveAtUnix = parsed.unix();
       }
 
+      const existingScheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
+        columns: { id: true, effective_at: true },
+        where: and(
+          eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
+          isNull(kilo_pass_scheduled_changes.deleted_at)
+        ),
+      });
+      if (existingScheduledChange) {
+        await guardAndAbandonEffectiveScheduledChangeInvoices({
+          stripe,
+          subscriptionId: subscription.subscriptionId,
+          stripeSubscriptionId: subscription.stripeSubscriptionId,
+          scheduledChange: existingScheduledChange,
+          alreadyPaidMessage:
+            'Scheduled change has already been paid and cannot be replaced until processed.',
+        });
+      }
+
       // If there is already an active (non-deleted) schedule for this subscription, release it first.
       // Soft-delete our DB row first; if Stripe release fails we revert.
       await releaseScheduledChangeForSubscription({
@@ -2610,53 +2735,13 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       const stripe = await getStripeClient();
-      const hasTakenEffect =
-        dayjs(scheduledChange.effective_at).utc().valueOf() <= dayjs().utc().valueOf();
-      if (hasTakenEffect) {
-        const effectiveMonth = computeIssueMonth(dayjs(scheduledChange.effective_at).utc());
-        const [paidIssuance] = await db
-          .select({ id: kilo_pass_issuances.id })
-          .from(kilo_pass_issuances)
-          .where(
-            and(
-              eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId),
-              eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
-              gte(kilo_pass_issuances.issue_month, effectiveMonth)
-            )
-          )
-          .limit(1);
-        if (paidIssuance) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Scheduled change has already been paid and cannot be canceled.',
-          });
-        }
-
-        const paidInvoices = await stripe.invoices.list({
-          subscription: subscription.stripeSubscriptionId,
-          status: 'paid',
-          limit: 12,
-        });
-        const matchingPaidInvoice = paidInvoices.data.find(inv => {
-          const invMeta =
-            getKiloPassMetadataFromStripeMetadata(inv.parent?.subscription_details?.metadata) ??
-            getKiloPassMetadataFromStripeMetadata(inv.metadata);
-          return invMeta?.kiloPassScheduledChangeId === scheduledChange.id;
-        });
-        if (matchingPaidInvoice) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Scheduled change has already been paid and cannot be canceled.',
-          });
-        }
-
-        // Abandon draft/open upgrade invoices before releasing the schedule so Stripe
-        // cannot collect the upgraded invoice after the scheduled change row is deleted.
-        await abandonCollectibleInvoicesForStripeSubscription({
-          stripe,
-          stripeSubscriptionId: subscription.stripeSubscriptionId,
-        });
-      }
+      await guardAndAbandonEffectiveScheduledChangeInvoices({
+        stripe,
+        subscriptionId: subscription.subscriptionId,
+        stripeSubscriptionId: subscription.stripeSubscriptionId,
+        scheduledChange,
+        alreadyPaidMessage: 'Scheduled change has already been paid and cannot be canceled.',
+      });
 
       const scheduleId = scheduledChange.stripe_schedule_id;
       await releaseScheduledChangeForSubscription({

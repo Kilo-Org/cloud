@@ -608,7 +608,9 @@ export async function handleKiloPassInvoicePaid(params: {
       });
 
       const subscriptionLockKey = `kilo-pass:subscription:${subscription.id}`;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionLockKey}, 0))`);
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionLockKey}, 0))`
+      );
 
       const isEligibleDuplicateCardAttempt =
         invoice.amount_paid > 0 && invoice.billing_reason === 'subscription_create';

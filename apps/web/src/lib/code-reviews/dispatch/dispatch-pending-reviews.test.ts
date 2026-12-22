@@ -1452,6 +1452,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -1510,6 +1515,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
     mockFetchPullRequestByNumber.mockResolvedValue({ state: 'merged', headSha: 'other-head-sha' });
 
@@ -1551,6 +1561,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -1597,7 +1612,9 @@ describe('tryDispatchPendingReviews', () => {
         conclusion: 'cancelled',
         output: expect.objectContaining({ title: 'Kilo Code Review superseded' }),
       }),
-      'standard'
+      'standard',
+      userIntegrationId,
+      'workflow'
     );
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
@@ -1619,6 +1636,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -1671,7 +1693,9 @@ describe('tryDispatchPendingReviews', () => {
         conclusion: 'cancelled',
         output: expect.objectContaining({ title: 'Kilo Code Review cancelled' }),
       }),
-      'standard'
+      'standard',
+      userIntegrationId,
+      'workflow'
     );
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
@@ -1693,6 +1717,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -1745,7 +1774,9 @@ describe('tryDispatchPendingReviews', () => {
         conclusion: 'cancelled',
         output: expect.objectContaining({ title: 'Kilo Code Review cancelled' }),
       }),
-      'standard'
+      'standard',
+      userIntegrationId,
+      'workflow'
     );
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
@@ -1766,6 +1797,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const inserted = await db
@@ -1841,6 +1877,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -1904,6 +1945,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
     mockFetchPullRequestByNumber.mockRejectedValue(new Error('provider unavailable'));
 
@@ -1958,6 +2004,11 @@ describe('tryDispatchPendingReviews', () => {
       owned_by_organization_id: null,
       platform_installation_id: '12345',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
     // A stale queued row may already have reached the worker after a dispatch
     // timeout. Recovery re-dispatches that attempt and must not cancel it.
@@ -3232,8 +3283,15 @@ describe('tryDispatchPendingReviews', () => {
     mockGetIntegrationById.mockResolvedValue({
       id: userIntegrationId,
       platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
       platform_installation_id: 'inst-1',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const [review] = await db
@@ -3294,7 +3352,9 @@ describe('tryDispatchPendingReviews', () => {
       repoName,
       42,
       expect.objectContaining({ conclusion: 'action_required' }),
-      'standard'
+      'standard',
+      userIntegrationId,
+      'workflow'
     );
     expect(mockCreatePRComment).toHaveBeenCalledWith(
       'inst-1',
@@ -3302,7 +3362,9 @@ describe('tryDispatchPendingReviews', () => {
       repoName,
       review.prNumber,
       expect.stringContaining('out of credits'),
-      'standard'
+      'standard',
+      userIntegrationId,
+      'workflow'
     );
   });
 
@@ -3315,8 +3377,15 @@ describe('tryDispatchPendingReviews', () => {
     mockGetIntegrationById.mockResolvedValue({
       id: organizationIntegrationId,
       platform: 'github',
+      owned_by_user_id: null,
+      owned_by_organization_id: testOrganizationId,
       platform_installation_id: 'inst-org-1',
       github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
     });
 
     const connector = await insertTestUser();
@@ -3396,7 +3465,9 @@ describe('tryDispatchPendingReviews', () => {
         conclusion: 'action_required',
         output: expect.objectContaining({ title: 'Link Claude billing again to run this review' }),
       }),
-      'standard'
+      'standard',
+      organizationIntegrationId,
+      'workflow'
     );
     // The credits notice names credits, which do not fix a reconnect.
     expect(mockCreatePRComment).not.toHaveBeenCalled();

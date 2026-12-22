@@ -517,7 +517,7 @@ describe('handlePullRequest', () => {
     const response = await handling;
 
     expect(response.status).toBe(202);
-    expect(mockCreateCheckRun.mock.calls[0][6]).toBe(mockAddReactionToPR.mock.calls[0][6]);
+    expect(mockCreateCheckRun.mock.calls[0][8]).toBe(mockAddReactionToPR.mock.calls[0][8]);
     expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
   });
@@ -596,6 +596,8 @@ describe('handlePullRequest', () => {
       42,
       'eyes',
       'lite',
+      '8b2ff443-8396-4b07-99ae-7015789da7dd',
+      'workflow',
       scope
     );
   });
@@ -619,11 +621,11 @@ describe('handlePullRequest', () => {
     expect(first.status).toBe(202);
     expect(second.status).toBe(202);
     expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(2);
-    const firstScope = mockCreateCheckRun.mock.calls[0][6];
-    const secondScope = mockCreateCheckRun.mock.calls[1][6];
+    const firstScope = mockCreateCheckRun.mock.calls[0][8];
+    const secondScope = mockCreateCheckRun.mock.calls[1][8];
     expect(firstScope).not.toBe(secondScope);
-    expect(mockAddReactionToPR.mock.calls[0][6]).toBe(firstScope);
-    expect(mockAddReactionToPR.mock.calls[1][6]).toBe(secondScope);
+    expect(mockAddReactionToPR.mock.calls[0][8]).toBe(firstScope);
+    expect(mockAddReactionToPR.mock.calls[1][8]).toBe(secondScope);
   });
 
   it('restarts a review cancelled when its pull request closed unmerged', async () => {

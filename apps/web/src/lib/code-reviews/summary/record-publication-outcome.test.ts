@@ -10,6 +10,7 @@ import { REVIEW_SUMMARY_NOT_PUBLISHED_MARKER } from '../terminal-reason-copy';
 
 const mockGetStatus = jest.fn();
 const mockClaim = jest.fn();
+const mockGetReview = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockFindKiloReviewComment = jest.fn();
 const mockLogExceptInTest = jest.fn();
@@ -21,6 +22,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 jest.mock('../db/code-reviews', () => ({
   getCodeReviewAttemptPublicationStatus: (...args: unknown[]) => mockGetStatus(...args),
   claimCodeReviewAttemptPublicationOutcome: (...args: unknown[]) => mockClaim(...args),
+  getCodeReviewById: (...args: unknown[]) => mockGetReview(...args),
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: (...args: unknown[]) => mockGetIntegrationById(...args),
@@ -45,9 +47,24 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockGetStatus.mockResolvedValue(null);
   mockClaim.mockResolvedValue('recorded');
+  mockGetReview.mockResolvedValue({
+    platform: 'github',
+    owned_by_user_id: 'user-1',
+    owned_by_organization_id: null,
+    platform_integration_id: 'integration-1',
+  });
   mockGetIntegrationById.mockResolvedValue({
+    id: 'integration-1',
+    platform: 'github',
     platform_installation_id: '123',
     github_app_type: 'standard',
+    owned_by_user_id: 'user-1',
+    owned_by_organization_id: null,
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
+    github_connection_role: 'workflow',
   });
   mockFindKiloReviewComment.mockResolvedValue(null);
 });
@@ -86,11 +103,40 @@ describe('recordCodeReviewPublicationOutcome', () => {
     expect(mockLogExceptInTest.mock.calls[0]?.[1]).not.toHaveProperty('recheckResult');
   });
 
+  it('uses the review scope supplied by the caller without re-reading the review row', async () => {
+    mockFindKiloReviewComment.mockResolvedValueOnce({
+      commentId: 5,
+      body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+    });
+
+    await expect(
+      recordCodeReviewPublicationOutcome({
+        ...BASE,
+        review: {
+          platform: 'github',
+          owned_by_organization_id: null,
+          owned_by_user_id: 'user-1',
+          platform_integration_id: 'integration-1',
+        },
+      })
+    ).resolves.toEqual({
+      result: 'recorded',
+      observation: {
+        kind: 'found',
+        commentId: 5,
+        body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+      },
+    });
+    expect(mockGetReview).not.toHaveBeenCalled();
+  });
+
   it('uses the already-resolved integration and client scope without another lookup', async () => {
     const clientScope = { get: jest.fn() };
     const integration = {
+      id: 'integration-1',
       platform_installation_id: '123',
       github_app_type: 'standard',
+      github_connection_role: 'workflow',
     };
     mockFindKiloReviewComment.mockResolvedValueOnce({
       commentId: 7,
@@ -119,6 +165,8 @@ describe('recordCodeReviewPublicationOutcome', () => {
       'widgets',
       42,
       'standard',
+      'integration-1',
+      'workflow',
       clientScope
     );
   }, 10_000);
@@ -401,6 +449,83 @@ describe('recordCodeReviewPublicationOutcome', () => {
       result: 'recorded',
       observation: { kind: 'not_read' },
     });
+    expect(mockClaim).toHaveBeenCalledWith({
+      attemptId: 'attempt-1',
+      reviewId: 'review-1',
+      status: CodeReviewPublicationStatus.Unknown,
+      sentence: CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE,
+    });
+  });
+
+  it('does not use a fallback integration owned by another review owner', async () => {
+    mockGetIntegrationById.mockResolvedValue({
+      id: 'integration-1',
+      platform: 'github',
+      platform_installation_id: '123',
+      github_app_type: 'standard',
+      owned_by_user_id: 'user-2',
+      owned_by_organization_id: null,
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
+    });
+
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
+    expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
+    expect(mockClaim).toHaveBeenCalledWith({
+      attemptId: 'attempt-1',
+      reviewId: 'review-1',
+      status: CodeReviewPublicationStatus.Unknown,
+      sentence: CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE,
+    });
+  });
+
+  it('does not use a fallback integration for another platform', async () => {
+    mockGetIntegrationById.mockResolvedValue({
+      id: 'integration-1',
+      platform: 'gitlab',
+      platform_installation_id: '123',
+      github_app_type: 'standard',
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
+    });
+
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
+    expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
+    expect(mockClaim).toHaveBeenCalledWith({
+      attemptId: 'attempt-1',
+      reviewId: 'review-1',
+      status: CodeReviewPublicationStatus.Unknown,
+      sentence: CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE,
+    });
+  });
+
+  it('does not use a fallback integration that is not linked to the review', async () => {
+    mockGetReview.mockResolvedValue({
+      platform: 'github',
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+      platform_integration_id: 'other-integration',
+    });
+
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
+    expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
     expect(mockClaim).toHaveBeenCalledWith({
       attemptId: 'attempt-1',
       reviewId: 'review-1',

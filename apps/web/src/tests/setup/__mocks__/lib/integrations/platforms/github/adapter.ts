@@ -66,7 +66,12 @@ export async function getCheckRunConclusion(): Promise<'success' | undefined> {
 }
 
 export type GitHubInstallationClientScope = {
-  get(installationId: string, appType: GitHubAppType): Promise<never>;
+  get(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId?: string,
+    purpose?: 'workflow' | 'agent' | 'management' | 'code_review'
+  ): Promise<never>;
 };
 
 export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
@@ -84,6 +89,8 @@ export async function addReactionToPR(
   _issueNumber: number,
   _reaction: string,
   _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
   _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
@@ -96,6 +103,8 @@ export async function createCheckRun(
   _headSha: string,
   _options: unknown,
   _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
   _clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
   return 0;
@@ -107,7 +116,10 @@ export async function updateCheckRun(
   _repo: string,
   _checkRunId: number,
   _updates: unknown,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -118,7 +130,10 @@ export async function createPRComment(
   _repo: string,
   _prNumber: number,
   _body: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -129,7 +144,10 @@ export async function hasPRCommentWithMarker(
   _repo: string,
   _prNumber: number,
   _marker: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _expectedIntegrationId?: string,
+  _purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<boolean> {
   return false;
 }

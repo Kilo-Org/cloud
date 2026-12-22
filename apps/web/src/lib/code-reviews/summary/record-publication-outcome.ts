@@ -1,13 +1,14 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
-import type { PlatformIntegration } from '@kilocode/db/schema';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import {
   findKiloReviewComment,
   type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveReviewProviderIntegration, reviewOwnerScope } from '../provider-integration';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
+  getCodeReviewById,
   type RecordPublicationOutcomeResult as PersistenceOutcome,
 } from '../db/code-reviews';
 import {
@@ -75,6 +76,27 @@ function delay(ms: number): Promise<void> {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
+type PublicationReviewScope = Pick<
+  CloudAgentCodeReview,
+  'platform' | 'owned_by_organization_id' | 'owned_by_user_id' | 'platform_integration_id'
+>;
+
+async function resolvePublicationIntegration(
+  platformIntegrationId: string | null,
+  reviewId: string,
+  platform: string,
+  review?: PublicationReviewScope
+): Promise<PlatformIntegration | null> {
+  if (!platformIntegrationId) return null;
+  const scope = review ?? (await getCodeReviewById(reviewId));
+  if (!scope) return null;
+  if (scope.platform !== platform) return null;
+  if (scope.platform_integration_id !== platformIntegrationId) return null;
+  const owner = reviewOwnerScope(scope);
+  if (!owner) return null;
+  return resolveReviewProviderIntegration(scope, owner);
+}
+
 /**
  * Records the GitHub publication outcome for a completed review without
  * touching status, terminal reason, gate, council, analytics, or reactions.
@@ -91,6 +113,7 @@ export async function recordCodeReviewPublicationOutcome(params: {
   reviewId: string;
   platform: string;
   platformIntegrationId: string | null;
+  review?: PublicationReviewScope;
   integration?: PlatformIntegration | null;
   clientScope?: GitHubInstallationClientScope;
   repoFullName: string;
@@ -144,9 +167,12 @@ export async function recordCodeReviewPublicationOutcome(params: {
     const integration =
       params.integration !== undefined
         ? params.integration
-        : params.platformIntegrationId
-          ? await getIntegrationById(params.platformIntegrationId)
-          : null;
+        : await resolvePublicationIntegration(
+            params.platformIntegrationId,
+            params.reviewId,
+            params.platform,
+            params.review
+          );
     const installationId = integration?.platform_installation_id;
     if (!installationId) {
       return {
@@ -158,6 +184,8 @@ export async function recordCodeReviewPublicationOutcome(params: {
       };
     }
     const [owner, repo] = params.repoFullName.split('/');
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
     const deadline = Date.now() + PUBLICATION_LOOKUP_TIMEOUT_MS;
     const readSummary = (readDeadline: number) =>
       withTimeout(
@@ -167,6 +195,8 @@ export async function recordCodeReviewPublicationOutcome(params: {
           repo,
           params.prNumber,
           integration.github_app_type ?? 'standard',
+          integration.id,
+          purpose,
           params.clientScope
         ),
         Math.max(0, readDeadline - Date.now())

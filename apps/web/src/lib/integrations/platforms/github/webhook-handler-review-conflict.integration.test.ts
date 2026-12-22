@@ -356,6 +356,8 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
       'sha-newer',
       expect.anything(),
       'standard',
+      integrationId,
+      'workflow',
       expect.anything()
     );
   });

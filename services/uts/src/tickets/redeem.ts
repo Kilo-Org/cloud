@@ -42,6 +42,8 @@ function tableColumns<T extends PgTable>(table: T) {
 // ticket's primary-key predicate and its FOR SHARE lock stay inside each CTE. Putting the id
 // predicate inside the locking CTE makes PostgreSQL lock at most the one backing row and, under
 // READ COMMITTED, wait for a concurrent revocation and re-evaluate liveness on the new row version.
+// Because now() stays fixed at transaction start across that wait, the outer join re-checks the
+// locked row's exact deadline with clock_timestamp().
 const refreshGr = tableColumns(refreshGrants);
 const devices = tableColumns(deviceSessions);
 const accts = tableColumns(accounts);
@@ -55,7 +57,8 @@ function refreshGrantLiveSql(grantId: string) {
       ${sql.raw(refreshGr.col('selectedSsoConnection'))} AS connection,
       ${sql.raw(refreshGr.col('selectedSsoOrganization'))} AS organization,
       ${sql.raw(refreshGr.col('selectedSsoActivation'))} AS activation,
-      floor(extract(epoch FROM least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))})))::double precision AS expires_at
+      floor(extract(epoch FROM least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))})))::double precision AS expires_at,
+      least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))}) AS deadline
     FROM ${sql.raw(refreshGr.table)}
     INNER JOIN ${sql.raw(devices.table)} ON ${sql.raw(devices.col('id'))} = ${sql.raw(refreshGr.col('deviceSessionId'))}
     INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(refreshGr.col('accountId'))}
@@ -71,7 +74,8 @@ function browserSessionLiveSql(webSessionId: string | null) {
       ${sql.raw(browsers.col('id'))} AS id,
       ${sql.raw(browsers.col('ssoConnectionId'))} AS sso_connection_id,
       ${sql.raw(browsers.col('ssoOrganizationId'))} AS sso_organization_id,
-      floor(extract(epoch FROM least(${sql.raw(browsers.col('expiresAt'))}, ${sql.raw(browsers.col('idleExpiresAt'))})))::double precision AS expires_at
+      floor(extract(epoch FROM least(${sql.raw(browsers.col('expiresAt'))}, ${sql.raw(browsers.col('idleExpiresAt'))})))::double precision AS expires_at,
+      least(${sql.raw(browsers.col('expiresAt'))}, ${sql.raw(browsers.col('idleExpiresAt'))}) AS deadline
     FROM ${sql.raw(browsers.table)}
     INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(browsers.col('accountId'))}
     WHERE ${sql.raw(browsers.col('status'))} = 'active'
@@ -112,7 +116,7 @@ async function liveSourceExpiry(
       activation: string | null;
       expires_at: number | null;
     }>(sql`
-      WITH live AS (
+      WITH live AS MATERIALIZED (
         ${refreshGrantLiveSql(ticket.grantId)}
       )
       SELECT
@@ -122,7 +126,7 @@ async function liveSourceExpiry(
         live.activation AS activation,
         live.expires_at AS expires_at
       FROM (SELECT 1) AS anchor
-      LEFT JOIN live ON true
+      LEFT JOIN live ON live.deadline > clock_timestamp()
     `);
     const live = rows[0];
     if (live?.fenced === true) orgAuthorityUnavailable();
@@ -141,7 +145,7 @@ async function liveSourceExpiry(
     sso_organization_id: string | null;
     expires_at: number | null;
   }>(sql`
-    WITH live AS (
+    WITH live AS MATERIALIZED (
       ${browserSessionLiveSql(ticket.webSessionId)}
     )
     SELECT
@@ -150,7 +154,7 @@ async function liveSourceExpiry(
       live.sso_organization_id AS sso_organization_id,
       live.expires_at AS expires_at
     FROM (SELECT 1) AS anchor
-    LEFT JOIN live ON true
+    LEFT JOIN live ON live.deadline > clock_timestamp()
   `);
   const live = rows[0];
   if (live?.fenced === true) orgAuthorityUnavailable();

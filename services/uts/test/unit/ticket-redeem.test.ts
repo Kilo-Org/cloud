@@ -226,7 +226,7 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.text).toMatch(/uts\.subject_operations/);
     expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
-    expect(source.text).toContain('left join live on true');
+    expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
     expect(source.text).not.toContain('left join (');
     expect(source.text).not.toContain('live.id =');
     expect(source.text).toContain('refresh_grants');
@@ -236,7 +236,8 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.text).toMatch(/"uts"\."refresh_grants"\."id" = \$\d+/);
     expect(source.text).toContain('for share of "refresh_grants"');
     expect(source.text).not.toMatch(/for share of[^)]*"accounts"/);
-    const withStart = source.text.indexOf('with live as (');
+    expect(source.text).toContain('as deadline');
+    const withStart = source.text.indexOf('with live as materialized (');
     const idPredicate = source.text.search(/"uts"\."refresh_grants"\."id" = \$\d+/);
     const lock = source.text.indexOf('for share of "refresh_grants"');
     const anchor = source.text.indexOf('from (select 1) as anchor');
@@ -275,14 +276,15 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.params).toContain(BROWSER_SESSION_ID);
     expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
-    expect(source.text).toContain('left join live on true');
+    expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
     expect(source.text).not.toContain('left join (');
     expect(source.text).not.toContain('live.id =');
     expect(source.text).toMatch(/from "uts"\."revocations"/);
     expect(source.text).toMatch(/"uts"\."browser_sessions"\."id" = \$\d+::uuid/);
     expect(source.text).toContain('for share of "browser_sessions"');
     expect(source.text).not.toMatch(/for share of[^)]*"accounts"/);
-    const withStart = source.text.indexOf('with live as (');
+    expect(source.text).toContain('as deadline');
+    const withStart = source.text.indexOf('with live as materialized (');
     const idPredicate = source.text.search(/"uts"\."browser_sessions"\."id" = \$\d+::uuid/);
     const lock = source.text.indexOf('for share of "browser_sessions"');
     const anchor = source.text.indexOf('from (select 1) as anchor');
@@ -330,7 +332,7 @@ describe('redeemTicket authority fence and live-source lookup', () => {
         if (source?.kind !== 'execute') throw new Error('missing source statement');
         expect(source.text).toContain('as fenced');
         expect(source.text).toContain('from (select 1) as anchor');
-        expect(source.text).toContain('left join live on true');
+        expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
         expect(source.text).not.toContain('live.id =');
         expect(source.text).toContain(
           branch === 'grant' ? 'for share of "refresh_grants"' : 'for share of "browser_sessions"'

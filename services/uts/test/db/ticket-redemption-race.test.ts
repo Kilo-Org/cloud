@@ -523,6 +523,97 @@ it('fails retryable 55P03 when a concurrent session revocation stalls ticket red
   await expectTicketNotRedeemed(hash, user);
 });
 
+it('refuses a grant ticket whose source expires while redemption waits on the grant lock', async () => {
+  const { user, hash, grantId } = await grantTicket();
+  const racer = racers[0];
+  const tickets = identityStoreTickets(new IdentityStore(racer), authorityFixture.ports);
+  const racerPid = await backendPid(racer);
+  const blockerPid = await backendPid(owner);
+  let redemption: Promise<unknown> | undefined;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
+      grantId,
+    ]);
+    redemption = tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+    await waitForRedemptionBlocked(redemption, owner, racerPid, blockerPid);
+    // The redemption's transaction-start `now()` still sees a live grant, but the uncommitted
+    // update leaves the locked row active with an expiry that passes before the lock is released.
+    // Keep the wait well below the store's 1s lock timeout so expiry, not 55P03, ends the wait.
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET expires_at = clock_timestamp() + interval '300 milliseconds',
+             idle_expires_at = clock_timestamp() + interval '300 milliseconds'
+       WHERE id = $1`,
+      [grantId]
+    );
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      const {
+        rows: [expired],
+      } = await owner.query<{ expired: boolean }>(
+        `SELECT clock_timestamp() > expires_at AS expired
+         FROM uts.refresh_grants WHERE id = $1`,
+        [grantId]
+      );
+      if (expired.expired) break;
+      if (performance.now() > deadline) throw new Error('grant did not expire during the wait');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK').catch(() => undefined);
+    if (redemption !== undefined) await redemption.catch(() => undefined);
+    throw error;
+  }
+  if (redemption === undefined) throw new Error('the redemption did not start');
+  await expect(redemption).resolves.toEqual({ outcome: 'unknown' });
+  await expectTicketNotRedeemed(hash, user);
+});
+
+it('refuses a browser-session ticket whose source expires while redemption waits on the session lock', async () => {
+  const { user, hash, browserId } = await personalTicket();
+  const racer = racers[0];
+  const tickets = identityStoreTickets(new IdentityStore(racer), authorityFixture.ports);
+  const racerPid = await backendPid(racer);
+  const blockerPid = await backendPid(owner);
+  let redemption: Promise<unknown> | undefined;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserId]);
+    redemption = tickets.redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+    await waitForRedemptionBlocked(redemption, owner, racerPid, blockerPid);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+         SET expires_at = clock_timestamp() + interval '300 milliseconds',
+             idle_expires_at = clock_timestamp() + interval '300 milliseconds'
+       WHERE id = $1`,
+      [browserId]
+    );
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      const {
+        rows: [expired],
+      } = await owner.query<{ expired: boolean }>(
+        `SELECT clock_timestamp() > expires_at AS expired
+         FROM uts.browser_sessions WHERE id = $1`,
+        [browserId]
+      );
+      if (expired.expired) break;
+      if (performance.now() > deadline) throw new Error('session did not expire during the wait');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK').catch(() => undefined);
+    if (redemption !== undefined) await redemption.catch(() => undefined);
+    throw error;
+  }
+  if (redemption === undefined) throw new Error('the redemption did not start');
+  await expect(redemption).resolves.toEqual({ outcome: 'unknown' });
+  await expectTicketNotRedeemed(hash, user);
+});
+
 function ticketIssueInput(
   grant: { grantId: string; tokenHash: Buffer; jkt: Uint8Array },
   overrides: Partial<IssueTicketInput> = {}

@@ -2,7 +2,7 @@ import 'server-only';
 
 import {
   BENCHMARK_ADMISSION_HEADER,
-  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_INFERENCE_STS_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_USAGE_ID_HEADER,
   BenchmarkInferenceApiSchema,
@@ -25,7 +25,7 @@ import { productionStsRoute } from './production-sts-route';
 
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-  path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
+  path: BENCHMARK_CASE_INFERENCE_STS_PATH,
   observationLabel: 'benchmark_case_inference',
 });
 const { scope, metadataUrl } = route;
@@ -112,7 +112,7 @@ async function authenticateCaseInference(
           retryable: false,
         },
       },
-      { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
+      { status, headers: { ...headers, [BENCHMARK_ADMISSION_HEADER]: 'refused' } }
     );
   const metadata = `resource_metadata="${metadataUrl}"`;
   const result = await route.authenticate(request, {

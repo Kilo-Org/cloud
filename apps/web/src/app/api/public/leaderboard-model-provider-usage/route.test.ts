@@ -190,6 +190,60 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
+  test('only attributes OpenRouter router ids to the served model for OpenRouter provider rows', async () => {
+    await insertLeaderboardUsage([
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: 'anthropic/claude-sonnet-4.5',
+        input_tokens: 2_000_000,
+        output_tokens: 1_000_000,
+      },
+      {
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: 'acme-internal-coder',
+        input_tokens: 4_000_000,
+        output_tokens: 1_000_000,
+      },
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: '',
+        input_tokens: 3_000_000,
+        output_tokens: 1_000_000,
+      },
+    ]);
+
+    const response = await GET();
+
+    expect(
+      ((await response.json()) as { model: string }[]).map(usage => usage.model)
+    ).toEqual(['openrouter/auto', 'claude-sonnet-4.5']);
+  });
+
+  test('skips rows whose resolved model normalizes to an empty string', async () => {
+    await insertLeaderboardUsage([
+      { requested_model: ':nitro', input_tokens: 4_000_000, output_tokens: 1_000_000 },
+      { requested_model: 'acme/valid', input_tokens: 2_000_000, output_tokens: 1_000_000 },
+    ]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    expect(
+      ((await response.json()) as { model: string }[]).map(usage => usage.model)
+    ).toEqual(['valid']);
+  });
+
+  test('answers 502 when every row resolves to an empty model', async () => {
+    await insertLeaderboardUsage([{ requested_model: ':nitro', input_tokens: 4_000_000 }]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+  });
+
   test('resolves latest aliases to their current gateway target', async () => {
     jest
       .mocked(resolveOpenRouterModelAlias)

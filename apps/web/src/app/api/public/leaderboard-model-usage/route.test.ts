@@ -202,6 +202,69 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
+  test('only attributes OpenRouter router ids to the served model for OpenRouter provider rows', async () => {
+    await insertLeaderboardUsage([
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: 'anthropic/claude-sonnet-4.5',
+        input_tokens: 1_000_000,
+        output_tokens: 0,
+      },
+      {
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: 'acme-internal-coder',
+        input_tokens: 2_000_000,
+        output_tokens: 0,
+      },
+      {
+        provider: 'openrouter',
+        requested_model: 'openrouter/auto',
+        model: '   ',
+        input_tokens: 3_000_000,
+        output_tokens: 0,
+      },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 5_000_000 },
+      { usageDate: yesterday, model: 'claude-sonnet-4.5', mode: 'code', tokens: 1_000_000 },
+    ]);
+  });
+
+  test('skips rows whose resolved model normalizes to an empty string', async () => {
+    await insertLeaderboardUsage([
+      { requested_model: ':nitro', input_tokens: 5_000_000, output_tokens: 0 },
+      {
+        provider: 'direct-byok',
+        requested_model: 'openrouter/auto',
+        model: ':nitro',
+        input_tokens: 3_000_000,
+        output_tokens: 0,
+      },
+      { requested_model: 'acme/valid', input_tokens: 2_000_000, output_tokens: 0 },
+    ]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'openrouter/auto', mode: 'code', tokens: 3_000_000 },
+      { usageDate: yesterday, model: 'valid', mode: 'code', tokens: 2_000_000 },
+    ]);
+  });
+
+  test('answers 502 when every row resolves to an empty model', async () => {
+    await insertLeaderboardUsage([{ requested_model: ':nitro', input_tokens: 5_000_000 }]);
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+  });
+
   test('attributes OpenRouter router ids to the served model', async () => {
     await insertLeaderboardUsage([
       {
@@ -246,6 +309,12 @@ describe('GET /api/public/leaderboard-model-usage', () => {
         input_tokens: 2_000_000,
         output_tokens: 0,
       },
+      {
+        requested_model: '~deepseek/blank-served-latest',
+        model: ':nitro',
+        input_tokens: 1_000_000,
+        output_tokens: 0,
+      },
     ]);
 
     const response = await GET();
@@ -253,6 +322,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(await response.json()).toEqual([
       { usageDate: yesterday, model: 'deepseek-v4-pro-0813', mode: 'code', tokens: 12_000_000 },
       { usageDate: yesterday, model: 'served-model', mode: 'code', tokens: 2_000_000 },
+      { usageDate: yesterday, model: 'blank-served-latest', mode: 'code', tokens: 1_000_000 },
     ]);
   });
 

@@ -64,7 +64,7 @@ async function aggregateUsage(
     const provider = normalizePublicInferenceProvider(row.provider?.trim() || 'unknown');
 
     if (!model) {
-      throw new Error('Leaderboard model provider usage row has no model');
+      continue;
     }
 
     if (provider.key === 'other') {
@@ -143,7 +143,11 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
       if (modelProviderRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      return await aggregateUsage(modelProviderRows);
+      const usage = await aggregateUsage(modelProviderRows);
+      if (usage.length === 0) {
+        throw new Error('Leaderboard model provider usage has no reportable models');
+      }
+      return usage;
     },
     schema: modelProviderUsageSchema,
     source: 'public-leaderboard-model-provider-usage-api',

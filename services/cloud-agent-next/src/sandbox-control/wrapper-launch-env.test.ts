@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   buildControlWrapperLaunchEnv,
+  controlWorkloadOverrides,
   type ControlWrapperLaunchEnvInput,
 } from './wrapper-launch-env.js';
 import {
@@ -123,5 +124,29 @@ describe('buildControlWrapperLaunchEnv', () => {
     const env = build({ workerUrl: 'ftp://worker.example' });
     expect(env).not.toHaveProperty('SANDBOX_TRANSFER_URL');
     expect(env).not.toHaveProperty('CONTROL_LOG_UPLOAD_GRANT');
+  });
+
+  it('forwards Worker-level workload cgroup and reserve overrides into the launch env', () => {
+    const env = build(
+      controlWorkloadOverrides({
+        CONTROL_WORKLOAD_CGROUP: '/sys/fs/cgroup/workload',
+        CONTROL_WORKLOAD_RESERVE_MB: '512',
+      })
+    );
+    expect(env).toMatchObject({
+      CONTROL_WORKLOAD_CGROUP: '/sys/fs/cgroup/workload',
+      CONTROL_WORKLOAD_RESERVE_MB: '512',
+    });
+  });
+
+  it('omits empty and non-string workload overrides', () => {
+    const env = build(
+      controlWorkloadOverrides({
+        CONTROL_WORKLOAD_CGROUP: '',
+        CONTROL_WORKLOAD_RESERVE_MB: 512,
+      })
+    );
+    expect(env).not.toHaveProperty('CONTROL_WORKLOAD_CGROUP');
+    expect(env).not.toHaveProperty('CONTROL_WORKLOAD_RESERVE_MB');
   });
 });

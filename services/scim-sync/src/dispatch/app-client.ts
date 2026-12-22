@@ -57,6 +57,15 @@ export type AppCallContext = {
   credential: () => Promise<WebInternalCredential>;
 };
 
+function pathHasNulByte(path: string): boolean {
+  if (path.includes('\0')) return true;
+  try {
+    return decodeURIComponent(path).includes('\0');
+  } catch {
+    return /%00/i.test(path);
+  }
+}
+
 type CallInit = {
   method: 'PUT' | 'DELETE';
   /** Path under `origin`, already percent-encoded where it embeds an id. */
@@ -115,10 +124,11 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
   }
 
   // Paths embed WorkOS identifiers from the same directory event, encoded with
-  // `encodeURIComponent`, so an embedded NUL byte arrives as `%00`. PostgreSQL
-  // rejects it in a text column with a 500 that would hold the cursor, so park
-  // the event before spending a request, the same as a rejected body field.
-  if (init.path.includes('%00')) {
+  // `encodeURIComponent`, so an embedded NUL byte can arrive literally or as
+  // `%00`. PostgreSQL rejects it in a text column with a 500 that would hold
+  // the cursor, so park the event before spending a request, the same as a
+  // rejected body field.
+  if (pathHasNulByte(init.path)) {
     return {
       class: 'terminal',
       status: null,

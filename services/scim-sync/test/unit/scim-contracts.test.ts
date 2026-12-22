@@ -6,6 +6,7 @@ import {
   DirectorySubOrganizationUpsertSchema,
   DirectoryUserRevokeAllSchema,
   DirectoryUserUpsertSchema,
+  WorkOSIdSchema,
 } from '@kilocode/scim-contracts';
 
 function withNul(value: string): string {
@@ -117,6 +118,13 @@ describe('SCIM request contracts', () => {
     expect(
       DirectoryUserUpsertSchema.safeParse({ ...valid, lastName: withNul(valid.lastName) }).success
     ).toBe(false);
+  });
+
+  it('accepts a bounded non-empty identifier and rejects empty, long, or NUL inputs', () => {
+    expect(WorkOSIdSchema.safeParse('directory_01').success).toBe(true);
+    expect(WorkOSIdSchema.safeParse('').success).toBe(false);
+    expect(WorkOSIdSchema.safeParse('x'.repeat(256)).success).toBe(false);
+    expect(WorkOSIdSchema.safeParse(withNul('directory_01')).success).toBe(false);
   });
 
   it('rejects NUL bytes in membership and revocation fields', () => {

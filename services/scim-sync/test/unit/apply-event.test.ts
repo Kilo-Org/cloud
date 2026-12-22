@@ -69,6 +69,15 @@ function groupUpdatedEvent(group: unknown): Event {
   } as unknown as Event;
 }
 
+function eventOf(event: string, data: unknown): Event {
+  return {
+    id: 'evt_4',
+    event,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    data,
+  } as unknown as Event;
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
@@ -274,6 +283,22 @@ describe('applyEvent dsync.user.created', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps a literal percent-zero-zero sequence in a user id as data', async () => {
+    const calls: { method: string; path: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ method: init?.method ?? 'GET', path: pathOf(input) });
+        return Promise.resolve(Response.json(UPSERT_OK));
+      })
+    );
+
+    const outcome = await applyEvent(ctx, userCreatedEvent({ ...USER, id: 'dir%00usr' }));
+
+    expect(outcome).toEqual({ class: 'applied', status: null, code: null, reason: null });
+    expect(calls).toEqual([{ method: 'PUT', path: '/api/internal/scim/users/dir%2500usr' }]);
+  });
+
   it('upserts an active user', async () => {
     const calls: { method: string; path: string }[] = [];
     vi.stubGlobal(
@@ -306,6 +331,41 @@ describe('applyEvent dsync.user.created', () => {
     expect(calls).toEqual([
       { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
     ]);
+  });
+});
+
+describe('applyEvent path identifiers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('parks events whose path identifier contains a NUL byte without calling the app', async () => {
+    const fetchMock = vi.fn(() => {
+      throw new Error('no request should have been called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const events = [
+      eventOf('dsync.activated', {
+        id: 'directory_01\0',
+        name: 'Acme',
+        organizationId: 'org_01',
+        domains: [],
+      }),
+      eventOf('dsync.deleted', { id: 'directory_01\0' }),
+      eventOf('dsync.group.created', { ...GROUP, id: 'dir_grp_01\0' }),
+      eventOf('dsync.group.deleted', { id: 'dir_grp_01\0' }),
+      eventOf('dsync.user.created', { ...USER, id: 'dir_usr_01\0' }),
+      eventOf('dsync.user.deleted', { ...USER, id: 'dir_usr_01\0' }),
+      membershipAddEvent({ group: { ...GROUP, id: 'dir_grp_01\0' } }),
+      membershipAddEvent({ user: { ...USER, id: 'dir_usr_01\0' } }),
+    ];
+
+    for (const event of events) {
+      const outcome = await applyEvent(ctx, event);
+      expect(outcome.class).toBe('terminal');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

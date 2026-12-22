@@ -12,6 +12,7 @@ import {
   DirectorySyncUpsertResultSchema,
   DirectoryUserRevokeAllSchema,
   DirectoryUserUpsertSchema,
+  WorkOSIdSchema,
   type DirectoryMembership,
   type DirectoryOrganizationUpsert,
   type DirectorySubOrganizationUpsert,
@@ -116,6 +117,9 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
         );
       }
 
+      const directoryId = pathIdentifier(event.data.id, 'directory');
+      if ('outcome' in directoryId) return directoryId.outcome;
+
       const body: DirectoryOrganizationUpsert = {
         workOSOrganizationId: organizationId,
         name: event.data.name,
@@ -127,30 +131,38 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       };
       return callApp(ctx, {
         method: 'PUT',
-        path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
+        path: `/api/internal/scim/organizations/${directoryId.segment}`,
         body,
         requestSchema: DirectoryOrganizationUpsertSchema,
         responseSchema: DirectorySyncUpsertResultSchema,
       });
     }
 
-    case 'dsync.deleted':
+    case 'dsync.deleted': {
+      const directoryId = pathIdentifier(event.data.id, 'directory');
+      if ('outcome' in directoryId) return directoryId.outcome;
+
       return callApp(ctx, {
         method: 'DELETE',
-        path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
+        path: `/api/internal/scim/organizations/${directoryId.segment}`,
         responseSchema: DirectorySyncDeleteResultSchema,
       });
+    }
 
     case 'dsync.group.created':
     case 'dsync.group.updated':
       return upsertGroup(ctx, event.data);
 
-    case 'dsync.group.deleted':
+    case 'dsync.group.deleted': {
+      const groupId = pathIdentifier(event.data.id, 'group');
+      if ('outcome' in groupId) return groupId.outcome;
+
       return callApp(ctx, {
         method: 'DELETE',
-        path: `/api/internal/scim/sub-organizations/${encodeURIComponent(event.data.id)}`,
+        path: `/api/internal/scim/sub-organizations/${groupId.segment}`,
         responseSchema: DirectorySyncDeleteResultSchema,
       });
+    }
 
     case 'dsync.user.created':
     case 'dsync.user.updated':
@@ -172,6 +184,16 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       // existing memberships instead so removal tombstones are preserved.
       if (event.data.user.state !== 'active') {
         return revokeAllMemberships(ctx, event.data.user);
+      }
+
+      // Both identifiers are in request paths, so check them before starting
+      // either upsert rather than letting a concurrent request go out for the
+      // other half of an event that cannot be applied.
+      if (event.data.group != null && event.data.user != null) {
+        const groupId = pathIdentifier(event.data.group.id, 'group');
+        if ('outcome' in groupId) return groupId.outcome;
+        const userId = pathIdentifier(event.data.user.id, 'user');
+        if ('outcome' in userId) return userId.outcome;
       }
 
       // The payload carries the whole group and the whole user, which is every
@@ -228,6 +250,9 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
 }
 
 async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+  const groupId = pathIdentifier(group.id, 'group');
+  if ('outcome' in groupId) return groupId.outcome;
+
   const body: DirectorySubOrganizationUpsert = {
     directoryId: group.directoryId,
     directoryIdpId: group.idpId,
@@ -235,7 +260,7 @@ async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<
   };
   return callApp(ctx, {
     method: 'PUT',
-    path: `/api/internal/scim/sub-organizations/${encodeURIComponent(group.id)}`,
+    path: `/api/internal/scim/sub-organizations/${groupId.segment}`,
     body,
     requestSchema: DirectorySubOrganizationUpsertSchema,
     responseSchema: DirectorySyncUpsertResultSchema,
@@ -251,6 +276,9 @@ async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<Att
     return terminalPayload('directory user carries no email, which the user upsert requires');
   }
 
+  const userId = pathIdentifier(user.id, 'user');
+  if ('outcome' in userId) return userId.outcome;
+
   const body: DirectoryUserUpsert = {
     directoryId: user.directoryId,
     email: user.email,
@@ -259,7 +287,7 @@ async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<Att
   };
   return callApp(ctx, {
     method: 'PUT',
-    path: `/api/internal/scim/users/${encodeURIComponent(user.id)}`,
+    path: `/api/internal/scim/users/${userId.segment}`,
     body,
     requestSchema: DirectoryUserUpsertSchema,
     responseSchema: DirectorySyncUpsertResultSchema,
@@ -273,15 +301,38 @@ async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<Att
  * on every branch that reaches here: deletions, non-active users, and additions
  * of inactive directory users.
  */
-function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function revokeAllMemberships(
+  ctx: AppCallContext,
+  user: DirectoryUser
+): Promise<AttemptOutcome> {
+  const userId = pathIdentifier(user.id, 'user');
+  if ('outcome' in userId) return userId.outcome;
+
   const body: DirectoryUserRevokeAll = { directoryId: user.directoryId };
   return callApp(ctx, {
     method: 'DELETE',
-    path: `/api/internal/scim/users/${encodeURIComponent(user.id)}/memberships`,
+    path: `/api/internal/scim/users/${userId.segment}/memberships`,
     body,
     requestSchema: DirectoryUserRevokeAllSchema,
     responseSchema: DirectoryMembershipRevokeAllResultSchema,
   });
+}
+
+/**
+ * Encodes one identifier that becomes a request path segment, after checking it
+ * against the same contract the app parses body identifiers with.
+ */
+function pathIdentifier(
+  value: unknown,
+  label: string
+): { segment: string } | { outcome: AttemptOutcome } {
+  const parsed = WorkOSIdSchema.safeParse(value);
+  if (!parsed.success) {
+    return {
+      outcome: terminalPayload(`${label} identifier rejected by the request contract`),
+    };
+  }
+  return { segment: encodeURIComponent(parsed.data) };
 }
 
 /**

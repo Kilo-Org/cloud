@@ -35,8 +35,19 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
  */
 const noNulByte = (value: string) => !value.includes('\0');
 
-/** A WorkOS identifier. Opaque to us; only non-emptiness is ours to check. */
-const workOSId = z.string().min(1).max(255).refine(noNulByte, 'Must not contain NUL bytes');
+/**
+ * A WorkOS identifier. Opaque to us; only non-emptiness is ours to check.
+ *
+ * Exported so a path segment that carries the same identifier is validated by
+ * the same contract as a body field.
+ */
+export const WorkOSIdSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(noNulByte, 'Must not contain NUL bytes');
+
+const workOSId = WorkOSIdSchema;
 
 /**
  * Request schemas are strict: an unknown field is a mismatch between the Worker

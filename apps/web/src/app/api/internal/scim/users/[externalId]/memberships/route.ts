@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { revokeAllDirectoryMemberships } from '@/lib/scim/directory-sync';
 import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
-import { DirectoryUserRevokeAllSchema } from '@kilocode/scim-contracts';
+import { DirectoryUserRevokeAllSchema, WorkOSIdSchema } from '@kilocode/scim-contracts';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
 export const preferredRegion = 'fra1';
@@ -43,13 +43,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams): Pro
 
   const { externalId } = await params;
   const parsed = DirectoryUserRevokeAllSchema.safeParse(await request.json().catch(() => null));
-  if (externalId === '' || !parsed.success) {
+  const pathId = WorkOSIdSchema.safeParse(externalId);
+  if (!pathId.success || !parsed.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
   try {
-    return NextResponse.json(await revokeAllDirectoryMemberships(externalId, parsed.data));
+    return NextResponse.json(await revokeAllDirectoryMemberships(pathId.data, parsed.data));
   } catch (error) {
-    return directorySyncErrorResponse('revoke all memberships', externalId, error);
+    return directorySyncErrorResponse('revoke all memberships', pathId.data, error);
   }
 }

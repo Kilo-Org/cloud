@@ -6,7 +6,7 @@ import {
   deleteDirectoryOrganization,
   upsertDirectoryOrganization,
 } from '@/lib/scim/directory-sync';
-import { DirectoryOrganizationUpsertSchema } from '@kilocode/scim-contracts';
+import { DirectoryOrganizationUpsertSchema, WorkOSIdSchema } from '@kilocode/scim-contracts';
 import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
@@ -23,14 +23,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams): Promis
   const parsed = DirectoryOrganizationUpsertSchema.safeParse(
     await request.json().catch(() => null)
   );
-  if (!parsed.success || directoryId === '') {
+  const pathId = WorkOSIdSchema.safeParse(directoryId);
+  if (!parsed.success || !pathId.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
   try {
-    return NextResponse.json(await upsertDirectoryOrganization(directoryId, parsed.data));
+    return NextResponse.json(await upsertDirectoryOrganization(pathId.data, parsed.data));
   } catch (error) {
-    return directorySyncErrorResponse('upsert organization', directoryId, error);
+    return directorySyncErrorResponse('upsert organization', pathId.data, error);
   }
 }
 
@@ -40,13 +41,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams): Pro
   if (auth instanceof Response) return auth;
 
   const { directoryId } = await params;
-  if (directoryId === '') {
+  const pathId = WorkOSIdSchema.safeParse(directoryId);
+  if (!pathId.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
 
   try {
-    return NextResponse.json(await deleteDirectoryOrganization(directoryId));
+    return NextResponse.json(await deleteDirectoryOrganization(pathId.data));
   } catch (error) {
-    return directorySyncErrorResponse('delete organization', directoryId, error);
+    return directorySyncErrorResponse('delete organization', pathId.data, error);
   }
 }

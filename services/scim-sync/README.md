@@ -427,7 +427,10 @@ event, and parking the stream over one would step past every event behind it.
 **The body is validated here before the request is spent.** Each call carries
 the same request schema the app parses it with, and a body that fails it is
 `terminal` with no HTTP call: the event parks with the offending field named,
-and the stream continues.
+and the stream continues. Identifiers that become path segments are checked
+against the same shared identifier schema before the path is built, so a value
+the app would reject is `terminal` with no HTTP call as well; the app's route
+handlers validate their path parameters with that schema too.
 
 That split is load-bearing, because the bodies carry directory data as well as
 this Worker's own construction. `email` must satisfy `.email().max(320)`,

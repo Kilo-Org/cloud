@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { NextRequest } from 'next/server';
+import { NextRequest, type NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 
 import type * as DirectorySync from '@/lib/scim/directory-sync';
@@ -361,6 +361,70 @@ describe('path parameters', () => {
     expect(response.status).toBe(400);
     expect(directorySync.upsertDirectoryOrganization).not.toHaveBeenCalled();
   });
+
+  const nulPathCases: {
+    name: string;
+    call: () => Promise<NextResponse>;
+    operation: unknown;
+  }[] = [
+    {
+      name: 'PUT organizations',
+      call: () =>
+        putOrganization(request(organizationBody), {
+          params: Promise.resolve({ directoryId: 'directory_123\0' }),
+        }),
+      operation: directorySync.upsertDirectoryOrganization,
+    },
+    {
+      name: 'DELETE organizations',
+      call: () =>
+        deleteOrganization(request({}), {
+          params: Promise.resolve({ directoryId: 'directory_123\0' }),
+        }),
+      operation: directorySync.deleteDirectoryOrganization,
+    },
+    {
+      name: 'PUT sub-organizations',
+      call: () =>
+        putSubOrganization(request(subOrganizationBody), {
+          params: Promise.resolve({ directoryGroupId: 'directory_group_123\0' }),
+        }),
+      operation: directorySync.upsertDirectorySubOrganization,
+    },
+    {
+      name: 'DELETE sub-organizations',
+      call: () =>
+        deleteSubOrganization(request({}), {
+          params: Promise.resolve({ directoryGroupId: 'directory_group_123\0' }),
+        }),
+      operation: directorySync.deleteDirectorySubOrganization,
+    },
+    {
+      name: 'PUT users',
+      call: () =>
+        putUser(request(userBody), {
+          params: Promise.resolve({ externalId: 'directory_user_1\0' }),
+        }),
+      operation: directorySync.upsertDirectoryUser,
+    },
+    {
+      name: 'DELETE user memberships',
+      call: () =>
+        revokeAllMemberships(request(revokeAllBody), {
+          params: Promise.resolve({ externalId: 'directory_user_1\0' }),
+        }),
+      operation: directorySync.revokeAllDirectoryMemberships,
+    },
+  ];
+
+  for (const { name, call, operation } of nulPathCases) {
+    test(`${name} rejects a path identifier containing a NUL byte`, async () => {
+      const response = await call();
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    });
+  }
 
   test('the path identifier is passed through verbatim', async () => {
     const directoryId = `directory_${randomUUID()}`;

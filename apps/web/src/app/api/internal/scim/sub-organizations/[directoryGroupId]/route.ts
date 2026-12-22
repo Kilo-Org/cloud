@@ -6,7 +6,7 @@ import {
   deleteDirectorySubOrganization,
   upsertDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
-import { DirectorySubOrganizationUpsertSchema } from '@kilocode/scim-contracts';
+import { DirectorySubOrganizationUpsertSchema, WorkOSIdSchema } from '@kilocode/scim-contracts';
 import { directorySyncErrorResponse } from '@/lib/scim/directory-sync-response';
 
 /** Writes to the PostgreSQL primary, so it must run beside it. */
@@ -26,14 +26,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams): Promis
   const parsed = DirectorySubOrganizationUpsertSchema.safeParse(
     await request.json().catch(() => null)
   );
-  if (!parsed.success || directoryGroupId === '') {
+  const pathId = WorkOSIdSchema.safeParse(directoryGroupId);
+  if (!parsed.success || !pathId.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
   try {
-    return NextResponse.json(await upsertDirectorySubOrganization(directoryGroupId, parsed.data));
+    return NextResponse.json(await upsertDirectorySubOrganization(pathId.data, parsed.data));
   } catch (error) {
-    return directorySyncErrorResponse('upsert sub-organization', directoryGroupId, error);
+    return directorySyncErrorResponse('upsert sub-organization', pathId.data, error);
   }
 }
 
@@ -43,13 +44,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams): Pro
   if (auth instanceof Response) return auth;
 
   const { directoryGroupId } = await params;
-  if (directoryGroupId === '') {
+  const pathId = WorkOSIdSchema.safeParse(directoryGroupId);
+  if (!pathId.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
 
   try {
-    return NextResponse.json(await deleteDirectorySubOrganization(directoryGroupId));
+    return NextResponse.json(await deleteDirectorySubOrganization(pathId.data));
   } catch (error) {
-    return directorySyncErrorResponse('delete sub-organization', directoryGroupId, error);
+    return directorySyncErrorResponse('delete sub-organization', pathId.data, error);
   }
 }

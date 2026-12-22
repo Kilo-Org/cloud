@@ -148,10 +148,15 @@ import {
   decodeBase64Url,
   disposeRpcResult,
   encodeBase64Url,
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
+  FEED_HEAD_TIMEOUT_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_MAX_FUTURE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
+  FEED_OBJECT_TIMEOUT_MS,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
@@ -766,6 +771,17 @@ describe('revocation feed shapes', () => {
     expect(UTS_BOOTSTRAP_PATH).toBe('/revocation/bootstrap');
     expect(UTS_FEED_READER_ENTRYPOINT).toBe('FeedReader');
     expect(UTS_FEED_READS_ENTRYPOINT).toBe('FeedReads');
+  });
+
+  it('keep the callee deadlines strictly nested inside the feed Worker timeouts', () => {
+    expect(FEED_HEAD_TIMEOUT_MS).toBe(1400);
+    expect(FEED_OBJECT_TIMEOUT_MS).toBe(1000);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBe(1350);
+    expect(FEED_HEAD_OBJECT_CALL_DEADLINE_MS).toBe(1100);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBe(800);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBeLessThan(FEED_HEAD_TIMEOUT_MS);
+    expect(FEED_HEAD_OBJECT_CALL_DEADLINE_MS).toBeLessThan(FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBeLessThan(FEED_OBJECT_TIMEOUT_MS);
   });
 
   it('accept the head payload and list UTS publishes and nothing more', () => {

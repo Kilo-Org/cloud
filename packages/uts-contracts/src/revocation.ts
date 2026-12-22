@@ -138,6 +138,29 @@ export const UTS_FEED_READS_ENTRYPOINT = 'FeedReads';
 /** The mint Worker's named entrypoint that answers widget-grant liveness for the feed Worker. */
 export const UTS_WIDGET_GRANT_READS_ENTRYPOINT = 'WidgetGrantReads';
 
+/** The feed Worker's per-object timeout for one head read. */
+export const FEED_HEAD_TIMEOUT_MS = 1400;
+/** The feed Worker's per-object timeout for one list or lists read. */
+export const FEED_OBJECT_TIMEOUT_MS = 1000;
+
+/** Response/network margin between the feed Worker's head timeout and the mint Worker's budget. */
+const FEED_HEAD_RESPONSE_MARGIN_MS = 50;
+/**
+ * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept
+ * strictly inside the feed Worker's head timeout so cold prep cannot overrun it.
+ */
+export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = FEED_HEAD_TIMEOUT_MS - FEED_HEAD_RESPONSE_MARGIN_MS;
+/** Prep margin reserved between the total head budget and the per-object head call. */
+const FEED_HEAD_PREP_MARGIN_MS = 250;
+/** Let a cold or cross-region head object use most of the head budget, strictly inside it. */
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS =
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS - FEED_HEAD_PREP_MARGIN_MS;
+
+/** Response/network margin kept below the feed Worker's list timeout for sequential fallbacks. */
+const FEED_OBJECT_RESPONSE_MARGIN_MS = 200;
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = FEED_OBJECT_TIMEOUT_MS - FEED_OBJECT_RESPONSE_MARGIN_MS;
+
 const Bytes = z.instanceof(Uint8Array);
 
 const Refused = z.strictObject({ status: z.literal('refused') });

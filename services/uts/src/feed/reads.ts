@@ -1,5 +1,8 @@
 import {
   FEED_DEPLOYMENTS,
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
@@ -23,17 +26,15 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
-export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
-
 /**
- * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
- * the feed Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so cold prep cannot overrun it.
+ * Canonical cross-worker feed deadlines and timeouts live in `@kilocode/uts-contracts`; re-export
+ * the existing names here so every caller keeps its import path.
  */
-export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
-
-/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+export {
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
+};
 
 type Refused = { status: 'refused' };
 

@@ -1,6 +1,8 @@
 import {
+  FEED_HEAD_TIMEOUT_MS,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_MAX_FUTURE_MS,
+  FEED_OBJECT_TIMEOUT_MS,
   FeedListHashSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
@@ -25,16 +27,11 @@ import { callWithFeedRpcProof, timedRpcCall, type TimedRpcResult } from './rpc';
  * the bytes match the hash.
  */
 
-/** A feed object gets this long to answer a list read before the next one is read. */
-export const FEED_OBJECT_TIMEOUT_MS = 1000;
-
 /**
- * A feed object gets this long to answer a head read. The verifier gives the whole head stage
- * 2.5 s; when both objects are healthy, hedging starts after `FEED_HEAD_HEDGE_DELAY_MS` (1.7 s
- * worst case), and a sequential fallback onto a skipped object reserves `HTTPS_READ_OVERHEAD_MS`
- * below the slot deadline (2.0 s worst case) so both paths stay well inside the 2.5 s budget.
+ * Canonical cross-worker feed timeouts live in `@kilocode/uts-contracts`; re-export the existing
+ * names here so every caller keeps its import path.
  */
-export const FEED_HEAD_TIMEOUT_MS = 1400;
+export { FEED_HEAD_TIMEOUT_MS, FEED_OBJECT_TIMEOUT_MS };
 
 /** How long a head read waits for the start feed before also reading the next object. */
 export const FEED_HEAD_HEDGE_DELAY_MS = 300;

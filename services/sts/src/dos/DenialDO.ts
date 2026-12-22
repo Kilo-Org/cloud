@@ -9,9 +9,11 @@ import {
   HIGH_CARDINALITY_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
   MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
+  OVERFLOW_ACTOR,
   OVERFLOW_KEY_GLOB,
   collapsedOverflowDenial,
   denialKey,
+  denialOperation,
   isOverflowKey,
   overflowBucketPrefix,
   overflowBucketRange,
@@ -72,6 +74,73 @@ function sourceRowKey(denial: Denial, overflow: boolean): string {
   return overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true
     ? `o:${overflowKey(denial)}`
     : `n:${denialKey(denial)}`;
+}
+
+type AppliedRow = { minute: string; key: string; count: number };
+
+/** The denial bucket an applied ledger row belongs to, independent of its wire row key. */
+type LedgerGroup = {
+  channel: string;
+  kind: string;
+  operation: string;
+  reason: string;
+  actor: string;
+};
+
+/** Recovers the group of a named ledger key (`n:` plus its `denialKey` JSON array). */
+function namedLedgerGroup(key: string): LedgerGroup | null {
+  if (!key.startsWith('n:')) return null;
+  let fields: unknown;
+  try {
+    fields = JSON.parse(key.slice(2));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(fields)) return null;
+  const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+  const kind = typeof fields[0] === 'string' ? fields[0] : null;
+  if (
+    kind === 'token' ||
+    kind === 'deploy_token' ||
+    kind === 'github_app_token' ||
+    kind === 'db_migration_lease'
+  ) {
+    const channel = text(fields[1]);
+    const reason = text(fields[2]);
+    const actor = text(fields[3]);
+    let operation = '';
+    if (kind === 'deploy_token' || kind === 'db_migration_lease') {
+      const value = text(fields[4]);
+      if (value === null) return null;
+      operation = value;
+    }
+    if (channel === null || reason === null || actor === null) return null;
+    return { channel, kind, operation, reason, actor };
+  }
+  const channel = text(fields[0]);
+  const reason = text(fields[1]);
+  const actor = text(fields[2]);
+  if (channel === null || reason === null || actor === null) return null;
+  return { channel, kind: 'bundle', operation: '', reason, actor };
+}
+
+function ledgerGroupKey(minute: string, group: LedgerGroup): string {
+  return `${minute}\0${group.channel}\0${group.kind}\0${group.operation}\0${group.reason}\0${group.actor}`;
+}
+
+/** The group of an overflow wire row: its actor's bucket, ignoring caller ids and claims. */
+function overflowLedgerGroup(minute: string, denial: Denial): string {
+  const operation =
+    denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease'
+      ? denialOperation(denial)
+      : '';
+  return ledgerGroupKey(minute, {
+    channel: denial.channel,
+    kind: denial.kind ?? 'bundle',
+    operation,
+    reason: denial.reason,
+    actor: denial.actor,
+  });
 }
 
 /**
@@ -166,7 +235,13 @@ export class DenialDO extends DurableObject<Env> {
         { total: number; byActorChannel: Map<string, number> }
       >();
       const overflowBuckets = new Map<string, Set<string>>();
-      const applied = new Map<string, number>();
+      const applied = new Map<string, AppliedRow>();
+      // Retried batches can re-key a source row: `DenialBuffer` collapses per-actor overflow
+      // rows into their bucket's actor-less row and converts named rows into per-actor overflow.
+      // Retired ledger rows are grouped so a re-keyed row carries forward the count already
+      // applied under its old key instead of applying the accumulated total again.
+      const retiredOverflowByMinute = new Map<string, AppliedRow[]>();
+      const retiredNamedByGroup = new Map<string, AppliedRow[]>();
       if (parsedBatchId !== undefined) {
         const rows = this.#db
           .select({
@@ -177,35 +252,107 @@ export class DenialDO extends DurableObject<Env> {
           .from(schema.denialApplied)
           .where(eq(schema.denialApplied.batchId, parsedBatchId))
           .all();
-        for (const row of rows) applied.set(`${row.minute}\0${row.key}`, row.count);
+        for (const row of rows) {
+          const ledgerKey = `${row.minute}\0${row.key}`;
+          applied.set(ledgerKey, row);
+          if (merged.has(ledgerKey)) continue;
+          if (row.key.startsWith('o:')) {
+            const retired = retiredOverflowByMinute.get(row.minute) ?? [];
+            retired.push(row);
+            retiredOverflowByMinute.set(row.minute, retired);
+          } else {
+            const group = namedLedgerGroup(row.key);
+            if (group === null) continue;
+            const groupKey = ledgerGroupKey(row.minute, group);
+            const retired = retiredNamedByGroup.get(groupKey) ?? [];
+            retired.push(row);
+            retiredNamedByGroup.set(groupKey, retired);
+          }
+        }
       }
+      const superseded = new Set<string>();
       for (const { denial, count, overflow, minute, claimed, sourceKey } of merged.values()) {
         const appliedKey = `${claimed}\0${sourceKey}`;
-        const already = applied.get(appliedKey) ?? 0;
-        if (count <= already) continue;
-        const delta = count - already;
-        if (parsedBatchId !== undefined) {
-          applied.set(appliedKey, count);
-          this.#db
-            .insert(schema.denialApplied)
-            .values({
-              batchId: parsedBatchId,
-              minute: claimed,
-              key: sourceKey,
-              count,
-              appliedAt: now,
-            })
-            .onConflictDoUpdate({
-              target: [
-                schema.denialApplied.batchId,
-                schema.denialApplied.minute,
-                schema.denialApplied.key,
-              ],
-              set: { count, appliedAt: now },
-            })
-            .run();
+        const exact = parsedBatchId === undefined ? undefined : applied.get(appliedKey);
+        const isOverflow = overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true;
+        let already = exact?.count ?? 0;
+        const consumed: AppliedRow[] = [];
+        if (
+          parsedBatchId !== undefined &&
+          exact === undefined &&
+          isOverflow &&
+          denial.actor !== OVERFLOW_ACTOR
+        ) {
+          // A late duplicate of the per-actor snapshot can arrive after the collapsed retry
+          // already committed. Its occurrences are a subset of the collapsed row's count.
+          const collapsedKey = `o:${overflowBucketPrefix(denial)}${OVERFLOW_ACTOR}`;
+          if (!merged.has(`${claimed}\0${collapsedKey}`)) {
+            const collapsed = retiredOverflowByMinute
+              .get(claimed)
+              ?.find(candidate => candidate.key === collapsedKey);
+            if (collapsed !== undefined && collapsed.count >= count) continue;
+          }
         }
-        if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
+        if (parsedBatchId !== undefined && isOverflow) {
+          for (const candidate of retiredNamedByGroup.get(overflowLedgerGroup(claimed, denial)) ??
+            []) {
+            const candidateKey = `${candidate.minute}\0${candidate.key}`;
+            if (superseded.has(candidateKey)) continue;
+            superseded.add(candidateKey);
+            already += candidate.count;
+            consumed.push(candidate);
+          }
+          if (denial.actor === OVERFLOW_ACTOR) {
+            const prefix = `o:${overflowBucketPrefix(denial)}`;
+            for (const candidate of retiredOverflowByMinute.get(claimed) ?? []) {
+              if (!candidate.key.startsWith(prefix)) continue;
+              const candidateKey = `${candidate.minute}\0${candidate.key}`;
+              if (superseded.has(candidateKey)) continue;
+              superseded.add(candidateKey);
+              already += candidate.count;
+              consumed.push(candidate);
+            }
+          }
+        }
+        const delta = count > already ? count - already : 0;
+        if (parsedBatchId !== undefined) {
+          for (const candidate of consumed) {
+            this.#db
+              .delete(schema.denialApplied)
+              .where(
+                and(
+                  eq(schema.denialApplied.batchId, parsedBatchId),
+                  eq(schema.denialApplied.minute, candidate.minute),
+                  eq(schema.denialApplied.key, candidate.key)
+                )
+              )
+              .run();
+            applied.delete(`${candidate.minute}\0${candidate.key}`);
+          }
+          const storedCount = exact === undefined ? count : Math.max(exact.count, count);
+          if (exact === undefined || storedCount !== exact.count) {
+            this.#db
+              .insert(schema.denialApplied)
+              .values({
+                batchId: parsedBatchId,
+                minute: claimed,
+                key: sourceKey,
+                count: storedCount,
+                appliedAt: now,
+              })
+              .onConflictDoUpdate({
+                target: [
+                  schema.denialApplied.batchId,
+                  schema.denialApplied.minute,
+                  schema.denialApplied.key,
+                ],
+                set: { count: storedCount, appliedAt: now },
+              })
+              .run();
+          }
+        }
+        if (delta <= 0) continue;
+        if (isOverflow) {
           this.#addOverflow(minute, denial, delta, overflowBuckets);
           continue;
         }
@@ -291,7 +438,7 @@ export class DenialDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
-    this.#pruneAppliedBatches(now);
+    const pruneMore = this.#pruneAppliedBatches(now);
     let failed = !(await this.#flushClosedWindows(now));
     try {
       await this.#audit.relay(this.#stream);
@@ -302,7 +449,7 @@ export class DenialDO extends DurableObject<Env> {
       });
     }
     this.#audit.pruneIfDue(now);
-    await this.#scheduleAlarm(Date.now(), failed);
+    await this.#scheduleAlarm(Date.now(), failed, pruneMore);
   }
 
   /**
@@ -398,12 +545,27 @@ export class DenialDO extends DurableObject<Env> {
     return { total: rows.length, byActorChannel };
   }
 
-  /** Removes applied-batch watermarks past their retention window, bounded per alarm. */
-  #pruneAppliedBatches(now: number): void {
-    this.ctx.storage.sql.exec(
-      'DELETE FROM denial_applied WHERE rowid IN (SELECT rowid FROM denial_applied WHERE applied_at < ? LIMIT ?)',
-      now - DENIAL_BATCH_RETENTION_MS,
-      DENIAL_BATCH_PRUNE_LIMIT
+  /**
+   * Removes applied-batch watermarks past their retention window, bounded per alarm. Returns
+   * whether expired rows remain, so a sustained ledger grows the alarm continues until drained.
+   */
+  #pruneAppliedBatches(now: number): boolean {
+    const cutoff = now - DENIAL_BATCH_RETENTION_MS;
+    const deleted = this.ctx.storage.sql
+      .exec<{ key: string }>(
+        'DELETE FROM denial_applied WHERE rowid IN (SELECT rowid FROM denial_applied WHERE applied_at < ? LIMIT ?) RETURNING key',
+        cutoff,
+        DENIAL_BATCH_PRUNE_LIMIT
+      )
+      .toArray();
+    if (deleted.length < DENIAL_BATCH_PRUNE_LIMIT) return false;
+    return (
+      this.ctx.storage.sql
+        .exec<{ present: number }>(
+          'SELECT 1 AS present FROM denial_applied WHERE applied_at < ? LIMIT 1',
+          cutoff
+        )
+        .toArray().length > 0
     );
   }
 
@@ -419,8 +581,12 @@ export class DenialDO extends DurableObject<Env> {
     );
   }
 
-  async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
+  async #scheduleAlarm(now: number, failed: boolean, pruneMore = false): Promise<void> {
     let target = this.#audit.nextAlarmAt(now, failed);
+    if (pruneMore) {
+      const pruneTarget = now + 1_000;
+      target = target === null ? pruneTarget : Math.min(target, pruneTarget);
+    }
     const oldest = this.#oldestWindow();
     if (oldest !== null) {
       const windowEnd = Date.parse(`${oldest}:00.000Z`) + MINUTE_MS + 1_000;

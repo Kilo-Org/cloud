@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { Denial } from '../audit/denials';
 
 export { auditEvent, auditPrune, auditWatermark } from './audit-tables';
@@ -32,5 +32,8 @@ export const denialApplied = sqliteTable(
     count: integer('count').notNull(),
     appliedAt: integer('applied_at').notNull(),
   },
-  table => [primaryKey({ columns: [table.batchId, table.minute, table.key] })]
+  table => [
+    primaryKey({ columns: [table.batchId, table.minute, table.key] }),
+    index('denial_applied_applied_at_idx').on(table.appliedAt),
+  ]
 );

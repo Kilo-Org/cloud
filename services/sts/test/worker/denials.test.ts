@@ -18,7 +18,11 @@ import {
   type DenialCount,
 } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
-import { DENIAL_FLUSH_PER_ALARM } from '../../src/constants';
+import {
+  DENIAL_BATCH_PRUNE_LIMIT,
+  DENIAL_BATCH_RETENTION_MS,
+  DENIAL_FLUSH_PER_ALARM,
+} from '../../src/constants';
 import { MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
 import { getDenialStub } from '../../src/dos/stubs';
 import { stubOfflineNetwork } from './manager';
@@ -116,6 +120,92 @@ describe('denial stream', () => {
     expect(
       written.map(event => event.data.attributes.count).sort((a, b) => Number(a) - Number(b))
     ).toEqual([1, 3]);
+  });
+
+  it('carries applied counts across overflow collapse and named-to-overflow re-keying', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const actorDenial = (actor: string): Denial => ({
+      channel: 'http',
+      reason: 'unknown_workload',
+      actor,
+      claims: {},
+    });
+    await stub.record(
+      [
+        { denial: actorDenial('actor-a'), count: 2, overflow: true, minute },
+        { denial: actorDenial('actor-b'), count: 3, overflow: true, minute },
+      ],
+      undefined,
+      'collapse-batch'
+    );
+    // The timed-out send committed 2 + 3; the buffer now retries the collapsed row with 6.
+    await stub.record(
+      [{ denial: actorDenial('overflow'), count: 6, overflow: true, minute }],
+      undefined,
+      'collapse-batch'
+    );
+    await stub.record(
+      [{ denial: actorDenial('overflow'), count: 6, overflow: true, minute }],
+      undefined,
+      'collapse-batch'
+    );
+    // A late duplicate of the pre-collapse send arrives after the collapsed retry committed.
+    await stub.record(
+      [
+        { denial: actorDenial('actor-a'), count: 2, overflow: true, minute },
+        { denial: actorDenial('actor-b'), count: 3, overflow: true, minute },
+      ],
+      undefined,
+      'collapse-batch'
+    );
+    const collapsed = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ key: string; count: number }>(
+          'SELECT key, count FROM denial_window WHERE minute = ? ORDER BY key',
+          minute
+        )
+        .toArray()
+    );
+    expect(collapsed.reduce((total, row) => total + row.count, 0)).toBe(6);
+    expect(collapsed.find(row => row.key.endsWith(':actor-a'))?.count).toBe(2);
+    expect(collapsed.find(row => row.key.endsWith(':actor-b'))?.count).toBe(3);
+    expect(collapsed.find(row => row.key.endsWith(':overflow'))?.count).toBe(1);
+
+    const named = githubDenial('refs/heads/main');
+    await stub.record(
+      [{ denial: named, count: 4, overflow: false, minute }],
+      undefined,
+      'convert-batch'
+    );
+    const converted: Denial = {
+      channel: named.channel,
+      reason: named.reason,
+      actor: named.actor,
+      claims: {},
+    };
+    // Converting the retried named row to overflow must not apply its committed 4 again.
+    await stub.record(
+      [{ denial: converted, count: 4, overflow: true, minute }],
+      undefined,
+      'convert-batch'
+    );
+    await stub.record(
+      [{ denial: converted, count: 5, overflow: true, minute }],
+      undefined,
+      'convert-batch'
+    );
+    const convertedRows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ count: number }>(
+          'SELECT count FROM denial_window WHERE minute = ? AND key IN (?, ?)',
+          minute,
+          denialKey(named),
+          `overflow:http:identity_rejected:${named.actor}`
+        )
+        .toArray()
+    );
+    expect(convertedRows.reduce((total, row) => total + row.count, 0)).toBe(5);
   });
 
   it('sums source rows that share one denial-object key within a retried batch', async () => {
@@ -532,6 +622,51 @@ describe('denial stream', () => {
     }
     const flooded = batches[batches.length - 1] ?? [];
     expect(flooded.length).toBeGreaterThan(2 * MAX_ISOLATE_DISTINCT_PER_MINUTE);
+  });
+
+  it('re-arms the alarm until every expired applied-batch row is pruned', async () => {
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const total = DENIAL_BATCH_PRUNE_LIMIT + 3;
+      await runInDurableObject(stub, async (_instance, state) => {
+        const indexes = state.storage.sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'denial_applied_applied_at_idx'"
+          )
+          .toArray();
+        expect(indexes).toHaveLength(1);
+        const expiredAt = Date.now() - DENIAL_BATCH_RETENTION_MS - 1_000;
+        for (let index = 0; index < total; index += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO denial_applied (batch_id, minute, key, count, applied_at) VALUES (?, ?, ?, 1, ?)',
+            `expired-${index}`,
+            '2020-01-01T00:00',
+            'key',
+            expiredAt
+          );
+        }
+        await state.storage.setAlarm(Date.now());
+      });
+      const remaining = (): Promise<number> =>
+        runInDurableObject(
+          stub,
+          (_instance, state) =>
+            state.storage.sql
+              .exec<{ count: number }>('SELECT count(*) AS count FROM denial_applied')
+              .one().count
+        );
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await remaining()).toBe(3);
+      const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+      expect(alarm).not.toBeNull();
+      expect(alarm).toBeGreaterThan(Date.now());
+      expect(alarm).toBeLessThanOrEqual(Date.now() + 1_000);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await remaining()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

@@ -519,13 +519,11 @@ describe('provided personal GitHub identity', () => {
     });
     const input = { grantId, generation, environment: 'development' } as const;
     const saved = process.env.GITHUB_USER_FORGE_RETIREMENTS;
+    delete process.env.GITHUB_USER_FORGE_RETIREMENTS;
     try {
-      process.env.GITHUB_USER_FORGE_RETIREMENTS = 'on';
       expect(await githubForgeGrantRetirementPending(input)).toBe(false);
-      delete process.env.GITHUB_USER_FORGE_RETIREMENTS;
       await revokeStoredGitHubUserAuthorization(githubUserId, 'standard', 'provider_revoked');
-      expect(await githubForgeGrantRetirementPending(input)).toBe(false);
-      process.env.GITHUB_USER_FORGE_RETIREMENTS = 'on';
+      expect(await githubForgeGrantRetirementPending(input)).toBe(true);
       expect(
         await githubForgeGrantRetirementPending({ ...input, generation: crypto.randomUUID() })
       ).toBe(false);

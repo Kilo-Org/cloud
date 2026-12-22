@@ -114,7 +114,6 @@ export async function githubForgeGrantRetirementPending(input: {
   generation: string;
   environment: UtsEnvironment;
 }): Promise<boolean> {
-  if (process.env.GITHUB_USER_FORGE_RETIREMENTS !== 'on') return false;
   const [row] = await db
     .select({ id: grants.grant_id })
     .from(grants)
@@ -156,7 +155,6 @@ export async function retireAbandonedGitHubForgeGrant(consent: Consent): Promise
 
 /** Retire exact grants after a connection changes; the cron retries rows left by outages. */
 export async function retireGitHubForgeGrants(authorizationId?: string): Promise<void> {
-  if (process.env.GITHUB_USER_FORGE_RETIREMENTS !== 'on') return;
   try {
     const connection = await gitForgeUtsConnection();
     if (!connection) throw new Error('GitHub forge issuer is not configured');

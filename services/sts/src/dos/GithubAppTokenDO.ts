@@ -37,6 +37,7 @@ import {
   GITHUB_API_BASE,
   GithubAppTokens,
   type GithubAppTokenFailureCause,
+  type GithubTokenRevocation,
 } from '../github/app-tokens';
 import { selectGithubAppTokenGrant } from '../github-app-tokens/grants';
 import { InfisicalClient } from '../infisical/client';
@@ -154,6 +155,15 @@ export const MAX_REVOKE_PAGES_PER_ALARM = 2;
 export const MAX_REVOKES_PER_ALARM = 5;
 /** KV key of the resumable `startAfter` cursor of an interrupted revoke sweep. */
 const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
+/** KV key of the persisted revocation backoff (a rate limit or retryable revocation failure). */
+const TOKEN_REVOKE_BACKOFF_KEY = 'github-token-revoke-backoff';
+const TOKEN_REVOKE_BACKOFF_BASE_MS = 60_000;
+const TOKEN_REVOKE_BACKOFF_MAX_MS = 15 * 60_000;
+const RevocationBackoffSchema = z.strictObject({
+  until: z.number().int().positive(),
+  consecutiveFailures: z.number().int().positive(),
+});
+type RevocationBackoff = z.infer<typeof RevocationBackoffSchema>;
 const SealedRevocationSchema = z.strictObject({
   sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
   workload: z.string().min(1),
@@ -1094,6 +1104,10 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * Withdrawing or narrowing a grant stops new mints in `mint`; this closes the rest.
    */
   async #revokeWithdrawnTokens(now: number): Promise<number | null> {
+    const storedBackoffRaw = this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY);
+    const storedBackoff = RevocationBackoffSchema.safeParse(storedBackoffRaw);
+    const backoff: RevocationBackoff | null = storedBackoff.success ? storedBackoff.data : null;
+    if (backoff !== null && now < backoff.until) return backoff.until;
     let nextCheck: number | null = null;
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
     // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
@@ -1170,19 +1184,22 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (hitBudget && startAfter !== undefined) {
       this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
     }
+    let rateLimited = false;
+    let transientFailures = 0;
+    let maxRetryAfterMs: number | null = null;
     if (due.length > 0) {
       // Resolve the key once, but await it per entry: a rejection stays a failed batch rather
       // than aborting cursor persistence, pruning, and rescheduling.
       const sealKey = this.#tokenSealKey();
       await Promise.all(
         due.map(async ({ key, entry }) => {
-          let revoked = false;
+          let outcome: GithubTokenRevocation | null = null;
           try {
             const opened = z
               .strictObject({ token: z.string().min(1) })
               .safeParse(await openJson(await sealKey, entry.sealed));
             if (opened.success) {
-              revoked = await this.#github.revokeInstallationToken(opened.data.token);
+              outcome = await this.#github.revokeInstallationTokenWithOutcome(opened.data.token);
             }
           } catch (error) {
             console.error('sts: github app token grant-withdrawn revocation failed', {
@@ -1190,15 +1207,66 @@ export class GithubAppTokenDO extends DurableObject<Env> {
               reason: errorName(error),
             });
           }
+          if (outcome === null) {
+            console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+              workload: entry.workload,
+              revoked: false,
+            });
+            return;
+          }
+          if (outcome.status === 'revoked' || outcome.status === 'already_revoked') {
+            console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+              workload: entry.workload,
+              revoked: true,
+              ...(outcome.status === 'already_revoked' ? { alreadyRevoked: true } : {}),
+            });
+            // Both confirm the token is no longer accepted: delete the sealed material once.
+            this.ctx.storage.kv.delete(key);
+            return;
+          }
+          const rateLimit =
+            outcome.cause === 'rate_limit' || outcome.cause === 'secondary_rate_limit';
+          if (rateLimit) rateLimited = true;
+          if (outcome.retryAfterMs !== null) {
+            maxRetryAfterMs = Math.max(maxRetryAfterMs ?? 0, outcome.retryAfterMs);
+          }
+          const transient =
+            rateLimit ||
+            outcome.cause === 'transport' ||
+            outcome.cause === 'relay_refused' ||
+            (outcome.httpStatus !== null && outcome.httpStatus >= 500);
+          if (transient) transientFailures += 1;
           console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
             workload: entry.workload,
-            revoked,
+            revoked: false,
+            httpStatus: outcome.httpStatus,
+            cause: outcome.cause,
           });
-          // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
-          if (revoked) this.ctx.storage.kv.delete(key);
+          // One attempt per backoff window until expiry: failed material stays for the next sweep.
         })
       );
     }
+    if (
+      rateLimited ||
+      maxRetryAfterMs !== null ||
+      (due.length > 0 && transientFailures * 2 >= due.length)
+    ) {
+      const consecutiveFailures = (backoff?.consecutiveFailures ?? 0) + 1;
+      const exponential = Math.min(
+        TOKEN_REVOKE_BACKOFF_BASE_MS * 2 ** (consecutiveFailures - 1),
+        TOKEN_REVOKE_BACKOFF_MAX_MS
+      );
+      const delay = Math.max(exponential, maxRetryAfterMs ?? 0);
+      const until = now + delay;
+      this.ctx.storage.kv.put(TOKEN_REVOKE_BACKOFF_KEY, {
+        until,
+        consecutiveFailures,
+      } satisfies RevocationBackoff);
+      // Retry the failed batch first once the backoff clears instead of resuming past it.
+      this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+      return until;
+    }
+    if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
     if (hitBudget) return now + 1_000;
     this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
     return nextCheck;

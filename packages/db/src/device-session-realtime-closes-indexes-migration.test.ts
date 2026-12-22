@@ -92,21 +92,22 @@ describe('device_session_realtime_closes partial indexes', () => {
     });
   });
 
-  it('keeps the existing indexes and check constraints unchanged', () => {
+  it('keeps the status and check constraints unchanged', () => {
     const indexes = indexDefinitions(schema.device_session_realtime_closes);
-    expect(indexes.get('UQ_device_session_realtime_closes_active_close')).toEqual({
+    expect(indexes.get('UQ_device_session_realtime_closes_pending_close')).toEqual({
       columns: [
         'receiver',
         'kilo_user_id',
         `coalesce("device_session_realtime_closes"."device_session_id", '00000000-0000-0000-0000-000000000000'::uuid)`,
       ],
       unique: true,
-      concurrently: undefined,
+      concurrently: true,
       where: {
-        sql: `"device_session_realtime_closes"."status" IN ('pending', 'sending')`,
+        sql: `"device_session_realtime_closes"."status" = 'pending'`,
         params: [],
       },
     });
+    expect(indexes.get('UQ_device_session_realtime_closes_active_close')).toBeUndefined();
     expect(indexes.get('IDX_device_session_realtime_closes_status_next_attempt_at')).toEqual({
       columns: ['status', 'next_attempt_at'],
       unique: false,
@@ -234,7 +235,7 @@ describe('device_session_realtime_closes partial indexes', () => {
     );
     expect(outbox).toContain(`eq(device_session_realtime_closes.status, 'sending')`);
     expect(outbox).toContain(
-      'sql`${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz`'
+      '${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz'
     );
     expect(outbox).toContain(
       `WHERE \${device_session_realtime_closes.status} = 'delivered'
@@ -282,6 +283,82 @@ function lookupIndexDefinitions(table: PgTable) {
     })
   );
 }
+
+const PENDING_CLOSE_MIGRATION_TAG = '0550_device_session_realtime_closes_pending_unique_index';
+const PENDING_CLOSE_MIGRATION_FILE = `${PENDING_CLOSE_MIGRATION_TAG}.sql`;
+const PENDING_CLOSE_INDEX = 'UQ_device_session_realtime_closes_pending_close';
+const ACTIVE_CLOSE_INDEX = 'UQ_device_session_realtime_closes_active_close';
+
+describe('device_session_realtime_closes pending close unique index', () => {
+  it('creates the pending close index concurrently before dropping the active close index', () => {
+    const sql = fs.readFileSync(
+      path.join(__dirname, 'migrations', PENDING_CLOSE_MIGRATION_FILE),
+      'utf-8'
+    );
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${PENDING_CLOSE_INDEX}";`,
+      `CREATE UNIQUE INDEX CONCURRENTLY "${PENDING_CLOSE_INDEX}" ON "device_session_realtime_closes" USING btree ("receiver","kilo_user_id",coalesce("device_session_id", '00000000-0000-0000-0000-000000000000'::uuid)) WHERE "device_session_realtime_closes"."status" = 'pending';`,
+      `DROP INDEX CONCURRENTLY IF EXISTS "${ACTIVE_CLOSE_INDEX}";`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const withoutConcurrent = sql
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+"/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
+    expect(sql).not.toMatch(/IF NOT EXISTS/);
+  });
+
+  it('links the pending close snapshot to the previous migration', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === PENDING_CLOSE_MIGRATION_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(entry.when).toBeGreaterThan(previous.when);
+
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
+        'utf-8'
+      )
+    ) as {
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    const indexes = currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {};
+    expect(indexes[PENDING_CLOSE_INDEX]).toMatchObject({
+      name: PENDING_CLOSE_INDEX,
+      isUnique: true,
+      concurrently: true,
+      where: `"device_session_realtime_closes"."status" = 'pending'`,
+    });
+    expect(indexes[ACTIVE_CLOSE_INDEX]).toBeUndefined();
+  });
+});
 
 describe('device_session_realtime_closes lookup indexes', () => {
   it('declares concurrent user erasure and latest-status indexes in the schema', () => {

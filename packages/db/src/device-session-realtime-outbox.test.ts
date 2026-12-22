@@ -59,6 +59,144 @@ describe('device-session realtime close outbox', () => {
     expect(third).toHaveLength(0);
   });
 
+  it('enqueues a new pending close while an earlier close is sending', async () => {
+    const [first] = await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [
+      { kiloUserId, deviceSessionId: null, receiver: 'session-ingest' },
+    ]);
+    if (!first) throw new Error('first enqueue failed');
+    const claimed = await claimDueDeviceSessionRealtimeCloses(outboxTestDb.db, 100);
+    expect(claimed.some(row => row.id === first.id && row.status === 'sending')).toBe(true);
+
+    const [second] = await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [
+      { kiloUserId, deviceSessionId: null, receiver: 'session-ingest' },
+    ]);
+    expect(second).toBeDefined();
+    expect(second?.id).not.toBe(first.id);
+    expect(second?.status).toBe('pending');
+
+    const [duplicate] = await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [
+      { kiloUserId, deviceSessionId: null, receiver: 'session-ingest' },
+    ]);
+    expect(duplicate).toBeUndefined();
+  });
+
+  it('deletes a superseded sending row when retry conflicts with a pending row', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const [first] = await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [
+      { kiloUserId, deviceSessionId, receiver: 'session-ingest' },
+    ]);
+    if (!first) throw new Error('first enqueue failed');
+    await claimDueDeviceSessionRealtimeCloses(outboxTestDb.db, 100);
+    const [claimed] = await outboxTestDb.db
+      .select()
+      .from(device_session_realtime_closes)
+      .where(eq(device_session_realtime_closes.id, first.id));
+    if (!claimed?.claimed_at) throw new Error('row was not claimed');
+
+    const [pending] = await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [
+      { kiloUserId, deviceSessionId, receiver: 'session-ingest' },
+    ]);
+    if (!pending) throw new Error('pending follow-up was not enqueued');
+
+    const marked = await markDeviceSessionRealtimeCloseRetryOrFailed(outboxTestDb.db, {
+      id: claimed.id,
+      claimedAt: claimed.claimed_at,
+      reason: 'network',
+    });
+    expect(marked?.outcome).toBe('retried');
+    expect(marked?.row.id).toBe(claimed.id);
+
+    const remaining = await outboxTestDb.db
+      .select({ id: device_session_realtime_closes.id })
+      .from(device_session_realtime_closes)
+      .where(eq(device_session_realtime_closes.kilo_user_id, kiloUserId));
+    expect(remaining.map(row => row.id)).toEqual([pending.id]);
+  });
+
+  it('reclaims only the newest stale sending row per tuple and prunes stale duplicates', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const stale = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const inserted = await outboxTestDb.db
+      .insert(device_session_realtime_closes)
+      .values([
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: deviceSessionId,
+          receiver: 'session-ingest',
+          status: 'sending',
+          claimed_at: stale,
+          created_at: new Date(Date.now() - 3000).toISOString(),
+        },
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: deviceSessionId,
+          receiver: 'session-ingest',
+          status: 'sending',
+          claimed_at: stale,
+          created_at: new Date(Date.now() - 2000).toISOString(),
+        },
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: deviceSessionId,
+          receiver: 'session-ingest',
+          status: 'sending',
+          claimed_at: stale,
+          created_at: new Date(Date.now() - 1000).toISOString(),
+        },
+      ])
+      .returning();
+    const newest = inserted.reduce((left, right) =>
+      left.created_at > right.created_at ? left : right
+    );
+
+    const reclaimed = await reclaimStaleDeviceSessionRealtimeCloses(outboxTestDb.db);
+    expect(reclaimed.map(row => row.id)).toEqual([newest.id]);
+
+    const remaining = await outboxTestDb.db
+      .select()
+      .from(device_session_realtime_closes)
+      .where(eq(device_session_realtime_closes.kilo_user_id, kiloUserId));
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.id).toBe(newest.id);
+    expect(remaining[0]?.status).toBe('pending');
+  });
+
+  it('deletes stale sending rows when a pending row already exists for the tuple', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const stale = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await outboxTestDb.db.insert(device_session_realtime_closes).values([
+      {
+        kilo_user_id: kiloUserId,
+        device_session_id: deviceSessionId,
+        receiver: 'session-ingest',
+        status: 'pending',
+      },
+      {
+        kilo_user_id: kiloUserId,
+        device_session_id: deviceSessionId,
+        receiver: 'session-ingest',
+        status: 'sending',
+        claimed_at: stale,
+      },
+      {
+        kilo_user_id: kiloUserId,
+        device_session_id: deviceSessionId,
+        receiver: 'session-ingest',
+        status: 'sending',
+        claimed_at: stale,
+      },
+    ]);
+
+    const reclaimed = await reclaimStaleDeviceSessionRealtimeCloses(outboxTestDb.db);
+    expect(reclaimed).toHaveLength(0);
+
+    const remaining = await outboxTestDb.db
+      .select({ status: device_session_realtime_closes.status })
+      .from(device_session_realtime_closes)
+      .where(eq(device_session_realtime_closes.kilo_user_id, kiloUserId));
+    expect(remaining).toEqual([{ status: 'pending' }]);
+  });
+
   it('fences delivery marks on claimed_at', async () => {
     const deviceSessionId = crypto.randomUUID();
     await enqueueDeviceSessionRealtimeCloses(outboxTestDb.db, [

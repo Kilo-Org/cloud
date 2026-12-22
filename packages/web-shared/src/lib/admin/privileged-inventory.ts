@@ -89,6 +89,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   botRequests: platform,
   bulkBlock: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   chatGptReservations: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  claudeBilling: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   bulkUserCredits: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   cloudAgentNext: support,
   cloudBillingSkus: platform,
@@ -193,6 +194,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     id: 'trpc.admin.chatGptReservations.lookup',
     surface: 'trpc',
     route: 'admin.chatGptReservations.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
+  {
+    id: 'trpc.admin.claudeBilling.lookup',
+    surface: 'trpc',
+    route: 'admin.claudeBilling.lookup',
     write: 'platform_read',
     target: 'none',
   },
@@ -1543,6 +1551,8 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.utsRecovery.clear': 'userId',
   'admin.signingKeys.revoke': 'kid',
   'admin.chatGptReservations.release': 'reservationId',
+  'admin.claudeBilling.unlink': 'userProfileId',
+
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
@@ -1850,6 +1860,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   bot: 'none',
   kid: 'none',
   reservationId: 'none',
+  userProfileId: 'none',
 };
 
 /**

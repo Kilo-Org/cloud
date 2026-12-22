@@ -1190,9 +1190,10 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
 
   test('every declared target field is a validated input the resolver receives unchanged', () => {
     const sample = '00000000-0000-4000-8000-000000000000';
-    // Non-UUID target fields: `kid` uses `uts-token-...`, and `admin.internalBotUsers.remove` uses `bot-internal-<slug>`.
+    // Non-UUID target fields: `kid` uses `uts-token-...`, `userProfileId` uses `uprof_...`, and `admin.internalBotUsers.remove` uses `bot-internal-<slug>`.
     const sampleFor = (route: string, field: string) => {
       if (field === 'kid') return `uts-token-00-${'A'.repeat(43)}`;
+      if (field === 'userProfileId') return 'uprof_011CZkZCu8hGbp5mYRQgUmz9';
       if (route === 'admin.internalBotUsers.remove' && field === 'userId') {
         return 'bot-internal-sample';
       }

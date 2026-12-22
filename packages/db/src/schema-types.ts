@@ -1243,6 +1243,7 @@ export const AdminActionAuditAction = z.enum([
   'auto_free_config.set',
   'blacklist_domains.set',
   'chatgpt.reservation.release',
+  'claude_billing.connection.unlink',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',

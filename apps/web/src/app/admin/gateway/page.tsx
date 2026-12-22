@@ -18,6 +18,7 @@ import { ByokOnlyProvidersContent } from '@/app/admin/gateway/ByokOnlyProvidersC
 import { CustomPricingContent } from '@/app/admin/gateway/CustomPricingContent';
 import { OrganizationFeaturesContent } from '@/app/admin/gateway/OrganizationFeaturesContent';
 import { AnthropicUserProfilesContent } from '@/app/admin/gateway/AnthropicUserProfilesContent';
+import { ClaudeBillingContent } from '@/app/admin/gateway/ClaudeBillingContent';
 import ApiRequestLogPage from '@/app/admin/api-request-log/page';
 import { ProviderMetadataContent } from '@/app/admin/gateway/ProviderMetadataContent';
 import RequestLoggingOptInsContent from '@/app/admin/request-logging-opt-ins/RequestLoggingOptInsContent';
@@ -122,6 +123,11 @@ const GROUPS: readonly GatewayGroup[] = [
         value: 'anthropic-user-profiles',
         label: 'Anthropic profiles',
         content: () => <AnthropicUserProfilesContent />,
+      },
+      {
+        value: 'claude-billing',
+        label: 'Claude billing',
+        content: () => <ClaudeBillingContent />,
       },
     ],
   },

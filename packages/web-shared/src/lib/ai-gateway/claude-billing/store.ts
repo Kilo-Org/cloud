@@ -843,6 +843,81 @@ export async function removeClaudeBillingGrant(
   return removed;
 }
 
+export type AdminRetiredClaudeBillingPayer = {
+  payer: UnreferencedClaudeBillingPayer;
+  retiredGrantCount: number;
+};
+
+/**
+ * Retires every active grant on the payer for `userProfileId` and puts the
+ * payer row into the removed state under its payer lock, returning null when
+ * no local row exists. Intended for admin unlinking after Anthropic's unlink
+ * has already succeeded.
+ */
+export async function retireClaudeBillingPayerForAdmin(
+  userProfileId: string,
+  onDb: DrizzleConnection = db
+): Promise<AdminRetiredClaudeBillingPayer | null> {
+  const result = await onDb.transaction(async tx => {
+    const [initial] = await tx
+      .select({ id: claude_billing_connections.id })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.user_profile_id, userProfileId))
+      .limit(1);
+    if (!initial) return null;
+
+    await lockClaudeBillingPayer(tx, initial.id);
+
+    const [payer] = await tx
+      .select({
+        id: claude_billing_connections.id,
+        userProfileId: claude_billing_connections.user_profile_id,
+        kilo_user_id: claude_billing_connections.kilo_user_id,
+        organization_id: claude_billing_connections.organization_id,
+      })
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.id, initial.id))
+      .limit(1);
+    if (!payer) return null;
+
+    const retiredGrants = await tx
+      .update(claude_billing_connection_grants)
+      .set({ removed_at: new Date().toISOString() })
+      .where(
+        and(
+          eq(claude_billing_connection_grants.payer_connection_id, payer.id),
+          isNull(claude_billing_connection_grants.removed_at)
+        )
+      )
+      .returning({
+        kilo_user_id: claude_billing_connection_grants.kilo_user_id,
+        organization_id: claude_billing_connection_grants.organization_id,
+      });
+
+    await retireClaudeBillingConnection(tx, payer.id);
+
+    const affectedOwners: ClaudeBillingOwner[] = [];
+    const payerOwner = ownerFromColumns(payer);
+    if (payerOwner) affectedOwners.push(payerOwner);
+    for (const grant of retiredGrants) {
+      const grantOwner = ownerFromColumns(grant);
+      if (grantOwner) affectedOwners.push(grantOwner);
+    }
+
+    return {
+      payer: { id: payer.id, userProfileId: payer.userProfileId },
+      retiredGrantCount: retiredGrants.length,
+      affectedOwners,
+    };
+  });
+
+  if (!result) return null;
+  for (const owner of result.affectedOwners) {
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  }
+  return { payer: result.payer, retiredGrantCount: result.retiredGrantCount };
+}
+
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
   switch (owner.kind) {
     case 'personal':

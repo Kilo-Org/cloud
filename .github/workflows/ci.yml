@@ -41,6 +41,7 @@ jobs:
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
+      test_scripts_db_suites: ${{ steps.affected.outputs.test_scripts_db_suites }}
       # The Rust core of the local SSH module: the cargo checks read no other
       # tree, and a mobile JavaScript change must not pay for them.
       mobile_ssh_rust: ${{ steps.filters.outputs.mobile_ssh_rust }}
@@ -143,6 +144,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
         run: |
           if [ "$MAIN_REUSED" = "true" ]; then
             empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
@@ -154,6 +156,7 @@ jobs:
               echo "lint_groups=[]"
               echo "lint_groups_non_trpc=[]"
               echo "cloud_agent_next_parts=[]"
+              echo "test_scripts_db_suites=[]"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -174,6 +177,15 @@ jobs:
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2" else $all[] end
             ] | unique end' <<< "$affected")
+          if [ "$TEST_SCRIPTS_DB" = "true" ]; then
+            test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'
+          else
+            test_scripts_db_suites=$(jq -c '
+              [
+                (if .full != true and ((.packages // []) | contains(["container-usage-meter"])) then "container-usage" else empty end),
+                (if .full != true and ((.packages // []) | contains(["cloudflare-session-ingest"])) then "session-ingest" else empty end)
+              ]' <<< "$affected")
+          fi
           {
             echo "affected=$(jq -c . <<< "$affected")"
             echo "full=$(jq -r .full <<< "$affected")"
@@ -182,6 +194,7 @@ jobs:
             echo "lint_groups=$(jq -c .lint_groups <<< "$groups")"
             echo "lint_groups_non_trpc=$lint_groups_non_trpc"
             echo "cloud_agent_next_parts=$cloud_agent_next_parts"
+            echo "test_scripts_db_suites=$test_scripts_db_suites"
           } >> "$GITHUB_OUTPUT"
 
       - name: Detect changed workspaces with tests
@@ -1110,12 +1123,12 @@ jobs:
   # script-only PRs skip container startup and DB-only PRs skip script suites.
   test-scripts-db:
     needs: changes
-    if: needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true'
+    if: needs.changes.outputs.test_scripts_db_suites != '[]'
     name: test-scripts-db (${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [container-usage, session-ingest, worker-utils]
+        suite: ${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
@@ -1194,7 +1207,7 @@ jobs:
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres
 
       - name: Run worker-utils membership Postgres tests
-        if: matrix.suite == 'worker-utils' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.data_meter == 'true')
+        if: matrix.suite == 'worker-utils' && needs.changes.outputs.test_scripts_db == 'true'
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
   # In its own job, madge runs beside the script tests instead of before them.

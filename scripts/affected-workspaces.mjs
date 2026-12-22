@@ -203,25 +203,46 @@ const MODULE_CALLS = new Set([
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
-function parseWorkspacePatterns(text) {
+function validateWorkspacePattern(pattern) {
+  const negated = pattern.startsWith('!');
+  const body = negated ? pattern.slice(1) : pattern;
+  if (!body || body.startsWith('!')) throw new Error(`invalid workspace pattern: ${pattern}`);
+  if (body.includes('**')) throw new Error(`unsupported workspace glob: ${pattern}`);
+  for (const token of ['{', '}', '[', ']', '?', '\\']) {
+    if (body.includes(token)) throw new Error(`unsupported workspace glob: ${pattern}`);
+  }
+}
+
+export function parseWorkspacePatterns(text) {
   const patterns = [];
+  let sawPackages = false;
   let inPackages = false;
   for (const line of text.split(/\r?\n/)) {
-    if (/^packages:\s*(?:#.*)?$/.test(line)) {
+    if (!inPackages) {
+      const key = line.match(/^packages:(.*)$/);
+      if (!key) continue;
+      sawPackages = true;
+      const rest = key[1].replace(/#.*$/, '').trim();
+      if (rest) throw new Error(`unsupported packages value: ${rest}`);
       inPackages = true;
       continue;
     }
-    if (!inPackages) continue;
     if (/^\s*#/.test(line)) continue;
+    if (!line.trim()) continue;
     if (/^\S/.test(line)) break;
     const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
-    if (item) patterns.push(item[1]);
+    if (!item) throw new Error(`unsupported workspace pattern: ${line.trim()}`);
+    validateWorkspacePattern(item[1]);
+    patterns.push(item[1]);
   }
+  if (!sawPackages) throw new Error('pnpm-workspace.yaml has no packages list');
   return patterns;
 }
 
-function expandWorkspacePattern(root, pattern) {
-  if (pattern.startsWith('!')) return [];
+export function expandWorkspacePattern(root, pattern) {
+  if (pattern.startsWith('!'))
+    throw new Error(`negated workspace pattern requires workspace discovery: ${pattern}`);
+  validateWorkspacePattern(pattern);
   const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
   let current = [''];
   for (const segment of segments) {
@@ -254,15 +275,24 @@ function expandWorkspacePattern(root, pattern) {
   return current.filter(relative => existsSync(join(root, relative, 'package.json')));
 }
 
-function workspaces() {
-  const root = process.cwd();
+export function workspaceDirectories(root) {
   const dirs = new Set();
   for (const pattern of parseWorkspacePatterns(
     readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')
   )) {
-    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
+    const negated = pattern.startsWith('!');
+    const body = negated ? pattern.slice(1) : pattern;
+    for (const dir of expandWorkspacePattern(root, body)) {
+      if (negated) dirs.delete(dir);
+      else dirs.add(dir);
+    }
   }
-  return [...dirs].sort().map(dir => {
+  return [...dirs].sort();
+}
+
+function workspaces() {
+  const root = process.cwd();
+  return workspaceDirectories(root).map(dir => {
     const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
     return { name: manifest.name, dir, manifest };
   });

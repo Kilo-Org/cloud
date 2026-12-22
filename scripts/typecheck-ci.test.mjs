@@ -1796,6 +1796,26 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     ciJobs.changes.outputs.test_scripts_db,
     '${{ steps.filters.outputs.test_scripts_db }}'
   );
+  assert.equal(
+    ciJobs.changes.outputs.test_scripts_db_suites,
+    '${{ steps.affected.outputs.test_scripts_db_suites }}'
+  );
+  const affectedStep = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.equal(affectedStep.env.TEST_SCRIPTS_DB, '${{ steps.filters.outputs.test_scripts_db }}');
+  assert.match(
+    affectedStep.run,
+    /echo "test_scripts_db_suites=\[\]"/,
+    'main reuse selects no DB suite'
+  );
+  assert.ok(
+    affectedStep.run.includes(
+      `test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'`
+    ),
+    'the data filter selects every DB suite'
+  );
+  assert.match(affectedStep.run, /contains\(\["container-usage-meter"\]\)/);
+  assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
+  assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
 
   for (const path of scriptSuiteInputs) {
     assert.equal(matches(scripts, path), true, `a script-suite input: ${path}`);
@@ -1827,14 +1847,13 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     matrix: { shard: [1, 2, 3, 4] },
   });
   assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
-  assert.deepEqual(dbJob.strategy, {
-    'fail-fast': false,
-    matrix: { suite: ['container-usage', 'session-ingest', 'worker-utils'] },
-  });
+  assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
+  assert.equal(dbJob.strategy['fail-fast'], false);
+  assert.equal(
+    dbJob.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}'
+  );
   assert.equal(dbJob.name, 'test-scripts-db (${{ matrix.suite }})');
-  assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
   assert.doesNotMatch(
     scriptJob.if,
     /kilocode_backend/,
@@ -1883,8 +1902,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     dbStep('Run worker-utils membership Postgres tests').if,
-    "matrix.suite == 'worker-utils' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.data_meter == 'true')",
-    'the worker-utils suite keeps its three filters and matrix suite'
+    "matrix.suite == 'worker-utils' && needs.changes.outputs.test_scripts_db == 'true'",
+    'the worker-utils suite runs only for its matrix suite when the data filter selects it'
   );
   assert.equal(
     dbStep('Run worker-utils membership Postgres tests').run,

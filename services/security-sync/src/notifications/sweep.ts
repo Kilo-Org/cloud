@@ -6,10 +6,13 @@ import {
 } from '@kilocode/db/schema';
 import { supersedeDuplicateFindingsInRepositories } from '../security-finding-supersession';
 import {
+  SecurityNotificationDispatchResponseSchema,
   SecurityNotificationPolicySchema,
   calculateSlaWarningBoundary,
   getEligibleSlaNotificationKind,
+  getSecurityNotificationDispatchStatus,
   meetsSecurityNotificationSeverityMinimum,
+  type SecurityNotificationDispatchResponse,
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
 import {
@@ -17,7 +20,6 @@ import {
   meetsSecurityNotificationSeverityMinimumSql,
 } from '@kilocode/worker-utils';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
   webInternalSender,
@@ -112,33 +114,7 @@ type SweepResult = {
   durationMs: number;
 };
 
-const EndpointResponseSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('sent') }),
-  z.object({
-    outcome: z.literal('cancelled'),
-    reason: z.enum([
-      'not_sending',
-      'finding_ineligible',
-      'security_agent_disabled',
-      'recipient_not_authorized',
-      'notification_kind_ineligible',
-    ]),
-  }),
-  z.object({
-    outcome: z.literal('deferred'),
-    reason: z.literal('invalid_notification_config'),
-  }),
-  z.object({
-    outcome: z.literal('retryable_failure'),
-    reason: z.enum(['provider_unavailable', 'endpoint_timeout', 'unexpected_response']),
-  }),
-  z.object({
-    outcome: z.literal('permanent_failure'),
-    reason: z.enum(['no_usable_email', 'email_verification_rejected']),
-  }),
-]);
-
-type EndpointResponse = z.infer<typeof EndpointResponseSchema>;
+type EndpointResponse = SecurityNotificationDispatchResponse;
 
 const ownerKey = securityNotificationOwnerKey;
 
@@ -755,19 +731,14 @@ export async function dispatchNotification(
       body: JSON.stringify({ notificationId }),
     });
     const body: unknown = await response.json().catch(() => null);
-    const parsed = EndpointResponseSchema.safeParse(body);
+    const parsed = SecurityNotificationDispatchResponseSchema.safeParse(body);
     if (!parsed.success) {
       return { outcome: 'retryable_failure', reason: 'unexpected_response' };
     }
-    if (
-      response.status === 200 &&
-      ['sent', 'cancelled', 'deferred'].includes(parsed.data.outcome)
-    ) {
-      return parsed.data;
+    if (response.status !== getSecurityNotificationDispatchStatus(parsed.data.outcome)) {
+      return { outcome: 'retryable_failure', reason: 'unexpected_response' };
     }
-    if (response.status === 503 && parsed.data.outcome === 'retryable_failure') return parsed.data;
-    if (response.status === 422 && parsed.data.outcome === 'permanent_failure') return parsed.data;
-    return { outcome: 'retryable_failure', reason: 'unexpected_response' };
+    return parsed.data;
   } catch (error) {
     const reason =
       error instanceof DOMException && error.name === 'TimeoutError'

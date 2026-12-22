@@ -42,6 +42,41 @@ export const KILO_PASS_BONUS_LIKE_ITEM_KINDS = [
   KiloPassIssuanceItemKind.ReferralBonus,
 ];
 
+/**
+ * Sum audit-linked `kilo-pass-base-upgrade-topup:` credits for one issuance.
+ *
+ * `kilo_pass_issuance_items` stays immutable at the original cron Base credit amount
+ * so history and credit rows match 1:1; callers computing remaining upgrade shortfall
+ * or usage-triggered bonus base share this helper so the two cannot drift.
+ */
+export async function getBaseUpgradeTopUpCentsForIssuance(
+  dbOrTx: DrizzleConnection,
+  params: {
+    subscriptionId: string;
+    issuanceId: string;
+  }
+): Promise<number> {
+  const [row] = await dbOrTx
+    .select({
+      totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+    })
+    .from(kilo_pass_audit_log)
+    .innerJoin(
+      credit_transactions,
+      eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_audit_log.kilo_pass_subscription_id, params.subscriptionId),
+        eq(kilo_pass_audit_log.related_monthly_issuance_id, params.issuanceId),
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+        sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
+      )
+    );
+  return Math.round((row?.totalMicrodollars ?? 0) / 10_000);
+}
+
 async function computeKiloPassBonusExpiryDate(
   tx: DrizzleTransaction,
   params: {

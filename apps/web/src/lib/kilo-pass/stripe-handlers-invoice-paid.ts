@@ -26,6 +26,7 @@ import {
   appendKiloPassAuditLog,
   applyPendingKiloPassReferralBonusForIssuance,
   createOrGetIssuanceHeader,
+  getBaseUpgradeTopUpCentsForIssuance,
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
@@ -456,7 +457,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
   // Enforce per-subscription + billing-cycle idempotency so two released/paid changes
   // referencing the same prior yearly billing cycle cannot both cash out remaining credits.
   const priorCycleGrants = await tx
-    .select({ payload: kilo_pass_audit_log.payload })
+    .select({ payload: kilo_pass_audit_log.payload_json })
     .from(kilo_pass_audit_log)
     .where(
       and(
@@ -466,8 +467,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
       )
     );
   const alreadyIssuedForCycle = priorCycleGrants.some(entry => {
-    const payload = entry.payload as Record<string, unknown> | null;
-    if (!payload) return false;
+    const payload = entry.payload;
     if (
       previousYearlyInvoiceId !== null &&
       typeof payload.priorYearlyInvoiceId === 'string' &&
@@ -1098,28 +1098,12 @@ export async function handleKiloPassInvoicePaid(params: {
         for (const baseItem of underfundedBaseItems) {
           // Leave `kilo_pass_issuance_items.amount_usd` immutable so it always matches its
           // linked cron `credit_transactions` row; compute prior top-ups from audit-linked
-          // `kilo-pass-base-upgrade-topup:` transactions instead.
-          const [existingTopUps] = await tx
-            .select({
-              totalMicrodollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
-            })
-            .from(kilo_pass_audit_log)
-            .innerJoin(
-              credit_transactions,
-              eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
-            )
-            .where(
-              and(
-                eq(kilo_pass_audit_log.kilo_pass_subscription_id, kiloPassSubscriptionId),
-                eq(kilo_pass_audit_log.related_monthly_issuance_id, baseItem.issuanceId),
-                eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
-                eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
-                sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
-              )
-            );
-          const existingAmountCents =
-            Math.round(baseItem.amountUsd * 100) +
-            Math.round((existingTopUps?.totalMicrodollars ?? 0) / 10_000);
+          // `kilo-pass-base-upgrade-topup:` transactions via the shared helper.
+          const existingTopUpCents = await getBaseUpgradeTopUpCentsForIssuance(tx, {
+            subscriptionId: kiloPassSubscriptionId,
+            issuanceId: baseItem.issuanceId,
+          });
+          const existingAmountCents = Math.round(baseItem.amountUsd * 100) + existingTopUpCents;
           const shortfallCents = targetAmountCents - existingAmountCents;
           if (shortfallCents <= 0) continue;
 

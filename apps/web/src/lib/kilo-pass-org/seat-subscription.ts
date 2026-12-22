@@ -6,6 +6,9 @@ import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { and, desc, eq } from 'drizzle-orm';
 import Stripe from 'stripe';
 
+export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_MAX_ENTRIES = 500;
+export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_TTL_MS = 60_000;
+
 type ActiveKiloPassSeatSubscription = {
   purchase: {
     subscriptionId: string;
@@ -17,9 +20,40 @@ type ActiveKiloPassSeatSubscription = {
   subscription: Stripe.Subscription;
 };
 
-export async function getActiveKiloPassSeatSubscription(
+type CacheEntry = {
+  value: ActiveKiloPassSeatSubscription | null;
+  expiresAt: number;
+};
+
+type InFlightLookup = {
+  promise: Promise<ActiveKiloPassSeatSubscription | null>;
+};
+
+const MISSING_STRIPE_SUBSCRIPTION = Symbol('missing_stripe_subscription');
+
+const cache = new Map<string, CacheEntry>();
+const inFlight = new Map<string, InFlightLookup>();
+let generation = 0;
+
+function storeCacheEntry(
+  organizationId: string,
+  value: ActiveKiloPassSeatSubscription | null
+): void {
+  cache.delete(organizationId);
+  cache.set(organizationId, {
+    value,
+    expiresAt: Date.now() + ACTIVE_SEAT_SUBSCRIPTION_CACHE_TTL_MS,
+  });
+  while (cache.size > ACTIVE_SEAT_SUBSCRIPTION_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+async function loadActiveKiloPassSeatSubscription(
   organizationId: string
-): Promise<ActiveKiloPassSeatSubscription | null> {
+): Promise<ActiveKiloPassSeatSubscription | null | typeof MISSING_STRIPE_SUBSCRIPTION> {
   // Seat purchases are webhook snapshots. A late event can describe an older billing period.
   const [purchase] = await db
     .select({
@@ -53,8 +87,59 @@ export async function getActiveKiloPassSeatSubscription(
       error instanceof Stripe.errors.StripeInvalidRequestError &&
       error.code === 'resource_missing'
     ) {
-      return null;
+      return MISSING_STRIPE_SUBSCRIPTION;
     }
     throw error;
   }
+}
+
+export function getActiveKiloPassSeatSubscription(
+  organizationId: string,
+  options: { bypassCache?: boolean } = {}
+): Promise<ActiveKiloPassSeatSubscription | null> {
+  if (options.bypassCache) {
+    return loadActiveKiloPassSeatSubscription(organizationId).then(value =>
+      value === MISSING_STRIPE_SUBSCRIPTION ? null : value
+    );
+  }
+
+  const cached = cache.get(organizationId);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      cache.delete(organizationId);
+      cache.set(organizationId, cached);
+      return Promise.resolve(cached.value);
+    }
+    cache.delete(organizationId);
+  }
+
+  const existing = inFlight.get(organizationId);
+  if (existing) return existing.promise;
+
+  const startedGeneration = generation;
+  const entry: InFlightLookup = {
+    promise: Promise.resolve(null),
+  };
+  const promise = (async () => {
+    try {
+      const loaded = await loadActiveKiloPassSeatSubscription(organizationId);
+      if (loaded === MISSING_STRIPE_SUBSCRIPTION) return null;
+      if (generation === startedGeneration && inFlight.get(organizationId) === entry) {
+        storeCacheEntry(organizationId, loaded);
+      }
+      return loaded;
+    } finally {
+      if (inFlight.get(organizationId) === entry) inFlight.delete(organizationId);
+    }
+  })();
+  entry.promise = promise;
+  inFlight.set(organizationId, entry);
+  return promise;
+}
+
+/** Invalidate one organization after a seat subscription event or dispute enforcement commits. */
+export function invalidateActiveKiloPassSeatSubscriptionCache(organizationId: string): void {
+  generation += 1;
+  cache.delete(organizationId);
+  inFlight.delete(organizationId);
 }

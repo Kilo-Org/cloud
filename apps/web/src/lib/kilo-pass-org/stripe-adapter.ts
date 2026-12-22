@@ -1023,7 +1023,9 @@ export async function createOrganizationKiloPassCheckout(input: {
 }): Promise<
   { kind: 'payment_action'; clientSecret: string } | { kind: 'completed' } | { kind: 'pending' }
 > {
-  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId, {
+    bypassCache: true,
+  });
   if (!activeSeats) throw new Error('An active organization seat subscription is required');
   const { stripe, subscription } = activeSeats;
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });

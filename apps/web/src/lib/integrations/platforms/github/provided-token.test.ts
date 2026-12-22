@@ -8,7 +8,12 @@ import {
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { insertTestUser as insertFixtureUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { lockGitHubIdentity, lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
+import {
+  lockGitHubIdentity,
+  lockGitHubIdentityWrites,
+  tryLockGitHubGrant,
+  tryLockGitHubIdentityWrites,
+} from '@kilocode/db/github-identity';
 import { connectProvidedGitHubToken, ProvidedGitHubTokenInputSchema } from './provided-token';
 import { githubForgeGrantRetirementPending } from './forge-grant';
 import {
@@ -269,6 +274,155 @@ describe('provided personal GitHub identity', () => {
       release();
       await writer;
     }
+  });
+
+  it('mints forge consent while the identity and grant advisory locks are free', async () => {
+    const user = await insertTestUser();
+    const grantId = crypto.randomUUID();
+    let locksFree = false;
+    try {
+      await expect(
+        connectProvidedGitHubToken(user.id, { token: sentinel, expected: absent }, async () => {
+          locksFree = await db.transaction(async tx => {
+            const identityFree = await tryLockGitHubIdentityWrites(tx, user.id);
+            const grantFree = await tryLockGitHubGrant(tx, '8080');
+            return identityFree && grantFree;
+          });
+          return { grantId, environment: 'development' };
+        })
+      ).resolves.toMatchObject({ status: 'connected' });
+      expect(locksFree).toBe(true);
+    } finally {
+      await db
+        .delete(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId));
+    }
+  });
+
+  it('fails fast on a held identity lock and queues the minted grant for retirement', async () => {
+    const user = await insertTestUser();
+    const grantId = crypto.randomUUID();
+    let release: () => void = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let acquired: () => void = () => {};
+    const locked = new Promise<void>(resolve => {
+      acquired = resolve;
+    });
+    const writer = db.transaction(async tx => {
+      await lockGitHubIdentity(tx, user.id, absent);
+      acquired();
+      await held;
+    });
+    await locked;
+    let blockTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        connectProvidedGitHubToken(user.id, { token: sentinel, expected: absent }, async () => ({
+          grantId,
+          environment: 'development',
+        })).then(
+          result => ({ kind: 'resolved' as const, result }),
+          error => ({ kind: 'rejected' as const, error })
+        ),
+        new Promise<{ kind: 'blocked' }>(resolve => {
+          blockTimer = setTimeout(() => resolve({ kind: 'blocked' }), 1_000);
+        }),
+      ]);
+      expect(outcome.kind).toBe('rejected');
+      if (outcome.kind === 'rejected') {
+        expect(String(outcome.error)).toContain('connection_conflict');
+      }
+      const queued = await db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId));
+      expect(queued).toHaveLength(1);
+    } finally {
+      if (blockTimer !== undefined) clearTimeout(blockTimer);
+      release();
+      await writer;
+      await db
+        .delete(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId));
+    }
+  });
+
+  it('retires a minted grant when the commit returns a non-connected status', async () => {
+    const first = await insertTestUser();
+    const second = await insertTestUser();
+    const grantId = crypto.randomUUID();
+    let resumeConsent: () => void = () => {};
+    const consentPaused = new Promise<void>(resolve => {
+      resumeConsent = resolve;
+    });
+    let consentEntered: () => void = () => {};
+    const entered = new Promise<void>(resolve => {
+      consentEntered = resolve;
+    });
+    try {
+      const pending = connectProvidedGitHubToken(
+        second.id,
+        { token: sentinel, expected: absent },
+        async () => {
+          consentEntered();
+          await consentPaused;
+          return { grantId, environment: 'development' };
+        }
+      );
+      await entered;
+      await connectProvidedGitHubToken(first.id, { token: sentinel, expected: absent });
+      resumeConsent();
+      await expect(pending).resolves.toEqual({
+        status: 'already_connected_to_another_account',
+      });
+      const [queued] = await db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId));
+      expect(queued).toMatchObject({ grant_id: grantId, environment: 'development' });
+    } finally {
+      await db
+        .delete(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId));
+    }
+  });
+
+  it('rejects stale, deleting, and conflicting identities before requesting forge consent', async () => {
+    const user = await insertTestUser();
+    const consent = jest.fn(async () => ({
+      grantId: crypto.randomUUID(),
+      environment: 'development' as const,
+    }));
+    await expect(
+      connectProvidedGitHubToken(
+        user.id,
+        {
+          token: sentinel,
+          expected: { authorizationId: crypto.randomUUID(), credentialVersion: 1 },
+        },
+        consent
+      )
+    ).rejects.toThrow('connection_conflict');
+    expect(consent).not.toHaveBeenCalled();
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: createSoftDeletedBlockedReason() })
+      .where(eq(kilocode_users.id, user.id));
+    await expect(
+      connectProvidedGitHubToken(user.id, { token: sentinel, expected: absent }, consent)
+    ).rejects.toThrow('connection_conflict');
+    expect(consent).not.toHaveBeenCalled();
+
+    const first = await insertTestUser();
+    const second = await insertTestUser();
+    await connectProvidedGitHubToken(first.id, { token: sentinel, expected: absent });
+    await expect(
+      connectProvidedGitHubToken(second.id, { token: sentinel, expected: absent }, consent)
+    ).resolves.toEqual({ status: 'already_connected_to_another_account' });
+    expect(consent).not.toHaveBeenCalled();
   });
 
   it('ignores App revocation events for provided credentials', async () => {

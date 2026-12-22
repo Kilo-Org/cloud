@@ -14,6 +14,11 @@ export const GitHubIdentityPreconditionSchema = z
 
 export type GitHubIdentityPrecondition = z.infer<typeof GitHubIdentityPreconditionSchema>;
 export type GitHubIdentityTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
+export type GitHubIdentityReader = Pick<GitHubIdentityTransaction, 'select'>;
+
+const identityWritesLockKey = (userId: string) => `github-identity:${userId}`;
+const githubGrantLockKey = (githubUserId: string) =>
+  `github-user-authorization:standard:${githubUserId}`;
 
 /**
  * The authenticated GitHub user shared by every identity connection flow.
@@ -55,17 +60,25 @@ export function isExpiredProvidedToken(
  * never a row lock on kilocode_users. Take it before any row lock on the user.
  */
 export async function lockGitHubIdentityWrites(tx: GitHubIdentityTransaction, userId: string) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`github-identity:${userId}`}))`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${identityWritesLockKey(userId)}))`);
 }
 
-/** All identity writers call this before the provider grant lock. */
-export async function lockGitHubIdentity(
+export async function tryLockGitHubIdentityWrites(
   tx: GitHubIdentityTransaction,
+  userId: string
+): Promise<boolean> {
+  const result = await tx.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(hashtext(${identityWritesLockKey(userId)})) AS locked`
+  );
+  return result.rows[0]?.locked === true;
+}
+
+export async function assertGitHubIdentityPrecondition(
+  reader: GitHubIdentityReader,
   userId: string,
   expected: GitHubIdentityPrecondition
 ) {
-  await lockGitHubIdentityWrites(tx, userId);
-  const [user] = await tx
+  const [user] = await reader
     .select({
       blockedReason: kilocode_users.blocked_reason,
       deletionRequestedAt: kilocode_users.account_deletion_requested_at,
@@ -76,7 +89,7 @@ export async function lockGitHubIdentity(
   if (!user || isGoneOrDeletingBlockedReason(user.blockedReason) || user.deletionRequestedAt) {
     throw new GitHubIdentityConflictError();
   }
-  const [authorization] = await tx
+  const [authorization] = await reader
     .select()
     .from(user_github_app_tokens)
     .where(
@@ -95,8 +108,37 @@ export async function lockGitHubIdentity(
   return authorization;
 }
 
+/** All identity writers call this before the provider grant lock. */
+export async function lockGitHubIdentity(
+  tx: GitHubIdentityTransaction,
+  userId: string,
+  expected: GitHubIdentityPrecondition
+) {
+  await lockGitHubIdentityWrites(tx, userId);
+  return assertGitHubIdentityPrecondition(tx, userId, expected);
+}
+
+export async function tryLockGitHubIdentity(
+  tx: GitHubIdentityTransaction,
+  userId: string,
+  expected: GitHubIdentityPrecondition
+) {
+  if (!(await tryLockGitHubIdentityWrites(tx, userId))) throw new GitHubIdentityConflictError();
+  return assertGitHubIdentityPrecondition(tx, userId, expected);
+}
+
 export async function lockGitHubGrant(tx: GitHubIdentityTransaction, githubUserId: string) {
   await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext(${`github-user-authorization:standard:${githubUserId}`}))`
+    sql`SELECT pg_advisory_xact_lock(hashtext(${githubGrantLockKey(githubUserId)}))`
   );
+}
+
+export async function tryLockGitHubGrant(
+  tx: GitHubIdentityTransaction,
+  githubUserId: string
+): Promise<boolean> {
+  const result = await tx.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(hashtext(${githubGrantLockKey(githubUserId)})) AS locked`
+  );
+  return result.rows[0]?.locked === true;
 }

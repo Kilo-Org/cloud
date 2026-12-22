@@ -1,3 +1,4 @@
+/* eslint-disable import/max-dependencies -- one cleanup routine owns every account-scoped store. */
 import { storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
 import { getDefaultStore } from 'jotai';
@@ -23,11 +24,12 @@ export const clearAccountScopedState = async (
   subject: string | null
 ): Promise<void> => {
   try {
+    // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
+    await clearPendingApproval();
     await clearAccountStorage(storage, subject);
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();
-    clearPendingApproval();
     getDefaultStore().set(workflowRunRequestAtom, undefined);
     clearToolImages();
     invalidateAgentWorkflowsCache();

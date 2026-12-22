@@ -1,3 +1,4 @@
+/* eslint-disable jest/max-expects, jest/no-hooks -- test fixture constraints */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import {
@@ -21,6 +22,7 @@ import {
 import { clearAccountScopedState } from './account-state';
 import {
   clearPendingApproval,
+  decidePendingApproval,
   pendingApprovalAtom,
   pendingLifecycleAtom,
   pendingLockAtom,
@@ -40,13 +42,14 @@ vi.mock('#imports', () => ({
     removeItem: (key: string) => {
       harness.localStore.delete(key);
     },
-    removeItems: async (keys: readonly `local:${string}`[]) => {
+    removeItems: (keys: readonly `local:${string}`[]) => {
       if (harness.control.failRemoveItems) {
-        throw new Error('storage unavailable');
+        return Promise.reject(new Error('storage unavailable'));
       }
       for (const key of keys) {
         harness.localStore.delete(key);
       }
+      return Promise.resolve();
     },
     setItem: (key: string, value: unknown) => {
       harness.localStore.set(key, value);
@@ -72,15 +75,59 @@ const workflow = {
   updatedAt: 1_700_000_000_000,
 };
 
-const createWorkflowStorage = (values: Map<string, unknown>) => ({
-  getItem: (key: string) => values.get(key) ?? null,
+const memoryDraft = {
+  createdAt: 1_700_000_000_000,
+  pageTitle: 'Test Page',
+  pageUrl: 'https://example.com',
+  text: 'Some text',
+};
+
+const createWorkflowStorage = (values: Map<string, unknown>) => {
+  const watchers = new Map<string, Set<() => void>>();
+
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    setItem: (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+    watch: (key: string, listener: () => void) => {
+      const keyWatchers = watchers.get(key) ?? new Set<() => void>();
+      keyWatchers.add(listener);
+      watchers.set(key, keyWatchers);
+      return () => {
+        keyWatchers.delete(listener);
+      };
+    },
+  };
+};
+
+const createLocalApprovalStorage = () => ({
+  getItem: (key: string) => harness.localStore.get(key) ?? null,
   removeItem: (key: string) => {
-    values.delete(key);
+    harness.localStore.delete(key);
   },
   setItem: (key: string, value: unknown) => {
-    values.set(key, value);
+    harness.localStore.set(key, value);
   },
 });
+
+const gateSetItemForKey = (
+  storageArea: { setItem(key: string, value: unknown): void | Promise<void> },
+  { gate, gatedKey, onStart }: { gate: Promise<void>; gatedKey: string; onStart: () => void }
+): void => {
+  const setItem = storageArea.setItem.bind(storageArea);
+
+  storageArea.setItem = async (key: string, value: unknown) => {
+    if (key === gatedKey) {
+      onStart();
+      await gate;
+    }
+    await setItem(key, value);
+  };
+};
 
 const populateAccountScopedState = async () => {
   const queryClient = createSidePanelQueryClient();
@@ -120,14 +167,14 @@ const populateAccountScopedState = async () => {
   return { approval, queryClient, workflowStorage };
 };
 
-describe('clearAccountScopedState', () => {
+describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
     harness.localStore.clear();
   });
 
-  afterEach(() => {
-    clearPendingApproval();
+  afterEach(async () => {
+    await clearPendingApproval();
   });
 
   it('clears every account-scoped in-memory store and query cache', async () => {
@@ -186,5 +233,41 @@ describe('clearAccountScopedState', () => {
     ]);
     expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
     expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+  });
+
+  it('finishes in-flight approval writes before sweeping account storage', async () => {
+    const gate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    const approvalStorage = createLocalApprovalStorage();
+    gateSetItemForKey(approvalStorage, {
+      gate: gate.promise,
+      gatedKey: 'local:kiloAgentMemories',
+      onStart: () => {
+        writeStarted.resolve();
+      },
+    });
+    const controller = new AbortController();
+    const store = getDefaultStore();
+
+    const approval = requestApproval(approvalStorage, 'memory', memoryDraft, controller.signal);
+    await vi.waitUntil(() => store.get(pendingLifecycleAtom).phase === 'pending');
+
+    const decision = decidePendingApproval(store, approvalStorage, 'memory', memoryDraft, true);
+    expect(store.get(pendingLifecycleAtom).phase).toBe('settling');
+    await writeStarted.promise;
+
+    const cleanup = clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
+    await Promise.resolve();
+    expect(harness.localStore.has('local:kiloAgentMemories')).toBe(false);
+
+    gate.resolve();
+    const outcome = await decision;
+    await cleanup;
+
+    expect(outcome.status).toBe('approved');
+    await expect(approval).resolves.toStrictEqual(outcome);
+    expect(harness.localStore.has('local:kiloAgentMemories')).toBe(false);
+    expect(harness.localStore.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    expect(store.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
   });
 });

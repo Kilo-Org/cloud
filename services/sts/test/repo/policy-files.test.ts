@@ -298,6 +298,7 @@ describe('policy files', () => {
     expect(secretsOf('kwf-incident-tick')).toEqual([
       'KWF_SLACK_ALERT_WEBHOOK_URL',
       'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+      'KWF_AXIOM_PLATFORM_AUDIT_TOKEN',
     ]);
     expect(secretsOf('kwf-publisher')).toEqual([
       'KWF_GPG_SIGNING_KEY',

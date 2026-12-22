@@ -3238,7 +3238,8 @@
     },
     "secrets": [
       "KWF_SLACK_ALERT_WEBHOOK_URL",
-      "KWF_AXIOM_ANNOTATIONS_READ_TOKEN"
+      "KWF_AXIOM_ANNOTATIONS_READ_TOKEN",
+      "KWF_AXIOM_PLATFORM_AUDIT_TOKEN"
     ],
     "scopes": [],
     "dynamic": [

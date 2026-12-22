@@ -307,8 +307,9 @@ type BundleWrite =
  * One object per environment and workload. It holds the workload's bundle sealed with a key it
  * generated itself, and it appends the delivery audit row in the same call that hands the bundle
  * out. Callers do not retry a delivery: a retry after a committed append would audit twice. A stub
- * can call every prototype method, so everything but `getBundle`, `putBundleV2` and `alarm` is
- * ECMAScript-private: no caller reaches the seal or ETag key.
+ * can call every prototype method, so everything but `getBundle`, `putBundleV2`, `touchBundleV2`,
+ * `secretCrudDeliveryTail` and `alarm` is ECMAScript-private: no caller reaches the seal or ETag
+ * key.
  */
 export class BundleDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -329,7 +330,10 @@ export class BundleDO extends DurableObject<Env> {
   #cachedKeys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
-  /** The stored row, loaded once per instance and replaced only by `#writeBundle`'s transaction. */
+  /**
+   * The stored row, loaded lazily on first read, replaced after committed writes and touches,
+   * and cleared when a fill fails or returns null so the next read reloads.
+   */
   #cachedRow: BundleRow | null | undefined = undefined;
   /** The decrypted row above, with its delivery precomputation; null until first opened. */
   #cachedOpened: CachedOpened | null = null;

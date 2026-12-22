@@ -107,7 +107,10 @@ export type StoredSignalEpisode = z.infer<typeof StoredSignalEpisodeSchema>;
 
 export type SignalRunInput = {
   findings: readonly SignalFinding[];
-  /** Detectors whose telemetry this run read completely; only their silent episodes observe `below`. */
+  /**
+   * Detectors whose telemetry this run read completely and whose findings no cap cut short; only
+   * their silent episodes observe `below`.
+   */
   observedDetectors: ReadonlySet<DetectorId>;
   /** Detectors still collecting their baseline: findings seed silent chronic episodes. */
   baselineDetectors: ReadonlySet<DetectorId>;
@@ -197,15 +200,17 @@ export async function runSignalRunner(
   const current = (fingerprint: string) =>
     summary.changed.get(fingerprint) ?? input.episodes.get(fingerprint);
 
-  /** Validate, then POST (or log in shadow mode). Shadow and 2xx both count as delivered. */
-  async function deliver(
+  /**
+   * The wire payload for `finding` in `episode`, or null after counting and logging a schema
+   * error. Every state is validated this way before it is persisted or sent, so a malformed
+   * finding never reaches storage, where the next load would drop it with its history.
+   */
+  function payloadFor(
     finding: SignalFinding,
-    episode: EpisodeState,
-    transition: string
-  ): Promise<DispatchOutcome | 'schema_error'> {
-    let payload: SignalEpisodeWebhookPayload;
+    episode: EpisodeState
+  ): SignalEpisodeWebhookPayload | null {
     try {
-      payload = buildWebhookPayload({
+      return buildWebhookPayload({
         finding,
         episode,
         observedAtMs: deps.nowMs,
@@ -218,8 +223,18 @@ export async function runSignalRunner(
         fingerprint: finding.fingerprint,
         detectorId: finding.detectorId,
       });
-      return 'schema_error';
+      return null;
     }
+  }
+
+  /** Validate, then POST (or log in shadow mode). Shadow and 2xx both count as delivered. */
+  async function deliver(
+    finding: SignalFinding,
+    episode: EpisodeState,
+    transition: string
+  ): Promise<DispatchOutcome | 'schema_error'> {
+    const payload = payloadFor(finding, episode);
+    if (payload === null) return 'schema_error';
     if (config.dispatchMode === 'shadow') {
       summary.emitted += 1;
       logJson(deps, { event: 'o11y.signal.shadow', transition, payload });
@@ -259,6 +274,8 @@ export async function runSignalRunner(
         config.webhookUrl,
         {
           method: 'POST',
+          // A redirect would replay the bearer token to another origin; any 3xx is a failure.
+          redirect: 'manual',
           headers: {
             authorization: `Bearer ${deps.intakeToken}`,
             'content-type': 'application/json',
@@ -280,22 +297,24 @@ export async function runSignalRunner(
     }
   }
 
+  // Every finding was over threshold, including those the per-run cap defers: none of them may
+  // count as `below`, and a detector that lost findings to the cap skips its below pass this run.
+  const seen = new Set(input.findings.map(finding => finding.fingerprint));
   const bounded = input.findings.slice(0, config.maxFindingsPerRun);
+  const cutDetectors = new Set(
+    input.findings.slice(config.maxFindingsPerRun).map(finding => finding.detectorId)
+  );
   summary.evaluated = bounded.length;
-  const seen = new Set<string>();
 
   for (const finding of bounded) {
-    seen.add(finding.fingerprint);
     const prior = current(finding.fingerprint);
     const priorEpisode = prior?.episode ?? createClosedEpisode();
     const dispatchedOpen = prior?.dispatchedOpen ?? false;
 
     if (input.baselineDetectors.has(finding.detectorId)) {
-      summary.changed.set(finding.fingerprint, {
-        episode: seedBaselineEpisode(priorEpisode, deps.nowMs),
-        finding,
-        dispatchedOpen,
-      });
+      const episode = seedBaselineEpisode(priorEpisode, deps.nowMs);
+      if (payloadFor(finding, episode) === null) continue;
+      summary.changed.set(finding.fingerprint, { episode, finding, dispatchedOpen });
       logJson(deps, {
         event: 'o11y.signal.baseline',
         fingerprint: finding.fingerprint,
@@ -308,6 +327,7 @@ export async function runSignalRunner(
     if (!transition.notify) {
       // Non-notify progress (open->open, resolving->open, ...) persists with
       // the latest evidence; it owes no POST.
+      if (payloadFor(finding, transition.state) === null) continue;
       summary.changed.set(finding.fingerprint, {
         episode: transition.state,
         finding,
@@ -329,7 +349,8 @@ export async function runSignalRunner(
 
   for (const [fingerprint, prior] of input.episodes) {
     if (seen.has(fingerprint)) continue;
-    if (!input.observedDetectors.has(prior.finding.detectorId)) continue;
+    const { detectorId } = prior.finding;
+    if (!input.observedDetectors.has(detectorId) || cutDetectors.has(detectorId)) continue;
     const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });
     if (!transition.stateChanged) continue;
     const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';

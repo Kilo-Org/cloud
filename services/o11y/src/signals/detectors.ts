@@ -196,7 +196,7 @@ function peakDistinctActorsInWindow(rows: readonly SignalEventRow[], windowMs: n
  * Merge aggregates whose routes normalize to the same key. Counts add; an
  * actor count takes the largest member, because the same actor can sit in
  * several merged groups and a sum would overcount it. The live queries group
- * by Vercel route template, so merges are rare (raw paths without a template).
+ * by Vercel route template, so merges are rare (tRPC procedure names that redact).
  * Vercel's own `/.well-known/vercel` probes are dropped, as the row filter does.
  */
 function mergeByKey<T extends { route: string }>(
@@ -397,6 +397,12 @@ export type RefusalAggregate = RefusalKeyInput & {
 export type NewRefusalContext = DetectorContext & {
   /** Refusal keys observed at least once in the prior 14 days. */
   priorRefusalKeys: ReadonlySet<string>;
+  /**
+   * Fingerprints of new-refusal episodes still active. Such a refusal stays new however long it
+   * has been seen, so its episode closes only once the refusal itself stops, never because its
+   * own sightings aged into the prior history.
+   */
+  activeFingerprints?: ReadonlySet<string>;
 };
 
 /**
@@ -423,25 +429,29 @@ export function evaluateNewRefusalReason(
   const findings: SignalFinding[] = [];
 
   for (const [key, aggregate] of merged) {
-    if (context.priorRefusalKeys.has(key)) continue;
     if (aggregate.peakWindowActors < MIN_DISTINCT_ACTORS) continue;
-    findings.push(
-      finding({
-        detectorId: 'new_refusal_reason',
-        surface: context.surface ?? aggregate.surface ?? 'api',
-        mechanism: `new_refusal:${key}`,
-        failure: 'refusal_reason_absent_prior_14d',
+    const candidate = finding({
+      detectorId: 'new_refusal_reason',
+      surface: context.surface ?? aggregate.surface ?? 'api',
+      mechanism: `new_refusal:${key}`,
+      failure: 'refusal_reason_absent_prior_14d',
+      route: aggregate.route,
+      ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
+      evidence: {
+        distinctActors: aggregate.distinctActors,
+        okCount: 0,
+        failCount: aggregate.failCount,
+        windowMinutes: context.windowMinutes,
         route: aggregate.route,
-        ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
-        evidence: {
-          distinctActors: aggregate.distinctActors,
-          okCount: 0,
-          failCount: aggregate.failCount,
-          windowMinutes: context.windowMinutes,
-          route: aggregate.route,
-        },
-      })
-    );
+      },
+    });
+    if (
+      context.priorRefusalKeys.has(key) &&
+      context.activeFingerprints?.has(candidate.fingerprint) !== true
+    ) {
+      continue;
+    }
+    findings.push(candidate);
   }
   return bounded(findings);
 }

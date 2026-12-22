@@ -7,10 +7,13 @@
  */
 import { z } from 'zod';
 
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 
 export const AXIOM_QUERY_URL = 'https://us-east-1.aws.edge.axiom.co/v1/query/_apl?format=tabular';
 export const AXIOM_QUERY_TIMEOUT_MS = 15_000;
+/** Far above a full 20k-row aggregate, far below the Worker's memory. */
+export const MAX_AXIOM_RESPONSE_BYTES = 8 * 1024 * 1024;
+const decoder = new TextDecoder();
 
 const TabularResponseSchema = z.object({
   status: z.object({ isPartial: z.boolean() }),
@@ -28,7 +31,8 @@ export type AxiomQueryFailure =
   | 'http_error'
   | 'invalid_response'
   | 'partial'
-  | 'row_limit_exceeded';
+  | 'row_limit_exceeded'
+  | 'response_too_large';
 
 export type AxiomQueryResult<Row> =
   | { status: 'ok'; rows: Row[] }
@@ -68,7 +72,7 @@ function tableRows(table: {
 
 export function createAxiomClient(fetchImpl: typeof fetch, token: string): AxiomClient {
   return async <Row>(query: AxiomQuery<Row>): Promise<AxiomQueryResult<Row>> => {
-    let body: unknown;
+    let bytes: Uint8Array;
     try {
       const response = await fetchWithTimeout(
         fetchImpl,
@@ -93,9 +97,23 @@ export function createAxiomClient(fetchImpl: typeof fetch, token: string): Axiom
         await response.body?.cancel().catch(() => undefined);
         return { status: 'unavailable', reason: 'http_error', httpStatus: response.status };
       }
-      body = await response.json();
+      if (response.body === null) return { status: 'unavailable', reason: 'invalid_response' };
+      const read = await readBoundedBody(response.body, MAX_AXIOM_RESPONSE_BYTES);
+      if (!read.ok) {
+        return {
+          status: 'unavailable',
+          reason: read.reason === 'too_large' ? 'response_too_large' : 'fetch_failed',
+        };
+      }
+      bytes = read.bytes;
     } catch {
       return { status: 'unavailable', reason: 'fetch_failed' };
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(decoder.decode(bytes));
+    } catch {
+      return { status: 'unavailable', reason: 'invalid_response' };
     }
     const parsed = TabularResponseSchema.safeParse(body);
     if (!parsed.success) return { status: 'unavailable', reason: 'invalid_response' };

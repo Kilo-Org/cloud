@@ -36,11 +36,25 @@ const MINUTE_MS = 60 * 1000;
 export const ZERO_SUCCESS_WINDOW_MINUTES = 15;
 export const REPETITION_WINDOW_MINUTES = 10;
 export const NEW_REFUSAL_WINDOW_MINUTES = 60;
-export const DEPLOYMENT_WINDOW_MINUTES = 5;
+/**
+ * Deployments are read over three run intervals: a deployment that took over just after the
+ * previous tick still shows its first busy minute, so its start is never clamped to one window.
+ */
+export const DEPLOYMENT_WINDOW_MINUTES = 15;
+/** The serving deployment is the busiest one over the last run interval. */
+export const DEPLOYMENT_SERVING_MINUTES = 5;
+/** A deployment starts at its first minute with this many requests; stray probes do not count. */
+export const DEPLOYMENT_START_MIN_REQUESTS = 10;
 /** Release-delta compares the current deployment with this much of the prior one. */
 export const RELEASE_PRIOR_WINDOW_MINUTES = 60;
 /** Per-query row cap; a larger result is an incomplete read, never a partial verdict. */
 export const MAX_TELEMETRY_ROWS = 20_000;
+
+/**
+ * Route of a request Vercel matched to no route template (static files, rewrites, probes). One
+ * constant bucket: a raw path would fan out per identifier and could carry one.
+ */
+export const UNROUTED_ROUTE = '/unrouted';
 
 /** Vercel deployment ids are `dpl_` plus base62; anything else is never interpolated into APL. */
 const DeploymentIdSchema = z.string().regex(/^[A-Za-z0-9_]{1,128}$/);
@@ -56,7 +70,10 @@ function aplList(values: readonly string[]): string {
 /**
  * Shared prelude. Yields one row per request (per procedure for a tRPC batch)
  * with `project`, `deploymentId`, `surface`, `method`, `route`, `status` and
- * `actorId`, for production traffic of the two Next.js projects only.
+ * `actorId`, for production traffic of the two Next.js projects only. Every
+ * tRPC mount (`/api/trpc/[trpc]`, `/app-shell/api/trpc/[trpc]`, or a tRPC path
+ * without a template) expands per procedure, and empty batch parts are dropped,
+ * as `expandTrpcBatch` does for rows.
  */
 export function requestPrelude(startMs: number, endMs: number): string {
   return [
@@ -66,11 +83,13 @@ export function requestPrelude(startMs: number, endMs: number): string {
     "| extend status = toint(['request.statusCode']), wafAction = tolower(tostring(['request.wafAction']))",
     `| where isnotnull(status) and status != 404 and status != 405 and not(wafAction in (${aplList(WAF_DENY_ACTION_VALUES)}))`,
     "| extend project = tostring(['vercel.projectName']), deploymentId = tostring(['vercel.deploymentId']), method = toupper(tostring(['request.method'])), actorId = tostring(['request.ip']), template = tostring(['vercel.route']), path = tostring(split(tostring(['request.path']), '?')[0])",
-    "| extend isTrpc = template == '/api/trpc/[trpc]'",
-    "| extend routeParts = iff(isTrpc, split(substring(path, 10), ','), pack_array(iff(isempty(template), path, template)))",
+    "| extend trpcAt = indexof(path, '/trpc/')",
+    "| extend isTrpc = trpcAt >= 0 and (template endswith '/trpc/[trpc]' or isempty(template))",
+    "| extend trpcPrefix = iff(isTrpc, substring(path, 0, trpcAt + 6), '')",
+    `| extend routeParts = iff(isTrpc, split(substring(path, trpcAt + 6), ','), pack_array(iff(isempty(template), ${aplString(UNROUTED_ROUTE)}, template)))`,
     '| mv-expand routeParts to typeof(string)',
-    "| extend route = iff(isTrpc, strcat('/api/trpc/', routeParts), routeParts)",
-    '| where isnotempty(route) and isnotempty(method)',
+    '| where isnotempty(routeParts) and isnotempty(method)',
+    '| extend route = strcat(trpcPrefix, routeParts)',
     "| extend surface = case(project == 'kilocode-ai-gateway' or route startswith '/api/gateway/' or route startswith '/api/openrouter/', 'gateway', route startswith '/api/', 'api', 'web')",
   ].join('\n');
 }
@@ -106,7 +125,7 @@ export function routeFailureApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), failingActors = dcountif(actorId, status >= 400) by project, surface, method, route',
+    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), failingActors = dcountif(actorId, status >= 400 and isnotempty(actorId)) by project, surface, method, route',
     ROW_CAP,
   ].join('\n');
 }
@@ -177,7 +196,7 @@ export function refusalApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     '| where status >= 400',
-    '| summarize failCount = count(), distinctActors = dcount(actorId) by project, surface, route, status',
+    '| summarize failCount = count(), distinctActors = dcountif(actorId, isnotempty(actorId)) by project, surface, route, status',
     ROW_CAP,
   ].join('\n');
 }
@@ -199,20 +218,24 @@ export function readRefusals(
 const DeploymentRowSchema = z.object({
   project: SignalProjectSchema,
   deploymentId: z.string(),
-  requests: count,
-  firstSeenMs: z.number().int().nonnegative(),
+  /** Requests over the last `DEPLOYMENT_SERVING_MINUTES`. */
+  recentRequests: count,
+  /** First minute with `DEPLOYMENT_START_MIN_REQUESTS`; null when it never reached that. */
+  firstSeenMs: z.number().int().nonnegative().nullable(),
 });
 export type DeploymentObservation = z.infer<typeof DeploymentRowSchema>;
 
 export function deploymentApl(window: TelemetryWindow): string {
+  const servingFrom = new Date(window.endMs - DEPLOYMENT_SERVING_MINUTES * MINUTE_MS);
   return [
     `['${SIGNAL_DATASET}']`,
     `| where _time >= datetime(${new Date(window.startMs).toISOString()}) and _time < datetime(${new Date(window.endMs).toISOString()})`,
     `| where ['vercel.environment'] == 'production' and ['vercel.source'] in ('lambda', 'edge', 'external') and ['vercel.projectName'] in (${aplList(SIGNAL_PROJECTS)})`,
-    "| summarize requests = count(), firstSeen = min(_time) by project = tostring(['vercel.projectName']), deploymentId = tostring(['vercel.deploymentId'])",
-    // `min(_time)` aggregates to epoch nanoseconds.
+    "| summarize n = count() by project = tostring(['vercel.projectName']), deploymentId = tostring(['vercel.deploymentId']), minute = bin(_time, 1m)",
+    `| summarize recentRequests = sumif(n, minute >= datetime(${servingFrom.toISOString()})), firstSeen = minif(minute, n >= ${DEPLOYMENT_START_MIN_REQUESTS}) by project, deploymentId`,
+    // A minimum over `_time` aggregates to epoch nanoseconds.
     '| extend firstSeenMs = tolong(firstSeen / 1000000)',
-    '| project project, deploymentId, requests, firstSeenMs',
+    '| project project, deploymentId, recentRequests, firstSeenMs',
     ROW_CAP,
   ].join('\n');
 }
@@ -253,7 +276,7 @@ export function releaseDeltaApl(args: {
     requestPrelude(args.window.startMs, args.window.endMs),
     `| where project == ${aplString(args.project)} and deploymentId in (${aplList(args.deploymentIds)})`,
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), distinctActors = dcount(actorId) by deploymentId, surface, method, route',
+    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), distinctActors = dcountif(actorId, isnotempty(actorId)) by deploymentId, surface, method, route',
     ROW_CAP,
   ].join('\n');
 }

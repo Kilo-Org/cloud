@@ -41,4 +41,13 @@ export const signalBaseline = sqliteTable('signal_baseline', {
   id: integer('id').primaryKey(),
   started_at_ms: integer('started_at_ms').notNull(),
   backfilled_from_ms: integer('backfilled_from_ms').notNull(),
+  /** Consecutive failed reads of the next backfill slice; the slice is skipped at the limit. */
+  backfill_failures: integer('backfill_failures').notNull().default(0),
+});
+
+/** The one run allowed to dispatch and commit: an overlapping tick finds the lease held and stops. */
+export const signalRunLease = sqliteTable('signal_run_lease', {
+  id: integer('id').primaryKey(),
+  run_id: text('run_id').notNull(),
+  expires_at_ms: integer('expires_at_ms').notNull(),
 });

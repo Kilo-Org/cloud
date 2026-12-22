@@ -29,7 +29,7 @@ export default class extends WorkerEntrypoint<Env> {
   async scheduled(controller: ScheduledController): Promise<void> {
     // Product signals run beside alerting and never throw, so neither job can
     // stop the other; an alerting failure still fails the cron afterwards.
-    const signals = runScheduledSignals(this.env, controller.scheduledTime);
+    const signals = runScheduledSignals(this.env, controller.scheduledTime, { ctx: this.ctx });
     try {
       await runScheduledJobs(
         () => evaluateAlerts(this.env, this.ctx),

@@ -1,7 +1,8 @@
 CREATE TABLE `signal_baseline` (
 	`id` integer PRIMARY KEY NOT NULL,
 	`started_at_ms` integer NOT NULL,
-	`backfilled_from_ms` integer NOT NULL
+	`backfilled_from_ms` integer NOT NULL,
+	`backfill_failures` integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE `signal_deployments` (
@@ -24,6 +25,12 @@ CREATE TABLE `signal_refusal_keys` (
 	`refusal_key` text PRIMARY KEY NOT NULL,
 	`first_seen_at_ms` integer NOT NULL,
 	`last_seen_at_ms` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE `signal_run_lease` (
+	`id` integer PRIMARY KEY NOT NULL,
+	`run_id` text NOT NULL,
+	`expires_at_ms` integer NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE `signal_served_routes` (

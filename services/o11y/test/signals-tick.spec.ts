@@ -38,6 +38,19 @@ const AplRequestSchema = z.object({
 
 type Intake = { authorization: string | null; body: unknown };
 
+const IntakeBodySchema = z.object({
+  mechanism: z.string(),
+  episode: z.object({ state: z.string() }),
+});
+
+/** `mechanism -> episode state` of every intake POST, in order. */
+function posted(intake: readonly Intake[]): Array<[string, string]> {
+  return intake.map(({ body }) => {
+    const { mechanism, episode } = IntakeBodySchema.parse(body);
+    return [mechanism, episode.state];
+  });
+}
+
 /** Axiom's tabular shape: one table, column-major. */
 function tabular(fields: readonly string[], rows: readonly unknown[][]): Response {
   return Response.json({
@@ -53,23 +66,28 @@ function tabular(fields: readonly string[], rows: readonly unknown[][]): Respons
 }
 
 const LOOP_FIELDS = ['project', 'surface', 'method', 'route', 'actorId', 'okCount', 'failCount'];
-const LOOP_ROWS = ['198.51.100.1', '198.51.100.2', '198.51.100.3'].map(actorId => [
-  'kilocode-app',
-  'api',
-  'GET',
-  LOOP_ROUTE,
-  actorId,
-  0,
-  40,
-]);
+const ACTORS = ['198.51.100.1', '198.51.100.2', '198.51.100.3'];
+
+/** Three actors looping against `route`: 40 failures each, no success. */
+function loopRows(route: string): unknown[][] {
+  return ACTORS.map(actorId => ['kilocode-app', 'api', 'GET', route, actorId, 0, 40]);
+}
+
+const REFUSAL_FIELDS = ['project', 'surface', 'route', 'status', 'failCount', 'distinctActors'];
+const REFUSAL_ROUTE = '/api/profile';
+const REFUSAL_MECHANISM = `new_refusal:route:${REFUSAL_ROUTE}|status:403|code:`;
 
 /**
- * Stands in for both upstreams: Axiom answers the repetition query with three looping actors
- * while `telemetry.looping` is set and every other query with no rows; the KWF intake records
- * each POST and answers 202. Anything else is an unexpected network call.
+ * Stands in for both upstreams: Axiom answers the repetition and refusal queries with
+ * `telemetry.loopRows` and `telemetry.refusalRows` and every other query with no rows; the KWF
+ * intake records each POST and answers 202. Anything else is an unexpected network call.
  */
 function installUpstreams(intakeUrl: string) {
-  const telemetry = { looping: true, axiomAuthorizations: new Set<string | null>() };
+  const telemetry = {
+    loopRows: loopRows(LOOP_ROUTE),
+    refusalRows: [] as unknown[][],
+    axiomAuthorizations: new Set<string | null>(),
+  };
   const intake: Intake[] = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -77,7 +95,10 @@ function installUpstreams(intakeUrl: string) {
       telemetry.axiomAuthorizations.add(request.headers.get('authorization'));
       const { apl } = AplRequestSchema.parse(await request.json());
       if (apl.includes('by project, surface, method, route, actorId')) {
-        return tabular(LOOP_FIELDS, telemetry.looping ? LOOP_ROWS : []);
+        return tabular(LOOP_FIELDS, telemetry.loopRows);
+      }
+      if (apl.includes('by project, surface, route, status')) {
+        return tabular(REFUSAL_FIELDS, telemetry.refusalRows);
       }
       return tabular(['project'], []);
     }
@@ -111,9 +132,17 @@ async function scheduledTick(testEnv: Env, scheduledTime: number): Promise<void>
 
 /** Mark the baseline complete so findings notify instead of seeding silent chronic episodes. */
 async function completeBaseline(): Promise<void> {
-  await getSignalStateDOStub(env).commitSignalRun({
+  const stub = getSignalStateDOStub(env);
+  const lease = await stub.beginSignalRun();
+  if (lease.status !== 'acquired') throw new Error('expected the run lease');
+  await stub.commitSignalRun({
+    runId: lease.runId,
     nowMs: T0 - MINUTE,
-    baseline: { startedAtMs: T0 - 15 * DAY, backfilledFromMs: T0 - 30 * DAY },
+    baseline: {
+      startedAtMs: T0 - 15 * DAY,
+      backfilledFromMs: T0 - 30 * DAY,
+      backfillFailures: 0,
+    },
     episodes: [],
     servedSightings: [],
     refusalSightings: [],
@@ -154,6 +183,7 @@ const SIGNAL_TABLES = [
   'signal_refusal_keys',
   'signal_deployments',
   'signal_baseline',
+  'signal_run_lease',
 ];
 
 beforeEach(async () => {
@@ -208,7 +238,7 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
     expect(intake).toHaveLength(1);
 
     // Three clean runs resolve the episode; the third POSTs the close.
-    telemetry.looping = false;
+    telemetry.loopRows = [];
     await scheduledTick(testEnv, T0 + 10 * MINUTE);
     await scheduledTick(testEnv, T0 + 15 * MINUTE);
     expect(intake).toHaveLength(1);
@@ -255,6 +285,105 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
     expect(intake[0]?.authorization).toBe(`Bearer ${INTAKE_TOKEN}`);
   });
 
+  it('skips a tick while another run holds the lease, then runs once it is released', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    const stub = getSignalStateDOStub(env);
+    const overlapping = await stub.beginSignalRun();
+    if (overlapping.status !== 'acquired') throw new Error('expected the run lease');
+
+    await scheduledTick(testEnv, T0);
+    expect(telemetry.axiomAuthorizations.size).toBe(0);
+    expect(intake).toEqual([]);
+
+    await stub.releaseSignalRun(overlapping.runId);
+    await scheduledTick(testEnv, T0 + 5 * MINUTE);
+    expect(posted(intake)).toEqual([[MECHANISM, 'open']]);
+  });
+
+  it('skips a corrupt stored episode row instead of failing every tick', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    await runInDurableObject(getSignalStateDOStub(env), (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO signal_episodes VALUES ('sig_v1_0000000000000000', 'open', '{not json', '{}', 1, 0)"
+      );
+    });
+
+    await scheduledTick(testEnv, T0);
+    expect(posted(intake)).toEqual([[MECHANISM, 'open']]);
+    expect(
+      (await getSignalStateDOStub(env).loadSignalState()).episodes.map(record => record.fingerprint)
+    ).toEqual([FINGERPRINT]);
+  });
+
+  it('never closes an episode while its detector hit the per-detector finding cap', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+
+    await scheduledTick(testEnv, T0);
+    expect(posted(intake)).toEqual([[MECHANISM, 'open']]);
+
+    // A broad outage: more looping routes than one detector reports. The loop on LOOP_ROUTE may
+    // be among the dropped findings, so it must not count as clean.
+    telemetry.loopRows = Array.from({ length: 60 }, (_, index) =>
+      loopRows(`/api/outage/r${index}`)
+    ).flat();
+    for (let run = 1; run <= 4; run++) await scheduledTick(testEnv, T0 + run * 5 * MINUTE);
+
+    expect(posted(intake).filter(([, state]) => state === 'closed')).toEqual([]);
+    const state = await getSignalStateDOStub(env).loadSignalState();
+    expect(state.episodes.find(record => record.fingerprint === FINGERPRINT)?.episode.state).toBe(
+      'open'
+    );
+  });
+
+  it('keeps a new refusal open while it persists and closes it once it stops', async () => {
+    const intakeUrl = env.SIGNALS_WEBHOOK_URL;
+    if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
+    const { telemetry, intake } = installUpstreams(intakeUrl);
+    const testEnv = signalEnv({
+      O11Y_AXIOM_QUERY_TOKEN: AXIOM_TOKEN,
+      KWF_O11Y_INTAKE_TOKEN: INTAKE_TOKEN,
+    });
+    await completeBaseline();
+    telemetry.loopRows = [];
+    telemetry.refusalRows = [['kilocode-app', 'api', REFUSAL_ROUTE, 403, 50, 5]];
+
+    // Three hours of the same refusal: one open, no close, although the key ages into history.
+    for (let minute = 0; minute <= 180; minute += 5) {
+      await scheduledTick(testEnv, T0 + minute * MINUTE);
+    }
+    expect(posted(intake)).toEqual([[REFUSAL_MECHANISM, 'open']]);
+
+    telemetry.refusalRows = [];
+    for (let minute = 185; minute <= 195; minute += 5) {
+      await scheduledTick(testEnv, T0 + minute * MINUTE);
+    }
+    expect(posted(intake)).toEqual([
+      [REFUSAL_MECHANISM, 'open'],
+      [REFUSAL_MECHANISM, 'closed'],
+    ]);
+  });
+
   it('seeds a persisting failure as a silent chronic episode while the baseline is incomplete', async () => {
     const intakeUrl = env.SIGNALS_WEBHOOK_URL;
     if (intakeUrl === undefined) throw new Error('production config must set SIGNALS_WEBHOOK_URL');
@@ -267,7 +396,11 @@ describe('scheduled signal tick against Axiom and the KWF intake', () => {
     await scheduledTick(testEnv, T0);
     expect(intake).toEqual([]);
     const state = await getSignalStateDOStub(env).loadSignalState();
-    expect(state.baseline).toEqual({ startedAtMs: T0, backfilledFromMs: T0 - 90 * MINUTE });
+    expect(state.baseline).toEqual({
+      startedAtMs: T0,
+      backfilledFromMs: T0 - 90 * MINUTE,
+      backfillFailures: 0,
+    });
     expect(
       state.episodes.map(({ fingerprint, episode, dispatchedOpen }) => ({
         fingerprint,

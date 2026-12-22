@@ -3,6 +3,9 @@
  * route and refusal history the detectors compare against, the serving
  * deployment per Vercel project, and the baseline bookkeeping. One instance
  * (`global`): the minute cron is the only writer, so there is nothing to shard.
+ * A run lease serializes ticks: an overlapping or retried invocation finds the
+ * lease held and stops before it reads telemetry or POSTs, and a commit from a
+ * run that no longer holds the lease writes nothing.
  */
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -18,6 +21,7 @@ import {
   signalDeployments,
   signalEpisodes,
   signalRefusalKeys,
+  signalRunLease,
   signalServedRoutes,
 } from './sqlite-schema';
 
@@ -26,9 +30,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const SERVED_ROUTE_RETENTION_MS = 7 * DAY_MS;
 /** New-refusal compares with refusals of the prior 14 days. */
 export const REFUSAL_KEY_RETENTION_MS = 14 * DAY_MS;
-/** A history timestamp is rewritten only once it is this stale: bounds per-run row writes. */
+/**
+ * A history timestamp is rewritten only once it is this stale: bounds per-run row writes. A
+ * stored timestamp can lag the latest sighting by this much, so every retention cutoff adds it.
+ */
 export const HISTORY_REFRESH_MS = 60 * 60 * 1000;
+/** Longer than any run (queries 15 s each, dispatch 25 s), shorter than the 5-minute cadence. */
+export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
 const BASELINE_ROW_ID = 1;
+const LEASE_ROW_ID = 1;
 
 export type StoredEpisodeRecord = StoredSignalEpisode & { fingerprint: string };
 export type ServedRouteRecord = {
@@ -43,7 +53,15 @@ export type DeploymentRecord = {
   startedAtMs: number | null;
   priorDeploymentId: string | null;
 };
-export type SignalBaselineRecord = { startedAtMs: number; backfilledFromMs: number };
+export type SignalBaselineRecord = {
+  startedAtMs: number;
+  backfilledFromMs: number;
+  backfillFailures: number;
+};
+
+export type SignalRunLease =
+  | { status: 'acquired'; runId: string }
+  | { status: 'busy'; expiresAtMs: number };
 
 export type SignalStateSnapshot = {
   baseline: SignalBaselineRecord | null;
@@ -57,6 +75,8 @@ export type ServedRouteSighting = { routeKey: string; atMs: number; ok: boolean 
 export type RefusalKeySighting = { refusalKey: string; atMs: number };
 
 export type SignalRunCommit = {
+  /** The lease `beginSignalRun` returned; a commit without the live lease writes nothing. */
+  runId: string;
   nowMs: number;
   baseline: SignalBaselineRecord;
   /** Episodes the run changed. */
@@ -71,11 +91,27 @@ function isStale(stored: number | null, next: number): boolean {
   return stored === null || next - stored >= HISTORY_REFRESH_MS;
 }
 
+/** One stored row as a validated episode, or null for a corrupt or outdated row. */
+function parseEpisodeRow(row: typeof signalEpisodes.$inferSelect): StoredSignalEpisode | null {
+  try {
+    const episode: unknown = JSON.parse(row.episode_json);
+    const finding: unknown = JSON.parse(row.finding_json);
+    const parsed = StoredSignalEpisodeSchema.safeParse({
+      episode,
+      finding,
+      dispatchedOpen: row.dispatched_open,
+    });
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SignalStateDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
     // A pure read: it selects rows and writes nothing, so a replay returns the same snapshot.
-    // `commitSignalRun` stays unmarked: a replayed commit could clobber a newer one.
+    // The lease and commit methods stay unmarked: each replay would act on the lease again.
     retryable(this.prototype.loadSignalState);
   }
   /* oxlint-enable typescript/unbound-method */
@@ -90,6 +126,34 @@ export class SignalStateDO extends DurableObject<Env> {
     });
   }
 
+  /** Take the run lease, unless another run holds an unexpired one. */
+  beginSignalRun(): SignalRunLease {
+    const nowMs = Date.now();
+    const held = this.db
+      .select()
+      .from(signalRunLease)
+      .where(eq(signalRunLease.id, LEASE_ROW_ID))
+      .get();
+    if (held !== undefined && held.expires_at_ms > nowMs) {
+      return { status: 'busy', expiresAtMs: held.expires_at_ms };
+    }
+    const lease = { run_id: crypto.randomUUID(), expires_at_ms: nowMs + SIGNAL_RUN_LEASE_MS };
+    this.db
+      .insert(signalRunLease)
+      .values({ id: LEASE_ROW_ID, ...lease })
+      .onConflictDoUpdate({ target: signalRunLease.id, set: lease })
+      .run();
+    return { status: 'acquired', runId: lease.run_id };
+  }
+
+  /** Give the lease back early, for a run that stops without committing. */
+  releaseSignalRun(runId: string): void {
+    this.db
+      .delete(signalRunLease)
+      .where(and(eq(signalRunLease.id, LEASE_ROW_ID), eq(signalRunLease.run_id, runId)))
+      .run();
+  }
+
   loadSignalState(): SignalStateSnapshot {
     const baseline = this.db
       .select()
@@ -98,16 +162,10 @@ export class SignalStateDO extends DurableObject<Env> {
       .get();
     const episodes: StoredEpisodeRecord[] = [];
     for (const row of this.db.select().from(signalEpisodes).all()) {
-      const episode: unknown = JSON.parse(row.episode_json);
-      const finding: unknown = JSON.parse(row.finding_json);
-      const parsed = StoredSignalEpisodeSchema.safeParse({
-        episode,
-        finding,
-        dispatchedOpen: row.dispatched_open,
-      });
-      // A row from an older schema cannot be replayed safely; it is dropped from
-      // the snapshot and overwritten the next time its fingerprint fires.
-      if (parsed.success) episodes.push({ fingerprint: row.fingerprint, ...parsed.data });
+      const parsed = parseEpisodeRow(row);
+      // A corrupt row, or one from an older schema, cannot be replayed safely: it is left out
+      // of the snapshot (never thrown) and overwritten the next time its fingerprint fires.
+      if (parsed !== null) episodes.push({ fingerprint: row.fingerprint, ...parsed });
       else
         console.warn(
           JSON.stringify({ event: 'o11y.signal.state_row_invalid', fingerprint: row.fingerprint })
@@ -117,7 +175,11 @@ export class SignalStateDO extends DurableObject<Env> {
       baseline:
         baseline === undefined
           ? null
-          : { startedAtMs: baseline.started_at_ms, backfilledFromMs: baseline.backfilled_from_ms },
+          : {
+              startedAtMs: baseline.started_at_ms,
+              backfilledFromMs: baseline.backfilled_from_ms,
+              backfillFailures: baseline.backfill_failures,
+            },
       episodes,
       servedRoutes: this.db
         .select()
@@ -146,23 +208,35 @@ export class SignalStateDO extends DurableObject<Env> {
     };
   }
 
-  /** Apply one run's results atomically, then prune history past its retention. */
-  commitSignalRun(commit: SignalRunCommit): void {
-    this.ctx.storage.transactionSync(() => {
+  /**
+   * Apply one run's results atomically, release its lease, then prune history past its
+   * retention. `stale` means the run no longer held the lease: nothing was written.
+   */
+  commitSignalRun(commit: SignalRunCommit): 'committed' | 'stale' {
+    return this.ctx.storage.transactionSync(() => {
+      const lease = this.db
+        .select()
+        .from(signalRunLease)
+        .where(eq(signalRunLease.id, LEASE_ROW_ID))
+        .get();
+      if (
+        lease === undefined ||
+        lease.run_id !== commit.runId ||
+        lease.expires_at_ms <= Date.now()
+      ) {
+        return 'stale';
+      }
+      this.db.delete(signalRunLease).where(eq(signalRunLease.id, LEASE_ROW_ID)).run();
+
+      const baseline = {
+        started_at_ms: commit.baseline.startedAtMs,
+        backfilled_from_ms: commit.baseline.backfilledFromMs,
+        backfill_failures: commit.baseline.backfillFailures,
+      };
       this.db
         .insert(signalBaseline)
-        .values({
-          id: BASELINE_ROW_ID,
-          started_at_ms: commit.baseline.startedAtMs,
-          backfilled_from_ms: commit.baseline.backfilledFromMs,
-        })
-        .onConflictDoUpdate({
-          target: signalBaseline.id,
-          set: {
-            started_at_ms: commit.baseline.startedAtMs,
-            backfilled_from_ms: commit.baseline.backfilledFromMs,
-          },
-        })
+        .values({ id: BASELINE_ROW_ID, ...baseline })
+        .onConflictDoUpdate({ target: signalBaseline.id, set: baseline })
         .run();
 
       for (const episode of commit.episodes) {
@@ -209,12 +283,23 @@ export class SignalStateDO extends DurableObject<Env> {
         .run();
       this.db
         .delete(signalServedRoutes)
-        .where(lt(signalServedRoutes.last_seen_at_ms, commit.nowMs - SERVED_ROUTE_RETENTION_MS))
+        .where(
+          lt(
+            signalServedRoutes.last_seen_at_ms,
+            commit.nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS
+          )
+        )
         .run();
       this.db
         .delete(signalRefusalKeys)
-        .where(lt(signalRefusalKeys.last_seen_at_ms, commit.nowMs - REFUSAL_KEY_RETENTION_MS))
+        .where(
+          lt(
+            signalRefusalKeys.last_seen_at_ms,
+            commit.nowMs - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS
+          )
+        )
         .run();
+      return 'committed';
     });
   }
 

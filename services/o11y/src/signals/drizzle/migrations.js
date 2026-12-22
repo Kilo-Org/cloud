@@ -1,5 +1,5 @@
 import journal from './meta/_journal.json';
-import m0000 from './0000_elite_veda.sql';
+import m0000 from './0000_spicy_doomsday.sql';
 
 export default {
   journal,

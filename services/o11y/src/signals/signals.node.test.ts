@@ -526,6 +526,18 @@ describe('signal runner', () => {
     return { summary, episodes };
   }
 
+  function withMechanism(finding: SignalFinding, mechanism: string): SignalFinding {
+    return {
+      ...finding,
+      mechanism,
+      fingerprint: computeSignalFingerprint({
+        surface: finding.surface,
+        mechanism,
+        failure: finding.failure,
+      }),
+    };
+  }
+
   /** Records every POST; a body outside the v1 wire contract fails the parse here. */
   function recordingFetch(status = 200) {
     const requests: Array<{ headers: Headers; body: SignalEpisodeWebhookPayload }> = [];
@@ -704,6 +716,56 @@ describe('signal runner', () => {
     expect(state.get(finding.fingerprint)?.episode.state).toBe('open');
   });
 
+  it('never closes an episode whose finding or detector the per-run cap cut short', async () => {
+    const finding = sampleFinding();
+    const sibling = withMechanism(finding, 'zero_success:POST /sibling');
+    const fillers = Array.from({ length: 100 }, (_, index) => ({
+      ...withMechanism(finding, `repetition_loop:GET /filler/${index}`),
+      detectorId: 'repetition_loop' as const,
+      signalClass: 'C' as const,
+    }));
+    const { requests, fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [finding, sibling], fetchImpl })).episodes;
+    for (let i = 1; i <= 4; i++) {
+      // The finding sits past the 100-finding cap; its sibling did not fire this run, but the
+      // detector lost findings to the cap, so neither may count as clean.
+      state = (
+        await run({
+          findings: [...fillers, finding],
+          observed: ['zero_success', 'repetition_loop'],
+          baseline: ['repetition_loop'],
+          episodes: state,
+          fetchImpl,
+          nowMs: T0 + i * 5 * MINUTE,
+        })
+      ).episodes;
+    }
+    expect(state.get(finding.fingerprint)?.episode.state).toBe('open');
+    expect(state.get(sibling.fingerprint)?.episode.state).toBe('open');
+    expect(requests.map(request => request.body.episode.state)).toEqual(['open', 'open']);
+  });
+
+  it('refuses to follow an intake redirect and keeps the notify pending', async () => {
+    const finding = sampleFinding();
+    const redirects: unknown[] = [];
+    const lines: string[] = [];
+    const { summary, episodes } = await run({
+      findings: [finding],
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        redirects.push(init?.redirect);
+        return new Response(null, { status: 302, headers: { location: 'https://elsewhere.test' } });
+      }) as typeof fetch,
+      log: line => lines.push(line),
+    });
+    expect(redirects).toEqual(['manual']);
+    expect(summary.dispatchErrors).toBe(1);
+    expect(episodes.has(finding.fingerprint)).toBe(false);
+    expect(JSON.parse(lines[0] as string)).toMatchObject({
+      reason: 'webhook_http_error',
+      status: 302,
+    });
+  });
+
   it('fails closed without the intake token: logs, keeps prior state, retries next run', async () => {
     const finding = sampleFinding();
     const lines: string[] = [];
@@ -824,6 +886,25 @@ describe('signal runner', () => {
     });
     expect(retried.summary.dispatched).toBe(1);
     expect(requests).toHaveLength(1);
+  });
+
+  it('never persists a malformed finding on the silent baseline or non-notify paths', async () => {
+    const finding = sampleFinding();
+    const broken = { ...finding, mechanism: '' };
+    const { fetchImpl } = recordingFetch();
+    const seeded = await run({ findings: [broken], baseline: ['zero_success'], fetchImpl });
+    expect(seeded.summary.schemaErrors).toBe(1);
+    expect(seeded.episodes.has(finding.fingerprint)).toBe(false);
+
+    const opened = await run({ findings: [finding], fetchImpl });
+    const progressed = await run({
+      findings: [broken],
+      episodes: opened.episodes,
+      fetchImpl,
+      nowMs: T0 + 5 * MINUTE,
+    });
+    expect(progressed.summary.schemaErrors).toBe(1);
+    expect(progressed.episodes.get(finding.fingerprint)?.finding).toEqual(finding);
   });
 
   it('evaluates nothing while disabled', async () => {

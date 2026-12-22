@@ -180,7 +180,7 @@ describe('denial stream', () => {
     );
     const converted: Denial = {
       channel: named.channel,
-      reason: named.reason,
+      reason: 'identity_rejected',
       actor: named.actor,
       claims: {},
     };
@@ -206,6 +206,104 @@ describe('denial stream', () => {
         .toArray()
     );
     expect(convertedRows.reduce((total, row) => total + row.count, 0)).toBe(5);
+  });
+
+  it('ignores a late named commit after named-to-overflow re-keying', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const named = githubDenial('refs/heads/late-named');
+    const converted: Denial = {
+      channel: named.channel,
+      reason: 'identity_rejected',
+      actor: named.actor,
+      claims: {},
+    };
+    await stub.record(
+      [{ denial: named, count: 4, overflow: false, minute }],
+      undefined,
+      'late-named-batch'
+    );
+    // The overflow retry consumes the named ledger row and stores the overflow row.
+    await stub.record(
+      [{ denial: converted, count: 4, overflow: true, minute }],
+      undefined,
+      'late-named-batch'
+    );
+    // The pre-re-key named send commits after the overflow retry; it must not count again.
+    await stub.record(
+      [{ denial: named, count: 4, overflow: false, minute }],
+      undefined,
+      'late-named-batch'
+    );
+    await stub.record(
+      [{ denial: named, count: 4, overflow: false, minute }],
+      undefined,
+      'late-named-batch'
+    );
+    // Further overflow growth still applies only its increase over the overflow row.
+    await stub.record(
+      [{ denial: converted, count: 5, overflow: true, minute }],
+      undefined,
+      'late-named-batch'
+    );
+
+    const secondNamed: Denial = {
+      ...githubDenial('refs/heads/late-collapsed'),
+      actor: 'second-actor',
+    };
+    const secondConverted: Denial = {
+      channel: secondNamed.channel,
+      reason: 'identity_rejected',
+      actor: secondNamed.actor,
+      claims: {},
+    };
+    await stub.record(
+      [{ denial: secondNamed, count: 2, overflow: false, minute }],
+      undefined,
+      'late-collapsed-batch'
+    );
+    await stub.record(
+      [{ denial: secondConverted, count: 2, overflow: true, minute }],
+      undefined,
+      'late-collapsed-batch'
+    );
+    // Collapsing the bucket's overflow rows replaces the per-actor row with the collapsed row.
+    await stub.record(
+      [
+        {
+          denial: { channel: 'http', reason: 'identity_rejected', actor: 'overflow', claims: {} },
+          count: 3,
+          overflow: true,
+          minute,
+        },
+      ],
+      undefined,
+      'late-collapsed-batch'
+    );
+    await stub.record(
+      [{ denial: secondNamed, count: 2, overflow: false, minute }],
+      undefined,
+      'late-collapsed-batch'
+    );
+
+    const namedOverflowKey = `overflow:http:identity_rejected:${named.actor}`;
+    const rows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ key: string; count: number }>(
+          `SELECT key, count FROM denial_window
+           WHERE minute = ? AND key IN (?, ?, ?, ?)`,
+          minute,
+          denialKey(named),
+          namedOverflowKey,
+          denialKey(secondNamed),
+          'overflow:http:identity_rejected:overflow'
+        )
+        .toArray()
+    );
+    expect(rows.find(row => row.key === denialKey(named))?.count).toBe(4);
+    expect(rows.find(row => row.key === namedOverflowKey)?.count).toBe(1);
+    expect(rows.find(row => row.key === denialKey(secondNamed))?.count).toBe(2);
+    expect(rows.find(row => row.key === 'overflow:http:identity_rejected:overflow')?.count).toBe(1);
   });
 
   it('sums source rows that share one denial-object key within a retried batch', async () => {

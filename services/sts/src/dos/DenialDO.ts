@@ -277,6 +277,19 @@ export class DenialDO extends DurableObject<Env> {
         const isOverflow = overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true;
         let already = exact?.count ?? 0;
         const consumed: AppliedRow[] = [];
+        if (parsedBatchId !== undefined && exact === undefined && !isOverflow) {
+          // A late duplicate of the pre-re-key named snapshot can arrive after the overflow
+          // retry already committed. Its occurrences are a subset of the overflow row's count,
+          // whether that row is the actor's own overflow row or its bucket's collapsed row.
+          const overflowKeys = [
+            `o:${overflowKey(denial)}`,
+            `o:${overflowBucketPrefix(denial)}${OVERFLOW_ACTOR}`,
+          ];
+          const covered = (retiredOverflowByMinute.get(claimed) ?? []).some(
+            candidate => overflowKeys.includes(candidate.key) && candidate.count >= count
+          );
+          if (covered) continue;
+        }
         if (
           parsedBatchId !== undefined &&
           exact === undefined &&

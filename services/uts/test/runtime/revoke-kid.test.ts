@@ -124,14 +124,36 @@ describe('the emergency key removal route', () => {
   });
 
   it.each([
-    ['missing', '', 401, 'staff_token_required', { status: 'missing' as const }],
-    ['invalid', 'Bearer forged', 401, 'invalid_staff_token', { status: 'invalid' as const }],
-    ['not_staff', 'Bearer staff-token', 403, 'staff_required', { status: 'not_staff' as const }],
+    [
+      'missing',
+      '',
+      401,
+      'staff_token_required',
+      'Bearer realm="uts"',
+      { status: 'missing' as const },
+    ],
+    [
+      'invalid',
+      'Bearer forged',
+      401,
+      'invalid_staff_token',
+      'Bearer realm="uts", error="invalid_token"',
+      { status: 'invalid' as const },
+    ],
+    [
+      'not_staff',
+      'Bearer staff-token',
+      403,
+      'staff_required',
+      null,
+      { status: 'not_staff' as const },
+    ],
     [
       'step_up_required',
       'Bearer staff-token',
       403,
       'step_up_required',
+      null,
       {
         status: 'step_up_required' as const,
       },
@@ -141,19 +163,21 @@ describe('the emergency key removal route', () => {
       'Bearer staff-token',
       503,
       'temporarily_unavailable',
+      null,
       {
         status: 'unavailable' as const,
       },
     ],
   ] as const)(
     'refuses a staff token that is %s, writing nothing',
-    async (_name, staffHeader, expectedStatus, expectedError, check) => {
+    async (_name, staffHeader, expectedStatus, expectedError, expectedChallenge, check) => {
       await resetSigner(SIGNER);
       const signed = await signToken();
       const { recorded, published, deps: route } = deps({ staff: async () => check });
       const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }, staffHeader), route);
       expect(response.status).toBe(expectedStatus);
       expect(await response.json()).toEqual({ error: expectedError });
+      expect(response.headers.get('WWW-Authenticate')).toBe(expectedChallenge);
       if (expectedStatus === 503) expect(response.headers.get('Retry-After')).toBe('5');
       expect(recorded).toEqual([]);
       expect(published).toEqual([]);

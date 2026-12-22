@@ -1,6 +1,6 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
 import { describe, expect, it, vi } from 'vitest';
-import { setAccountScope, scopedStoreKey } from './account-scope';
+import { accountScopeGeneration, setAccountScope, scopedStoreKey } from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -1093,22 +1093,104 @@ describe('account scoping', () => {
   it('returns default settings and no draft for a stale in-flight read', async () => {
     setAccountScope('account-a');
     try {
-      const { promise: settingsRead, resolve } = Promise.withResolvers<unknown>();
+      const settingsRead = Promise.withResolvers<unknown>();
+      const draftRead = Promise.withResolvers<unknown>();
+      const draftKey = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+      const removeItem = vi.fn();
       const storage: AgentWorkflowsStorageArea = {
-        getItem: () => settingsRead,
-        removeItem: vi.fn(),
+        getItem: key => (key === draftKey ? draftRead.promise : settingsRead.promise),
+        removeItem,
         setItem: vi.fn(),
       };
 
-      const pending = loadWorkflowSettings(storage);
+      const pendingSettings = loadWorkflowSettings(storage);
+      const pendingDraft = loadPendingWorkflowDraft(storage);
       setAccountScope('account-b');
-      resolve({
+      settingsRead.resolve({
         allowWorkflowsInSafeMode: true,
         autoApproveWorkflowChanges: true,
         autoApproveWorkflowRuns: true,
       });
+      draftRead.resolve({ malformed: true });
 
-      await expect(pending).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+      await expect(pendingSettings).resolves.toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+      await expect(pendingDraft).resolves.toBeUndefined();
+      expect(removeItem).not.toHaveBeenCalled();
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('rejects writes whose captured generation is stale before the call', async () => {
+    setAccountScope('account-a');
+    try {
+      const storage = createBatchedStorage();
+      const generation = accountScopeGeneration();
+      await Promise.resolve();
+      setAccountScope('account-b');
+      const draftB: PendingAgentWorkflowDraft = {
+        createdAt: 1,
+        description: 'Account B draft',
+        name: 'Draft B',
+        scopeOrigin: 'https://example.com',
+        script: 'return 2;',
+      };
+      const draftKeyB = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
+      storage.values.set(draftKeyB, draftB);
+
+      await expect(addAgentWorkflow(storage, baseInput, generation)).rejects.toThrow(
+        'Account changed while saving workflow.'
+      );
+      await expect(updateAgentWorkflow(storage, 'wf-1', {}, generation)).rejects.toThrow(
+        'Account changed while saving workflow.'
+      );
+      await expect(deleteAgentWorkflow(storage, 'wf-1', generation)).rejects.toThrow(
+        'Account changed while saving workflow.'
+      );
+      await expect(saveAgentWorkflows(storage, [], generation)).rejects.toThrow(
+        'Account changed while saving workflow.'
+      );
+      await expect(savePendingWorkflowDraft(storage, draftB, generation)).rejects.toThrow(
+        'Account changed while saving workflow.'
+      );
+      await expect(
+        saveWorkflowSettings(storage, { ...DEFAULT_WORKFLOW_SETTINGS }, generation)
+      ).rejects.toThrow('Account changed while saving workflow.');
+      await expect(clearPendingWorkflowDraft(storage, generation)).resolves.toBeUndefined();
+
+      expect(storage.values.size).toBe(1);
+      expect(storage.values.get(draftKeyB)).toStrictEqual(draftB);
+    } finally {
+      setAccountScope(null);
+      invalidateAgentWorkflowsCache();
+    }
+  });
+
+  it('rejects saveAgentWorkflows when the account changes while the write is in flight', async () => {
+    setAccountScope('account-a');
+    try {
+      const values = new Map<string, unknown>();
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const storage: AgentWorkflowsStorageArea = {
+        getItem: key => values.get(key),
+        removeItem: async () => {
+          entered.resolve();
+          await gate.promise;
+        },
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      };
+
+      const pending = saveAgentWorkflows(storage, []);
+      await entered.promise;
+      setAccountScope('account-b');
+      gate.resolve();
+
+      await expect(pending).rejects.toThrow('Account changed while saving workflow.');
+      expect(values.size).toBe(0);
     } finally {
       setAccountScope(null);
       invalidateAgentWorkflowsCache();

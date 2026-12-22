@@ -46,8 +46,17 @@ interface WorkflowStorageScope {
   };
 }
 
-const captureWorkflowStorageScope = (): WorkflowStorageScope => {
+function captureWorkflowStorageScope(): WorkflowStorageScope;
+function captureWorkflowStorageScope(
+  expectedGeneration: number | undefined
+): WorkflowStorageScope | undefined;
+function captureWorkflowStorageScope(
+  expectedGeneration?: number
+): WorkflowStorageScope | undefined {
   const generation = accountScopeGeneration();
+  if (expectedGeneration !== undefined && expectedGeneration !== generation) {
+    return undefined;
+  }
   return {
     generation,
     keys: {
@@ -58,7 +67,7 @@ const captureWorkflowStorageScope = (): WorkflowStorageScope => {
       settings: scopedStoreKey(WORKFLOW_SETTINGS_STORAGE_KEY),
     },
   };
-};
+}
 
 const isScopeCurrent = (generation: number): boolean => accountScopeGeneration() === generation;
 
@@ -676,17 +685,32 @@ const writeWorkflowStore = (
 
 export const saveAgentWorkflows = async (
   storageArea: AgentWorkflowsStorageArea,
-  workflows: readonly AgentWorkflow[]
+  workflows: readonly AgentWorkflow[],
+  expectedGeneration?: number
 ): Promise<void> => {
-  const scope = captureWorkflowStorageScope();
-  await writeWorkflowStore(storageArea, normalizeAgentWorkflows(workflows), scope);
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
+  }
+  const persisted = await writeWorkflowStore(
+    storageArea,
+    normalizeAgentWorkflows(workflows),
+    scope
+  );
+  if (!persisted) {
+    throw accountChangedError();
+  }
 };
 
 export const addAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
-  input: AgentWorkflowInput
+  input: AgentWorkflowInput,
+  expectedGeneration?: number
 ): Promise<AgentWorkflow> => {
-  const scope = captureWorkflowStorageScope();
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
+  }
   const parsedInput = agentWorkflowInputSchema.parse(input);
   const workflows = await loadAgentWorkflows(storageArea);
   if (!isScopeCurrent(scope.generation)) {
@@ -730,9 +754,13 @@ export const addAgentWorkflow = async (
 export const updateAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
   id: string,
-  updates: Partial<AgentWorkflowInput>
+  updates: Partial<AgentWorkflowInput>,
+  expectedGeneration?: number
 ): Promise<AgentWorkflow> => {
-  const scope = captureWorkflowStorageScope();
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
+  }
   const workflows = await loadAgentWorkflows(storageArea);
   if (!isScopeCurrent(scope.generation)) {
     throw accountChangedError();
@@ -782,9 +810,13 @@ export const updateAgentWorkflow = async (
 
 export const deleteAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
-  id: string
+  id: string,
+  expectedGeneration?: number
 ): Promise<AgentWorkflow | undefined> => {
-  const scope = captureWorkflowStorageScope();
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
+  }
   const workflows = await loadAgentWorkflows(storageArea);
   if (!isScopeCurrent(scope.generation)) {
     throw accountChangedError();
@@ -808,14 +840,18 @@ export const deleteAgentWorkflow = async (
 
 export const savePendingWorkflowDraft = async (
   storageArea: AgentWorkflowsStorageArea,
-  draft: PendingAgentWorkflowDraft
+  draft: PendingAgentWorkflowDraft,
+  expectedGeneration?: number
 ): Promise<void> => {
-  const scope = captureWorkflowStorageScope();
-  const parsed = toPendingDraft(pendingAgentWorkflowDraftSchema.parse(draft));
-  if (!isScopeCurrent(scope.generation)) {
-    return;
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
   }
+  const parsed = toPendingDraft(pendingAgentWorkflowDraftSchema.parse(draft));
   await storageArea.setItem(scope.keys.draft, parsed);
+  if (!isScopeCurrent(scope.generation)) {
+    throw accountChangedError();
+  }
 };
 
 export const loadPendingWorkflowDraft = async (
@@ -843,10 +879,11 @@ export const loadPendingWorkflowDraft = async (
 };
 
 export const clearPendingWorkflowDraft = async (
-  storageArea: AgentWorkflowsStorageArea
+  storageArea: AgentWorkflowsStorageArea,
+  expectedGeneration?: number
 ): Promise<void> => {
-  const scope = captureWorkflowStorageScope();
-  if (!isScopeCurrent(scope.generation)) {
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
     return;
   }
   await storageArea.removeItem(scope.keys.draft);
@@ -874,12 +911,16 @@ export const loadWorkflowSettings = async (
 
 export const saveWorkflowSettings = async (
   storageArea: AgentWorkflowsStorageArea,
-  settings: AgentWorkflowSettings
+  settings: AgentWorkflowSettings,
+  expectedGeneration?: number
 ): Promise<void> => {
-  const scope = captureWorkflowStorageScope();
-  const parsed = agentWorkflowSettingsSchema.parse(settings);
-  if (!isScopeCurrent(scope.generation)) {
-    return;
+  const scope = captureWorkflowStorageScope(expectedGeneration);
+  if (scope === undefined) {
+    throw accountChangedError();
   }
+  const parsed = agentWorkflowSettingsSchema.parse(settings);
   await storageArea.setItem(scope.keys.settings, parsed);
+  if (!isScopeCurrent(scope.generation)) {
+    throw accountChangedError();
+  }
 };

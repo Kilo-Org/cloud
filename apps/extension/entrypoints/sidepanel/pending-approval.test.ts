@@ -1,6 +1,7 @@
 /* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
+import { setAccountScope } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { DEFAULT_WORKFLOW_SETTINGS, MAX_WORKFLOW_COUNT } from '@/src/shared/agent-workflows';
 import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
@@ -456,6 +457,30 @@ describe(applyApprovalDecision, () => {
     expect(workflows[0]?.['startUrl']).toBeUndefined();
     // Draft must be cleared after approval.
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
+  });
+
+  it('does not save a workflow when the account changes while hashing the script', async () => {
+    setAccountScope('account-a');
+    const gate = Promise.withResolvers<void>();
+    const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementationOnce(async () => {
+      await gate.promise;
+      return new ArrayBuffer(32);
+    });
+    try {
+      const storage = createStorage();
+      const pending = applyApprovalDecision(storage, 'workflow', workflowDraft(), true);
+      setAccountScope('account-b');
+      gate.resolve();
+
+      await expect(pending).resolves.toStrictEqual({
+        reason: 'Account changed while saving workflow.',
+        status: 'failed',
+      });
+      expect(storage.values.size).toBe(0);
+    } finally {
+      digest.mockRestore();
+      setAccountScope(null);
+    }
   });
 
   it('memory store-full failed outcome is distinct from generic failed', async () => {
@@ -1404,6 +1429,29 @@ describe('pending approval lifecycle', () => {
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
     const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
     expect(memories).toHaveLength(1);
+  });
+
+  it('fails a workflow approval request when the account changes while settings load', async () => {
+    setAccountScope('account-a');
+    try {
+      const storage = createStorage();
+      const { promise: settingsRead, resolve: resolveSettings } = Promise.withResolvers<unknown>();
+      pauseFirstGetItem(storage, settingsRead);
+
+      const approval = requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+      setAccountScope('account-b');
+      resolveSettings({ ...DEFAULT_WORKFLOW_SETTINGS, autoApproveWorkflowChanges: false });
+
+      await expect(approval).resolves.toStrictEqual({
+        reason: 'Account changed while saving workflow.',
+        status: 'failed',
+      });
+      expect(storage.values.size).toBe(0);
+      expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
+      expect(getDefaultStore().get(pendingLockAtom)).toBe(false);
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('abort during a non-auto-approve settings read does not persist the draft', async () => {

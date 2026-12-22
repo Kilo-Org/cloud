@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Request, persistence, and auto-approve share one lock and one settle contract. */
 import { atom, getDefaultStore } from 'jotai';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { loadMemorySettings } from '@/src/shared/agent-memory-settings';
 import type { AgentMemorySettingsStorageArea } from '@/src/shared/agent-memory-settings';
@@ -22,6 +23,8 @@ import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-sto
 
 export type ApprovalFailureCode = 'store_full';
 
+const ACCOUNT_CHANGED_REASON = 'Account changed while saving workflow.';
+
 /* AutoApproved is true only for saves applied without a card, enabled by the
    per-kind auto-approve setting. Every card approval reports false. */
 export type ApprovalOutcome =
@@ -40,6 +43,9 @@ export const isStoreFullApprovalOutcome = (
   outcome.status === 'failed' && outcome.code === 'store_full';
 
 export type ApprovalKind = 'workflow' | 'memory';
+
+const accountChangedReason = (kind: ApprovalKind): string =>
+  kind === 'workflow' ? ACCOUNT_CHANGED_REASON : 'Account changed while saving memory.';
 
 export type ApprovalDraft = PendingAgentMemoryDraft | PendingAgentWorkflowDraft;
 
@@ -175,25 +181,30 @@ const isWorkflowDraft = (draft: ApprovalDraft): draft is PendingAgentWorkflowDra
 const persistDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  draft: ApprovalDraft
+  draft: ApprovalDraft,
+  scopeGeneration: number
 ): Promise<void> => {
   if (kind === 'memory' && isMemoryDraft(draft)) {
     await savePendingAgentMemoryDraft(storage, draft);
     return;
   }
   if (kind === 'workflow' && isWorkflowDraft(draft)) {
-    await savePendingWorkflowDraft(storage, draft);
+    await savePendingWorkflowDraft(storage, draft, scopeGeneration);
     return;
   }
   throw new Error('Approval draft does not match its kind.');
 };
 
-const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<void> => {
+const clearDraft = async (
+  storage: UnifiedStorage,
+  kind: ApprovalKind,
+  scopeGeneration: number
+): Promise<void> => {
   if (kind === 'memory') {
     await clearPendingAgentMemoryDraft(storage);
     return;
   }
-  await clearPendingWorkflowDraft(storage);
+  await clearPendingWorkflowDraft(storage, scopeGeneration);
 };
 
 /**
@@ -213,9 +224,10 @@ export const applyApprovalDecision = async (
   draft: ApprovalDraft,
   approved: boolean
 ): Promise<ApprovalOutcome> => {
+  const scopeGeneration = accountScopeGeneration();
   if (!approved) {
     try {
-      await clearDraft(storage, kind);
+      await clearDraft(storage, kind, scopeGeneration);
     } catch {
       // Draft could not be cleared — still report rejected so the caller does not throw.
     }
@@ -279,13 +291,18 @@ export const applyApprovalDecision = async (
 
   try {
     if (workflowDraft.workflowId !== undefined) {
-      const updated = await updateAgentWorkflow(storage, workflowDraft.workflowId, input);
-      await clearPendingWorkflowDraft(storage);
+      const updated = await updateAgentWorkflow(
+        storage,
+        workflowDraft.workflowId,
+        input,
+        scopeGeneration
+      );
+      await clearPendingWorkflowDraft(storage, scopeGeneration);
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }
 
-    const saved = await addAgentWorkflow(storage, input);
-    await clearPendingWorkflowDraft(storage);
+    const saved = await addAgentWorkflow(storage, input, scopeGeneration);
+    await clearPendingWorkflowDraft(storage, scopeGeneration);
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
     if (isStoreFullError(error)) {
@@ -403,6 +420,7 @@ export const requestApproval = async (
     }
   };
 
+  const scopeGeneration = accountScopeGeneration();
   let autoApprove = false;
   try {
     if (kind === 'workflow') {
@@ -421,6 +439,11 @@ export const requestApproval = async (
   if (signal.aborted) {
     releaseLock();
     return { status: 'aborted' };
+  }
+
+  if (accountScopeGeneration() !== scopeGeneration) {
+    releaseLock();
+    return { reason: accountChangedReason(kind), status: 'failed' };
   }
 
   if (autoApprove) {
@@ -444,7 +467,7 @@ export const requestApproval = async (
   }
 
   try {
-    await persistDraft(storage, kind, draft);
+    await persistDraft(storage, kind, draft, scopeGeneration);
   } catch (error) {
     releaseLock();
     return {
@@ -453,10 +476,15 @@ export const requestApproval = async (
     };
   }
 
+  if (accountScopeGeneration() !== scopeGeneration) {
+    releaseLock();
+    return { reason: accountChangedReason(kind), status: 'failed' };
+  }
+
   if (signal.aborted) {
     // Aborted after persisting: clean up draft without publishing an already-aborted entry.
     try {
-      await clearDraft(storage, kind);
+      await clearDraft(storage, kind, scopeGeneration);
     } catch {
       // Best-effort draft cleanup on abort must not reject settlement.
     }
@@ -500,7 +528,7 @@ export const requestApproval = async (
       atomStore.set(pendingLifecycleAtom, { entry, phase: 'settling' });
       const settlement = (async () => {
         try {
-          await clearDraft(storage, kind);
+          await clearDraft(storage, kind, scopeGeneration);
         } catch {
           // Best-effort draft cleanup on abort must not reject settlement.
         }

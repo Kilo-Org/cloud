@@ -14,6 +14,7 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  resolveAccountScopedStorageKey,
   snapshotTurn,
   StorageParseError,
 } from './workflow-create-benchmark.ts';
@@ -128,6 +129,32 @@ const redactedTranscript = [
 ];
 
 describe('benchmark conversation storage', () => {
+  it('resolves workflow storage keys for the signed-in account', async () => {
+    const storage = {
+      kiloAccountOwner: JSON.stringify({ subject: 'user-7' }),
+      'kiloAgentWorkflows:user-7': [],
+    };
+    const calls: string[] = [];
+    const page = storagePage(storage, calls);
+
+    await expect(resolveAccountScopedStorageKey(page, 'kiloWorkflowSettings')).resolves.toBe(
+      'kiloWorkflowSettings:user-7'
+    );
+    await expect(resolveAccountScopedStorageKey(page, 'kiloAgentWorkflows')).resolves.toBe(
+      'kiloAgentWorkflows:user-7'
+    );
+    expect(calls).toStrictEqual(['kiloAccountOwner', 'kiloAccountOwner']);
+  });
+
+  it('keeps the workflow storage key when no account owner is stored', async () => {
+    const calls: string[] = [];
+    const page = storagePage({}, calls);
+
+    await expect(resolveAccountScopedStorageKey(page, 'kiloWorkflowSettings')).resolves.toBe(
+      'kiloWorkflowSettings'
+    );
+  });
+
   it('resolves and caches the scoped conversation storage key per attempt', async () => {
     const scoped = { activeConversationId: 'conv-1', conversations: [] };
     const storage = {

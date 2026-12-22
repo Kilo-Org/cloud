@@ -1,7 +1,13 @@
-import { liveEnvelopeSchema, sessionSyncTenantSchema } from '@kilocode/session-ingest-contracts';
+import {
+  encodeLiveEnvelope,
+  encodeLiveEnvelopeWithBody,
+  LIVE_ENVELOPE_VERSION,
+  liveEnvelopeSchema,
+  sessionSyncTenantSchema,
+} from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { reconnectHint, socketProtocol, socketTicket } from './protocol';
+import { reconnectHint, sendEnvelope, socketProtocol, socketTicket } from './protocol';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -62,6 +68,37 @@ describe('socket credential transport', () => {
   });
 });
 
+describe('live envelope sends', () => {
+  const header = {
+    channel: 'control' as const,
+    seq: 1,
+    from: 'server',
+    at: 9,
+    type: 'test',
+  };
+
+  it('writes the canonical envelope through the socket', () => {
+    const sent: string[] = [];
+    const ws = {
+      send: (text: string) => sent.push(text),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+    expect(sendEnvelope(ws, header, { ok: true })).toBe(true);
+    expect(sent).toEqual([encodeLiveEnvelope(header, { ok: true })]);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it('contains encoding failures like transport failures', () => {
+    const ws = {
+      send: vi.fn(),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+    expect(sendEnvelope(ws, header, 1n)).toBe(false);
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalledWith(1011, 'Transport unavailable');
+  });
+});
+
 describe('shared live session contracts', () => {
   it('validates only canonical v1 live envelopes', () => {
     const envelope = {
@@ -78,6 +115,54 @@ describe('shared live session contracts', () => {
     expect(liveEnvelopeSchema.safeParse({ ...envelope, channel: 'other' }).success).toBe(false);
     expect(liveEnvelopeSchema.safeParse({ ...envelope, seq: -1 }).success).toBe(false);
     expect(liveEnvelopeSchema.safeParse({ ...envelope, seq: 1.5 }).success).toBe(false);
+  });
+
+  it('encodes envelopes in the canonical field order and validates via shared schema', () => {
+    const encoded = encodeLiveEnvelope(
+      { channel: 'events', seq: 7, from: 'runner', at: 42, type: 'session.event' },
+      { ok: true }
+    );
+    expect(encoded).toBe(
+      `{"v":${LIVE_ENVELOPE_VERSION},"channel":"events","seq":7,"from":"runner","at":42,"type":"session.event","body":{"ok":true}}`
+    );
+    const parsed = liveEnvelopeSchema.parse(JSON.parse(encoded));
+    expect(parsed).toEqual({
+      v: LIVE_ENVELOPE_VERSION,
+      channel: 'events',
+      seq: 7,
+      from: 'runner',
+      at: 42,
+      type: 'session.event',
+      body: { ok: true },
+    });
+  });
+
+  it('omits the body field when the value has no JSON representation', () => {
+    const encoded = encodeLiveEnvelope(
+      { channel: 'control', seq: 3, from: 'server', at: 9, type: 'pong' },
+      undefined
+    );
+    expect(encoded).toBe(
+      `{"v":${LIVE_ENVELOPE_VERSION},"channel":"control","seq":3,"from":"server","at":9,"type":"pong"}`
+    );
+    expect(JSON.parse(encoded)).toEqual({
+      v: LIVE_ENVELOPE_VERSION,
+      channel: 'control',
+      seq: 3,
+      from: 'server',
+      at: 9,
+      type: 'pong',
+    });
+  });
+
+  it('splices a pre-encoded body verbatim with the canonical envelope layout', () => {
+    const body = '{"raw":[1,2.5,"x"]}';
+    const encoded = encodeLiveEnvelopeWithBody(
+      { channel: 'commands', seq: 0, from: 'user-1', at: 1_700_000_000_000, type: 'send' },
+      body
+    );
+    expect(encoded.endsWith(`,"body":${body}}`)).toBe(true);
+    expect(liveEnvelopeSchema.safeParse(JSON.parse(encoded)).success).toBe(true);
   });
 
   it('enforces strict user and organization session tenants', () => {

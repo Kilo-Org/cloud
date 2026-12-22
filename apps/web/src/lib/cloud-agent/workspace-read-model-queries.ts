@@ -2,7 +2,12 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { compactPrObservationsSql } from '@kilocode/db';
+import {
+  compactPrObservationsSql,
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestTenantSql,
+} from '@kilocode/db';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
@@ -261,10 +266,15 @@ const workspacePrObservationsFields = sql`${workspacePrFields},
 function workspacePrQuery(fields: SQL) {
   return sql`SELECT ${fields}
   FROM github_branch_pull_requests
-  WHERE git_url = w.git_url AND git_branch = w.git_branch AND pr_number IS NOT NULL
-    AND ((w.organization_id IS NULL AND owned_by_user_id = w.kilo_user_id)
-      OR owned_by_organization_id = w.organization_id)
-  ORDER BY (pr_state IN ('open', 'draft')) DESC, pr_number DESC LIMIT 1`;
+  WHERE git_url = w.git_url AND git_branch = w.git_branch
+    AND ${displayablePullRequestCacheRowSql()}
+    AND ${workspacePullRequestTenantSql({
+      ownedByOrganizationId: sql`owned_by_organization_id`,
+      ownedByUserId: sql`owned_by_user_id`,
+      organizationId: sql`w.organization_id`,
+      userId: sql`w.kilo_user_id`,
+    })}
+  ORDER BY ${workspacePullRequestPriorityOrderSql()} LIMIT 1`;
 }
 
 export function workspaceDirectoryQuery(

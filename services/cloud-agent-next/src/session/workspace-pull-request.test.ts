@@ -360,6 +360,10 @@ describe('readWorkspacePullRequestSummaries', () => {
     expect(rendered).not.toContain(
       "ON NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)"
     );
+    // Branch and verified lookups share the open/draft-first, newest-number ordering.
+    const priorityOrder =
+      "ORDER BY coalesce(g.pr_state IN ('open', 'draft'), false) DESC, g.pr_number DESC";
+    expect(rendered.split(priorityOrder)).toHaveLength(3);
     // Pre-manifest workspaces only use root rows that still name a live chat.
     expect(verifiedLookup).toContain('eligible.has_manifest');
     expect(verifiedLookup).toContain('s.session_id IS NOT NULL');

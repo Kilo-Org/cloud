@@ -13,6 +13,63 @@ export function compactPrObservationsSql(
   return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - 'checks' - 'threads' ELSE ${column} END`;
 }
 
+/** SQL boolean: true for an open or draft PR state, false for null/other states. */
+export function isOpenOrDraftPullRequestSql(
+  stateColumn: SQLWrapper = github_branch_pull_requests.pr_state
+): SQL {
+  return sql`coalesce(${stateColumn} IN ('open', 'draft'), false)`;
+}
+
+/** Workspace PR priority: open/draft first, then the newest PR number. */
+export function workspacePullRequestPriorityOrderSql(
+  stateColumn: SQLWrapper = github_branch_pull_requests.pr_state,
+  numberColumn: SQLWrapper = github_branch_pull_requests.pr_number
+): SQL {
+  return sql`${isOpenOrDraftPullRequestSql(stateColumn)} DESC, ${numberColumn} DESC`;
+}
+
+/** Displayable workspace PR rows require identity, URL and sync timestamp. */
+export function displayablePullRequestCacheRowSql(columns?: {
+  prNumber?: SQLWrapper;
+  prUrl?: SQLWrapper;
+  prLastSyncedAt?: SQLWrapper;
+}): SQL {
+  const prNumber = columns?.prNumber ?? github_branch_pull_requests.pr_number;
+  const prUrl = columns?.prUrl ?? github_branch_pull_requests.pr_url;
+  const prLastSyncedAt = columns?.prLastSyncedAt ?? github_branch_pull_requests.pr_last_synced_at;
+  return sql`${prNumber} IS NOT NULL AND ${prUrl} IS NOT NULL AND ${prLastSyncedAt} IS NOT NULL`;
+}
+
+/**
+ * A tenant's ownership of a PR cache row. Organization and user ownership are
+ * mutually exclusive: the other column must be null, matching the table check.
+ */
+export function workspacePullRequestTenantSql(columns: {
+  ownedByOrganizationId: SQLWrapper;
+  ownedByUserId: SQLWrapper;
+  organizationId: SQLWrapper;
+  userId: SQLWrapper;
+}): SQL {
+  return sql`${columns.ownedByOrganizationId} IS NOT DISTINCT FROM ${columns.organizationId} AND ${columns.ownedByUserId} IS NOT DISTINCT FROM (CASE WHEN ${columns.organizationId} IS NULL THEN ${columns.userId} ELSE NULL END)`;
+}
+
+/** Ownership predicate for a web read scope (personal or organization). */
+export function workspacePullRequestScopeSql(
+  scope: { userId: string; organizationId: string | null },
+  columns: Pick<
+    Parameters<typeof workspacePullRequestTenantSql>[0],
+    'ownedByOrganizationId' | 'ownedByUserId'
+  > = {
+    ownedByOrganizationId: github_branch_pull_requests.owned_by_organization_id,
+    ownedByUserId: github_branch_pull_requests.owned_by_user_id,
+  }
+): SQL {
+  if (scope.organizationId === null) {
+    return sql`${columns.ownedByOrganizationId} IS NULL AND ${columns.ownedByUserId} = ${scope.userId}`;
+  }
+  return sql`${columns.ownedByOrganizationId} = ${scope.organizationId} AND ${columns.ownedByUserId} IS NULL`;
+}
+
 /**
  * The PR cache row of a session's Cloud Agent workspace: a PR on the
  * repository and branch the workspace has checked out. Every chat in a
@@ -136,7 +193,7 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
       )
     )
     .orderBy(
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
+      sql`${isOpenOrDraftPullRequestSql()} DESC`,
       sql`"pr_from_workspace" DESC`,
       desc(github_branch_pull_requests.pr_number)
     )

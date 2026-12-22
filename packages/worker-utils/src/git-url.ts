@@ -1,3 +1,5 @@
+import { isGitHubOwnerName, isGitHubRepositoryName } from '@kilocode/app-shared/cloud-agent';
+
 /**
  * Shared utilities for parsing, validating, and sanitizing git remote URLs.
  *
@@ -99,6 +101,51 @@ export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoo
   }
 
   return null;
+}
+
+/**
+ * Parse a GitHub repository URL into `{ owner, repo }` when both names stay
+ * inside GitHub's charset. Handles https, http, ssh:// and SCP-style URLs,
+ * optional `.git` suffixes and trailing slashes, and `www.github.com`. Returns
+ * `null` for non-GitHub hosts, URLs that are not exactly `owner/repo`, and
+ * invalid owner or repo names.
+ */
+export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string } | null {
+  const sshMatch = url.match(/^git@([^:]+):(.+)$/);
+  let host: string;
+  let path: string;
+  if (sshMatch) {
+    host = sshMatch[1].toLowerCase();
+    path = sshMatch[2];
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
+      return null;
+    }
+    host = parsed.hostname.toLowerCase();
+    path = parsed.pathname.replace(/^\/+/, '');
+  }
+
+  if (host !== 'github.com' && host !== 'www.github.com') {
+    return null;
+  }
+
+  // Strip trailing slashes first, so `owner/repo.git/` loses its `.git` too.
+  const cleaned = path.replace(/\/+$/, '').replace(/\.git$/i, '');
+  const segments = cleaned.split('/').filter(Boolean);
+  if (segments.length !== 2) {
+    return null;
+  }
+  const [owner, repo] = segments;
+  if (!isGitHubOwnerName(owner) || !isGitHubRepositoryName(repo)) {
+    return null;
+  }
+  return { owner, repo };
 }
 
 function stripEmbeddedCredentials(url: string): string {

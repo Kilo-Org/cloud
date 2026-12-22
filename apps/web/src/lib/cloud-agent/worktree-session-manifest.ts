@@ -1,5 +1,10 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { compactPrObservationsSql } from '@kilocode/db';
+import {
+  compactPrObservationsSql,
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+} from '@kilocode/db';
 import {
   cloud_agent_session_runs,
   cloud_agent_worktrees,
@@ -215,17 +220,14 @@ export async function readWorkspacePullRequests(
     .where(
       and(
         inArray(github_branch_pull_requests.git_url, urls),
-        isNotNull(github_branch_pull_requests.pr_number),
-        scope.organizationId === null
-          ? eq(github_branch_pull_requests.owned_by_user_id, scope.userId)
-          : eq(github_branch_pull_requests.owned_by_organization_id, scope.organizationId)
+        displayablePullRequestCacheRowSql(),
+        workspacePullRequestScopeSql(scope)
       )
     )
     .orderBy(
       asc(github_branch_pull_requests.git_url),
       asc(github_branch_pull_requests.git_branch),
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-      desc(github_branch_pull_requests.pr_number)
+      workspacePullRequestPriorityOrderSql()
     );
 
   const wanted = new Set(

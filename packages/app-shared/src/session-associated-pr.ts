@@ -1,5 +1,9 @@
 import * as z from 'zod';
-import { getPrObservationSummary, prObservationSummarySchema } from './pr-observations';
+import {
+  getPrObservationSummary,
+  prObservationSummarySchema,
+  type PrObservationSummary,
+} from './pr-observations';
 
 /** GitHub owner (user or organization) names: alphanumerics and hyphens. */
 export const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9-]+$/;
@@ -70,6 +74,44 @@ export function normalizeGitHubReviewDecision(
     default:
       return null;
   }
+}
+
+const PR_HEAD_SHA_PATTERN = /^[a-f\d]{40}$/i;
+
+/**
+ * Validate a stored PR head SHA. Malformed values are treated as absent so
+ * observations and summaries never claim a head they cannot identify.
+ */
+export function normalizePrHeadSha(value: string | null | undefined): string | null {
+  return typeof value === 'string' && PR_HEAD_SHA_PATTERN.test(value) ? value : null;
+}
+
+/**
+ * Normalize a stored PR timestamp to UTC ISO. Unparseable values are returned
+ * unchanged rather than throwing or dropping the only sync marker.
+ */
+export function normalizePrCacheTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString();
+}
+
+/** Normalize the stored review decision and its pending flag together. */
+export function normalizePrCacheReview(row: {
+  pr_review_decision: string | null | undefined;
+  review_decision_pending: boolean | null | undefined;
+}): { decision: ReviewDecision | null; pending: boolean } {
+  return {
+    decision: normalizeReviewDecision(row.pr_review_decision),
+    pending: row.review_decision_pending === true,
+  };
+}
+
+/** Summarize stored observations against the validated current head SHA. */
+export function summarizePrCacheObservations(
+  observations: unknown,
+  headSha: string | null | undefined
+): PrObservationSummary | null {
+  return getPrObservationSummary(observations, normalizePrHeadSha(headSha));
 }
 
 /**
@@ -239,18 +281,19 @@ function formatCacheRow(
   ) {
     return null;
   }
+  const review = normalizePrCacheReview(cache);
   return {
     url: cache.pr_url,
     number: cache.pr_number,
     state: normalizePullRequestState(cache.pr_state),
     title: cache.pr_title,
     headSha: cache.pr_head_sha,
-    observations: getPrObservationSummary(cache.pr_observations, cache.pr_head_sha),
+    observations: summarizePrCacheObservations(cache.pr_observations, cache.pr_head_sha),
     lastSyncedAt: normalizeCacheTimestamp
-      ? new Date(cache.pr_last_synced_at).toISOString()
+      ? normalizePrCacheTimestamp(cache.pr_last_synced_at)
       : cache.pr_last_synced_at,
-    reviewDecision: normalizeReviewDecision(cache.pr_review_decision),
-    reviewDecisionPending: cache.review_decision_pending === true,
+    reviewDecision: review.decision,
+    reviewDecisionPending: review.pending,
     platform,
     baseRef: cache.pr_base_ref ?? null,
     stackNumber: cache.stack_number ?? null,
@@ -281,7 +324,7 @@ function pendingPartialFromSession(
     headSha: null,
     observations: null,
     lastSyncedAt: session.updated_at
-      ? new Date(session.updated_at).toISOString()
+      ? normalizePrCacheTimestamp(session.updated_at)
       : new Date().toISOString(),
     reviewDecision: null,
     reviewDecisionPending,

@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import type * as WorkerUtils from '@kilocode/worker-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -13,7 +14,7 @@ import {
 
 const membership = vi.hoisted(() => ({ allowed: true }));
 vi.mock('@kilocode/worker-utils', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/worker-utils')>();
+  const actual = await importOriginal<typeof WorkerUtils>();
   return { ...actual, hasOrganizationAccess: async () => membership.allowed };
 });
 

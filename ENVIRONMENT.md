@@ -1286,7 +1286,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `WORKFLOW_TOKEN_POLICIES` | `worker:uts` | — | `[{"workload":"web","purpose":"git-forge","scopes":["git-token…` | Cloudflare Worker Wrangler non-secret variable `WORKFLOW_TOKEN_POLICIES`. |
 | `WORKOS_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `client_01K1V7KF5MXBPGS665QA5JRXSX` | Production non-secret Vercel config for WORKOS_CLIENT_ID. |
 | `WORKOS_CLIENT_ID` | `worker:scim-sync` | — | `client_01K1V7KF5MXBPGS665QA5JRXSX` | Cloudflare Worker Wrangler non-secret variable `WORKOS_CLIENT_ID`. |
-| `WORKOS_EVENT_CURSOR` | `worker:scim-sync` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `WORKOS_EVENT_CURSOR`. |
+| `WORKOS_EVENT_CURSOR` | `worker:scim-sync` | — | `event_01M9B0P5QYVMMWBBT865DV1TW7` | Cloudflare Worker Wrangler non-secret variable `WORKOS_EVENT_CURSOR`. |
 | `WORKSPACE_ARTIFACTS_BUCKET_NAME` | `worker:cloud-agent-next` | — | `cloud-agent-workspace-artifacts` | Cloudflare Worker Wrangler non-secret variable `WORKSPACE_ARTIFACTS_BUCKET_NAME`. |
 | `WORKSPACE_ARTIFACTS_BUCKET_NAME_CLOUD_AGENT_NEXT_DEV` | `worker:cloud-agent-next-dev` (`WORKSPACE_ARTIFACTS_BUCKET_NAME`) | — | `cloud-agent-workspace-artifacts-dev` | Cloudflare Worker Wrangler non-secret variable `WORKSPACE_ARTIFACTS_BUCKET_NAME`. |
 | `WS_ALLOWED_ORIGINS` | `worker:cloud-agent-next-dev` | — | `http://localhost:3000,http://host.docker.internal:3000` | Cloudflare Worker Wrangler non-secret variable `WS_ALLOWED_ORIGINS`. |

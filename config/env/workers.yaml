@@ -1515,7 +1515,7 @@ vars:
       - worker:scim-sync
   WORKOS_EVENT_CURSOR:
     description: Cloudflare Worker Wrangler non-secret variable `WORKOS_EVENT_CURSOR`.
-    production: ''
+    production: event_01M9B0P5QYVMMWBBT865DV1TW7
     targets:
       - worker:scim-sync
   WORKSPACE_ARTIFACTS_BUCKET_NAME:

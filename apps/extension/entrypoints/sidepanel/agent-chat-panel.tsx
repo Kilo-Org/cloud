@@ -333,7 +333,10 @@ const createWorkflowToolContext = ({
   getTabUrl,
   mode,
   navigateTab,
-  requestApproval: (kind, draft) => requestApproval(storage, kind, draft, signal),
+  requestApproval: (kind, draft, options) =>
+    requestApproval(storage, kind, draft, signal, {
+      mode: mode === 'dangerous' && options?.mode === 'dangerous' ? 'dangerous' : 'safe',
+    }),
   selectedTabId: runTab.selectedTabId,
   selectedTabTitle: runTab.selectedTabTitle,
   selectedTabUrl: runTab.selectedTabUrl,

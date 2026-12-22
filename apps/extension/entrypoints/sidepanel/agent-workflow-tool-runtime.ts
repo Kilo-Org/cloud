@@ -18,7 +18,12 @@ import {
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
-import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
+import type {
+  ApprovalDraft,
+  ApprovalKind,
+  ApprovalOutcome,
+  RequestApprovalOptions,
+} from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -34,7 +39,11 @@ export interface WorkflowToolContext {
     removeItem(key: string): void | Promise<void>;
   };
   readonly signal: AbortSignal;
-  readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
+  readonly requestApproval: (
+    kind: ApprovalKind,
+    draft: ApprovalDraft,
+    options?: RequestApprovalOptions
+  ) => Promise<ApprovalOutcome>;
   readonly evalInTab: (
     tabId: number,
     code: string,
@@ -433,7 +442,7 @@ const executeSaveWorkflow = async (
   // The runs toggle is a permission the model reads through the save result's nextStep.
   // Request approval first, then read the setting when the save completes.
   // A change made while the card was pending is reflected in the guidance.
-  const outcome = await ctx.requestApproval('workflow', draft);
+  const outcome = await ctx.requestApproval('workflow', draft, { mode: ctx.mode });
 
   // A failed settings read still permits the save and falls back to the cautious ask-the-user guidance.
   let runsAutoApproved = false;
@@ -577,7 +586,7 @@ const executeSaveMemory = async (
     ...(note !== undefined && note.trim().length > 0 ? { note: note.trim() } : {}),
   };
 
-  const outcome = await ctx.requestApproval('memory', draft);
+  const outcome = await ctx.requestApproval('memory', draft, { mode: ctx.mode });
   return approvalOutcomeToToolResult(outcome, 'memoryId');
 };
 

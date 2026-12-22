@@ -771,8 +771,8 @@ describe('save_workflow', () => {
     };
 
     const ctx = createBaseCtx({
-      requestApproval: (kind, draft) =>
-        realRequestApproval(storage, kind, draft, controller.signal),
+      requestApproval: (kind, draft, options) =>
+        realRequestApproval(storage, kind, draft, controller.signal, options),
       storage,
     });
 
@@ -859,6 +859,55 @@ describe('save_workflow', () => {
         workflowId: 'new-wf-id',
       },
     });
+  });
+
+  it('save_workflow in safe mode shows the approval card despite workflow auto-approve', async () => {
+    const controller = new AbortController();
+    const values = new Map<string, unknown>([
+      [AGENT_WORKFLOWS_STORAGE_KEY, []],
+      [WORKFLOW_SETTINGS_STORAGE_KEY, { autoApproveWorkflowChanges: true }],
+    ]);
+    const storage = {
+      getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),
+      removeItem: (key: string): Promise<void> => {
+        values.delete(key);
+        return Promise.resolve(undefined);
+      },
+      setItem: (key: string, value: unknown): Promise<void> => {
+        values.set(key, value);
+        return Promise.resolve(undefined);
+      },
+    };
+    const ctx = createBaseCtx({
+      mode: 'safe',
+      requestApproval: (kind, draft, options) =>
+        realRequestApproval(storage, kind, draft, controller.signal, options),
+      storage,
+    });
+
+    const resultPromise = executeWorkflowToolCall(
+      createToolCall('save_workflow', {
+        description: 'desc',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+      }),
+      ctx
+    );
+
+    const atomStore = getDefaultStore();
+    await vi.waitFor(() => {
+      if (atomStore.get(pendingApprovalAtom) === undefined) {
+        throw new Error('approval card not shown yet');
+      }
+    });
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([]);
+    atomStore.get(pendingApprovalAtom)?.settle({ status: 'rejected' });
+    await expect(resultPromise).resolves.toStrictEqual({
+      ok: true,
+      value: { reason: 'The user rejected the save.', saved: false },
+    });
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([]);
   });
 });
 
@@ -1268,6 +1317,59 @@ describe('save_memory', () => {
     expect(result.ok).toBe(false);
   });
 
+  it.each([['safe', 'safe' as const] as const, ['default', undefined] as const])(
+    'save_memory in %s mode shows the approval card despite memory auto-approve',
+    async (_label, mode) => {
+      const controller = new AbortController();
+      const values = new Map<string, unknown>([
+        ['local:kiloAgentMemories', []],
+        ['local:kiloMemorySettings', { autoApproveMemorySaves: true }],
+      ]);
+      const storage = {
+        getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),
+        removeItem: (key: string): Promise<void> => {
+          values.delete(key);
+          return Promise.resolve(undefined);
+        },
+        setItem: (key: string, value: unknown): Promise<void> => {
+          values.set(key, value);
+          return Promise.resolve(undefined);
+        },
+      };
+      const ctx = createBaseCtx({
+        mode: mode ?? 'safe',
+        requestApproval: (kind, draft, options) =>
+          realRequestApproval(
+            storage,
+            kind,
+            draft,
+            controller.signal,
+            mode === undefined ? undefined : options
+          ),
+        storage,
+      });
+
+      const resultPromise = executeWorkflowToolCall(
+        createToolCall('save_memory', { text: 'Remember this' }),
+        ctx
+      );
+
+      const atomStore = getDefaultStore();
+      await vi.waitFor(() => {
+        if (atomStore.get(pendingApprovalAtom) === undefined) {
+          throw new Error('approval card not shown yet');
+        }
+      });
+      expect(values.get('local:kiloAgentMemories')).toStrictEqual([]);
+      atomStore.get(pendingApprovalAtom)?.settle({ status: 'rejected' });
+      await expect(resultPromise).resolves.toStrictEqual({
+        ok: true,
+        value: { reason: 'The user rejected the save.', saved: false },
+      });
+      expect(values.get('local:kiloAgentMemories')).toStrictEqual([]);
+    }
+  );
+
   it('passes note to the draft', async () => {
     const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-note', status: 'approved' });
     const ctx = createBaseCtx({ requestApproval });
@@ -1279,7 +1381,8 @@ describe('save_memory', () => {
     expect(result.ok).toBe(true);
     expect(requestApproval).toHaveBeenCalledWith(
       'memory',
-      expect.objectContaining({ note: 'my note' })
+      expect.objectContaining({ note: 'my note' }),
+      { mode: 'dangerous' }
     );
   });
 });
@@ -1323,7 +1426,8 @@ describe('workflow params through tools', () => {
       'workflow',
       expect.objectContaining({
         params: [{ description: 'City', example: 'SFO', name: 'destination', required: true }],
-      })
+      }),
+      { mode: 'dangerous' }
     );
   });
 
@@ -1361,7 +1465,8 @@ describe('workflow params through tools', () => {
 
     expect(requestApproval).toHaveBeenCalledWith(
       'workflow',
-      expect.objectContaining({ params: [], workflowId: 'wf-1' })
+      expect.objectContaining({ params: [], workflowId: 'wf-1' }),
+      { mode: 'dangerous' }
     );
   });
 
@@ -1445,7 +1550,8 @@ describe('startUrl resolution', () => {
     });
     expect(requestApproval).toHaveBeenCalledWith(
       'workflow',
-      expect.objectContaining({ startUrl: 'https://example.com/search' })
+      expect.objectContaining({ startUrl: 'https://example.com/search' }),
+      { mode: 'dangerous' }
     );
   });
 });

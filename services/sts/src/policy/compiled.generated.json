@@ -947,7 +947,8 @@
         "push",
         "workflow_dispatch"
       ],
-      "directWorkflow": true
+      "directWorkflow": true,
+      "requireRefProtected": true
     },
     "secrets": [],
     "dynamic": [

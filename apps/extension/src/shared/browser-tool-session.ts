@@ -8,6 +8,7 @@ import {
 import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
+  applyAgentSnapshotLine,
   dropPathsSchema,
   dropTargetSchema,
   maskSensitiveValues,
@@ -35,7 +36,12 @@ import {
   redactSensitiveHeaders,
   renderResponseBody,
 } from './browser-tool-redaction';
-import { buildDomAriaSnapshotFunction } from './browser-tool-snapshot';
+import {
+  buildDomAriaSnapshotFunction,
+  MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  renderBrowserAriaSnapshotLine,
+} from './browser-tool-snapshot';
+import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
   DEBUGGER_PROTOCOL_VERSION,
   discoverWebMcpToolsInTab,
@@ -851,7 +857,7 @@ const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
  * `browser-tool-snapshot.ts` so it cannot drift from the CDP fallback.
  */
 const SCRIPTING_ARIA_SNAPSHOT_FUNCTION = buildDomAriaSnapshotFunction({
-  format: 'rendered',
+  format: 'structured',
   iframePlaceholders: true,
 });
 
@@ -964,6 +970,7 @@ return __finish({
   origin: location.origin,
   refs: aria.refs,
   title: document.title,
+  truncated: aria.truncated,
   url: location.href,
 });`;
 
@@ -1420,6 +1427,15 @@ const browserToolScreenshotArgsSchema = z.object({
   target: z.string().optional(),
   type: z.enum(['jpeg', 'png', 'webp']).optional(),
 });
+const scriptingSnapshotLineSchema = z.object({
+  attributes: z.string().optional(),
+  box: z.string().optional(),
+  depth: z.number(),
+  name: z.string(),
+  ref: z.string().optional(),
+  role: z.string(),
+  textLeaf: z.boolean().optional(),
+});
 const browserToolSnapshotResultSchema = z.object({
   frames: z
     .array(
@@ -1431,12 +1447,33 @@ const browserToolSnapshotResultSchema = z.object({
       })
     )
     .default([]),
-  lines: z.array(z.string()),
+  lines: z.array(scriptingSnapshotLineSchema),
   nextRef: z.number(),
   origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
+  truncated: z.boolean().optional(),
   url: z.string().optional(),
 });
+
+const parseScriptingSnapshotResult = (value: unknown) => {
+  const parsed = browserToolSnapshotResultSchema.safeParse(value);
+
+  if (!parsed.success) {
+    return;
+  }
+
+  const lines: BrowserAriaSnapshotLine[] = parsed.data.lines.map(line => ({
+    depth: line.depth,
+    name: line.name,
+    role: line.role,
+    ...(line.attributes === undefined ? {} : { attributes: line.attributes }),
+    ...(line.box === undefined ? {} : { box: line.box }),
+    ...(line.ref === undefined ? {} : { ref: line.ref }),
+    ...(line.textLeaf === undefined ? {} : { textLeaf: line.textLeaf }),
+  }));
+
+  return { ...parsed.data, lines, truncated: parsed.data.truncated === true };
+};
 const networkBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
   body: z.string(),
@@ -2960,36 +2997,27 @@ export const createBrowserToolSession = ({
     }
   };
 
-  /** The accessible name or text leaf a rendered scripting snapshot line prints. */
-  const scriptingSnapshotLineName = (line: string): string => {
-    const content = line.trimStart();
-
-    if (content.startsWith('- text: ')) {
-      return content.slice('- text: '.length).trim();
-    }
-
-    const quoteStart = content.indexOf(' "');
-
-    if (quoteStart === -1) {
-      return '';
-    }
-
-    const open = content.indexOf('"', quoteStart);
-    const close = open === -1 ? -1 : content.indexOf('"', open + 1);
-
-    return close === -1 ? '' : content.slice(open + 1, close).trim();
-  };
-
-  /** The refs of a snapshot that its returned, possibly truncated, text names. */
+  /** The refs of a snapshot that its returned, possibly truncated, lines name. */
   const shownRefEntries = (
     entries: readonly BrowserToolRefEntry[],
-    lines: readonly string[]
+    lines: readonly BrowserAriaSnapshotLine[]
   ): readonly BrowserToolRefEntry[] => {
-    const shown = new Set(
-      lines.flatMap(line => Array.from(line.matchAll(/\[ref=(e\d+)\]/gu), match => match[1]))
-    );
+    const shown = new Set(lines.flatMap(line => (line.ref === undefined ? [] : [line.ref])));
 
     return entries.filter(entry => shown.has(entry.ref));
+  };
+
+  const renderScriptingLines = (
+    lines: readonly BrowserAriaSnapshotLine[],
+    truncated: boolean
+  ): readonly string[] => {
+    const rendered = lines.map(line => renderBrowserAriaSnapshotLine(line));
+
+    if (truncated) {
+      rendered.push(`... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`);
+    }
+
+    return rendered;
   };
 
   const handleDownloadWillBegin = (params: Record<string, unknown> | undefined): void => {
@@ -3122,24 +3150,22 @@ export const createBrowserToolSession = ({
       return { error: result.error, ok: false };
     }
 
-    const snapshot = browserToolSnapshotResultSchema.safeParse(result.value);
+    const snapshot = parseScriptingSnapshotResult(result.value);
 
-    if (!snapshot.success) {
+    if (snapshot === undefined) {
       return { error: 'The page returned an invalid snapshot.', ok: false };
     }
 
-    scriptingRefCount = snapshot.data.nextRef;
+    scriptingRefCount = snapshot.nextRef;
 
     const rootRefs: readonly BrowserToolRefEntry[] =
-      frameId === undefined
-        ? snapshot.data.refs
-        : snapshot.data.refs.map(ref => ({ ...ref, frameId }));
+      frameId === undefined ? snapshot.refs : snapshot.refs.map(ref => ({ ...ref, frameId }));
     const { scope } = call;
 
     if (scope === undefined) {
-      registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.data.lines), { merge });
+      registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.lines), { merge });
 
-      return { lines: snapshot.data.lines, ok: true };
+      return { lines: renderScriptingLines(snapshot.lines, snapshot.truncated), ok: true };
     }
 
     // The page walker numbered each frame line by its own `querySelectorAll` over the live document, so the owners must be read after it, never from an inventory taken earlier: a frame added, removed or reordered in between would shift the indices and nest one frame's document under another's line.
@@ -3162,7 +3188,7 @@ export const createBrowserToolSession = ({
         : { complete: inventory.complete, frames: inventory.frames, owners: inventory.owners };
     };
 
-    const spliced = await spliceScriptingFrames(snapshot.data, depth, {
+    const spliced = await spliceScriptingFrames(snapshot, depth, {
       allocateRef: () => {
         scriptingRefCount += 1;
 
@@ -3182,11 +3208,7 @@ export const createBrowserToolSession = ({
           tabId,
           timeoutMs,
         });
-        const parsed = frame.ok
-          ? browserToolSnapshotResultSchema.safeParse(frame.value)
-          : undefined;
-
-        const part = parsed?.success === true ? parsed.data : undefined;
+        const part = frame.ok ? parseScriptingSnapshotResult(frame.value) : undefined;
 
         if (part === undefined) {
           return;
@@ -3209,36 +3231,42 @@ export const createBrowserToolSession = ({
           lines: part.lines,
           origin: executedOrigin,
           refs: part.refs,
+          truncated: part.truncated,
         };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
     });
     const candidates = [
-      ...new Set(
-        spliced.lines.map(line => scriptingSnapshotLineName(line)).filter(name => name !== '')
-      ),
+      ...new Set(spliced.lines.map(line => line.name.trim()).filter(name => name !== '')),
     ];
     const probes =
       isolatedProbe === undefined
         ? { hiddenText: new Set<string>(), sensitiveValues: [] }
         : await readIsolatedSnapshotProbes(isolatedProbe, spliced.readableFrameIds, candidates);
-    const kept = spliced.lines.filter(line => {
-      const name = scriptingSnapshotLineName(line);
+    const sensitiveValueSet = new Set(probes.sensitiveValues);
+    const kept = spliced.lines.flatMap(line => {
+      const applied = applyAgentSnapshotLine(line, {
+        hiddenText: probes.hiddenText,
+        sensitiveValues: sensitiveValueSet,
+      });
 
-      return name === '' || !probes.hiddenText.has(name);
+      if (applied === undefined) {
+        return [];
+      }
+
+      const name = maskSensitiveValues(applied.name, probes.sensitiveValues);
+
+      return [name === line.name ? line : { ...line, name }];
     });
-    const lines =
-      kept.length === 0
-        ? []
-        : maskSensitiveValues(kept.join('\n'), probes.sensitiveValues).split('\n');
+    const lines = renderScriptingLines(kept, spliced.truncated);
     const dropped = new Set(spliced.readableFrameRefs);
 
     registerRefs(
       call.refs,
       shownRefEntries(
         [...rootRefs.filter(entry => !dropped.has(entry.ref)), ...spliced.refs],
-        lines
+        kept
       ),
       { merge }
     );

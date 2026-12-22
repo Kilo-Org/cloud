@@ -77,6 +77,42 @@ const runInPage = (
   );
 };
 
+const snapshotProbeCalls: {
+  readonly frameIds: readonly number[] | undefined;
+  readonly kind: string;
+  readonly selector: string | undefined;
+}[] = [];
+
+const snapshotProbe = (): IsolatedAgentProbe => {
+  snapshotProbeCalls.length = 0;
+
+  return (request, frameIds) => {
+    snapshotProbeCalls.push({ frameIds, kind: request.kind, selector: request.selector });
+
+    switch (request.kind) {
+      case 'hidden-text': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
+          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
+        ]);
+      }
+      case 'values': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ values: ['hunter2', ''] }) },
+          { frameId: 4, result: JSON.stringify({ values: ['4111 1111 1111 1111'] }) },
+        ]);
+      }
+      case 'boxes':
+      case 'focused':
+      case 'frame':
+      case 'presence':
+      case 'target': {
+        return Promise.resolve([]);
+      }
+    }
+  };
+};
+
 /** A probe that answers every frame from a fixed table, ignoring frames it was not asked for. */
 const fakeProbe =
   (answers: Record<number, Record<string, unknown>>): IsolatedAgentProbe =>
@@ -347,38 +383,13 @@ describe('isolated agent probe in the page', () => {
   });
 
   it('runs hidden-text and sensitive-value probes across readable frames', async () => {
-    const calls: {
-      readonly frameIds: readonly number[] | undefined;
-      readonly kind: string;
-      readonly selector: string | undefined;
-    }[] = [];
-    const probe: IsolatedAgentProbe = (request, frameIds) => {
-      calls.push({ frameIds, kind: request.kind, selector: request.selector });
-
-      if (request.kind === 'hidden-text') {
-        return Promise.resolve([
-          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
-          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
-        ]);
-      }
-
-      if (request.kind === 'values') {
-        return Promise.resolve([
-          { frameId: 0, result: JSON.stringify({ values: ['hunter2', ''] }) },
-          { frameId: 4, result: JSON.stringify({ values: ['4111 1111 1111 1111'] }) },
-        ]);
-      }
-
-      return Promise.resolve([]);
-    };
-
     await expect(
-      readIsolatedSnapshotProbes(probe, [0, 4], ['Secret', 'Other'])
+      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4], ['Secret', 'Other'])
     ).resolves.toStrictEqual({
       hiddenText: new Set(['Secret', 'Other']),
       sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
     });
-    expect(calls).toStrictEqual([
+    expect(snapshotProbeCalls).toStrictEqual([
       { frameIds: [0, 4], kind: 'hidden-text', selector: JSON.stringify(['Secret', 'Other']) },
       { frameIds: [0, 4], kind: 'values', selector: undefined },
     ]);

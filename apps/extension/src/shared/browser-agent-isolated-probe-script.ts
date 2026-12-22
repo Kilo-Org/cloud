@@ -505,7 +505,9 @@ export const runIsolatedAgentProbe = (
       const parsed: unknown = JSON.parse(selector);
 
       if (Array.isArray(parsed)) {
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
         candidates = parsed.filter((value): value is string => typeof value === 'string');
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
       } else if (typeof parsed === 'string' && parsed !== '') {
         candidates = [parsed];
       }
@@ -529,24 +531,22 @@ export const runIsolatedAgentProbe = (
           if (out !== '') {
             pendingSpace = true;
           }
+        } else {
+          if (pendingSpace) {
+            if (out.length >= maxLength) {
+              return null;
+            }
 
-          continue;
-        }
+            out += ' ';
+            pendingSpace = false;
+          }
 
-        if (pendingSpace) {
           if (out.length >= maxLength) {
             return null;
           }
 
-          out += ' ';
-          pendingSpace = false;
+          out += character;
         }
-
-        if (out.length >= maxLength) {
-          return null;
-        }
-
-        out += character;
       }
 
       return out;
@@ -673,11 +673,11 @@ export const runIsolatedAgentProbe = (
         return viewport;
       }
 
-      const doc = document.documentElement;
+      const doc: HTMLElement | null = document.documentElement;
 
       viewport = {
-        scrollHeight: Math.max(doc ? doc.scrollHeight : 0, window.innerHeight || 0),
-        scrollWidth: Math.max(doc ? doc.scrollWidth : 0, window.innerWidth || 0),
+        scrollHeight: Math.max(doc === null ? 0 : doc.scrollHeight, window.innerHeight || 0),
+        scrollWidth: Math.max(doc === null ? 0 : doc.scrollWidth, window.innerWidth || 0),
         scrollX: window.scrollX || 0,
         scrollY: window.scrollY || 0,
       };
@@ -691,7 +691,7 @@ export const runIsolatedAgentProbe = (
         return true;
       }
 
-      const rect = rects[0];
+      const [rect] = rects;
 
       if (rect === undefined || rect.width === 0 || rect.height === 0) {
         return true;
@@ -733,7 +733,7 @@ export const runIsolatedAgentProbe = (
 
       return styleOf(element).display === 'none' || boxHidden(element);
     };
-    const root: Element | null = document.body || document.documentElement;
+    const root: Element | null = document.body ?? document.documentElement;
 
     if (root === null || candidateSet.size === 0) {
       return JSON.stringify({ hidden: [] });
@@ -745,22 +745,20 @@ export const runIsolatedAgentProbe = (
     const normalizedCandidates = new Set<string>();
 
     for (const candidate of candidateSet) {
-      if (candidate === '') {
-        continue;
-      }
+      if (candidate !== '') {
+        candidateCount += 1;
 
-      candidateCount += 1;
+        if (candidate.length < minCandidateLength) {
+          minCandidateLength = candidate.length;
+        }
 
-      if (candidate.length < minCandidateLength) {
-        minCandidateLength = candidate.length;
-      }
+        if (candidate.length > maxCandidateLength) {
+          maxCandidateLength = candidate.length;
+        }
 
-      if (candidate.length > maxCandidateLength) {
-        maxCandidateLength = candidate.length;
-      }
-
-      if (candidate === candidate.trim() && !/[^\S ]| {2}/u.test(candidate)) {
-        normalizedCandidates.add(candidate);
+        if (candidate === candidate.trim() && !/[^\S ]| {2}/u.test(candidate)) {
+          normalizedCandidates.add(candidate);
+        }
       }
     }
 
@@ -785,23 +783,24 @@ export const runIsolatedAgentProbe = (
     let scannedTextNodes = 0;
     let truncated = false;
     const visible = new Set<string>();
-
-    while (node !== null) {
-      if (node.nodeType !== 3) {
-        node = walker.nextNode();
-        continue;
+    const recordCandidate = (text: string, parent: Element | null): void => {
+      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
+        if (!seen.has(text)) {
+          seen.add(text);
+          HIDDEN.push(text);
+        }
+      } else if (!visible.has(text)) {
+        visible.add(text);
       }
-
-      const raw = node.textContent ?? '';
-
+    };
+    const visitTextNode = (raw: string, parent: Element | null): boolean => {
       if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
-        node = walker.nextNode();
-        continue;
+        return false;
       }
 
       if (scannedTextNodes >= MAX_TEXT_NODES) {
         truncated = true;
-        break;
+        return true;
       }
 
       scannedTextNodes += 1;
@@ -812,20 +811,17 @@ export const runIsolatedAgentProbe = (
           : boundedCollapse(raw, maxCandidateLength);
 
       if (text !== null && text.length >= minCandidateLength && candidateSet.has(text)) {
-        const parent = node.parentElement;
+        recordCandidate(text, parent);
+      }
 
-        if (rootHidden || (parent !== null && isHiddenElement(parent))) {
-          if (!seen.has(text)) {
-            seen.add(text);
-            HIDDEN.push(text);
+      return seen.size >= candidateCount;
+    };
 
-            if (seen.size >= candidateCount) {
-              break;
-            }
-          }
-        } else if (!visible.has(text)) {
-          visible.add(text);
-        }
+    while (node !== null) {
+      const raw = node.nodeType === 3 ? (node.textContent ?? '') : null;
+
+      if (raw !== null && visitTextNode(raw, node.parentElement)) {
+        break;
       }
 
       node = walker.nextNode();
@@ -833,12 +829,10 @@ export const runIsolatedAgentProbe = (
 
     if (truncated) {
       for (const candidate of candidateSet) {
-        if (candidate === '' || seen.has(candidate) || visible.has(candidate)) {
-          continue;
+        if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
+          seen.add(candidate);
+          HIDDEN.push(candidate);
         }
-
-        seen.add(candidate);
-        HIDDEN.push(candidate);
       }
     }
 

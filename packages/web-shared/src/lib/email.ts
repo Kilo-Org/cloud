@@ -166,13 +166,130 @@ function readDarkModeTemplate(name: string): string {
   return rendered;
 }
 
+type SharedTemplateAlias = {
+  template: string;
+  variables: (name: string, vars: TemplateVars) => TemplateVars;
+};
+
+function requiredStringVar(name: string, vars: TemplateVars, key: string): string {
+  if (!(key in vars)) {
+    throw new Error(`Missing template variable '${key}' in email template '${name}'`);
+  }
+  const value = vars[key];
+  return value instanceof RawHtml ? value.html : value;
+}
+
+const OSS_SPONSORSHIP_NEW_OWNER_LEAD = new RawHtml(
+  `You've been added as the <strong class="kc-strong" style="color: #1a1a1a">Owner</strong> of a new Kilo Enterprise Organization. Your sponsorship includes:`
+);
+
+const OSS_SPONSORSHIP_EXISTING_ORG_LEAD = new RawHtml('Your sponsorship includes:');
+
+// Registered template names keep their subjects and Mailgun categories while
+// sharing one parameterized layout per message family.
+const SHARED_TEMPLATE_ALIASES: Record<string, SharedTemplateAlias> = {
+  clawSuspendedTrial: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Trial Has Ended',
+      heading: 'Your Trial Has Ended',
+      intro:
+        'Your free KiloClaw trial has ended and your instance has been stopped. Subscribe to restore your instance.',
+      cta_label: 'Subscribe Now',
+    }),
+  },
+  clawSuspendedSubscription: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Subscription Has Ended',
+      heading: 'Your Subscription Has Ended',
+      intro:
+        'Your KiloClaw subscription has ended and your instance has been stopped. Resubscribe to restore your instance.',
+      cta_label: 'Resubscribe',
+    }),
+  },
+  clawSuspendedPayment: {
+    template: 'clawSuspended',
+    variables: (_name, vars) => ({
+      ...vars,
+      title: 'Payment Overdue',
+      heading: 'Payment Overdue',
+      intro:
+        'Your KiloClaw payment has failed and your instance has been stopped. Update your payment method to restore access.',
+      cta_label: 'Update Payment',
+    }),
+  },
+  ossInviteNewUser: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_NEW_OWNER_LEAD,
+      cta_intro: 'Sign in to access your organization:',
+      cta_label: 'Accept Invite',
+      cta_url: requiredStringVar(name, vars, 'accept_invite_url'),
+    }),
+  },
+  ossInviteExistingUser: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_NEW_OWNER_LEAD,
+      cta_intro: 'Sign in to access your organization:',
+      cta_label: 'View Organization',
+      cta_url: requiredStringVar(name, vars, 'organization_url'),
+    }),
+  },
+  ossExistingOrgProvisioned: {
+    template: 'ossSponsorship',
+    variables: (name, vars) => ({
+      ...vars,
+      sponsorship_lead: OSS_SPONSORSHIP_EXISTING_ORG_LEAD,
+      cta_intro: 'View your upgraded Organization here:',
+      cta_label: 'View Organization',
+      cta_url: requiredStringVar(name, vars, 'organization_url'),
+    }),
+  },
+  securityFindingNew: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'New Security Finding',
+      intro: `Security Agent found a new ${requiredStringVar(name, vars, 'severity')} severity finding in ${requiredStringVar(name, vars, 'repository_name')}.`,
+    }),
+  },
+  securityFindingSlaWarning: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'SLA Warning',
+      intro: `A ${requiredStringVar(name, vars, 'severity')} severity Security Finding is approaching its SLA deadline.`,
+    }),
+  },
+  securityFindingSlaBreach: {
+    template: 'securityFinding',
+    variables: (name, vars) => ({
+      ...vars,
+      heading: 'SLA Breached',
+      intro: `A ${requiredStringVar(name, vars, 'severity')} severity Security Finding has reached or passed its SLA deadline.`,
+    }),
+  },
+};
+
 export function renderTemplate(
   name: string,
   vars: TemplateVars,
   directory: 'emails' | 'marketing-emails' = 'emails'
 ): string {
-  const html = directory === 'emails' ? readDarkModeTemplate(name) : readTemplate(name, directory);
-  const templateVars: TemplateVars = { ...vars, support_email: SUPPORT_EMAIL };
+  const alias = directory === 'emails' ? SHARED_TEMPLATE_ALIASES[name] : undefined;
+  const templateName = alias?.template ?? name;
+  const resolvedVars = alias ? alias.variables(name, vars) : vars;
+  const html =
+    directory === 'emails'
+      ? readDarkModeTemplate(templateName)
+      : readTemplate(templateName, directory);
+  const templateVars: TemplateVars = { ...resolvedVars, support_email: SUPPORT_EMAIL };
   return html.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, key: string) => {
     if (!(key in templateVars)) {
       throw new Error(`Missing template variable '${key}' in email template '${name}'`);

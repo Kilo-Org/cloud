@@ -72,7 +72,7 @@
                   "
                   class="kc-text"
                 >
-                  Your sponsorship includes:
+                  {{ sponsorship_lead }}
                 </p>
                 <p
                   style="
@@ -104,14 +104,14 @@
                   "
                   class="kc-text"
                 >
-                  View your upgraded Organization here:
+                  {{ cta_intro }}
                 </p>
                 <!-- CTA Button -->
                 <table width="100%" cellpadding="0" cellspacing="0">
                   <tr>
                     <td align="center" style="padding: 10px 0 20px">
                       <a
-                        href="{{ organization_url }}"
+                        href="{{ cta_url }}"
                         style="
                           display: inline-block;
                           padding: 10px 20px;
@@ -127,7 +127,7 @@
                         "
                         class="kc-btn"
                       >
-                        View Organization
+                        {{ cta_label }}
                       </a>
                     </td>
                   </tr>

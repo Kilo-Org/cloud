@@ -1,11 +1,13 @@
 /* @vitest-environment jsdom */
-/* eslint-disable consistent-type-imports, jsx-no-new-object-as-prop, max-expects, max-lines, max-params, no-useless-undefined, react/globals, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe, jest/no-untyped-mock-factory -- view test fixture records mount lifecycles across mode switches */
+/* eslint-disable consistent-type-imports, import/max-dependencies, jsx-no-new-object-as-prop, max-expects, max-lines, max-params, no-useless-undefined, react/globals, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe, jest/no-untyped-mock-factory -- view test fixture records mount lifecycles across mode switches */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from '@/src/shared/account-credential';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
+import { conversationHistorySlotAtom, conversationHistoryVisibleAtom } from './agent-chat-atoms';
 import { SignedInView } from './auth-views';
 import type { OrgGrantState } from './use-org-grant';
 import type { ReactNode } from 'react';
@@ -94,15 +96,18 @@ vi.mock('./auth-shell', () => ({
   Shell: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ShellHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   SignedInHeaderActions: ({
+    beforeSettings,
     organizationOptions,
     onOrganizationChange,
     selectedOrganizationId,
   }: {
+    beforeSettings?: ReactNode;
     organizationOptions: OrganizationOption[];
     onOrganizationChange: (id: string) => void;
     selectedOrganizationId: string;
   }) => (
     <div>
+      <div data-testid="before-settings">{beforeSettings}</div>
       <span data-testid="selected-organization">{selectedOrganizationId}</span>
       {organizationOptions.map(option => (
         <button
@@ -236,6 +241,10 @@ const flush = async (): Promise<void> => {
 };
 
 beforeEach(() => {
+  const defaultStore = getDefaultStore();
+
+  defaultStore.set(conversationHistoryVisibleAtom, false);
+  defaultStore.set(conversationHistorySlotAtom, null);
   state.agentsModeMounts = 0;
   state.agentsModeUnmounts = 0;
   state.chatMounts = 0;
@@ -360,5 +369,35 @@ describe('SignedInView Agents panel mounting', () => {
     expect(state.chatMounts).toBe(chatMountsBeforeSwitch);
     expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
     expect(state.chatVisible.at(-1)).toBe(true);
+  });
+
+  it('renders the conversation history header slot in Browser mode only', async () => {
+    const defaultStore = getDefaultStore();
+
+    state.loadMode = () => Promise.resolve('agents');
+    state.storageRead = () => Promise.resolve(undefined);
+    state.fetchOrganizations = () => Promise.resolve([]);
+    defaultStore.set(conversationHistoryVisibleAtom, true);
+    defaultStore.set(
+      conversationHistorySlotAtom,
+      <span data-testid="history-slot-sentinel">History slot</span>
+    );
+
+    renderSignedInView();
+    await waitFor(() => {
+      expect(screen.queryByTestId('agents-mode')).not.toBeNull();
+    });
+    expect(screen.queryByTestId('history-slot-sentinel')).toBeNull();
+
+    await act(async () => {
+      screen.getByTestId('mode-browser').click();
+    });
+    await flush();
+    expect(screen.queryByTestId('history-slot-sentinel')).not.toBeNull();
+
+    await act(async () => {
+      defaultStore.set(conversationHistoryVisibleAtom, false);
+    });
+    expect(screen.queryByTestId('history-slot-sentinel')).toBeNull();
   });
 });

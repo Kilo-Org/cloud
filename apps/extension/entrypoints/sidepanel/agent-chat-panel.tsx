@@ -105,6 +105,7 @@ import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { hydrateStoredDrafts, persistDraft } from './agent-draft-storage';
 
@@ -348,12 +349,17 @@ export const AgentChatPanel = ({
 }): JSX.Element | null => {
   const store = useStore();
   const credential = useAccountCredential();
+  const flushStreamingTextRef = useRef<
+    ((isUnmounting: boolean) => StoredAgentConversationStore | undefined) | null
+  >(null);
   const [
     conversationStore,
     setConversationStore,
     isConversationStoreLoaded,
     isConversationStoreSettled,
-  ] = useStoredAgentConversations(emptyDefaultConversationEvents);
+  ] = useStoredAgentConversations(emptyDefaultConversationEvents, isUnmounting =>
+    flushStreamingTextRef.current?.(isUnmounting)
+  );
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
@@ -428,13 +434,20 @@ export const AgentChatPanel = ({
    * the single atomic hand-off so replays, persistence, and compaction see it.
    */
   const commitStreamingText = useCallback(
-    (conversationId: string): void => {
+    (
+      conversationId: string,
+      {
+        clearStreamingState = true,
+        updateState = true,
+      }: { readonly clearStreamingState?: boolean; readonly updateState?: boolean } = {}
+    ): StoredAgentConversationStore => {
       const assistantId = store.get(streamingMessageIdAtomFamily(conversationId));
       const assistantText = store.get(streamingAssistantTextAtomFamily(conversationId));
       const thinkingId = store.get(streamingThinkingMessageIdAtomFamily(conversationId));
       const thinkingText = store.get(streamingThinkingTextAtomFamily(conversationId));
       const hasAssistant = assistantText !== '' && assistantId !== undefined;
       const hasThinking = thinkingText !== '' && thinkingId !== undefined;
+      let nextStore = conversationStoreRef.current;
 
       if (hasAssistant || hasThinking) {
         const apply = (
@@ -474,22 +487,50 @@ export const AgentChatPanel = ({
             })
           );
         };
-        const nextStore = apply(conversationStoreRef.current);
-        conversationStoreRef.current = nextStore;
-        setConversationStore(apply);
+        const currentStore = conversationStoreRef.current;
+        nextStore = apply(currentStore);
+        if (nextStore !== currentStore) {
+          conversationStoreRef.current = nextStore;
+          if (updateState) {
+            setConversationStore(apply);
+          }
+        }
       }
-      if (assistantText !== '') {
-        store.set(streamingAssistantTextAtomFamily(conversationId), '');
+      if (clearStreamingState) {
+        if (assistantText !== '') {
+          store.set(streamingAssistantTextAtomFamily(conversationId), '');
+        }
+        if (thinkingText !== '') {
+          store.set(streamingThinkingTextAtomFamily(conversationId), '');
+        }
+        if (thinkingId !== undefined) {
+          store.set(streamingThinkingMessageIdAtomFamily(conversationId), undefined);
+        }
       }
-      if (thinkingText !== '') {
-        store.set(streamingThinkingTextAtomFamily(conversationId), '');
-      }
-      if (thinkingId !== undefined) {
-        store.set(streamingThinkingMessageIdAtomFamily(conversationId), undefined);
-      }
+      return nextStore;
     },
     [setConversationStore, store]
   );
+
+  const flushStreamingText = useCallback(
+    (isUnmounting: boolean): StoredAgentConversationStore | undefined => {
+      const initialStore = conversationStoreRef.current;
+      let nextStore = initialStore;
+
+      for (const conversation of initialStore.conversations) {
+        // Visibility/background flushes snapshot live text for persistence without
+        // Clearing the stream: later deltas keep updating the active streaming row.
+        nextStore = commitStreamingText(conversation.id, {
+          clearStreamingState: isUnmounting,
+          updateState: !isUnmounting,
+        });
+      }
+
+      return nextStore === initialStore ? undefined : nextStore;
+    },
+    [commitStreamingText]
+  );
+  flushStreamingTextRef.current = flushStreamingText;
 
   // Wire the settings-dialog outreach atoms so WorkflowSettings can read the
   // Active conversation's mode and id when the settings panel is open.

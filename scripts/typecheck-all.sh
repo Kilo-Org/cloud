@@ -23,6 +23,12 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# The extension tsconfig extends the WXT-generated config postinstall writes.
+# Generate it when a checkout installed with scripts disabled.
+if [ -f apps/extension/package.json ] && [ ! -f apps/extension/.wxt/tsconfig.json ]; then
+  pnpm --filter kilo-extension exec wxt prepare
+fi
+
 changes_only=false
 group=""
 case "${1:-}" in

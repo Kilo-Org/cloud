@@ -297,14 +297,22 @@ export const toPersistedConversationStore = (
   return conversations === undefined ? store : { ...store, conversations };
 };
 
-interface LoadedConversationStore {
+interface ConversationStoreScope {
+  readonly generation: number;
+  readonly legacyKey: `local:${string}`;
+  readonly storeKey: `local:${string}`;
+}
+
+interface LoadedConversationStore extends ConversationStoreScope {
   readonly store: StoredAgentConversationStore;
   readonly hasLegacyStore: boolean;
 }
 
 const emptyLoadedConversationStore = (
-  createDefaultEvents: () => AgentConversationEvent[]
+  createDefaultEvents: () => AgentConversationEvent[],
+  scope: ConversationStoreScope
 ): LoadedConversationStore => ({
+  ...scope,
   hasLegacyStore: false,
   store: normalizeStoredConversations({ defaultEvents: createDefaultEvents() }),
 });
@@ -312,20 +320,25 @@ const emptyLoadedConversationStore = (
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<LoadedConversationStore> => {
-  const storeKey = conversationStoreKey();
-  const legacyKey = legacyConversationStoreKey();
-  const generation = accountScopeGeneration();
-  const storedConversations = normalizeStoredConversationStore(await storage.getItem(storeKey));
-  if (accountScopeGeneration() !== generation) {
-    return emptyLoadedConversationStore(createDefaultEvents);
+  const scope: ConversationStoreScope = {
+    generation: accountScopeGeneration(),
+    legacyKey: legacyConversationStoreKey(),
+    storeKey: conversationStoreKey(),
+  };
+  const storedConversations = normalizeStoredConversationStore(
+    await storage.getItem(scope.storeKey)
+  );
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(createDefaultEvents, scope);
   }
-  const legacyValue = await storage.getItem(legacyKey);
-  if (accountScopeGeneration() !== generation) {
-    return emptyLoadedConversationStore(createDefaultEvents);
+  const legacyValue = await storage.getItem(scope.legacyKey);
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(createDefaultEvents, scope);
   }
   const legacyEvents = normalizeConversationEvents(legacyValue);
 
   return {
+    ...scope,
     hasLegacyStore: legacyValue !== null && legacyValue !== undefined,
     store: normalizeStoredConversations({
       defaultEvents: createDefaultEvents(),
@@ -335,12 +348,20 @@ const loadStoredConversationStore = async (
   };
 };
 
-interface PendingConversationWrite {
-  readonly generation: number;
-  readonly legacyKey: `local:${string}`;
+interface PendingConversationWrite extends ConversationStoreScope {
   readonly store: StoredAgentConversationStore;
-  readonly storeKey: `local:${string}`;
 }
+
+const makePendingConversationWrite = (
+  scope: ConversationStoreScope | null,
+  targetStore: StoredAgentConversationStore
+): PendingConversationWrite | undefined => {
+  // A snapshot belongs to the account it was loaded under: never re-key it after a switch.
+  if (scope === null || accountScopeGeneration() !== scope.generation) {
+    return undefined;
+  }
+  return { ...scope, store: targetStore };
+};
 
 interface ConversationWriteState {
   forceImmediate: boolean;
@@ -445,7 +466,8 @@ const flushPendingConversationWrite = (
 };
 
 export const useStoredAgentConversations = (
-  createDefaultEvents: () => AgentConversationEvent[]
+  createDefaultEvents: () => AgentConversationEvent[],
+  beforeFlush?: (isUnmounting: boolean) => StoredAgentConversationStore | undefined
 ): readonly [
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
@@ -466,6 +488,9 @@ export const useStoredAgentConversations = (
     queryKey: conversationStoreQueryKey,
   });
   const hasLegacyStoreRef = useRef(false);
+  const scopeRef = useRef<ConversationStoreScope | null>(null);
+  const beforeFlushRef = useRef(beforeFlush);
+  beforeFlushRef.current = beforeFlush;
   const writeStateRef = useRef<ConversationWriteState>({
     forceImmediate: false,
     inFlight: false,
@@ -475,6 +500,11 @@ export const useStoredAgentConversations = (
   });
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
+      scopeRef.current = {
+        generation: loadedStore.generation,
+        legacyKey: loadedStore.legacyKey,
+        storeKey: loadedStore.storeKey,
+      };
       hasLegacyStoreRef.current = loadedStore.hasLegacyStore;
       setStore(loadedStore.store);
       setIsLoaded(true);
@@ -484,12 +514,10 @@ export const useStoredAgentConversations = (
     if (!isLoaded) {
       return;
     }
-    const request: PendingConversationWrite = {
-      generation: accountScopeGeneration(),
-      legacyKey: legacyConversationStoreKey(),
-      store,
-      storeKey: conversationStoreKey(),
-    };
+    const request = makePendingConversationWrite(scopeRef.current, store);
+    if (request === undefined) {
+      return;
+    }
     const state = writeStateRef.current;
     state.pending = request;
     if (state.inFlight || state.timer !== undefined) {
@@ -509,20 +537,33 @@ export const useStoredAgentConversations = (
     });
   }, [isLoaded, store]);
   useEffect(() => {
-    const flush = (): void => {
-      flushPendingConversationWrite(writeStateRef.current, hasLegacyStoreRef);
+    const flush = (isUnmounting: boolean): void => {
+      const state = writeStateRef.current;
+      const preparedStore = beforeFlushRef.current?.(isUnmounting);
+      if (preparedStore !== undefined) {
+        const request = makePendingConversationWrite(scopeRef.current, preparedStore);
+        if (request !== undefined) {
+          state.pending = request;
+        }
+      }
+      // Pending snapshots must never be dropped: an unmount, tab hide or pagehide
+      // Still has to persist writes queued inside the cooldown, including removals.
+      flushPendingConversationWrite(state, hasLegacyStoreRef);
+    };
+    const onPageHide = (): void => {
+      flush(false);
     };
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'hidden') {
-        flush();
+        flush(false);
       }
     };
-    globalThis.addEventListener('pagehide', flush);
+    globalThis.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      globalThis.removeEventListener('pagehide', flush);
+      globalThis.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      flush();
+      flush(true);
     };
   }, []);
   return [store, setStore, isLoaded, isSuccess || isError];

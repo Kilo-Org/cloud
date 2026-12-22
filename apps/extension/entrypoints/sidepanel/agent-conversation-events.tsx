@@ -2,7 +2,7 @@
 import { useAtomValue } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement, memo } from 'react';
+import { createContext, isValidElement, memo, useContext, useLayoutEffect } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -23,6 +23,15 @@ import { ErrorNotice } from './error-notice';
 
 // Hoisted so the array reference is stable (react-perf) across renders.
 const remarkPlugins = [remarkGfm];
+
+/*
+ * Lets a streaming row tell the conversation list that its rendered height just
+ * changed, so auto-scroll can pin to the bottom in the same commit even though
+ * the panel no longer re-renders the list on every delta.
+ */
+export const ConversationStreamingLayoutContext = createContext<(() => void) | undefined>(
+  undefined
+);
 
 /*
  * A `kilo_browser_*` call renders under its Playwright MCP title, so the panel
@@ -197,6 +206,11 @@ const StreamingMessageEvent = ({
   event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
 }): JSX.Element => {
   const streamingText = useAtomValue(streamingAssistantTextAtomFamily(conversationId));
+  const onStreamingLayout = useContext(ConversationStreamingLayoutContext);
+
+  useLayoutEffect(() => {
+    onStreamingLayout?.();
+  }, [onStreamingLayout, streamingText]);
 
   return (
     <MessageEventContent
@@ -268,6 +282,11 @@ const StreamingThinkingEvent = ({
   event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
 }): JSX.Element => {
   const streamingText = useAtomValue(streamingThinkingTextAtomFamily(conversationId));
+  const onStreamingLayout = useContext(ConversationStreamingLayoutContext);
+
+  useLayoutEffect(() => {
+    onStreamingLayout?.();
+  }, [onStreamingLayout, streamingText]);
 
   return <ThinkingEventContent text={streamingText === '' ? event.text : streamingText} />;
 };

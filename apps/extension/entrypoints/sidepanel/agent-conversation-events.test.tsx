@@ -2,18 +2,25 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+import { Provider, createStore } from 'jotai';
 import {
   AgentConversationItemView,
+  ConversationStreamingLayoutContext,
   getConversationItemTabLabel,
   isSameConversationItem,
   retryStartEvents,
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
 import {
+  streamingAssistantTextAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
+import {
   createAssistantMessage,
   createCompactionSummary,
   createConversationErrorEvent,
+  createThinkingBlock,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
@@ -707,5 +714,68 @@ describe('error retry scope', () => {
     expect(kept[1]).toMatchObject({ title: 'Old failure.', type: 'error' });
     expect(kept[1]).not.toHaveProperty('retry');
     expect(kept[3]).toMatchObject({ retry: 'turn', type: 'error' });
+  });
+});
+
+describe('streaming event rendering', () => {
+  it('renders live assistant text from the atom and falls back to the event text', () => {
+    const store = createStore();
+    const conversationId = 'conversation-streaming-message';
+    const event = createAssistantMessage('initial assistant text');
+    const item: GroupedConversationItem = { event, type: 'event' };
+    const onStreamingLayout = vi.fn();
+    const { container } = render(
+      <Provider store={store}>
+        <ConversationStreamingLayoutContext.Provider value={onStreamingLayout}>
+          <AgentConversationItemView
+            conversationId={conversationId}
+            item={item}
+            streamingMessageId={event.id}
+          />
+        </ConversationStreamingLayoutContext.Provider>
+      </Provider>
+    );
+
+    expect(container.textContent).toContain('initial assistant text');
+    const layoutCallsBeforeUpdate = onStreamingLayout.mock.calls.length;
+
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily(conversationId), 'updated streamed text');
+    });
+    expect(container.textContent).toContain('updated streamed text');
+    expect(onStreamingLayout.mock.calls.length).toBeGreaterThan(layoutCallsBeforeUpdate);
+
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily(conversationId), '');
+    });
+    expect(container.textContent).toContain('initial assistant text');
+  });
+
+  it('renders live thinking text from the atom and falls back to the event text', () => {
+    const store = createStore();
+    const conversationId = 'conversation-streaming-thinking';
+    const event = createThinkingBlock('initial thinking text');
+    const item: GroupedConversationItem = { event, type: 'event' };
+    const { container } = render(
+      <Provider store={store}>
+        <AgentConversationItemView
+          conversationId={conversationId}
+          item={item}
+          streamingThinkingMessageId={event.id}
+        />
+      </Provider>
+    );
+
+    expect(container.textContent).toContain('initial thinking text');
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), 'updated streamed thinking');
+    });
+    expect(container.textContent).toContain('updated streamed thinking');
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), '');
+    });
+    expect(container.textContent).toContain('initial thinking text');
   });
 });

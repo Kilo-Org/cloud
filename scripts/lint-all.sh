@@ -30,6 +30,12 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# Type-aware oxlint loads the extension's tsconfig, which extends the WXT-generated
+# config postinstall writes. Generate it when a checkout installed with scripts disabled.
+if [ -f apps/extension/package.json ] && [ ! -f apps/extension/.wxt/tsconfig.json ]; then
+  pnpm --filter kilo-extension exec wxt prepare
+fi
+
 group=""
 case "${1:-}" in
   --group) group="${2:?--group needs trpc, web, packages or services}" ;;

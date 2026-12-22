@@ -1,17 +1,22 @@
 /* @vitest-environment jsdom */
-/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
+/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/max-expects, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
 /* eslint-disable import/first */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import type * as AgentConversationStorageModule from './agent-conversation-storage';
+import { createAssistantMessage, createThinkingBlock } from '@/src/shared/agent-conversation';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import type { EvalTabResult, InspectableTab } from '@/src/shared/tab-debugger';
 
 interface CapturedRunOptions {
+  readonly appendEvents?: (events: AgentConversationEvent[]) => void;
+  readonly onAssistantStreaming?: (eventId: string | undefined) => void;
+  readonly updateAssistantMessage?: (eventId: string, text: string) => void;
+  readonly updateThinkingBlock?: (eventId: string, text: string) => void;
   readonly workflowToolContext?: {
     readonly selectedTabId: number;
     readonly selectedTabTitle: string;
@@ -20,7 +25,11 @@ interface CapturedRunOptions {
 }
 
 const fixture = vi.hoisted(() => ({
+  beforeFlush: undefined as
+    | ((isUnmounting: boolean) => StoredAgentConversationStore | undefined)
+    | undefined,
   conversationStore: undefined as StoredAgentConversationStore | undefined,
+  runAgentHold: undefined as ReturnType<typeof Promise.withResolvers<void>> | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   snapshotActiveTabId: 2 as number | undefined,
   snapshotError: undefined as Error | undefined,
@@ -58,26 +67,32 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
 
   return {
     ...actual,
-    useStoredAgentConversations: () => [
-      fixture.conversationStore,
-      (
-        update:
-          | StoredAgentConversationStore
-          | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
-      ) => {
-        if (typeof update === 'function') {
-          const currentStore = fixture.conversationStore;
-          if (currentStore !== undefined) {
-            fixture.conversationStore = update(currentStore);
+    useStoredAgentConversations: (
+      _createDefaultEvents: () => AgentConversationEvent[],
+      beforeFlush?: (isUnmounting: boolean) => StoredAgentConversationStore | undefined
+    ) => {
+      fixture.beforeFlush = beforeFlush;
+      return [
+        fixture.conversationStore,
+        (
+          update:
+            | StoredAgentConversationStore
+            | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
+        ) => {
+          if (typeof update === 'function') {
+            const currentStore = fixture.conversationStore;
+            if (currentStore !== undefined) {
+              fixture.conversationStore = update(currentStore);
+            }
+            return;
           }
-          return;
-        }
 
-        fixture.conversationStore = update;
-      },
-      true,
-      true,
-    ],
+          fixture.conversationStore = update;
+        },
+        true,
+        true,
+      ];
+    },
   };
 });
 
@@ -89,6 +104,7 @@ vi.mock('./agent-draft-storage', () => ({
 vi.mock('./agent-llm-turn-runner', () => ({
   runAgentLlmTurn: async (options: CapturedRunOptions) => {
     fixture.runAgentOptions = options;
+    await fixture.runAgentHold?.promise;
   },
 }));
 
@@ -216,7 +232,14 @@ vi.mock('@/src/shared/web-mcp-settings', () => ({
   loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
 }));
 
-import { compactingConversationIdsAtom, runningConversationIdsAtom } from './agent-chat-atoms';
+import {
+  compactingConversationIdsAtom,
+  runningConversationIdsAtom,
+  streamingAssistantTextAtomFamily,
+  streamingMessageIdAtomFamily,
+  streamingThinkingMessageIdAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
 import { AgentChatPanel } from './agent-chat-panel';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
@@ -248,6 +271,14 @@ const createConversationStore = (): StoredAgentConversationStore => ({
   openConversationIds: ['conversation-1'],
 });
 
+const restoreDocumentVisibilityState = (descriptor: PropertyDescriptor | undefined): void => {
+  if (descriptor === undefined) {
+    Reflect.deleteProperty(document, 'visibilityState');
+    return;
+  }
+  Object.defineProperty(document, 'visibilityState', descriptor);
+};
+
 const renderPanel = () =>
   render(
     createElement(AgentChatPanel, {
@@ -262,7 +293,9 @@ const getConversationEvents = (): readonly AgentConversationEvent[] =>
 
 describe('panel workflow runs', () => {
   beforeEach(() => {
+    fixture.beforeFlush = undefined;
     fixture.conversationStore = createConversationStore();
+    fixture.runAgentHold = undefined;
     fixture.runAgentOptions = undefined;
     fixture.snapshotActiveTabId = 2;
     fixture.snapshotError = undefined;
@@ -311,5 +344,146 @@ describe('panel workflow runs', () => {
     expect(errorEvent).toMatchObject({ title: "Couldn't start the workflow." });
     expect(fixture.workflowToolCallArgs).toBeUndefined();
     expect(fixture.runAgentOptions).toBeUndefined();
+  });
+
+  it('commits live streamed assistant and thinking text when streaming ends', async () => {
+    const hold = Promise.withResolvers<void>();
+    fixture.runAgentHold = hold;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+    const options = fixture.runAgentOptions;
+    const assistantEvent = createAssistantMessage('first delta');
+    const thinkingEvent = createThinkingBlock('first thought');
+    const store = getDefaultStore();
+
+    await act(async () => {
+      options?.onAssistantStreaming?.(assistantEvent.id);
+      options?.appendEvents?.([thinkingEvent, assistantEvent]);
+      options?.updateAssistantMessage?.(assistantEvent.id, 'complete streamed answer');
+      options?.updateThinkingBlock?.(thinkingEvent.id, 'complete streamed thought');
+    });
+
+    expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBe(
+      'complete streamed answer'
+    );
+    expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBe(
+      'complete streamed thought'
+    );
+    expect(getConversationEvents().find(event => event.id === assistantEvent.id)).toMatchObject({
+      text: 'first delta',
+    });
+    expect(getConversationEvents().find(event => event.id === thinkingEvent.id)).toMatchObject({
+      text: 'first thought',
+    });
+
+    await act(async () => {
+      options?.onAssistantStreaming?.(undefined);
+    });
+
+    expect(getConversationEvents().find(event => event.id === assistantEvent.id)).toMatchObject({
+      text: 'complete streamed answer',
+    });
+    expect(getConversationEvents().find(event => event.id === thinkingEvent.id)).toMatchObject({
+      text: 'complete streamed thought',
+    });
+    expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBe('');
+    expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBe('');
+    expect(store.get(streamingMessageIdAtomFamily('conversation-1'))).toBeUndefined();
+    expect(store.get(streamingThinkingMessageIdAtomFamily('conversation-1'))).toBeUndefined();
+
+    hold.resolve();
+    await waitFor(() => {
+      expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
+    });
+  });
+
+  it('keeps streaming active after a visibility-hidden snapshot and commits later deltas', async () => {
+    const hold = Promise.withResolvers<void>();
+    fixture.runAgentHold = hold;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+    const options = fixture.runAgentOptions;
+    const assistantEvent = createAssistantMessage('first delta');
+    const thinkingEvent = createThinkingBlock('first thought');
+    const store = getDefaultStore();
+
+    await act(async () => {
+      options?.onAssistantStreaming?.(assistantEvent.id);
+      options?.appendEvents?.([thinkingEvent, assistantEvent]);
+      options?.updateAssistantMessage?.(assistantEvent.id, 'partial answer');
+      options?.updateThinkingBlock?.(thinkingEvent.id, 'partial thought');
+    });
+
+    const visibilityState = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let flushedStore: StoredAgentConversationStore | undefined;
+    const onVisibilityChange = (): void => {
+      flushedStore = fixture.beforeFlush?.(false);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(flushedStore?.conversations[0]?.events).toStrictEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: assistantEvent.id, text: 'partial answer' }),
+          expect.objectContaining({ id: thinkingEvent.id, text: 'partial thought' }),
+        ])
+      );
+      expect(getConversationEvents().find(event => event.id === assistantEvent.id)).toMatchObject({
+        text: 'partial answer',
+      });
+      expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBe('partial answer');
+      expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBe('partial thought');
+      expect(store.get(streamingMessageIdAtomFamily('conversation-1'))).toBe(assistantEvent.id);
+      expect(store.get(streamingThinkingMessageIdAtomFamily('conversation-1'))).toBe(
+        thinkingEvent.id
+      );
+
+      await act(async () => {
+        options?.updateAssistantMessage?.(assistantEvent.id, 'final answer');
+        options?.updateThinkingBlock?.(thinkingEvent.id, 'final thought');
+      });
+      expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBe('final answer');
+      expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBe('final thought');
+
+      await act(async () => {
+        options?.onAssistantStreaming?.(undefined);
+      });
+
+      expect(getConversationEvents().find(event => event.id === assistantEvent.id)).toMatchObject({
+        text: 'final answer',
+      });
+      expect(getConversationEvents().find(event => event.id === thinkingEvent.id)).toMatchObject({
+        text: 'final thought',
+      });
+      expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBe('');
+      expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBe('');
+      expect(store.get(streamingMessageIdAtomFamily('conversation-1'))).toBeUndefined();
+      expect(store.get(streamingThinkingMessageIdAtomFamily('conversation-1'))).toBeUndefined();
+    } finally {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      restoreDocumentVisibilityState(visibilityState);
+    }
+
+    hold.resolve();
+    await waitFor(() => {
+      expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
+    });
   });
 });

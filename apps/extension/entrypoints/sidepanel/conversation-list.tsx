@@ -10,6 +10,7 @@ import type {
 } from '@/src/shared/agent-conversation';
 import {
   AgentConversationItemView,
+  ConversationStreamingLayoutContext,
   getConversationItemTabLabel,
   isSameConversationItem,
 } from './agent-conversation-events';
@@ -401,72 +402,76 @@ export const ConversationList = ({
   const virtualItems = virtualizer.getVirtualItems();
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <section
-        aria-label="Agent conversation"
-        className="agent-conversation-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4"
-        ref={listRef}
-      >
-        {items.length === 0 && emptyHint !== undefined ? (
-          <p className="type-body text-foreground-muted">{emptyHint}</p>
+    <ConversationStreamingLayoutContext.Provider value={pinToBottom}>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <section
+          aria-label="Agent conversation"
+          className="agent-conversation-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4"
+          ref={listRef}
+        >
+          {items.length === 0 && emptyHint !== undefined ? (
+            <p className="type-body text-foreground-muted">{emptyHint}</p>
+          ) : null}
+          <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
+            {virtualItems.map(virtualItem => {
+              const item = items[virtualItem.index];
+
+              if (item === undefined) {
+                return null;
+              }
+
+              const rowStreamingMessageId =
+                item.type === 'event' &&
+                item.event.type === 'message' &&
+                item.event.id === streamingMessageId
+                  ? streamingMessageId
+                  : undefined;
+              const rowRetryError =
+                item.type === 'event' &&
+                item.event.type === 'error' &&
+                item.event.retry !== undefined
+                  ? retryErrorHandler
+                  : undefined;
+
+              const rowStreamingThinkingMessageId =
+                item.type === 'event' &&
+                item.event.type === 'thinking' &&
+                item.event.id === streamingThinkingMessageId
+                  ? streamingThinkingMessageId
+                  : undefined;
+
+              return (
+                <ConversationVirtualRow
+                  conversationId={conversationId}
+                  index={virtualItem.index}
+                  item={item}
+                  key={getConversationItemKey(item)}
+                  measureElement={virtualizer.measureElement}
+                  onRetryError={rowRetryError}
+                  start={virtualItem.start}
+                  streamingMessageId={rowStreamingMessageId}
+                  streamingThinkingMessageId={rowStreamingThinkingMessageId}
+                  tabLabel={getConversationItemTabLabel(item, tabLabels)}
+                />
+              );
+            })}
+          </div>
+        </section>
+        {showJumpButton ? (
+          // Overlaid, not a layout row: a bar pushes the button under the composer at small panel heights.
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-end px-3 pb-2">
+            <button
+              aria-label="Jump to latest"
+              className="pointer-events-auto flex size-8 items-center justify-center rounded-full border border-border bg-surface-overlay text-foreground-on-secondary shadow-lg shadow-black/50 outline-none transition hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
+              onClick={jumpToLatest}
+              title="Jump to latest"
+              type="button"
+            >
+              <ArrowDown aria-hidden="true" className="size-4" />
+            </button>
+          </div>
         ) : null}
-        <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
-          {virtualItems.map(virtualItem => {
-            const item = items[virtualItem.index];
-
-            if (item === undefined) {
-              return null;
-            }
-
-            const rowStreamingMessageId =
-              item.type === 'event' &&
-              item.event.type === 'message' &&
-              item.event.id === streamingMessageId
-                ? streamingMessageId
-                : undefined;
-            const rowRetryError =
-              item.type === 'event' && item.event.type === 'error' && item.event.retry !== undefined
-                ? retryErrorHandler
-                : undefined;
-
-            const rowStreamingThinkingMessageId =
-              item.type === 'event' &&
-              item.event.type === 'thinking' &&
-              item.event.id === streamingThinkingMessageId
-                ? streamingThinkingMessageId
-                : undefined;
-
-            return (
-              <ConversationVirtualRow
-                conversationId={conversationId}
-                index={virtualItem.index}
-                item={item}
-                key={getConversationItemKey(item)}
-                measureElement={virtualizer.measureElement}
-                onRetryError={rowRetryError}
-                start={virtualItem.start}
-                streamingMessageId={rowStreamingMessageId}
-                streamingThinkingMessageId={rowStreamingThinkingMessageId}
-                tabLabel={getConversationItemTabLabel(item, tabLabels)}
-              />
-            );
-          })}
-        </div>
-      </section>
-      {showJumpButton ? (
-        // Overlaid, not a layout row: a bar pushes the button under the composer at small panel heights.
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-end px-3 pb-2">
-          <button
-            aria-label="Jump to latest"
-            className="pointer-events-auto flex size-8 items-center justify-center rounded-full border border-border bg-surface-overlay text-foreground-on-secondary shadow-lg shadow-black/50 outline-none transition hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
-            onClick={jumpToLatest}
-            title="Jump to latest"
-            type="button"
-          >
-            <ArrowDown aria-hidden="true" className="size-4" />
-          </button>
-        </div>
-      ) : null}
-    </div>
+      </div>
+    </ConversationStreamingLayoutContext.Provider>
   );
 };

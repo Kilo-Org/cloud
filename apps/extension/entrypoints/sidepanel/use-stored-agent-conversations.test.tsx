@@ -14,7 +14,11 @@ const storageMocks = vi.hoisted(() => ({
 vi.mock('#imports', () => ({ storage: storageMocks }));
 
 import { setAccountScope } from '@/src/shared/account-scope';
-import { useStoredAgentConversations } from './agent-conversation-storage';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import {
+  updateStoredConversationEvents,
+  useStoredAgentConversations,
+} from './agent-conversation-storage';
 
 const mockGetItem = storageMocks.getItem;
 const mockRemoveItem = storageMocks.removeItem;
@@ -24,9 +28,10 @@ const conversationKey = 'local:kiloAgentConversations';
 const legacyKey = 'local:kiloAgentConversation';
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
+let beforeFlush: ((isUnmounting: boolean) => StoredAgentConversationStore | undefined) | undefined;
 
 const Harness = (): null => {
-  hook = useStoredAgentConversations(() => []);
+  hook = useStoredAgentConversations(() => [], beforeFlush);
   return null;
 };
 
@@ -44,6 +49,7 @@ const renderHook = () => {
 describe('useStoredAgentConversations persistence', () => {
   beforeEach(() => {
     setAccountScope(null);
+    beforeFlush = undefined;
     hook = undefined;
     mockGetItem.mockReset();
     mockRemoveItem.mockReset();
@@ -303,33 +309,264 @@ describe('useStoredAgentConversations persistence', () => {
     });
     await act(async () => {
       resolveFirstWrite?.();
-      await new Promise(resolve => {
-        setTimeout(resolve, 0);
-      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    await act(async () => {
-      hook![1](previous => ({ ...previous, activeConversationId: 'burst-1' }));
-      await new Promise(resolve => {
-        setTimeout(resolve, 10);
+    const now = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      await act(async () => {
+        hook![1](previous => ({ ...previous, activeConversationId: 'burst-1' }));
+        await vi.advanceTimersByTimeAsync(10);
       });
-      hook![1](previous => ({ ...previous, activeConversationId: 'burst-2' }));
-      await new Promise(resolve => {
-        setTimeout(resolve, 10);
+      await act(async () => {
+        hook![1](previous => ({ ...previous, activeConversationId: 'burst-2' }));
+        await vi.advanceTimersByTimeAsync(10);
       });
-      hook![1](previous => ({ ...previous, activeConversationId: 'burst-3' }));
-      await new Promise(resolve => {
-        setTimeout(resolve, 10);
+      await act(async () => {
+        hook![1](previous => ({ ...previous, activeConversationId: 'burst-3' }));
+        await vi.advanceTimersByTimeAsync(10);
       });
-    });
 
-    expect(mockSetItem).toHaveBeenCalledTimes(1);
-    await waitFor(() => {
-      expect(mockSetItem).toHaveBeenCalledTimes(2);
-    });
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(mockSetItem).toHaveBeenCalledTimes(2);
     expect(mockSetItem).toHaveBeenLastCalledWith(
       conversationKey,
       expect.objectContaining({ activeConversationId: 'burst-3' })
     );
+  });
+
+  it('flushes prepared streaming text on pagehide, visibility hidden, and unmount', async () => {
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+    let preparedStore: StoredAgentConversationStore | undefined;
+    const unmountReasons: boolean[] = [];
+    beforeFlush = isUnmounting => {
+      unmountReasons.push(isUnmounting);
+      return preparedStore;
+    };
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+    preparedStore = { ...hook![0], activeConversationId: 'streamed' };
+
+    await act(async () => {
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'streamed' })
+    );
+
+    mockSetItem.mockClear();
+    preparedStore = { ...hook![0], activeConversationId: 'hidden' };
+    const visibilityState = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() => {
+        expect(mockSetItem).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      if (visibilityState === undefined) {
+        Reflect.deleteProperty(document, 'visibilityState');
+      } else {
+        Object.defineProperty(document, 'visibilityState', visibilityState);
+      }
+    }
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'hidden' })
+    );
+
+    mockSetItem.mockClear();
+    preparedStore = { ...hook![0], activeConversationId: 'unmounted' };
+    await act(async () => {
+      rendered.unmount();
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'unmounted' })
+    );
+    expect(unmountReasons).toStrictEqual([false, false, true]);
+  });
+
+  it('flushes pending writes on unload even without user conversation content', async () => {
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+
+    const now = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      const visibilityState = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      try {
+        await act(async () => {
+          hook![1](previous => ({ ...previous, activeConversationId: 'hidden' }));
+        });
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mockSetItem.mock.calls).toStrictEqual([
+          [conversationKey, expect.objectContaining({ activeConversationId: 'hidden' })],
+        ]);
+
+        mockSetItem.mockClear();
+        await act(async () => {
+          hook![1](previous => ({ ...previous, activeConversationId: 'pagehide' }));
+        });
+        await act(async () => {
+          globalThis.dispatchEvent(new Event('pagehide'));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mockSetItem.mock.calls).toStrictEqual([
+          [conversationKey, expect.objectContaining({ activeConversationId: 'pagehide' })],
+        ]);
+
+        mockSetItem.mockClear();
+        await act(async () => {
+          hook![1](current => ({ ...current, conversations: [] }));
+        });
+        await act(async () => {
+          globalThis.dispatchEvent(new Event('pagehide'));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mockSetItem.mock.calls).toStrictEqual([
+          [conversationKey, expect.objectContaining({ conversations: [] })],
+        ]);
+      } finally {
+        if (visibilityState === undefined) {
+          Reflect.deleteProperty(document, 'visibilityState');
+        } else {
+          Object.defineProperty(document, 'visibilityState', visibilityState);
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => {
+      rendered.unmount();
+    });
+  });
+
+  it('flushes a pending write queued inside the cooldown when unmounting', async () => {
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+
+    const now = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      await act(async () => {
+        hook![1](previous => ({ ...previous, activeConversationId: 'unmount-pending' }));
+      });
+      expect(mockSetItem).not.toHaveBeenCalled();
+
+      await act(async () => {
+        rendered.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'unmount-pending' })
+    );
+  });
+
+  it('refuses to flush a loaded store after the account scope changes', async () => {
+    const accountAKey = `${conversationKey}:account-a`;
+    setAccountScope('account-a');
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockResolvedValue(undefined);
+    beforeFlush = () => hook![0];
+
+    const rendered = renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledWith(accountAKey, expect.anything());
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    mockSetItem.mockClear();
+    mockRemoveItem.mockClear();
+
+    await act(async () => {
+      hook![1](current =>
+        updateStoredConversationEvents(current, current.activeConversationId, events => [
+          ...events,
+          { id: 'later', role: 'assistant', text: 'late reply', type: 'message' },
+        ])
+      );
+    });
+    setAccountScope(null);
+    await act(async () => {
+      rendered.unmount();
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItem).not.toHaveBeenCalled();
+    expect(mockRemoveItem).not.toHaveBeenCalled();
   });
 });

@@ -1599,7 +1599,15 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
           expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
           expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+          live.mockClear();
           expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+          expect(live).not.toHaveBeenCalled();
+          const uppercaseInstallation = `installation:${installation
+            .slice('installation:'.length)
+            .toUpperCase()}`;
+          live.mockClear();
+          expect((await infer({ target: uppercaseInstallation })).status).toBe(403);
+          expect(live).not.toHaveBeenCalled();
           expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
           expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
           expect((await infer({ sid: revokedGrantId })).status).toBe(401);
@@ -1711,6 +1719,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           ).toBe(403);
           expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
           expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+          const uppercaseLeaseId = leaseId.toUpperCase();
+          expect(
+            (await infer({ sid: uppercaseLeaseId, target: `workspace_${uppercaseLeaseId}` })).status
+          ).toBe(403);
           expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
           expect((await infer({ act: { sub: 'web' } })).status).toBe(403);
           expect((await infer({ req: 'web' })).status).toBe(403);

@@ -22,6 +22,21 @@ describe('deriveAttachmentService', () => {
 });
 
 describe('buildPresignedAttachments', () => {
+  it('accepts a case-insensitive message UUID', async () => {
+    const r2Client = createR2Client();
+    const messageUuid = '123E4567-E89B-12D3-A456-426614174000';
+
+    await buildPresignedAttachments(r2Client, 'attachments', 'session', 'user-123', 'cloud-agent', {
+      path: messageUuid,
+      files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
+    });
+
+    expect(r2Client.getSignedURL).toHaveBeenCalledWith(
+      'attachments',
+      `user-123/cloud-agent/${messageUuid}/123e4567-e89b-12d3-a456-426614174001.pdf`
+    );
+  });
+
   it('signs image and document attachments using the derived R2 key structure', async () => {
     const r2Client = createR2Client();
     const messageUuid = '123e4567-e89b-12d3-a456-426614174000';

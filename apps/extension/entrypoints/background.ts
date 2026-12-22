@@ -1,7 +1,11 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
+import { readOwner, readPendingCleanup } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
-import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  memoryWriteScopeForSubject,
+  savePendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
@@ -491,10 +495,21 @@ const handleAddToMemoryClick = (
     }
   }
 
-  // eslint-disable-next-line promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- keep open/save non-blocking in the SW click path
-  void savePendingAgentMemoryDraft(storage, draft).catch((error: unknown) => {
-    console.warn('Failed to save pending agent memory draft:', error);
-  });
+  void (async () => {
+    try {
+      if ((await readPendingCleanup(storage)) !== null) {
+        return;
+      }
+      const owner = await readOwner(storage);
+      if (owner === null) {
+        await savePendingAgentMemoryDraft(storage, draft);
+        return;
+      }
+      await savePendingAgentMemoryDraft(storage, draft, memoryWriteScopeForSubject(owner.subject));
+    } catch (error) {
+      console.warn('Failed to save pending agent memory draft:', error);
+    }
+  })();
 };
 
 export default defineBackground(() => {

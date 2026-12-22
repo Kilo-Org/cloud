@@ -4,6 +4,7 @@ import type { JSX } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteAgentMemory } from '@/src/shared/agent-memories-storage';
 import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import {
   deriveMemoriesSettingsViewFromPrepared,
@@ -53,8 +54,12 @@ export const MemorySettings = (): JSX.Element => {
 
   useEffect(() => {
     void (async () => {
+      const generation = accountScopeGeneration();
       try {
         const settings = await loadMemorySettings(storage);
+        if (accountScopeGeneration() !== generation) {
+          return;
+        }
         setAutoApprove(settings.autoApproveMemorySaves);
       } catch {
         /* Leave the toggle disabled and unchecked. */
@@ -67,12 +72,19 @@ export const MemorySettings = (): JSX.Element => {
       return;
     }
     const next = !autoApprove;
+    const generation = accountScopeGeneration();
     setSaveError(false);
     setAutoApprove(next);
     void saveChainRef.current.enqueue(async () => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
       try {
         await saveMemorySettings(storage, { autoApproveMemorySaves: next });
       } catch {
+        if (accountScopeGeneration() !== generation) {
+          return;
+        }
         /* Keep the stored value visible; toggling again retries the save. */
         setAutoApprove(!next);
         setSaveError(true);

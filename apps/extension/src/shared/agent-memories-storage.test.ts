@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   MAX_MEMORY_COUNT,
   MAX_MEMORY_NOTE_LENGTH,
@@ -204,5 +205,105 @@ describe('agent memories storage', () => {
 
     await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('isolates memories and pending drafts per account', async () => {
+    const storage = createStorage();
+    const draftA: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'A page',
+      pageUrl: 'https://example.com/a',
+      text: 'draft a',
+    };
+    const draftB: PendingAgentMemoryDraft = {
+      createdAt: 2,
+      pageTitle: 'B page',
+      pageUrl: 'https://example.com/b',
+      text: 'draft b',
+    };
+
+    try {
+      setAccountScope('account-a');
+      const memoryA = await addAgentMemory(storage, baseInput);
+      await savePendingAgentMemoryDraft(storage, draftA);
+
+      setAccountScope('account-b');
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+      await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
+
+      const memoryB = await addAgentMemory(storage, {
+        ...baseInput,
+        text: 'account b memory',
+      });
+      await savePendingAgentMemoryDraft(storage, draftB);
+
+      expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(true);
+      expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(true);
+      expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(
+        draftB
+      );
+
+      setAccountScope('account-a');
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryA]);
+      await expect(loadPendingAgentMemoryDraft(storage)).resolves.toStrictEqual(draftA);
+      await expect(loadAgentMemories(storage)).resolves.not.toContainEqual(memoryB);
+      await deleteAgentMemory(storage, memoryB.id);
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryA]);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('drops a stale memory read after an account switch', async () => {
+    const storage = createStorage();
+    const stored: AgentMemory = { ...baseInput, id: 'memory-a' };
+    storage.values.set('local:kiloAgentMemories:account-a', [stored]);
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async key => {
+      if (key === 'local:kiloAgentMemories:account-a') {
+        readStarted.resolve();
+        await readGate.promise;
+      }
+      return getItem(key);
+    };
+
+    try {
+      setAccountScope('account-a');
+      const load = loadAgentMemories(storage);
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve();
+      await expect(load).resolves.toStrictEqual([]);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('does not persist a stale load-modify-save after an account switch', async () => {
+    const storage = createStorage();
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async key => {
+      if (key === 'local:kiloAgentMemories:account-a') {
+        readStarted.resolve();
+        await readGate.promise;
+      }
+      return getItem(key);
+    };
+
+    try {
+      setAccountScope('account-a');
+      const add = addAgentMemory(storage, baseInput);
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve();
+      await add;
+      expect([...storage.values.keys()]).toStrictEqual([]);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

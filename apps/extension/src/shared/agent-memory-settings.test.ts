@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_MEMORY_SETTINGS,
   MEMORY_SETTINGS_STORAGE_KEY,
@@ -45,5 +46,52 @@ describe('memory settings storage', () => {
 
     await saveMemorySettings(storage, { autoApproveMemorySaves: false });
     await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+  });
+
+  it('isolates settings per account', async () => {
+    const storage = createStorage();
+    try {
+      setAccountScope('account-a');
+      await saveMemorySettings(storage, { autoApproveMemorySaves: true });
+
+      setAccountScope('account-b');
+      await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+      await saveMemorySettings(storage, { autoApproveMemorySaves: false });
+
+      setAccountScope('account-a');
+      await expect(loadMemorySettings(storage)).resolves.toStrictEqual({
+        autoApproveMemorySaves: true,
+      });
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('drops a stale read after an account switch', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloMemorySettings:account-a', {
+      autoApproveMemorySaves: true,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async (key: string) => {
+      if (key === 'local:kiloMemorySettings:account-a') {
+        readStarted.resolve();
+        await readGate.promise;
+      }
+      return getItem(key);
+    };
+
+    try {
+      setAccountScope('account-a');
+      const load = loadMemorySettings(storage);
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve();
+      await expect(load).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

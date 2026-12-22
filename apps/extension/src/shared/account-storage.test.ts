@@ -92,17 +92,25 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       kiloAgentDrafts: { unscoped: 'legacy' },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloAgentMemories:user-1': [{ id: 'mem-old' }],
+      'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
+      'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
+      'kiloMemorySettings:user-2': { autoApproveMemorySaves: false },
       'kiloAgentWorkflows:user-1': [{ id: 'wf-old' }],
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'old' },
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
       'kiloAgentWorkflowsIndexRevision:user-1': 'old',
       'kiloAgentWorkflowsIndexRevision:user-2': 'kept',
+      'kiloPendingAgentMemoryDraft:user-1': { text: 'old draft' },
+      'kiloPendingAgentMemoryDraft:user-2': { text: 'kept draft' },
       'kiloPendingWorkflowSave:user-1': { name: 'old draft' },
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
+      'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
       'kiloWorkflowSettings:user-2': { autoApproveWorkflowRuns: false },
     });
@@ -112,12 +120,16 @@ describe('account storage on sign-out', () => {
     expect(Object.fromEntries(local)).toStrictEqual({
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
       'kiloAgentWorkflowsIndexRevision:user-2': 'kept',
+      'kiloMemorySettings:user-2': { autoApproveMemorySaves: false },
+      'kiloPendingAgentMemoryDraft:user-2': { text: 'kept draft' },
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-2': { autoApproveWorkflowRuns: false },
     });
   });
@@ -183,12 +195,16 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
+      kiloAgentMemories: [{ id: 'mem-legacy' }],
       kiloAgentWorkflows: [{ id: 'wf-legacy' }],
       kiloAgentWorkflowsIndex: { revision: 'legacy' },
       kiloAgentWorkflowsIndexRevision: 'legacy',
+      kiloMemorySettings: { autoApproveMemorySaves: true },
+      kiloPendingAgentMemoryDraft: { text: 'legacy draft' },
       kiloPendingWorkflowSave: { name: 'legacy draft' },
       kiloRemoteMcpServers: { servers: [] },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
       kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
     });
 
@@ -199,12 +215,16 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-1::conv-1': { events: ['legacy'] },
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloAgentMemories:user-1': [{ id: 'mem-legacy' }],
       'kiloAgentWorkflows:user-1': [{ id: 'wf-legacy' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'legacy' },
       'kiloAgentWorkflowsIndexRevision:user-1': 'legacy',
+      'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
+      'kiloPendingAgentMemoryDraft:user-1': { text: 'legacy draft' },
       'kiloPendingWorkflowSave:user-1': { name: 'legacy draft' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
+      'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
     });
 
@@ -214,12 +234,16 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-1::conv-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
+      'kiloAgentMemories:user-1',
       'kiloAgentWorkflows:user-1',
       'kiloAgentWorkflowsIndex:user-1',
       'kiloAgentWorkflowsIndexRevision:user-1',
+      'kiloMemorySettings:user-1',
+      'kiloPendingAgentMemoryDraft:user-1',
       'kiloPendingWorkflowSave:user-1',
       'kiloRemoteMcpServers:user-1',
       'kiloRemoteMcpTools:user-1',
+      'kiloWebMcpSettings:user-1',
       'kiloWorkflowSettings:user-1',
     ]);
   });
@@ -232,8 +256,12 @@ describe('legacy store quarantine', () => {
       'kiloAgentConversationItem::conv-1': { events: ['old'] },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
+      kiloAgentMemories: [{ id: 'mem-old' }],
       kiloLocalAgentSettings: { enabled: true },
+      kiloMemorySettings: { autoApproveMemorySaves: true },
+      kiloPendingAgentMemoryDraft: { text: 'old draft' },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
     });
 
     await quarantineAccountStorage(storage, 'user-1');
@@ -241,7 +269,11 @@ describe('legacy store quarantine', () => {
     expect(local.get('kiloAgentConversationItem::conv-1')).toBeUndefined();
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
+    expect(local.get('kiloAgentMemories')).toBeUndefined();
+    expect(local.get('kiloMemorySettings')).toBeUndefined();
+    expect(local.get('kiloPendingAgentMemoryDraft')).toBeUndefined();
     expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
+    expect(local.get('kiloWebMcpSettings')).toBeUndefined();
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversationItem::conv-1')).toStrictEqual({
       events: ['old'],
     });
@@ -250,6 +282,18 @@ describe('legacy store quarantine', () => {
     });
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
       conversations: [{ title: 'old' }],
+    });
+    expect(local.get('kiloQuarantined:user-1:kiloAgentMemories')).toStrictEqual([
+      { id: 'mem-old' },
+    ]);
+    expect(local.get('kiloQuarantined:user-1:kiloMemorySettings')).toStrictEqual({
+      autoApproveMemorySaves: true,
+    });
+    expect(local.get('kiloQuarantined:user-1:kiloPendingAgentMemoryDraft')).toStrictEqual({
+      text: 'old draft',
+    });
+    expect(local.get('kiloQuarantined:user-1:kiloWebMcpSettings')).toStrictEqual({
+      allowWebMcpInSafeMode: true,
     });
     expect(local.get('kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
     expect(local.get('kiloAccountOwner')).toStrictEqual({ grantId: 'grant-1', subject: 'user-1' });

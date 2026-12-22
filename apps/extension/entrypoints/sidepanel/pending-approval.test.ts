@@ -492,6 +492,55 @@ describe(applyApprovalDecision, () => {
     expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(false);
   });
 
+  it('keeps a memory approval decision and draft cleanup off the next account during an async read', async () => {
+    const storage = createStorage();
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async (key: string) => {
+      if (key === 'local:kiloAgentMemories:account-a') {
+        readStarted.resolve();
+        await readGate.promise;
+      }
+      return getItem(key);
+    };
+    const storedMemoryB = {
+      createdAt: 100,
+      id: 'mem-b',
+      pageTitle: 'Account B page',
+      pageUrl: 'https://example.com/b',
+      text: 'Account B memory',
+    };
+    const storedDraftB = memoryDraft({ text: 'Account B draft' });
+
+    try {
+      storage.values.set('local:kiloAgentMemories:account-b', [storedMemoryB]);
+      storage.values.set('local:kiloPendingAgentMemoryDraft:account-b', storedDraftB);
+      setAccountScope('account-a');
+      const decision = applyApprovalDecision(
+        storage,
+        'memory',
+        memoryDraft({ text: 'Account A memory' }),
+        true
+      );
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve();
+      await decision;
+    } finally {
+      setAccountScope(null);
+    }
+
+    expect(storage.values.get('local:kiloAgentMemories:account-b')).toStrictEqual([storedMemoryB]);
+    expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(
+      storedDraftB
+    );
+    expect([...storage.values.keys()]).toStrictEqual([
+      'local:kiloAgentMemories:account-b',
+      'local:kiloPendingAgentMemoryDraft:account-b',
+    ]);
+  });
+
   it('reloaded clear-intent draft clears stored fields on approve', async () => {
     const storage = createStorage();
     const existing: Record<string, unknown> = {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_WEB_MCP_SETTINGS,
   WEB_MCP_SETTINGS_STORAGE_KEY,
@@ -65,5 +66,52 @@ describe('web MCP settings storage', () => {
       setItem: vi.fn().mockRejectedValue(new Error('write failed')),
     };
     await expect(loadWebMcpSettings(storage)).rejects.toThrow('read failed');
+  });
+
+  it('isolates settings per account', async () => {
+    const storage = createStorage();
+    try {
+      setAccountScope('account-a');
+      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: true });
+
+      setAccountScope('account-b');
+      await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: false });
+
+      setAccountScope('account-a');
+      await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual({
+        allowWebMcpInSafeMode: true,
+      });
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('drops a stale read after an account switch', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloWebMcpSettings:account-a', {
+      allowWebMcpInSafeMode: true,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async (key: string) => {
+      if (key === 'local:kiloWebMcpSettings:account-a') {
+        readStarted.resolve();
+        await readGate.promise;
+      }
+      return getItem(key);
+    };
+
+    try {
+      setAccountScope('account-a');
+      const load = loadWebMcpSettings(storage);
+      await readStarted.promise;
+      setAccountScope('account-b');
+      readGate.resolve();
+      await expect(load).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });
